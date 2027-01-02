@@ -11,7 +11,7 @@
 //! - GPX: [`parse_gpx`] reads track logs for geotagging by capture time.
 //! - Containers: [`embedded`], [`jpeg_segments`], [`png_chunks`] and [`webp_chunks`] locate the Exif,
 //!   XMP, ICC and IPTC blocks of JPEG, PNG, WebP, TIFF-based, Fujifilm RAF, Canon CR3 ([`cr3`]) and
-//!   JPEG XL ([`jxl`]) files.
+//!   JPEG XL ([`jxl`]) files. [`embedded_ref`] borrows TIFF-based Exif directly from the input.
 //!   [`extract`] does all of the above for a whole file. [`mpf`] reads and writes the Multi-Picture
 //!   index of a JPEG that carries further images, such as a gain map.
 //! - [`edit`]: byte-preserving Exif and XMP edits for export (Orientation, resolution, thumbnail).
@@ -39,7 +39,9 @@ mod xmp;
 mod xmp_merge;
 pub mod xmp_templates;
 
-pub use container::{Embedded, JpegInspection, embedded, inspect_jpeg, jpeg_segments, jpeg_segments_with_all_xmp, png_chunks, webp_chunks};
+pub use container::{
+    Embedded, EmbeddedRef, JpegInspection, embedded, embedded_ref, inspect_jpeg, jpeg_segments, jpeg_segments_with_all_xmp, png_chunks, webp_chunks,
+};
 pub use datetime::{DatePrecision, DateTime};
 pub use exif::{from_tiff, ifd0_orientation_compat, read_exif, strip_exif_header, try_read_exif, try_read_exif_with, write_exif};
 pub use focus::FocusPoint;
@@ -330,20 +332,25 @@ impl Metadata {
 /// Read everything understood from a whole file (JPEG, PNG, WebP, TIFF-based incl. DNG and most raws, RAF, CR3, JPEG XL).
 /// Precedence: EXIF, then IPTC fills gaps, then XMP overrides user fields and fills the rest.
 pub fn extract(bytes: &[u8]) -> Metadata {
-    from_embedded(&embedded(bytes))
+    let e = embedded_ref(bytes);
+    from_embedded_blocks(&e.blocks, e.exif())
 }
 
 /// [`extract`] for blocks that are already located, for example by a HEIF or PSD reader. Best effort:
 /// a block that cannot be read counts as absent. A caller that must tell "no location" from
 /// "unreadable" uses [`try_read_exif`] and [`parse_xmp`] on the blocks first.
 pub fn from_embedded(e: &Embedded) -> Metadata {
-    let mut m = e.exif.as_deref().map(read_exif).unwrap_or_default();
+    from_embedded_blocks(e, e.exif.as_deref())
+}
+
+fn from_embedded_blocks(e: &Embedded, exif: Option<&[u8]>) -> Metadata {
+    let mut m = exif.map(read_exif).unwrap_or_default();
     let xmp = embedded_xmp(e).unwrap_or_else(|error| error.standard.map(|x| *x));
     // the size the Exif states: a size only the XMP states may be the upright one, so it can't tell how the photo is stored
     let stored = m.width.zip(m.height);
     // and the orientation the Exif states: the photo is displayed by that alone, so an orientation only the XMP
     // states ([`Metadata::fill_missing`] reports it below) can't tell how the photo is stored either
-    let exif_orientation = e.exif.as_deref().and_then(exif::ifd0_orientation);
+    let exif_orientation = exif.and_then(exif::ifd0_orientation);
     if let Some(i) = e.iptc.as_deref() {
         m.fill_missing(&parse_iptc(i));
     }
@@ -355,7 +362,7 @@ pub fn from_embedded(e: &Embedded) -> Metadata {
             upright_regions(&mut m.regions, drawn_on, orientation, stored);
         }
     }
-    if let Some(exif) = e.exif.as_deref() {
+    if let Some(exif) = exif {
         m.fuji_recipe = fuji::recipe_from_exif(exif);
     }
     m

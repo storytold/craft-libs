@@ -99,18 +99,29 @@ pub fn check_input_size(size: usize) -> Result<(), OpenError> {
     check_input_size_with(size, &OpenOptions::default())
 }
 
-/// Caller policy for accepted input and ordinary stream decoding, fixed for one document.
+/// Caller policy for accepted input, document structure and stream decoding, fixed for one document.
 /// These limits are not a bound on total parser or process memory.
 #[derive(Clone, Copy, Debug)]
 pub struct OpenOptions {
     /// Largest file accepted before copying or parsing. Callers preserve their own file policy.
     pub max_input_bytes: usize,
     /// Ordinary-stream limits, including xref streams and repair/fallback paths.
-    /// Structural repair or objects omitted by these limits have no separate warning;
+    /// Structural repair and streams cut by these limits have no separate warning;
     /// a successful open and empty rendering diagnostics do not certify completeness.
     /// Image-pixel and streaming page-content budgets remain separate.
     /// A bare Flate page uses the streaming budget during interpretation/rasterization;
     /// lowering this ordinary limit only bounds its materialized `page_stream` path.
+    ///
+    /// Also the limits on what opening reads of the whole file: the objects and sections of its
+    /// cross-reference data, and the entries of its page tree. [`syntax::Pdf::objects_left_out_at_limit`]
+    /// tells of objects that the first of them left out. A caller that opens larger files raises them:
+    ///
+    /// ```
+    /// use craft_pdf::{OpenOptions, syntax::DecodeLimits};
+    ///
+    /// let decode_limits = DecodeLimits::default().with_max_xref_entries(20_000_000).with_max_page_tree_entries(500_000);
+    /// let options = OpenOptions { decode_limits, ..OpenOptions::default() };
+    /// ```
     pub decode_limits: syntax::DecodeLimits,
 }
 

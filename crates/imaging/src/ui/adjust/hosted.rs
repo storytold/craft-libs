@@ -7,6 +7,7 @@ use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Sampler as _, Show as _};
 use craft_ui::dialog::{
     ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field,
+    whole_number,
 };
 use craft_ui::patterns::form_dialogs::{FormDialog, FormDialogWords};
 use craft_ui::runtime::env::{Env, Label};
@@ -547,8 +548,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
                 self.picker = serde_json::from_value::<Option<TonePicker>>(value.clone()).map_err(|_| rejected(&value))?;
             }
             "channel" => {
-                let at = value.as_u64().and_then(|at| usize::try_from(at).ok());
-                self.channel = at.ok_or_else(|| rejected(&value))?;
+                self.channel = whole_number(&value).ok_or_else(|| rejected(&value))?;
             }
             "clipping" => {
                 let clip = clipping_from_json(&value).ok_or_else(|| rejected(&value))?;

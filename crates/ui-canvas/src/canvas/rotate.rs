@@ -8,15 +8,125 @@ use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Role, WordSetCx as _,
 };
-use crate::primitives::{Draw, PaintShape, StrokeWidth};
-use crate::runtime::env::{Env, Label};
+use crate::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
+use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, Corners, DataColor, StyleColor, StyleCx, SurfaceKind, TypeRole, resolve_style};
 use craft_behavior::geometry::crop::{normalized_angle, snap_angle};
 use craft_behavior::{CancelReason, CanvasView, CursorIcon, HitLevel, HitPriority, HitShape, Metrics, PartKey, PressPhase, Sense};
 use egui::{Align2, Pos2, Rect, Response, Ui, Vec2};
 
 pub(super) const RIM: PartKey = PartKey::new("rim");
+
+/// What [`RotateViewTool`](super::RotateViewTool) paints over the canvas during a Rotate View drag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RotateViewOverlay {
+    /// The transient compass rose at the view centre, with a pointer-tracking angle readout.
+    #[default]
+    Compass,
+    /// The straight-up reference line, rotated-up line, swept arc, pivot dot, and degree readout beside the pivot
+    /// (without a separate pointer-tracking readout).
+    AngleGuide,
+}
+
+/// Signed sweep angle (in radians, screen-clockwise from straight up) for the Rotate View angle guide, using
+/// `last_sign` to keep the sign stable at `±180°` and mirroring when `flip_x` is on.
+fn rotate_guide_sweep(rotation: f64, last_sign: f64, flip_x: bool) -> f64 {
+    let mut norm = rotation.rem_euclid(360.0);
+    if norm > 180.0 {
+        norm -= 360.0;
+    }
+    let signed_deg = if (norm.abs() - 180.0).abs() <= 0.05 { 180.0 * if last_sign < 0.0 { -1.0 } else { 1.0 } } else { norm };
+    let screen_deg = if flip_x { -signed_deg } else { signed_deg };
+    screen_deg.to_radians()
+}
+
+/// Formats a rotation angle in degrees (`0°`, `45°`, `-12.5°` or `-12,5°`), respecting the region's decimal separator
+/// and avoiding `-0°`.
+fn format_rotate_degrees(units: &Units, deg: f64) -> String {
+    let rounded = (deg * 10.0).round() / 10.0;
+    let clean = if rounded.abs() < 0.05 { 0.0 } else { rounded };
+    format!("{}°", units.number_ungrouped(clean, 0..=1))
+}
+
+/// The transient Rotate View angle guide: a dashed straight-up reference line, a red line pointing along document up,
+/// a swept connecting arc, a pivot dot, and (while `show_readout` is true) a themed degree readout placed opposite the
+/// swept side.
+pub(super) fn paint_drag_angle_guide(
+    draw: &Draw<'_>,
+    style: &StyleCx<'_>,
+    units: &Units,
+    view: &CanvasView,
+    rotation: f64,
+    last_sign: f64,
+    show_readout: bool,
+) {
+    let mut preview = *view;
+    preview.rotation = rotation;
+    let center = preview.rect.center();
+    let up = preview.map_vec(craft_behavior::kurbo::Vec2::new(0.0, -1.0));
+    if !up.is_finite() || up.length_sq() < f32::EPSILON || !center.is_finite() {
+        return;
+    }
+    let up = up.normalized();
+    let ref_up = Vec2::new(0.0, -1.0);
+    let swept = rotate_guide_sweep(rotation, last_sign, preview.flip_x);
+    const LINE_LEN: f32 = 72.0;
+    const ARC_RADIUS: f32 = 38.0;
+    const PIVOT_RADIUS: f32 = 3.0;
+    const ARC_STEPS: usize = 32;
+
+    let white = style.color(style.tokens.color.overlay.marquee);
+    let halo = DataColor::new(style.color(style.tokens.color.overlay.halo).egui().to_opaque());
+    let rotated_color = style.color(style.tokens.color.data.red);
+
+    // Connecting arc from straight-up (0°) to the rotated up direction.
+    if swept.abs() > 0.5_f64.to_radians() {
+        let steps = ((swept.abs() / std::f64::consts::PI) * ARC_STEPS as f64).ceil().max(6.0) as usize;
+        let arc: Vec<Pos2> = (0..=steps)
+            .map(|i| {
+                let a = swept * (i as f64 / steps as f64);
+                center + Vec2::new(a.sin() as f32, -a.cos() as f32) * ARC_RADIUS
+            })
+            .collect();
+        let shape = PaintShape::Path(arc);
+        draw.stroke(&shape, StrokeWidth::Medium, halo);
+        draw.stroke(&shape, StrokeWidth::Thin, white);
+    }
+
+    // Reference line pointing straight up (0°).
+    let ref_tip = center + ref_up * LINE_LEN;
+    let ref_pts = [center, ref_tip];
+    draw.stroke(&PaintShape::Path(ref_pts.to_vec()), StrokeWidth::Medium, halo);
+    draw.dashed(&ref_pts, draw.dashes(), StrokeWidth::Thin, white);
+
+    // Line showing the newly rotated angle.
+    let rot_tip = center + up * LINE_LEN;
+    let rot_shape = PaintShape::Path(vec![center, rot_tip]);
+    draw.stroke(&rot_shape, StrokeWidth::Thick, halo);
+    draw.stroke(&rot_shape, StrokeWidth::Medium, rotated_color);
+
+    // Small center pivot dot.
+    let pivot = PaintShape::Circle(center, PIVOT_RADIUS);
+    draw.fill(&pivot, white);
+    draw.stroke(&pivot, StrokeWidth::Thin, halo);
+
+    if !show_readout {
+        return;
+    }
+
+    // Rotation angle label placed opposite the swept side so neither line crosses it.
+    let text = format_rotate_degrees(units, rotation);
+    let layout = draw.layout(&TextRun::new(text.as_str()).role(TypeRole::Caption).color(style.color(style.tokens.color.text.normal)), f32::INFINITY);
+    let pad = Vec2::new(style.tokens.space.gap.stack, style.tokens.space.gap.row);
+    let size = layout.size() + 2.0 * pad;
+    let label_pos =
+        if swept >= 0.0 { Pos2::new(center.x - 12.0 - size.x, center.y - size.y * 0.5) } else { Pos2::new(center.x + 12.0, center.y - size.y * 0.5) };
+    let pill = Rect::from_min_size(label_pos, size);
+    draw.surface(pill, SurfaceKind::Popup, Corners::All);
+    draw.galley(pill.min + pad, &layout);
+}
 
 /// The transient Rotate View rose. Its light face and dark outline stay legible on any image, while the red needle
 /// follows document up through the view's rotation and mirror. Its size stays in screen points at every zoom.
@@ -72,13 +182,21 @@ const NEEDLE_REACH: f32 = 0.64;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RotateViewStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the compass is as large as `side`")]
     metrics: Metrics,
-    side: f32,
-    face: StyleColor,
-    rim: StyleColor,
-    needle: StyleColor,
-    focus: StyleColor,
+    /// The side of the drawn mark, in points.
+    pub side: f32,
+    /// The fill of the compass's disc: `overlay.handle_fill`.
+    pub face: StyleColor,
+    /// The disc's outline: `overlay.handle_stroke`.
+    pub rim: StyleColor,
+    /// The needle from the centre that points at the view's rotation: `overlay.line`.
+    pub needle: StyleColor,
+    /// The focus ring.
+    #[style(focus)]
+    pub focus: StyleColor,
 }
 
 /// What the compass did this pass.
@@ -132,14 +250,16 @@ impl<'a> RotateView<'a> {
         rotation.is_finite() && rotation.abs() > VISIBLE_DEG
     }
 
-    /// The compass' rect in the top corner of `canvas` where the reading direction ends, a medium thumbnail side
-    /// across (`size.thumb.md`, as the old `compass_rect`), inset from the canvas edges by the stack gap. A canvas that
+    /// The compass' rect in the top corner of `canvas` where the reading direction ends, as large as the compass's style
+    /// makes it (`size.thumb.md`) in the scope of `ui`, inset from the canvas edges by the stack gap. A canvas that
     /// shows scroll bars passes [`CanvasScrollbars::clear_of`](super::CanvasScrollbars::clear_of) its rect, so the
     /// vertical bar does not cover the compass.
     pub fn compass_rect(ui: &Ui, canvas: Rect) -> Rect {
         let env = Env::of(ui);
         let corner = if env.direction.is_rtl() { Align2::LEFT_TOP } else { Align2::RIGHT_TOP };
-        corner.align_size_within_rect(Vec2::splat(env.tokens.size.thumb.md), canvas.shrink(env.tokens.space.gap.stack))
+        let cx = StyleCx::of_env(ui.ctx(), &env);
+        let side = resolve_style(&cx, RotateViewStyleKey, ui.ctx(), RotateView::style).side;
+        corner.align_size_within_rect(Vec2::splat(side), canvas.shrink(env.tokens.space.gap.stack))
     }
 }
 
@@ -161,7 +281,7 @@ impl Component for RotateView<'_> {
     fn style(cx: &StyleCx<'_>, _: RotateViewStyleKey) -> RotateViewStyle {
         let (colors, side) = (&cx.tokens.color, cx.tokens.size.thumb.md);
         RotateViewStyle {
-            metrics: Metrics::new().min_size(Vec2::splat(side)),
+            metrics: Metrics::new(),
             side,
             face: cx.color(colors.overlay.handle_fill),
             rim: cx.color(colors.overlay.handle_stroke),
@@ -180,6 +300,7 @@ impl Component for RotateView<'_> {
 
     /// The rim: one part that drags and takes the keyboard.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        // A drag points the needle at the pointer, so a long hold starts none: a slow click on the rim would turn it.
         cx.part(RIM, HitShape::circle(rect.center(), rect.width() / 2.0))
             .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Handle, 0))

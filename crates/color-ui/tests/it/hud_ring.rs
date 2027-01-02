@@ -11,6 +11,7 @@ use craft_theme::{ColorModel, HsbModel, Srgba};
 use craft_ui::contract::Bind;
 use craft_ui::contract::overlay::PopupRegion;
 use craft_ui::runtime::env::with_env;
+use craft_ui::testing::access::Declared;
 use craft_ui::testing::{Fixture, trial};
 use egui::emath::TSTransform;
 use egui::{Event, Pos2, Rect, Vec2, pos2, vec2};
@@ -92,6 +93,19 @@ impl Rig {
     fn hsb(&self) -> [f32; 3] {
         let values = HsbModel.from_srgb(self.color.get()).values;
         [values[0], values[1], values[2]]
+    }
+}
+
+/// The HUD has no keys and follows the pointer alone, so its ring reports the hue and offers assistive technology no
+/// value to set and no step.
+#[trial]
+fn the_ring_reports_its_hue_and_offers_no_edit() {
+    let rig = Rig::new(true);
+    let ring = rig.fixture.by_label("Hue").expect("the ring");
+    let tree = rig.fixture.tree();
+    assert!(close(tree.numeric_of(ring.node).and_then(|number| number.value).expect("the ring's hue") as f32, 210.0));
+    for action in [Declared::SetValue, Declared::Increment, Declared::Decrement] {
+        assert!(!tree.declares_key(ring.node, action), "{action:?}");
     }
 }
 

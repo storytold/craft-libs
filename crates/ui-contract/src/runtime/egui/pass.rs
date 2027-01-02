@@ -1,7 +1,8 @@
 //! Per-viewport frame and pass counters and the viewport list.
 
+use crate::runtime::env::Env;
 use crate::runtime::frame;
-use egui::{Context, ViewportId};
+use egui::{Context, Plugin, RawInput, ViewportId};
 
 /// The pass number of `viewport`; it counts every pass, discard passes included.
 pub(crate) fn pass_nr(ctx: &Context, viewport: ViewportId) -> u64 {
@@ -55,6 +56,29 @@ pub(crate) fn live_viewports(ctx: &Context) -> Vec<ViewportId> {
 /// Whether the running pass is the first of its frame: not one that repeats a discarded pass.
 pub(crate) fn first_of_frame(ctx: &Context) -> bool {
     ctx.current_pass_index() == 0
+}
+
+/// Registers on `ctx`, once, what drops a viewport's kept default root env ([`Env::forget_fallback`]) as each of its
+/// passes starts, from the pass after this call on: for a context with no runtime, which has no begin hook.
+pub(crate) fn forget_fallback_each_pass(ctx: &Context) {
+    if ctx.plugin_opt::<ForgetFallback>().is_none() {
+        ctx.add_plugin(ForgetFallback);
+    }
+}
+
+/// The plugin of [`forget_fallback_each_pass`].
+struct ForgetFallback;
+
+impl Plugin for ForgetFallback {
+    fn debug_name(&self) -> &'static str {
+        "craft_ui.env_fallback"
+    }
+
+    // egui runs this for every pass, before anything shows in it, however the app runs its passes: its begin-pass
+    // hooks skip `Context::begin_pass`.
+    fn input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        Env::forget_fallback(ctx, input.viewport_id);
+    }
 }
 
 /// The pass's time in seconds.

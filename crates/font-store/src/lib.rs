@@ -62,6 +62,7 @@ pub use signed::{
     Accepted, Algorithm, KEY_LIST, KeyList, MAX_AHEAD, MAX_ENVELOPE_BYTES, MAX_KEY_LIST_BYTES, MAX_RECORD_BYTES, PIN_RECORD, PublicKey, READER_MINOR,
     SIGNATURE_SUFFIX, SignedError, SignedIndex, SignedRecord, Signer, Trust, Verified,
 };
+pub use source::{is_source_address, same_source_address};
 pub use sources::{SourceEntry, SourcesFile};
 pub use verify::{VerifyError, is_font, sha256_hex, verify_face, verify_font};
 pub use webfont::{Woff2BoundedDecodeError, Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2, decode_woff2_bounded};
@@ -81,7 +82,7 @@ pub struct UserSource {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use http::{Client, FetchError, SERVICE_BACKOFF, SERVICE_PAUSED, Timeouts, USER_AGENT};
+pub use crate::http::{Client, FetchError, SERVICE_BACKOFF, SERVICE_PAUSED, Timeouts, USER_AGENT};
 #[cfg(not(target_arch = "wasm32"))]
 pub use language_packs::{
     InstalledLanguagePack, LANGUAGE_PACK_INDEX_ENV, LANGUAGE_PACKS, MAX_PACK_ARCHIVE_BYTES, MAX_PACK_ENTRIES, MAX_PACK_FILE_BYTES,

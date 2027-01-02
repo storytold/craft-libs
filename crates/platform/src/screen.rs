@@ -436,6 +436,7 @@ mod backend {
             .map_err(failed)?;
         let unique =
             conn.unique_name().ok_or_else(|| failed("the portal connection has no unique name"))?.as_str().trim_start_matches(':').replace('.', "_");
+        // random/source: allow(the token only has to be unique on this bus connection)
         let token = format!("craft_screen_{}", std::process::id());
         let path = format!("/org/freedesktop/portal/desktop/request/{unique}/{token}");
         let request = Proxy::new(&conn, PORTAL, path.as_str(), "org.freedesktop.portal.Request").map_err(failed)?;

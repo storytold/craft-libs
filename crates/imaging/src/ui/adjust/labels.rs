@@ -123,6 +123,9 @@ craft_ui::words! {
         color: "adjust.color" = "Color";
         filter_color: "adjust.filterColor" = "Filter Color";
         density: "adjust.density" = "Density";
+        /// Photo Filter's checkbox in the dialog, in sentence case as the reference application writes it there; Color
+        /// Balance and the Properties panel keep `preserve_luminosity`.
+        photo_filter_preserve_luminosity: "adjust.photoFilterPreserveLuminosity" = "Preserve luminosity";
         custom: "adjust.custom" = "Custom";
         warming_85: "adjust.warming85" = "Warming Filter (85)";
         warming_lba: "adjust.warmingLba" = "Warming Filter (LBA)";
@@ -138,6 +141,14 @@ craft_ui::words! {
         deep_emerald: "adjust.deepEmerald" = "Deep Emerald";
         deep_yellow: "adjust.deepYellow" = "Deep Yellow";
         underwater: "adjust.underwater" = "Underwater";
+        /// Photo Filter's words in the Properties panel, which writes its captions with a colon and names its swatch
+        /// after the adjustment; the dialog keeps `filter`, `color`, `density` and `filter_color`.
+        photo_filter_filter: "adjust.photoFilterFilter" = "Filter:";
+        photo_filter_color: "adjust.photoFilterColor" = "Color:";
+        photo_filter_density: "adjust.photoFilterDensity" = "Density:";
+        photo_filter_swatch: "adjust.photoFilterSwatch" = "Photo Filter Color";
+        /// The percent sign a Properties row writes after its number field.
+        percent_sign: "adjust.percentSign" = "%";
 
         // Channel Mixer.
         /// The Channel Mixer editor's group name (AccessKit).

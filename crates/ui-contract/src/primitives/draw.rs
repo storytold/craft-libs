@@ -9,8 +9,9 @@ use super::text::{TextEnv, TextLayout, TextRun};
 use crate::fonts::document::DocumentFaces;
 use crate::fonts::stack_facts;
 use crate::fonts::{FaceBytes, FaceState, FontRef};
-use crate::runtime::egui::{areas, memory};
+use crate::runtime::egui::{LayerId, areas, memory};
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
+use craft_behavior::Axis;
 use craft_i18n::Direction;
 use craft_theme::Srgba;
 use egui::emath::{GuiRounding as _, Rot2, TSTransform};
@@ -76,6 +77,19 @@ const DISC_CHECKER_CORNERS: usize = 32;
 /// How far a layer's zoom may be from 1 before its text is laid out again at the zoomed size: closer, the stretch is
 /// below a device pixel on a long label.
 const SHARP_SCALE_TOLERANCE: f32 = 1e-3;
+
+/// The galley of a layout as a layer paints it, and the factor on the layout's sizes it is laid out at.
+pub(crate) type Painted = (Arc<egui::Galley>, f32);
+
+/// The galley of `layout` as `layer` paints it, and the factor on the layout's sizes it is laid out at. On a zoomed
+/// layer the text is laid out at the size it shows at and shrunk back, so it stays sharp.
+pub(super) fn painted_on(ctx: &egui::Context, layer: LayerId, layout: &TextLayout) -> Painted {
+    let scale = areas::layer_to_screen(ctx, layer).scaling;
+    (scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > SHARP_SCALE_TOLERANCE)
+        .then(|| super::text::galley_at_scale(ctx, &layout.galley, layout.order.as_ref(), scale, layout.starts_right))
+        .flatten()
+        .map_or_else(|| (layout.galley.clone(), 1.0), |galley| (galley, scale))
+}
 
 /// What a swatch well shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -431,37 +445,75 @@ impl<'a> Draw<'a> {
     /// reading start). A single line is centred vertically in a taller `rect`, so a label in a control or a row sits at
     /// the same place whatever the room; a wrapped run starts at the top. Records the elision and the first baseline.
     pub fn text(&self, rect: Rect, run: &TextRun<'_>) -> TextLayout {
-        let (layout, at) = self.place_text(rect, run);
-        self.galley(at, &layout);
+        let (layout, at, painted) = self.place_text(rect, run, true);
+        self.painted_galley(at, &layout, painted);
         layout
     }
 
-    /// `run` laid out in `rect`'s width, and where `text` paints it.
-    pub(crate) fn place_text(&self, rect: Rect, run: &TextRun<'_>) -> (TextLayout, Pos2) {
+    /// `run` laid out in `rect`'s width, where `text` paints it, and its galley at the layer's zoom where finding the place
+    /// took it. `sharp` says whether the caller paints it laid out again at a layer's zoom, as [`galley`](Self::galley)
+    /// does, or paints the layout itself.
+    pub(crate) fn place_text(&self, rect: Rect, run: &TextRun<'_>, sharp: bool) -> (TextLayout, Pos2, Option<Painted>) {
         let layout = run.layout(self.painter.ctx(), &self.text_env(), rect.width());
-        let x = self.text_x(rect, run, &layout);
+        let (x, painted) = self.placed_x(rect, &layout, run.align, self.text_direction == Direction::Rtl && !run.ltr, sharp);
         let spare = if layout.galley.rows.len() <= 1 { (rect.height() - layout.size().y).max(0.0) } else { 0.0 };
-        (layout, Pos2::new(x, rect.top() + spare / 2.0))
+        (layout, Pos2::new(x, rect.top() + spare / 2.0), painted)
     }
 
     /// Where `layout` of `run` starts in `rect`'s width: the free room shared out by the run's alignment, the reading
     /// start being the right edge in a right-to-left paragraph.
     pub fn text_x(&self, rect: Rect, run: &TextRun<'_>, layout: &TextLayout) -> f32 {
-        let rtl = self.text_direction == Direction::Rtl && !run.ltr;
-        rect.left() + (rect.width() - layout.size().x).max(0.0) * super::text::free_room_before(run.align, rtl)
+        self.run_x(rect, run, layout).0
+    }
+
+    /// [`text_x`](Self::text_x), and the galley of `layout` at the layer's zoom where finding the place took it.
+    fn run_x(&self, rect: Rect, run: &TextRun<'_>, layout: &TextLayout) -> (f32, Option<Painted>) {
+        self.placed_x(rect, layout, run.align, self.text_direction == Direction::Rtl && !run.ltr, true)
+    }
+
+    /// Where `layout` starts in `rect`'s width by `align`, painted `sharp` or not ([`place_text`](Self::place_text)). Text
+    /// that starts at the right edge and whose glyphs reach past one edge of `rect` moves back by whole pixels, only as far
+    /// as the room between the glyphs and the other edge. The edges are the pixel edges the renderers round `rect` to, and
+    /// the glyphs are where egui draws them with its `round_text_to_pixels` on, as it is by default. A turned
+    /// run does not run along `rect`'s width, so it does not move. Returns the galley it read the glyphs from as well, for
+    /// [`painted_galley`](Self::painted_galley); `None` where it read none.
+    fn placed_x(&self, rect: Rect, layout: &TextLayout, align: super::text::HAlign, rtl: bool, sharp: bool) -> (f32, Option<Painted>) {
+        let x = rect.left() + (rect.width() - layout.size().x).max(0.0) * super::text::free_room_before(align, rtl);
+        if !super::text::starts_right(align, rtl) || layout.rotation != 0.0 {
+            return (x, None);
+        }
+        let to_pixels = self.to_pixels();
+        let (galley, drawn) = if sharp { self.sharp(layout) } else { (layout.galley.clone(), 1.0) };
+        let glyphs = super::text::drawn_range(&galley) * (to_pixels.scaling / drawn);
+        let (origin, edges) = ((to_pixels * Pos2::new(x, 0.0)).x.round(), (to_pixels * rect).x_range());
+        let before = origin + glyphs.min - edges.min.round();
+        let after = edges.max.round() - origin - glyphs.max;
+        let taken = |from: f32, short: f32| (-short - PIXEL_SLACK).ceil().min((from + PIXEL_SLACK).floor()).max(0.0);
+        let moved = taken(after, before) - taken(before, after);
+        let x = if moved == 0.0 { x } else { (to_pixels.inverse() * Pos2::new(origin + moved, 0.0)).x };
+        (x, Some((galley, drawn)))
+    }
+
+    /// From the points of this layer to the pixels of the screen.
+    fn to_pixels(&self) -> TSTransform {
+        let ctx = self.painter.ctx();
+        let to_screen = areas::layer_to_screen(ctx, self.painter.layer_id());
+        let to_screen = if to_screen.is_valid() && to_screen.scaling > 0.0 { to_screen } else { TSTransform::IDENTITY };
+        TSTransform::from_scaling(ctx.pixels_per_point()) * to_screen
     }
 
     /// Paints a one-line `run` as `text` does, with the middle of its lowercase letters (the x-height) on the middle
     /// of `rect`'s height. A chevron or icon centred on the same rect then sits on the text's centre line.
     pub fn text_on_centre_line(&self, rect: Rect, run: &TextRun<'_>) -> TextLayout {
         let layout = run.layout(self.painter.ctx(), &self.text_env(), rect.width());
-        let letters = TextRun { spans: vec![super::text::Span::new("x")], rotation: 0.0, ..run.clone() }.layout(
+        let small = Some(crate::style::LetterCase::AsWritten);
+        let letters = TextRun { spans: vec![super::text::Span::new("x")], rotation: 0.0, case: small, ..run.clone() }.layout(
             self.painter.ctx(),
             &self.text_env(),
             f32::INFINITY,
         );
-        let x = self.text_x(rect, run, &layout);
-        self.galley(Pos2::new(x, rect.center().y - letters.galley.mesh_bounds.center().y), &layout);
+        let (x, painted) = self.run_x(rect, run, &layout);
+        self.painted_galley(Pos2::new(x, rect.center().y - letters.galley.mesh_bounds.center().y), &layout, painted);
         layout
     }
 
@@ -469,17 +521,30 @@ impl<'a> Draw<'a> {
     /// height ([`line_baseline`](Self::line_baseline)): a field's unit, in a smaller role than the field's text, sits
     /// on the text's baseline.
     pub fn text_on_line(&self, rect: Rect, run: &TextRun<'_>, line: TypeRole) -> TextLayout {
+        self.text_on_line_at(rect, run, line, 1.0)
+    }
+
+    /// [`text_on_line`](Self::text_on_line) for a line whose text is set at `scale` times its role's size, as a text
+    /// look's `scale` sets it.
+    #[doc(hidden)]
+    pub fn text_on_line_at(&self, rect: Rect, run: &TextRun<'_>, line: TypeRole, scale: f32) -> TextLayout {
         let layout = run.layout(self.painter.ctx(), &self.text_env(), rect.width());
-        let x = self.text_x(rect, run, &layout);
-        let baseline = self.line_baseline(rect.center().y, line);
-        self.galley(Pos2::new(x, baseline - layout.first_baseline), &layout);
+        let (x, painted) = self.run_x(rect, run, &layout);
+        let baseline = super::text::line_baseline(self.painter.ctx(), &self.text_env(), line, scale, rect.center().y);
+        self.painted_galley(Pos2::new(x, baseline - layout.first_baseline), &layout, painted);
         layout
     }
 
     /// The baseline of a control's line of `role` whose centre line lies at `centre`: every text in the line sits on
     /// it, whatever its face or size (`text::line_baseline`).
     pub fn line_baseline(&self, centre: f32, role: TypeRole) -> f32 {
-        super::text::line_baseline(self.painter.ctx(), &self.text_env(), role, centre)
+        super::text::line_baseline(self.painter.ctx(), &self.text_env(), role, 1.0, centre)
+    }
+
+    /// [`line_baseline`](Self::line_baseline) for a line of text set in `look`.
+    pub fn look_baseline(&self, centre: f32, look: &crate::style::TextLook) -> f32 {
+        let line = self.layout(&TextRun::new("x").look(look), f32::INFINITY);
+        centre - line.size().y / 2.0 + line.first_baseline
     }
 
     /// Records the screen y `center` as the component's line, which a row label beside it lines up with. The text the
@@ -496,13 +561,12 @@ impl<'a> Draw<'a> {
         let layout = text.layout(self.painter.ctx(), self.env.tokens, self.text_direction);
         let anchored = super::text::anchored_at_start(layout.galley.clone());
         let layout = layout.with_galley(anchored);
-        let share = super::text::free_room_before(text.align, self.text_direction == Direction::Rtl);
-        let x = rect.left() + (rect.width() - layout.size().x).max(0.0) * share;
+        let (x, painted) = self.placed_x(rect, &layout, text.align, self.text_direction == Direction::Rtl, true);
         // The runs' colours are data.
         if self.data == DataMode::Dimmed {
-            self.faded(craft_theme::Opacity::DISABLED, |draw| draw.galley(Pos2::new(x, rect.top()), &layout));
+            self.faded(craft_theme::Opacity::DISABLED, |draw| draw.painted_galley(Pos2::new(x, rect.top()), &layout, painted));
         } else {
-            self.galley(Pos2::new(x, rect.top()), &layout);
+            self.painted_galley(Pos2::new(x, rect.top()), &layout, painted);
         }
         layout
     }
@@ -548,19 +612,27 @@ impl<'a> Draw<'a> {
     /// Paints a laid-out run at `pos`. Records the first baseline and, when the layout cut text, the full text, as
     /// `text` does.
     pub fn galley(&self, pos: Pos2, layout: &TextLayout) {
+        self.painted_galley(pos, layout, None);
+    }
+
+    /// Paints as [`galley`](Self::galley) does, with the galley `painted` that finding the place of `layout` took on this
+    /// layer; `None` lays it out at the layer's zoom here.
+    fn painted_galley(&self, pos: Pos2, layout: &TextLayout, painted: Option<Painted>) {
         let mut record = self.record.borrow_mut();
         record.baseline.get_or_insert(pos.y + layout.first_baseline);
         if layout.elided && !self.part && record.elided.is_none() {
             record.elided = Some(layout.full().to_owned());
         }
         drop(record);
-        super::text::note_painted(self.painter.ctx(), self.painter.layer_id(), layout);
         // A run cut to nothing (an elided label in no room) has no glyphs, and egui gives it NaN bounds.
         if !layout.galley.mesh_bounds.is_finite() {
             return;
         }
         let ink = ink_color(self.env.tokens, self.env.ink);
-        let (galley, scale) = self.sharp(layout);
+        let (galley, scale) = painted.unwrap_or_else(|| self.sharp(layout));
+        let galley = super::text::note_painted(self.painter.ctx(), galley, layout);
+        // The marks lie under the letters as painted, whose rows a zoom can place elsewhere than the layout's.
+        let flagged = (!layout.flags.is_empty()).then(|| galley.clone());
         let mut shape = egui::epaint::TextShape::new(Pos2::new(pos.x * scale, pos.y * scale), galley, ink);
         if layout.rotation != 0.0 {
             shape = shape.with_angle_and_anchor(layout.rotation, egui::Align2::LEFT_TOP);
@@ -570,21 +642,17 @@ impl<'a> Draw<'a> {
             shape.transform(egui::emath::TSTransform::from_scaling(1.0 / scale));
         }
         self.painter.add(shape);
-        if !layout.flags.is_empty() {
+        if let Some(galley) = flagged {
             let flags: Vec<_> =
                 layout.flags.iter().map(|(range, tone)| (range.clone(), crate::style::rgba_color(tone.ink(self.env.tokens)))).collect();
-            super::paint_galley_flags(self.painter, pos, layout.rotation, &layout.galley, &flags, self.env.mark, self.env.tokens.stroke.thin);
+            let (mark, width) = (self.env.mark, self.env.tokens.stroke.thin);
+            super::flag_mark::paint_flags_at_scale(self.painter, pos, layout.rotation, (&galley, scale), &flags, mark, width);
         }
     }
 
-    /// The galley of `layout` as this layer paints it, and the factor on the layout's sizes it is laid out at. On a
-    /// zoomed layer the text is laid out at the size it shows at and shrunk back, so it stays sharp.
-    fn sharp(&self, layout: &TextLayout) -> (Arc<egui::Galley>, f32) {
-        let scale = areas::layer_to_screen(self.painter.ctx(), self.painter.layer_id()).scaling;
-        (scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > SHARP_SCALE_TOLERANCE)
-            .then(|| super::text::galley_at_scale(self.painter.ctx(), &layout.galley, scale))
-            .flatten()
-            .map_or_else(|| (layout.galley.clone(), 1.0), |galley| (galley, scale))
+    /// The galley of `layout` as this layer paints it ([`painted_on`]).
+    fn sharp(&self, layout: &TextLayout) -> Painted {
+        painted_on(self.painter.ctx(), self.painter.layer_id(), layout)
     }
 
     /// Paints a flag mark with the document stroke's colour and width, inheriting clipping and data opacity.
@@ -650,7 +718,7 @@ impl<'a> Draw<'a> {
             }
             Some(super::IconMark::Bar { color: bar, weight }) => {
                 // The bar lies inside the square at its bottom, so it never leaves the icon's box.
-                let thickness = weight.unwrap_or_else(|| self.width(StrokeWidth::Thick)).clamp(0.0, side);
+                let thickness = weight.unwrap_or_else(|| self.width(StrokeWidth::Thick)).clamp(0.0, side.max(0.0));
                 let strip = Rect::from_min_max(Pos2::new(square.min.x, square.max.y - thickness), square.max);
                 self.data_fill(&PaintShape::Rect(strip, CornerRadius::ZERO), bar);
             }
@@ -681,8 +749,65 @@ impl<'a> Draw<'a> {
         self.painter.extend(super::AutoScrollMark::shapes(look, anchor));
     }
 
-    /// Paints the reset mark of `look` centred on `center`: the dot while the value `differs`, else the ring.
+    /// Paints the app's own icon for the [mark](crate::style::marks) `name` in `rect`; `false` when the app gave none,
+    /// so the caller draws the shared mark. A mark that points along the line flips in a right-to-left interface.
+    pub fn own_mark(&self, name: &'static str, rect: Rect, color: impl Into<StrokeColor>) -> bool {
+        let color = match color.into() {
+            StrokeColor::Theme(color) => color.egui(),
+            StrokeColor::Data(color) => self.data_color(color),
+        };
+        let mirrored = self.env.direction == Direction::Rtl && crate::style::marks::flips(name);
+        super::icon::paint_own_mark(self.painter, self.env.tokens, rect, name, color, mirrored)
+    }
+
+    /// The check mark in `square`, or the app's own.
+    pub fn check_mark(&self, square: Rect, color: StyleColor) {
+        if !self.own_mark(crate::style::marks::CHECK, square, color) {
+            self.stroke(&super::glyph::check(square), StrokeWidth::Medium, color);
+        }
+    }
+
+    /// The dash of a mixed value across `square`, or the app's own mark.
+    pub fn mixed_mark(&self, square: Rect, color: StyleColor) {
+        if !self.own_mark(crate::style::marks::MIXED, square, color) {
+            self.stroke(&super::glyph::dash(square), StrokeWidth::Medium, color);
+        }
+    }
+
+    /// The dot of the radio or status [mark](crate::style::marks) `name` at `center` in a mark `side` points wide, or the
+    /// app's own.
+    pub fn dot_mark(&self, name: &'static str, center: Pos2, side: f32, color: StyleColor) {
+        if !self.own_mark(name, Rect::from_center_size(center, Vec2::splat(side)), color) {
+            self.fill(&super::glyph::dot(center, side), color);
+        }
+    }
+
+    /// The filled ring of a chosen radio row at `center` in a mark `side` points wide, or the app's own: the size of the
+    /// ring the other rows show ([`empty_radio_mark`](Self::empty_radio_mark)), so a column of marks stays even.
+    pub fn filled_radio_mark(&self, center: Pos2, side: f32, color: StyleColor) {
+        if !self.own_mark(crate::style::marks::RADIO, Rect::from_center_size(center, Vec2::splat(side)), color) {
+            let ring = super::glyph::ring(center, side);
+            self.fill(&ring, color);
+            self.stroke(&ring, StrokeWidth::Thin, color);
+        }
+    }
+
+    /// The ring of an empty radio mark at `center` in a mark `side` points wide, or the app's own.
+    pub fn empty_radio_mark(&self, center: Pos2, side: f32, color: StyleColor) {
+        if !self.own_mark(crate::style::marks::RADIO_EMPTY, Rect::from_center_size(center, Vec2::splat(side)), color) {
+            self.stroke(&super::glyph::ring(center, side), StrokeWidth::Thin, color);
+        }
+    }
+
+    /// Paints the reset mark of `look` centred on `center`: the dot while the value `differs`, else the ring; or the
+    /// app's own icon for either.
     pub fn reset_mark(&self, look: &crate::style::ResetMarkLook, center: Pos2, differs: bool) {
+        let name = if differs { crate::style::marks::RESET_DIFFERS } else { crate::style::marks::RESET_AT_DEFAULT };
+        let square = Rect::from_center_size(center, Vec2::splat(look.diameter));
+        let color = if differs { look.color } else { look.ring };
+        if self.own_mark(name, square, color) {
+            return;
+        }
         self.painter.extend(super::ResetMark::shapes(look, center, differs));
     }
 
@@ -692,7 +817,13 @@ impl<'a> Draw<'a> {
             Some(color) => marker.with_fill(self.data_color(DataColor::new(color))),
             None => *marker,
         };
-        self.painter.extend(marker.shapes(look));
+        self.painter.extend(marker.fill_shapes(look));
+        // The app's icon takes the place of the ring and its halo.
+        let square = Rect::from_center_size(marker.at(), Vec2::splat(2.0 * marker.outer_radius(look)));
+        let color = if marker.is_selected() { look.selected } else { look.ring };
+        if !self.own_mark(crate::style::marks::MARKER, square, color) {
+            self.painter.extend(marker.ring_shapes(look));
+        }
     }
 
     /// Paints the line of `kind` from `from` to `to`.
@@ -706,6 +837,12 @@ impl<'a> Draw<'a> {
     pub fn edge_rule(&self, kind: RuleKind, rect: Rect, side: RectSide) {
         let look = rule_look(self.env.tokens, kind);
         self.painter.extend(super::rule::Rule::edge(&look, rect, side, self.painter.pixels_per_point()));
+    }
+
+    /// Paints the line `look` along the `side` edge of `rect`, as `edge_rule` does: a rule in a component's own colour or
+    /// width.
+    pub fn edge_rule_with(&self, look: &crate::style::RuleLook, rect: Rect, side: RectSide) {
+        self.painter.extend(super::rule::Rule::edge(look, rect, side, self.painter.pixels_per_point()));
     }
 
     /// Paints the scroll bar in `track` along `axis` for `span`, in the bar's `state` (`ScrollBar::shapes`;
@@ -733,6 +870,12 @@ impl<'a> Draw<'a> {
         self.painter.extend(super::rule::Rule::shapes(look, from, to, self.painter.pixels_per_point()));
     }
 
+    /// Paints the line between two parts of a panel in `look` from `from` to `to`, its glow at most `room` points high
+    /// on each side (`Rule::panel`). A component that paints one declares the reach as its `paint_outset`.
+    pub fn panel_rule(&self, look: &crate::style::PanelRuleLook, from: Pos2, to: Pos2, room: f32) {
+        self.painter.extend(super::rule::Rule::panel(look, from, to, room, self.painter.pixels_per_point()));
+    }
+
     /// Paints the line `look` from `from` to `to` as dots `gap` points apart (`Rule::dotted`): a dotted line.
     pub fn dotted_rule_with(&self, look: &crate::style::RuleLook, from: Pos2, to: Pos2, gap: f32) {
         self.painter.extend(super::rule::Rule::dotted(look, from, to, gap, self.painter.pixels_per_point()));
@@ -747,12 +890,19 @@ impl<'a> Draw<'a> {
     /// Paints `count` upright ticks of `look` centred on `centre`, side by side on a level line, `gap` points apart and
     /// `across` points tall (`Rule::ticks`): a grip's row of marks, `count` of them at every display scale.
     pub fn grip_ticks(&self, look: &crate::style::RuleLook, centre: Pos2, count: u16, gap: f32, across: f32) {
+        self.grip_ticks_along(look, Axis::X, centre, count, gap, across);
+    }
+
+    /// [`grip_ticks`](Self::grip_ticks) on a line along `axis`, with upright ticks side by side on `Axis::X` and level
+    /// ticks one above the other on `Axis::Y`, as a grip at the start of a row shows them.
+    pub fn grip_ticks_along(&self, look: &crate::style::RuleLook, axis: Axis, centre: Pos2, count: u16, gap: f32, across: f32) {
         let ppp = self.painter.pixels_per_point().max(f32::EPSILON);
         let (side, gap_px) = (look.width.pixels(ppp), (gap * ppp).round().max(1.0));
         // The run `Rule::ticks` fits exactly `count` marks into: their sides, the gaps between them and the one free
         // pixel it keeps.
         let length = f32::from(count) * side + f32::from(count.saturating_sub(1)) * gap_px + 1.0;
-        let half = egui::vec2(length / ppp / 2.0, 0.0);
+        let direction = if axis == Axis::Y { Vec2::Y } else { Vec2::X };
+        let half = direction * (length / ppp / 2.0);
         self.ticked_rule_with(look, centre - half, centre + half, gap, across);
     }
 
@@ -933,18 +1083,21 @@ impl<'a> Draw<'a> {
             }
             WellFill::Mixed => {
                 self.paint(shape, sunken, None);
+                let color = StyleColor(crate::style::rgba_color(colors.text.muted));
                 let mut width = self.width(StrokeWidth::Medium);
-                let mut mark = bounds;
+                let (mut mark, mut own) = (bounds, bounds);
                 if let Some(room) = room {
                     if !room.is_positive() {
                         return;
                     }
                     // `glyph::dash` is half as long as its rect is wide.
                     mark = Rect::from_center_size(room.center(), Vec2::new(bounds.width().min(2.0 * room.width()), room.height()));
+                    own = Rect::from_center_size(room.center(), bounds.size().min(room.size()));
                     width = width.min(room.height());
                 }
-                let dash = Stroke::new(width, crate::style::rgba_color(colors.text.muted));
-                self.paint(&super::glyph::dash(mark), None, Some(dash));
+                if !self.own_mark(crate::style::marks::MIXED, own, color) {
+                    self.paint(&super::glyph::dash(mark), None, Some(Stroke::new(width, color.egui())));
+                }
             }
             WellFill::Question => {
                 self.paint(shape, sunken, None);
@@ -990,10 +1143,7 @@ impl<'a> Draw<'a> {
     /// inside it, the mark is cut to the pixel at the middle of `room`, which reaches less than a pixel outside it. A `room`
     /// with no area, or one a hundredth of a pixel wide or high at most, paints nothing.
     pub fn mark_within(&self, run: &TextRun<'_>, room: Rect) {
-        let ctx = self.painter.ctx();
-        let to_screen = areas::layer_to_screen(ctx, self.painter.layer_id());
-        let to_screen = if to_screen.is_valid() && to_screen.scaling > 0.0 { to_screen } else { TSTransform::IDENTITY };
-        let to_pixels = TSTransform::from_scaling(ctx.pixels_per_point()) * to_screen;
+        let to_pixels = self.to_pixels();
         let room_pixels = to_pixels * room;
         // Two rects that only touch can meet in a room a rounding error wide.
         if !room.is_positive() || room_pixels.size().min_elem() <= PIXEL_SLACK {
@@ -1013,14 +1163,14 @@ impl<'a> Draw<'a> {
             let origin = to_pixels.inverse() * Pos2::new(x.origin, y.origin);
             let shrink = x.shrink.min(y.shrink);
             if x.fits && y.fits {
-                return self.galley(origin, &layout);
+                return self.painted_galley(origin, &layout, Some((galley, drawn)));
             }
             if tries == MARK_FITS || shrink >= 1.0 {
                 let (left, columns) = x.cut(room_pixels.x_range(), ink.x_range());
                 let (top, rows) = y.cut(room_pixels.y_range(), ink.y_range());
                 let origin = to_pixels.inverse() * Pos2::new(left, top);
                 let cut = to_pixels.inverse() * Rect::from_x_y_ranges(columns, rows);
-                return self.clipped(cut, |draw| draw.galley(origin, &layout));
+                return self.clipped(cut, |draw| draw.painted_galley(origin, &layout, Some((galley, drawn))));
             }
             // A glyph is drawn in whole pixels, so one scaled to fit can come out a pixel larger and is scaled again.
             scale *= shrink;

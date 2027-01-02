@@ -4,7 +4,8 @@
 //! that rewrites an item can write over a change it has not seen. With an item per document, a write or a removal
 //! touches the item of its own document only, and the drafts of the other documents stay as the other tabs wrote them.
 //! Two tabs that edit one document share its item: it holds the latest write of either, and a removal reads it once more
-//! just before, so only a write that lands at the same moment goes with it.
+//! just before, so only a write that lands at the same moment, or one with the same text, goes with it. The text is all
+//! that tells two writes of one item apart.
 
 use super::backend::lock;
 use craft_settings::Items;
@@ -61,17 +62,18 @@ impl ItemsBox {
         Ok(())
     }
 
-    /// The records in storage now, by key, and each one's bytes; none when they could not be read.
-    pub(super) fn leftovers(&self) -> Vec<(HeldItem, Option<Vec<u8>>)> {
-        let mut keys = self.items.keys(&self.prefix).unwrap_or_default();
+    /// The records in storage now, by key, and each one's bytes, or why they could not be read. An error when the items
+    /// cannot be listed.
+    pub(super) fn leftovers(&self) -> io::Result<Vec<(HeldItem, io::Result<Vec<u8>>)>> {
+        let mut keys = self.items.keys(&self.prefix)?;
         keys.sort();
         let read = |key: String| match self.items.get(&key) {
-            Ok(Some(text)) => Some((HeldItem { key, text: text.clone() }, Some(text.into_bytes()))),
+            Ok(Some(text)) => Some((HeldItem { key, text: text.clone() }, Ok(text.into_bytes()))),
             // Another tab removed it since the listing.
             Ok(None) => None,
-            Err(_) => Some((HeldItem { key, text: String::new() }, None)),
+            Err(error) => Some((HeldItem { key, text: String::new() }, Err(error))),
         };
-        keys.into_iter().filter_map(read).collect()
+        Ok(keys.into_iter().filter_map(read).collect())
     }
 
     /// Adopts the record `left` for document `doc`, so the document's discard removes it. False when another tab has

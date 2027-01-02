@@ -8,6 +8,8 @@
 //! string, so applying them to a word costs `O(len × max_pattern_len)` lookups.
 
 use std::collections::HashMap;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
 mod nonstandard;
 pub use nonstandard::Opportunity;
@@ -119,6 +121,8 @@ pub struct Patterns {
     changes: FxMap<Box<[u8]>, nonstandard::Change>,
     /// Lowercase word → its break points (char indices), overriding the patterns.
     exceptions: HashMap<String, Box<[usize]>>,
+    /// Alternate keys for exception words whose written spelling was outside NFC.
+    normalized_exceptions: HashMap<String, Box<[usize]>>,
 }
 
 /// Which TeX block [`Patterns::parse`] is reading.
@@ -214,12 +218,22 @@ impl Patterns {
                     points.push(n);
                 }
             } else {
-                plain.extend(c.to_lowercase());
-                n += 1;
+                for letter in c.to_lowercase() {
+                    plain.push(letter);
+                    n += 1;
+                }
             }
         }
         points.retain(|&i| i < n);
         if n > 0 {
+            if unicode_normalization::is_nfc(&plain) {
+                self.normalized_exceptions.remove(&plain);
+            } else {
+                let (normalized, starts) = normalized_chars(&plain.chars().collect::<Vec<_>>());
+                let mapped =
+                    starts.into_iter().enumerate().filter_map(|(i, at)| at.filter(|at| points.binary_search(at).is_ok()).map(|_| i)).collect();
+                self.normalized_exceptions.insert(normalized.into_iter().collect(), mapped);
+            }
             self.exceptions.insert(plain, points.into_boxed_slice());
         }
     }
@@ -227,6 +241,88 @@ impl Patterns {
     /// Break points of an exception word (lowercase), if it is one.
     pub fn exception(&self, word: &str) -> Option<&[usize]> {
         self.exceptions.get(word).map(|b| &b[..])
+    }
+
+    /// Break points of a lowercase, NFC word, regardless of how the pack spelled it.
+    fn normalized_exception(&self, word: &str) -> Option<&[usize]> {
+        self.exception(word).or_else(|| self.normalized_exceptions.get(word).map(|p| &p[..]))
+    }
+
+    /// Match an exception regardless of canonical spelling. Points count the input's characters.
+    pub(crate) fn exception_points_for(&self, word: &[char]) -> Option<Vec<usize>> {
+        if self.exceptions.is_empty() {
+            return None;
+        }
+        let spelling: String = word.iter().collect();
+        if let Some(points) = self.normalized_exception(&spelling) {
+            return Some(points.iter().copied().filter(|&i| word.get(i).is_some_and(|&c| !is_combining_mark(c))).collect());
+        }
+        if unicode_normalization::is_nfc(&spelling) {
+            return None;
+        }
+        let (normalized, starts) = normalized_chars(word);
+        let key: String = normalized.into_iter().collect();
+        Some(self.normalized_exception(&key)?.iter().filter_map(|&point| starts.get(point).copied().flatten()).collect())
+    }
+
+    /// Break points of the exception word that `source` spells, counted in its characters: its full lowercase
+    /// spelling, else that spelling with a final sigma ([`with_final_sigma`]), else the one with the special
+    /// lowercase I ([`special_lowercase`]). `lower` is the one-character-per-source spelling for patterns.
+    pub(crate) fn source_exception_points(&self, source: &[char], lower: &[char]) -> Option<Vec<usize>> {
+        if self.exceptions.is_empty() {
+            return None;
+        }
+        if let Some(points) = self.full_lowercase_exception(source, lower) {
+            return Some(points);
+        }
+        // A word with a final sigma is Greek and keeps the ordinary `i`.
+        let greek = with_final_sigma(source, lower);
+        let (lower, dotless) = match &greek {
+            Some(greek) => (greek.as_slice(), 'i'),
+            None => (lower, 'ı'),
+        };
+        if greek.is_some()
+            && let Some(points) = self.full_lowercase_exception(source, lower)
+        {
+            return Some(points);
+        }
+        let (special, starts) = special_lowercase(source, lower, dotless)?;
+        Some(self.preferred_exception(&special)?.into_iter().filter_map(|i| starts.get(i).copied().flatten()).collect())
+    }
+
+    /// Match the source word's full lowercase spelling, retaining source-character offsets when
+    /// lowering expands a character.
+    fn full_lowercase_exception(&self, source: &[char], lower: &[char]) -> Option<Vec<usize>> {
+        if source.iter().all(|c| c.to_lowercase().nth(1).is_none()) {
+            return self.preferred_exception(lower);
+        }
+        let mut expanded = Vec::with_capacity(lower.len());
+        let mut starts = Vec::with_capacity(lower.len());
+        for (i, (&source, &first)) in source.iter().zip(lower).enumerate() {
+            expanded.push(first);
+            starts.push(Some(i));
+            for c in source.to_lowercase().skip(1) {
+                expanded.push(c);
+                starts.push(None);
+            }
+        }
+        Some(self.preferred_exception(&expanded)?.into_iter().filter_map(|i| starts.get(i).copied().flatten()).collect())
+    }
+
+    /// Composition that shortens the spelling keeps the established preference for the composed entry.
+    fn preferred_exception(&self, word: &[char]) -> Option<Vec<usize>> {
+        use unicode_normalization::{IsNormalized, is_nfc_quick};
+
+        if is_nfc_quick(word.iter().copied()) != IsNormalized::Yes {
+            let (normalized, starts) = normalized_chars(word);
+            if normalized.len() < word.len() {
+                let key: String = normalized.into_iter().collect();
+                if let Some(points) = self.normalized_exception(&key) {
+                    return Some(points.iter().filter_map(|&i| starts.get(i).copied().flatten()).collect());
+                }
+            }
+        }
+        self.exception_points_for(word)
     }
 
     /// Number of exception words.
@@ -333,6 +429,110 @@ impl Patterns {
         out.sort();
         out.into_iter().map(|x| x.1).collect()
     }
+}
+
+/// `lower`, the one-character-per-source lowercase spelling of `source`, as Greek spells the capital sigma at the end of
+/// a word (`ς`). `None` for a word that doesn't end in one. See
+/// <https://www.unicode.org/Public/UNIDATA/SpecialCasing.txt>.
+fn with_final_sigma(source: &[char], lower: &[char]) -> Option<Vec<char>> {
+    let last = source.iter().rposition(|&c| !is_combining_mark(c))?;
+    if last == 0 || source.get(last) != Some(&'Σ') {
+        return None;
+    }
+    let mut lower = lower.to_vec();
+    *lower.get_mut(last)? = 'ς';
+    Some(lower)
+}
+
+/// `source` in lowercase with `i` for each capital I that has a dot above, which is part of that `i`, and `dotless` for
+/// each other one. With `ı` this is how Turkish and Azerbaijani spell them. Each character comes with its source index,
+/// or `None` for a mark that the source holds in one character with its I (`Ị`). `None` for a word without a capital I.
+/// `lower` is the one-character-per-source lowercase spelling, which holds the other characters. Only a language that
+/// spells `I` this way has exception words with `ı`, so the word needs no language here. See
+/// <https://www.unicode.org/Public/UNIDATA/SpecialCasing.txt>.
+fn special_lowercase(source: &[char], lower: &[char], dotless: char) -> Option<(Vec<char>, Vec<Option<usize>>)> {
+    if !source.iter().any(|&c| is_capital_i(c)) {
+        return None;
+    }
+    // Every capital I and every mark stands alone here, so each spelling of the same letter reads the same.
+    let mut letters: Vec<(char, Option<usize>)> = Vec::with_capacity(source.len());
+    for (i, (&c, &first)) in source.iter().zip(lower).enumerate() {
+        let mut start = Some(i);
+        if is_capital_i(c) || is_combining_mark(c) {
+            decompose_canonical(c, |part| letters.push((part, start.take())));
+        } else {
+            letters.push((first, start));
+        }
+    }
+    let (mut special, mut starts) = (Vec::with_capacity(letters.len()), Vec::with_capacity(letters.len()));
+    // The dot above of an I, which is part of its `i`.
+    let mut dot = None;
+    for (at, &(c, start)) in letters.iter().enumerate() {
+        if dot == Some(at) {
+            continue;
+        }
+        special.push(if c == 'I' {
+            dot = dot_above(&letters, at);
+            if dot.is_some() { 'i' } else { dotless }
+        } else {
+            c
+        });
+        starts.push(start);
+    }
+    Some((special, starts))
+}
+
+/// Whether `c` is a capital I, alone or in one character with its marks (`İ`, `Ị`, `Î`).
+fn is_capital_i(c: char) -> bool {
+    let mut base = None;
+    if !c.is_ascii() {
+        decompose_canonical(c, |part| {
+            base.get_or_insert(part);
+        });
+    }
+    base.unwrap_or(c) == 'I'
+}
+
+/// Where the combining dot above of the letter at `at` is: after it or after marks that sit elsewhere on the letter, as
+/// in the canonical order of a letter with a mark below it.
+fn dot_above(letters: &[(char, Option<usize>)], at: usize) -> Option<usize> {
+    use unicode_normalization::char::canonical_combining_class;
+    let above = canonical_combining_class('\u{0307}');
+    let mut marks = letters.iter().enumerate().skip(at + 1);
+    let (i, &(mark, _)) = marks.find(|&(_, &(c, _))| matches!(canonical_combining_class(c), class if class == 0 || class == above))?;
+    (mark == '\u{0307}').then_some(i)
+}
+
+/// Compose a word with a map from each normalized character start to its original character
+/// index. A start within one source character or on a combining mark cannot hold a break.
+fn normalized_chars(core: &[char]) -> (Vec<char>, Vec<Option<usize>>) {
+    let normalized: Vec<char> = core.iter().copied().nfc().collect();
+    // Canonical composition and reordering preserve the number of decomposed scalars. Match
+    // those offsets at character starts so a point moves in either direction as the spelling
+    // expands (Devanagari QA) or contracts (a letter plus an accent).
+    let mut source = core.iter().copied().enumerate().peekable();
+    let mut source_offset = 0;
+    let mut normalized_offset = 0;
+    let starts = normalized
+        .iter()
+        .map(|&c| {
+            while source_offset < normalized_offset {
+                let (_, source_char) = source.next()?;
+                source_offset += decomposition_len(source_char);
+            }
+            let at = source.peek().filter(|(_, source_char)| !is_combining_mark(*source_char));
+            let mapped = at.filter(|_| source_offset == normalized_offset && !is_combining_mark(c)).map(|(i, _)| *i);
+            normalized_offset += decomposition_len(c);
+            mapped
+        })
+        .collect();
+    (normalized, starts)
+}
+
+fn decomposition_len(c: char) -> usize {
+    let mut len = 0;
+    decompose_canonical(c, |_| len += 1);
+    len
 }
 
 /// Apply `map` to padded `codes`, raising `vals` (len = codes.len() + 1; shorter is tolerated).

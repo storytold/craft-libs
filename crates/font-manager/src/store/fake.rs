@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use craft_font_store::{is_source_address, same_source_address};
+
 use super::{
     AtomicBool, Cancel, Condvar, Conflict, Downloaded, Family, HashMap, Index, Installer, MadeAvailable, Mutex, Ordering, Path, PathBuf, Progress,
     RemoveRequest, StoreError, StoreFamily, UserSource, err,
@@ -11,6 +13,7 @@ use super::{LegalText, PreviewServiceSource, PreviewStore};
 
 /// How often a held download looks at its cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(5);
+const MAX_USER_SOURCES: usize = 64;
 
 type Failure = Box<dyn FnOnce() -> String + Send>;
 
@@ -36,6 +39,7 @@ pub enum Call {
 /// and installs write them into a folder as the real store does: `<dir>/<family>/<file>` for
 /// Google Fonts, `<dir>/<family's folder>/<file>` for other sources. It records the source of each
 /// family it installed, and refuses to download while downloads are off, like the real one.
+/// It takes and refuses the same source addresses as the real one.
 pub struct FakeStore {
     dir: PathBuf,
     files: HashMap<String, Vec<u8>>,
@@ -47,6 +51,8 @@ pub struct FakeStore {
     failure: Mutex<Option<Failure>>,
     #[cfg(feature = "suite")]
     removal_failure: Mutex<Option<Failure>>,
+    #[cfg(feature = "suite")]
+    source_removal_failure: Mutex<Option<StoreError>>,
     /// A google/fonts checkout to read files missing from `files` from.
     folder: Option<PathBuf>,
     /// The built-in indexes; the bundled ones when not given.
@@ -83,6 +89,8 @@ pub struct FakeStore {
     #[cfg(feature = "suite")]
     after_download: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(feature = "suite")]
+    after_fetch: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(feature = "suite")]
     hide_removal_target: bool,
     #[cfg(feature = "suite")]
     no_os_fonts: bool,
@@ -104,6 +112,8 @@ impl FakeStore {
             failure: Mutex::new(None),
             #[cfg(feature = "suite")]
             removal_failure: Mutex::new(None),
+            #[cfg(feature = "suite")]
+            source_removal_failure: Mutex::new(None),
             folder: None,
             builtin: None,
             served_indexes: HashMap::new(),
@@ -130,6 +140,8 @@ impl FakeStore {
             after_install: Mutex::new(None),
             #[cfg(feature = "suite")]
             after_download: Mutex::new(None),
+            #[cfg(feature = "suite")]
+            after_fetch: Mutex::new(None),
             #[cfg(feature = "suite")]
             hide_removal_target: false,
             #[cfg(feature = "suite")]
@@ -171,12 +183,15 @@ impl FakeStore {
     }
 
     /// Has the index at `url` "download" as `bytes` once added as a source.
+    /// A registration replaces any earlier one that matches by [`same_source_address`],
+    /// so lookup has one match.
     pub fn serving_index(mut self, url: &str, bytes: Vec<u8>) -> FakeStore {
+        self.served_indexes.retain(|address, _| !same_source_address(address, url));
         self.served_indexes.insert(url.to_owned(), bytes);
         self
     }
 
-    /// The index at `url` now differs from the one first downloaded.
+    /// The index at `url` now differs from the one first downloaded. A source matches by [`same_source_address`].
     pub fn change_index(&self, url: &str) {
         if let Ok(mut changed) = self.changed.lock() {
             changed.push(url.to_owned());
@@ -206,6 +221,21 @@ impl FakeStore {
     #[cfg(feature = "suite")]
     pub fn fail_next_removal_with(&self, failure: impl FnOnce() -> String + Send + 'static) {
         *self.removal_failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(failure));
+    }
+
+    /// Refuses the next attempt to remove a source.
+    #[cfg(feature = "suite")]
+    pub fn fail_next_source_removal(&self, error: &str) {
+        *self.source_removal_failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(StoreError::new(error));
+    }
+
+    /// Clears the download state for an address while the source list is locked.
+    fn forget_source(&self, url: &str) -> Result<(), StoreError> {
+        let mut fetched = self.fetched.lock().map_err(err)?;
+        let mut changed = self.changed.lock().map_err(err)?;
+        fetched.retain(|address| !same_source_address(address, url));
+        changed.retain(|address| !same_source_address(address, url));
+        Ok(())
     }
 
     /// The next [`Installer::make_available`] is refused for `conflicts`.
@@ -261,6 +291,12 @@ impl FakeStore {
     #[cfg(feature = "suite")]
     pub fn after_next_download(&self, after: impl FnOnce() + Send + 'static) {
         *self.after_download.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(after));
+    }
+
+    /// Runs `after` once the next download of the sources' indexes has read them, before it returns them.
+    #[cfg(feature = "suite")]
+    pub fn after_next_fetch(&self, after: impl FnOnce() + Send + 'static) {
+        *self.after_fetch.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(after));
     }
 
     /// Downloads report half their bytes, then wait until [`FakeStore::release`] or their cancel flag (with
@@ -380,6 +416,20 @@ impl FakeStore {
     fn in_store(&self, path: &Path) -> bool {
         path.starts_with(&self.dir)
     }
+}
+
+/// Checks the scheme, that the font store takes the address, and that no source but the one at `replacing` has it.
+fn check_new_address(user: &[UserSource], url: &str, replacing: Option<&str>) -> Result<(), StoreError> {
+    if !url.starts_with("https://") {
+        return Err(StoreError("an index address starts with https://".into()));
+    }
+    if !is_source_address(url) {
+        return Err(StoreError(format!("{url} is not a valid HTTPS address")));
+    }
+    if replacing != Some(url) && user.iter().any(|s| replacing != Some(s.url.as_str()) && same_source_address(&s.url, url)) {
+        return Err(StoreError(format!("{url} is already in the list")));
+    }
+    Ok(())
 }
 
 impl Installer for FakeStore {
@@ -523,9 +573,10 @@ impl Installer for FakeStore {
                 problems.push(problem("not downloaded yet".into()));
                 continue;
             }
-            match self.served_indexes.get(&source.url).map(|bytes| Index::from_user_bytes(bytes, &source.url)) {
+            let served = self.served_indexes.iter().find(|(url, _)| same_source_address(url, &source.url));
+            match served.map(|(_, bytes)| Index::from_user_bytes(bytes, &source.url)) {
                 Some(Ok(mut index)) => {
-                    if changed.contains(&source.url) {
+                    if changed.iter().any(|address| same_source_address(address, &source.url)) {
                         index.mark_changed();
                     }
                     users.push(index);
@@ -541,10 +592,19 @@ impl Installer for FakeStore {
         if !self.downloads_allowed() {
             return Err(StoreError("downloading fonts is turned off".into()));
         }
-        if let Ok(mut fetched) = self.fetched.lock() {
-            *fetched = self.user_sources().into_iter().map(|s| s.url).collect();
+        {
+            let user = self.user.lock().map_err(err)?;
+            *self.fetched.lock().map_err(err)? = user.iter().map(|s| s.url.clone()).collect();
         }
-        self.indexes()
+        let index = self.indexes();
+        #[cfg(feature = "suite")]
+        {
+            let after = self.after_fetch.lock().map_err(err)?.take();
+            if let Some(after) = after {
+                after();
+            }
+        }
+        index
     }
 
     fn user_sources(&self) -> Vec<UserSource> {
@@ -552,18 +612,40 @@ impl Installer for FakeStore {
     }
 
     fn add_user_source(&self, url: &str) -> Result<(), StoreError> {
-        if !url.starts_with("https://") {
-            return Err(StoreError("an index address starts with https://".into()));
-        }
+        let url = url.trim();
         let mut user = self.user.lock().map_err(err)?;
-        if !user.iter().any(|s| s.url == url) {
-            user.push(UserSource { url: url.to_owned(), added_at: 0, last_sha256: None });
+        check_new_address(&user, url, None)?;
+        if user.len() >= MAX_USER_SOURCES {
+            return Err(StoreError(format!("the list already has {MAX_USER_SOURCES} sources")));
         }
+        user.push(UserSource { url: url.to_owned(), added_at: 0, last_sha256: None });
+        Ok(())
+    }
+
+    fn replace_user_source(&self, url: &str, new_url: &str) -> Result<(), StoreError> {
+        let new_url = new_url.trim();
+        let mut user = self.user.lock().map_err(err)?;
+        check_new_address(&user, new_url, Some(url))?;
+        let source = user.iter_mut().find(|s| s.url == url).ok_or_else(|| StoreError(format!("{url} is no longer in the list")))?;
+        if new_url == url {
+            return Ok(());
+        }
+        self.forget_source(url)?;
+        *source = UserSource { url: new_url.to_owned(), added_at: 0, last_sha256: None };
         Ok(())
     }
 
     fn remove_user_source(&self, url: &str) -> Result<(), StoreError> {
-        self.user.lock().map_err(err)?.retain(|s| s.url != url);
+        #[cfg(feature = "suite")]
+        if let Some(error) = self.source_removal_failure.lock().map_err(err)?.take() {
+            return Err(error);
+        }
+        let mut user = self.user.lock().map_err(err)?;
+        // Another spelling of a listed address is not in the list, and that source keeps its download.
+        if user.iter().any(|s| s.url == url) {
+            self.forget_source(url)?;
+            user.retain(|s| s.url != url);
+        }
         Ok(())
     }
 

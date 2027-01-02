@@ -7,7 +7,7 @@
 use std::io::{Read, Write};
 
 use crate::error::{PsdError, Result};
-use crate::header::{Version, row_bytes};
+use crate::header::{Version, check_depth, checked_row_bytes, row_bytes};
 use crate::io::Reader;
 
 /// An incremental zlib encoder for PSD/PSB channel streams.
@@ -48,7 +48,8 @@ impl Default for ZlibEncoder {
 }
 
 /// Maximum number of decoded bytes a single decode call may produce: 8 GiB on
-/// 64-bit targets, 2 GiB elsewhere.
+/// 64-bit targets, 2 GiB elsewhere. The decoders whose names end in `_within`
+/// take the caller's limit instead.
 ///
 /// The decoders bound their output by their input on their own (RLE expands
 /// at most 64x, Raw needs every byte present), so this is a backstop against
@@ -339,7 +340,7 @@ pub struct PlaneLayout {
 }
 
 impl PlaneLayout {
-    /// Bytes per row.
+    /// Bytes per row. For unsupported depths, counts whole bytes per sample with a minimum of one.
     pub fn row_bytes(&self) -> usize {
         row_bytes(self.width, self.depth)
     }
@@ -347,19 +348,26 @@ impl PlaneLayout {
     pub fn rows(&self) -> Result<usize> {
         self.planes.checked_mul(self.height).ok_or(PsdError::LimitExceeded("row count overflow"))
     }
-    /// Total decoded bytes without the [`MAX_DECODED_BYTES`] cap.
+    /// Total decoded bytes without the [`MAX_DECODED_BYTES`] cap. An error for a depth other than
+    /// 1, 8, 16 or 32, also when there are no pixels.
     pub fn total_bytes(&self) -> Result<u64> {
-        (self.planes as u64)
-            .checked_mul(self.height as u64)
-            .and_then(|v| v.checked_mul(self.row_bytes() as u64))
+        check_depth(self.depth)?;
+        checked_row_bytes(self.width, self.depth)
+            .and_then(|row| (self.planes as u64).checked_mul(self.height as u64)?.checked_mul(row as u64))
             .ok_or(PsdError::LimitExceeded("decoded size overflow"))
     }
 
     /// Total decoded bytes, checked against [`MAX_DECODED_BYTES`].
     pub fn decoded_len(&self) -> Result<usize> {
+        self.decoded_len_within(MAX_DECODED_BYTES)
+    }
+
+    /// Total decoded bytes, checked against `max_bytes`, which may be above or below
+    /// [`MAX_DECODED_BYTES`].
+    pub fn decoded_len_within(&self, max_bytes: u64) -> Result<usize> {
         let total = self.total_bytes()?;
-        if total > MAX_DECODED_BYTES {
-            return Err(PsdError::LimitExceeded("decoded channel data exceeds MAX_DECODED_BYTES"));
+        if total > max_bytes {
+            return Err(PsdError::LimitExceeded("decoded channel data exceeds the decoded-byte limit"));
         }
         usize::try_from(total).map_err(|_| PsdError::LimitExceeded("decoded size exceeds address space"))
     }
@@ -368,9 +376,15 @@ impl PlaneLayout {
     }
 }
 
-/// Decodes planar data (excluding the 2-byte compression field).
+/// Decodes planar data (excluding the 2-byte compression field) of at most [`MAX_DECODED_BYTES`].
 pub fn decode_planes(compression: Compression, data: &[u8], layout: &PlaneLayout) -> Result<Vec<u8>> {
-    let total = layout.decoded_len()?;
+    decode_planes_within(compression, data, layout, MAX_DECODED_BYTES)
+}
+
+/// [`decode_planes`] with the caller's limit on the decoded bytes in place of
+/// [`MAX_DECODED_BYTES`].
+pub fn decode_planes_within(compression: Compression, data: &[u8], layout: &PlaneLayout, max_bytes: u64) -> Result<Vec<u8>> {
+    let total = layout.decoded_len_within(max_bytes)?;
     match compression {
         Compression::Raw => {
             if data.len() < total {
@@ -435,7 +449,8 @@ pub fn encode_planes(compression: Compression, decoded: &[u8], layout: &PlaneLay
 /// `LimitExceeded` anyway, so inflating it here would only be work on an
 /// untrusted file before the same error. The bytes are kept verbatim, like an
 /// unknown compression method, so a layered file whose merged composite is
-/// too large still opens.
+/// too large still opens; [`decode_planes_within`] checks the stream when a
+/// caller allows its size.
 pub(crate) fn validate_planes(compression: Compression, data: &[u8], layout: &PlaneLayout) -> Result<()> {
     let total = layout.total_bytes()?;
     match compression {
@@ -541,7 +556,7 @@ fn decode_rle(data: &[u8], layout: &PlaneLayout, total: usize) -> Result<Vec<u8>
     if (total as u64) > (r.remaining() as u64).saturating_mul(64) {
         return Err(PsdError::Decompress("RLE data too short for declared size".into()));
     }
-    // Up to MAX_DECODED_BYTES: report a machine without that much memory instead of aborting.
+    // Up to the caller's limit: report a machine without that much memory instead of aborting.
     let mut out = Vec::new();
     out.try_reserve_exact(total).map_err(|_| PsdError::OutOfMemory("not enough memory for the decoded channel data"))?;
     for c in counts {
@@ -904,12 +919,13 @@ impl<'a> PlaneStream<'a> {
 /// * 32-bit: each row's samples are split into four byte planes (MSB plane
 ///   first) and the resulting row is byte-wise delta coded, as Photoshop does.
 pub fn predict(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
+    check_depth(layout.depth)?;
     let rb = layout.row_bytes();
     if rb == 0 {
         return Ok(());
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if buf.len() >= 1 << 20 && matches!(layout.depth, 1 | 8 | 16 | 32) {
+    if buf.len() >= 1 << 20 {
         use rayon::prelude::*;
         let threads = rayon::current_num_threads().min(32);
         let rows = buf.len() / rb;
@@ -971,11 +987,16 @@ fn predict_rows(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
 
 /// Reverses [`predict`] in place (decoder side).
 pub fn unpredict(buf: &mut [u8], layout: &PlaneLayout) -> Result<()> {
+    check_depth(layout.depth)?;
     let rb = layout.row_bytes();
     if rb == 0 {
         return Ok(());
     }
-    let mut scratch = if layout.depth == 32 && buf.len() >= rb { vec![0; rb] } else { Vec::new() };
+    let mut scratch = Vec::new();
+    if layout.depth == 32 && buf.len() >= rb {
+        scratch.try_reserve_exact(rb).map_err(|_| PsdError::OutOfMemory("not enough memory to undo the prediction"))?;
+        scratch.resize(rb, 0);
+    }
     unpredict_rows(buf, layout, &mut scratch)
 }
 

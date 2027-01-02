@@ -58,6 +58,8 @@ pub(super) struct SizeLimits {
 pub(super) struct SizeCells {
     /// A field changed.
     pub changed: bool,
+    /// The swap button was pressed (`changed` is set too).
+    pub swapped: bool,
     /// A typed value was out of range.
     pub out_of_range: Option<RangeAlert>,
     /// W or H took text with the other decimal mark and kept the number in front of it, or refused a length under its
@@ -187,6 +189,7 @@ pub(super) fn show(
     words: &CropBarWords,
 ) -> SizeCells {
     let mut changed = false;
+    let mut swapped = false;
     let mut out_of_range = None;
     let mut invalid_entry = None;
     let points_per_inch = units.points_per_inch();
@@ -204,6 +207,7 @@ pub(super) fn show(
     if clicked(&IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).show(ui)) {
         size.swap();
         changed = true;
+        swapped = true;
     }
     let height = LengthCell { salt: "size-height", caption: &words.height, menu };
     changed |= height.show(ui, &mut size.height, &mut size.height_unit, lengths, entry_ppi, &limits, units, (&mut out_of_range, &mut invalid_entry));
@@ -253,7 +257,7 @@ pub(super) fn show(
         size.resolution_unit = next;
         changed = true;
     }
-    SizeCells { changed, out_of_range, invalid_entry }
+    SizeCells { changed, swapped, out_of_range, invalid_entry }
 }
 
 /// One of W and H: a length field over a length kept in its own unit.

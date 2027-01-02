@@ -288,7 +288,7 @@ fn ordinary_preset_typed_drag_and_nudge_each_interrupt_a_grouped_preset_run() {
         s.apply(TransformEdit::Preset(TransformPreset::Rotate180), 1.0);
     };
     let typed = |s: &mut TransformSession<Warp>| {
-        s.apply(TransformEdit::Fields(set(TransformRow::new(s.state().moved(doc(30.0, 10.0)), 4.0))), 1.0);
+        s.apply(TransformEdit::Fields(Box::new(set(TransformRow::new(s.state().moved(doc(30.0, 10.0)), 4.0)))), 1.0);
     };
     let dragged = |s: &mut TransformSession<Warp>| {
         let state = s.state().moved(doc(25.0, 5.0));

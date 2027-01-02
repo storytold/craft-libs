@@ -6,7 +6,7 @@ use std::sync::Arc;
 use craft_cdr::model::{Color, Drawing, Geometry, LeftOut, Matrix, Object, Pt, Shape, VectorTiles};
 use craft_cdr::synth::{self, Bitmap, Node, Tile, V, chunk, list};
 use craft_cdr::synth_cmx as cmx;
-use craft_cdr::{Limits, Warning, WriteError, read, write, write_cmx};
+use craft_cdr::{Limits, Warning, WriteError, read, read_with_blends, write, write_cmx};
 use proptest::prelude::*;
 
 /// Every layout of the records: before version 13, from it, and from 16 in data streams.
@@ -201,6 +201,14 @@ fn a_first_page_left_out_at_a_limit_does_not_give_its_place_to_the_next() {
         let Ok(d) = read(&bytes, Limits { chunks, ..Limits::default() }) else { continue };
         let shown = shown(&d);
         assert!(shown[0].is_none() || shown[0] == whole, "{chunks}: {shown:?}");
+        // A limit left it out, also where that stopped the search for the page: it is not damage.
+        // The letters before the page are, and the limit can leave out the second pattern alone.
+        let expected: &[Warning] = match (&shown[0], &shown[1]) {
+            (None, _) => &[Warning::TooDeep],
+            (Some(_), Some(_)) => &[Warning::Damaged],
+            (Some(_), None) => &[Warning::Damaged, Warning::TooDeep],
+        };
+        assert_eq!(d.warnings, expected, "{chunks}");
         // The pattern stopped at the limit has taken what was left, so the second one is not read.
         if shown[0].is_none() && d.warnings == [Warning::TooDeep] {
             assert_eq!(shown[1], None, "{chunks}");
@@ -208,6 +216,67 @@ fn a_first_page_left_out_at_a_limit_does_not_give_its_place_to_the_next() {
         }
     }
     assert!(left_out > 0);
+}
+
+/// The instructions of a page with `objects` squares of `fill`.
+fn squares(fill: u16, objects: usize) -> Vec<Vec<u8>> {
+    let mut instructions = vec![cmx::begin_page(Some((2_540_000, 2_540_000))), cmx::begin_layer("Art", None)];
+    instructions.extend(vec![cmx::square(&cmx::attrs(Some(fill), None, false), 0, 0, 127_000); objects]);
+    instructions.extend([cmx::end_layer(), cmx::end_page()]);
+    instructions
+}
+
+/// Letters spelling `page` in a chunk that is passed over, whose length takes in the color table
+/// after that chunk, are not a page the reader resumes at. So the limits do not tell how many
+/// chunks the page after them needs, however long the page they would be is.
+#[test]
+fn a_page_a_recovery_would_not_take_does_not_leave_out_the_first_page_at_a_limit() {
+    let v = V(700);
+    let fewest = |objects: usize| {
+        let mut tables = cmx::tables();
+        let colors = tables.remove(0);
+        assert_eq!(colors.get(..4), Some(b"rclr".as_slice()));
+        let mut body = squares(1, objects).concat();
+        body.resize(body.len().next_multiple_of(2), 0);
+        let length = u32::try_from(body.len() + colors.len()).unwrap();
+        let letters = [b"page".as_slice(), &length.to_le_bytes(), &body].concat();
+        let mut children = vec![cmx::cont(b'4', 1e-7), [&[0u8, 0][..], &cmx::chunk(b"junk", &letters), &colors].concat()];
+        children.extend(tables);
+        children.push(cmx::page(&squares(3, 1)));
+        let bytes = drawing(700, v.vector_pattern(1, TILE, PART, false), vec![synth::vpat(9, &cmx::riff(&children))], vec![shape(v, 72.0, 36.0, AT)]);
+        let shows = |chunks: usize| {
+            let d = read(&bytes, Limits { chunks, ..Limits::default() });
+            d.is_ok_and(|d| only(&d).vector_tiles.as_ref().is_some_and(|t| t.objects.len() == 1))
+        };
+        (1..500).find(|&chunks| shows(chunks)).unwrap()
+    };
+    assert_eq!(fewest(1), fewest(100));
+}
+
+/// A page past the depth limit is not read, also when the search for it stops at the chunk limit:
+/// what is left goes to the next pattern, however many objects that page holds.
+#[test]
+fn a_page_past_the_depth_limit_takes_no_chunks_from_the_next_pattern() {
+    const LISTS: usize = 20;
+    let v = V(700);
+    let fewest = |objects: usize| {
+        let stray = [&[0u8, 0][..], &cmx::chunk(b"junk", &cmx::page(&squares(1, objects)))].concat();
+        let mut children = vec![cmx::cont(b'4', 1e-7), (0..LISTS).fold(stray, |inner, _| cmx::list(b"pgs ", &[inner]))];
+        children.extend(cmx::tables());
+        let patterns = vec![synth::vpat(9, &cmx::riff(&children)), synth::vpat(10, &square())];
+        let fills = vec![v.vector_pattern(1, TILE, PART, false), v.vector_pattern(2, Tile { picture: 10, ..TILE }, PART, false)];
+        let points = v.points(&[(0.0, 0.0, 0), (10.0, 0.0, 0x40), (10.0, 10.0, 0x40), (0.0, 0.0, 0x48)]);
+        let second = synth::object(v, 3, &[(20, 2u32.to_le_bytes().to_vec()), (30, points)], Some(AT));
+        let bytes = drawing_of(700, fills, patterns, vec![shape(v, 72.0, 36.0, AT), second]);
+        let shows = |chunks: usize| {
+            let Ok(d) = read(&bytes, Limits { depth: LISTS - 1, chunks, ..Limits::default() }) else { return false };
+            let [Object::Shape(first), Object::Shape(second)] = d.pages[0].layers[0].objects.as_slice() else { panic!("{:?}", d.pages) };
+            assert!(first.vector_tiles.is_none(), "{chunks}");
+            second.vector_tiles.is_some()
+        };
+        (1..500).find(|&chunks| shows(chunks)).unwrap()
+    };
+    assert_eq!(fewest(1), fewest(100));
 }
 
 /// The first page of this pattern lies in lists nested deeper than anything else in the file. At a
@@ -467,6 +536,29 @@ fn objects_left_out_of_a_patterns_drawing_count_once() {
     }
 }
 
+/// A linked group can place a shape so far out that its tiles are left out. The losses of the
+/// pattern count when another shape keeps the tiles, whichever comes first, and not without one.
+#[test]
+fn losses_of_a_pattern_count_only_when_a_linked_groups_place_keeps_its_tiles() {
+    let v = V(1200);
+    let linked = |x: f64| synth::linked_group(v, 15, Some([x, 0.0, 0.0, 1.0, 0.0, 0.0]), None, vec![shape(v, 72.0, 36.0, AT)]);
+    let read = |patterns: &[u8], objects: Vec<Node>| {
+        read(&drawing(1200, v.vector_pattern(1, TILE, PART, false), vec![synth::vpat(9, patterns)], objects), Limits::default()).unwrap()
+    };
+    let (far, near) = (linked(f64::MAX), linked(1.0));
+    let d = read(&lossy(true), vec![far.clone()]);
+    assert!(!any_tiled(&d.pages[0].layers[0].objects));
+    assert_eq!(d.left_out, LeftOut::default());
+    for objects in [vec![near.clone()], vec![near.clone(), near.clone()], vec![far.clone(), near.clone()], vec![near.clone(), far.clone()]] {
+        let d = read(&lossy(true), objects);
+        assert!(any_tiled(&d.pages[0].layers[0].objects));
+        assert_eq!(d.left_out, LOST);
+    }
+    assert_eq!(read(&lossy(true), vec![far.clone(), shape(v, 72.0, 36.0, AT)]).left_out, LOST);
+    // A drawing of which nothing is left gives no tiles to place.
+    assert_eq!(read(&lossy(false), vec![far]).left_out, LOST);
+}
+
 /// Whether a shape among `objects`, in groups and clips too, shows vector tiles.
 fn any_tiled(objects: &[Object]) -> bool {
     objects.iter().any(|o| match o {
@@ -495,6 +587,53 @@ fn a_patterns_drawing_left_out_at_the_chunk_limit_counts_none_of_its_objects() {
         }
     }
     assert!(cut > 0 && whole > 0);
+}
+
+/// A pattern takes chunks between a blend and a text that both need the link table. At every limit
+/// the text follows its path, or not, as in a read without the blends.
+#[test]
+fn a_blend_before_a_pattern_does_not_change_which_text_follows_its_path() {
+    let v = V(1500);
+    let end = |number, x| synth::numbered(shape(v, 72.0, 36.0, [1.0, 0.0, 0.0, 1.0, x, 0.0]), number);
+    let plain = |number, x| synth::numbered(synth::object(v, 1, &[(30, v.rect(9.0, 9.0, 0.0))], Some([1.0, 0.0, 0.0, 1.0, x, 0.0])), number);
+    let blend = synth::blend(v, 7, &[(3000, synth::BlendSettings::even(4).record())]);
+    let paras = vec![synth::TxPara::plain(0x99, "along")];
+    let text = synth::text_object(v, 4, &[], None, &synth::TxText { frame: 1, artistic: true, on_path: true, frame_34: false, paras });
+    let text = synth::numbered(synth::on_path(v, text, 0.0, 0.0), 4);
+    let line = synth::object(v, 3, &[(30, v.points(&[(0.0, 0.0, 0x00), (50.0, 0.0, 0x40), (50.0, 80.0, 0x40)]))], Some(AT));
+    let blended = vec![plain(1, 0.0), blend, plain(2, 20.0)];
+    let followed = vec![synth::numbered(line, 5), text];
+    let file = |objects: Vec<Node>| {
+        let doc = vec![
+            list(b"filt", vec![chunk(b"fild", v.vector_pattern(1, TILE, PART, false))]),
+            list(b"vect", vec![synth::vpat(9, &square())]),
+            synth::link_table(&[[0x10, 7, 1, 2], [0x40, 4, 5, 0]]),
+        ];
+        synth::file_of(1500, vec![list(b"doc ", doc), synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "Art", objects)])])
+    };
+    let on_path = |d: &Drawing| d.pages[0].layers[0].objects.iter().any(|o| matches!(o, Object::Text(t) if t.on_path.is_some()));
+    // A blend after the pattern uses the links that the text before it read.
+    let bytes = file([followed.clone(), vec![end(3, 200.0)], blended.clone()].concat());
+    let mut read_links = 0;
+    for chunks in 1..300 {
+        let Ok(d) = read_with_blends(&bytes, Limits { chunks, ..Limits::default() }) else { continue };
+        assert_eq!(d.blends.len() == 1, on_path(&d.drawing), "{chunks}");
+        read_links += d.blends.len();
+    }
+    assert!(read_links > 0);
+
+    let bytes = file([blended, vec![end(3, 200.0)], followed].concat());
+    let (mut straight, mut along) = (0, 0);
+    for chunks in 1..300 {
+        let limits = Limits { chunks, ..Limits::default() };
+        let Ok(d) = read(&bytes, limits) else { continue };
+        let with_blends = read_with_blends(&bytes, limits).unwrap();
+        assert_eq!(with_blends.drawing.pages, d.pages, "{chunks}");
+        if with_blends.blends.len() == 1 {
+            *(if on_path(&d) { &mut along } else { &mut straight }) += 1;
+        }
+    }
+    assert!(straight > 0 && along > 0, "{straight} {along}");
 }
 
 /// The last shape of a clipped group shows the pattern and clips a group of its own. At every

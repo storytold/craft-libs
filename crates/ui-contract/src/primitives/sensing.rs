@@ -98,6 +98,9 @@ pub struct TextOutcome<V> {
     /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. A separator or a step key
     /// that meets such a draft is not reported.
     pub rejected: bool,
+    /// Enter met a draft that is not a value and the part let go of it (`TextOptions::cancel_rejected_submit`), in this
+    /// pass. Focus that leaves such a draft, with a press elsewhere or Tab, is not reported.
+    pub refused: bool,
     /// An IME composition is under way.
     pub composing: bool,
     /// The completion candidates the list shows; empty while it is closed.
@@ -119,6 +122,7 @@ impl<V> TextOutcome<V> {
             invalid: false,
             committed: None,
             rejected: false,
+            refused: false,
             composing: false,
             completions: Vec::new(),
             clicked: false,
@@ -176,7 +180,8 @@ impl PartDecl {
         }
     }
 
-    fn part_ref(&self) -> PartRef {
+    /// The part's key with its index.
+    pub(crate) fn part_ref(&self) -> PartRef {
         PartRef { key: self.key, index: self.index }
     }
 
@@ -1328,9 +1333,7 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
             if !enabled || !allowed {
                 return None;
             }
-            // egui gives no click target where a drag-only widget is on top (a resize grip over a layer's or a
-            // window's edge): a root under a raw egui one keeps its click there, but a drag is that widget's.
-            let drag_elsewhere = targets.click.is_none() && targets.drag.is_some_and(|id| pointer::foreign_target(ctx, id));
+            let drag_elsewhere = pointer::foreign_drag_only(ctx, targets);
             let won = root.and_then(|own| winners.hit_of(own)).map(Hit::from);
             // A primary press beside a layer that asks its owner about such presses (a colour popover) is that layer's
             // dismissal: a canvas control does not take it, as the canvas's tool does not (`ToolHost`).

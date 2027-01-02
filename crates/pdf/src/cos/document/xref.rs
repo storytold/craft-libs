@@ -44,10 +44,6 @@ pub(super) enum XrefIndex {
     Materialized(Arc<BTreeMap<u32, XrefEntry>>, Arc<Vec<String>>),
 }
 
-pub(super) const MAX_COMPACT_XREF_ROWS: usize = 2_000_000;
-
-pub(super) const MAX_COMPACT_XREF_BYTES: usize = 64 * 1024 * 1024;
-
 impl XrefSection {
     pub(super) fn has_any_entry(&self) -> bool {
         match &self.data {
@@ -188,6 +184,16 @@ impl XrefRevisionSection {
 impl XrefIndex {
     pub(super) fn empty() -> Self {
         Self::Materialized(Arc::new(BTreeMap::new()), Arc::default())
+    }
+
+    /// The rows the sections list, repeated ones included, or the entries of a map.
+    pub(super) fn row_count(&self) -> usize {
+        match self {
+            Self::Compact { revisions, .. } => revisions.iter().fold(0, |rows, revision| {
+                rows.saturating_add(revision.primary.row_count).saturating_add(revision.hybrid.as_ref().map_or(0, |hybrid| hybrid.row_count))
+            }),
+            Self::Materialized(entries, _) => entries.len(),
+        }
     }
 
     pub(super) fn lookup(&self, num: u32, file: &[u8]) -> Option<XrefEntry> {

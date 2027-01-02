@@ -6,8 +6,8 @@ pub(crate) mod stories;
 
 use super::words::WorkspaceDialogWords;
 use crate::choice::Checkbox;
-use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
-use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel};
+use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
@@ -19,14 +19,18 @@ use crate::patterns::form_dialogs::{
 use crate::pickers::Select;
 use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::focus::{self, FocusTarget, Initial};
+use crate::runtime::keys;
+use crate::runtime::overlay::{CloseReason, drawing_top_modal};
+use crate::runtime::windows::os_of;
 use crate::runtime::words::CommonWords;
 use crate::sections::GroupBox;
 use crate::style::TypeRole;
 use crate::text::TextField;
 use craft_behavior::dock::{WorkspaceDeletes, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
+use craft_keymap::{Chord, Key, Mods};
 use craft_theme::variant::Tone;
-use egui::{Response, Ui};
+use egui::{Id, Response, Ui};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -34,7 +38,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct NewWorkspace {
-    /// The name as typed; `WorkspaceSet::save` trims it.
+    /// The name as typed, with the spaces around it.
     pub name: String,
     /// The Capture boxes that were on.
     pub keeps: WorkspaceKeeps,
@@ -64,8 +68,9 @@ impl Outcome for NewWorkspaceDialogOutput {
 /// Menus, Toolbar).
 ///
 /// - The name is checked with `WorkspaceSet::check_name`: OK is refused while it is empty, and a built-in's name
-///   says why under the field. A saved workspace's name says that OK replaces it.
+///   or a character no name can have says why under the field. A saved workspace's name says that OK replaces it.
 /// - The value starts empty, with every box off, each time the dialog opens. Enter is OK and Escape cancels.
+/// - Tab or Shift+Tab into the name selects it, so typing replaces it; a click places the caret.
 /// - The host saves the answer with `WorkspaceSet::save`.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
@@ -86,17 +91,27 @@ pub struct NewWorkspaceDialog<'a, P> {
     /// footer `<key>.ok` and `<key>.cancel`.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
+    /// The OK the app judges ([`HostedNewWorkspace`] under [`held_ok`](HoldsOk::held_ok)).
+    held: Option<HeldName<'a>>,
+}
+
+/// New Workspace's held OK: the app checks the name and says why it refuses one, so OK is enabled whatever the name is.
+struct HeldName<'a> {
+    answer: &'a mut HeldAnswer<NewWorkspace>,
+    /// Focus the name and select it: set by a refusal, cleared once the name has the focus and is not composing. `None`
+    /// while another dialog is over this one.
+    select: Option<&'a mut bool>,
 }
 
 impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
     /// New Workspace over `set`, whose names it checks.
     pub fn new(set: &'a WorkspaceSet<P>) -> Self {
-        NewWorkspaceDialog { set, offered: WorkspaceKeeps::ALL, open: None, bound: None, automation_key: None }
+        NewWorkspaceDialog { set, offered: WorkspaceKeeps::ALL, open: None, bound: None, automation_key: None, held: None }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> NewWorkspaceDialogOutput {
-        let NewWorkspaceDialog { set, offered, open, bound, automation_key } = self;
+        let NewWorkspaceDialog { set, offered, open, bound, automation_key, held } = self;
         let words = Env::of(ui).words::<WorkspaceDialogWords>();
         let mut form = match bound {
             Some(bound) => FormDialog::new(words.new_title.clone(), bound),
@@ -108,11 +123,17 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
         if let Some(key) = &automation_key {
             form = form.automation_key(key.clone());
         }
+        let app_judges = held.is_some();
+        let mut select = None;
+        if let Some(held) = held {
+            form = form.held(held.answer);
+            select = held.select;
+        }
         let shown = form.show(ui, |ui, _, value| {
             // Ok(true) when the name replaces a saved workspace.
             let check = set.check_name(&value.name).map(|(_, replaced)| replaced.is_some());
-            let help = match check {
-                Err(WorkspaceError::NameTaken) => Some(Help::Status(Tone::Bad, words.built_in.clone())),
+            let help = match &check {
+                Err(error) if !app_judges => name_refusal(error, &words).map(|reason| Help::Status(Tone::Bad, reason)),
                 Ok(true) => Some(Help::Status(Tone::Warn, words.replaces.clone())),
                 _ => None,
             };
@@ -121,12 +142,30 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
                 field = field.help(help);
             }
             field.show(ui, |ui, _| {
-                let name = TextField::new(words.name.clone(), Bind::bound(&mut value.name));
+                let name = TextField::new(words.name.clone(), Bind::bound(&mut value.name)).select_on_focus().pointer_caret_on_focus();
                 let name = match &automation_key {
                     Some(key) => name.automation_key(part_key(key, "name")),
                     None => name,
                 };
-                name.show(ui);
+                let selecting = select.as_deref().is_some_and(|on| *on);
+                let name = name.select_all(selecting).show(ui);
+                if selecting {
+                    // The field drops a select-all asked for during a composition: ask again once it ended. Read after
+                    // the field ran, which is when the pass's input method events reach it.
+                    let composing = crate::runtime::ime::is_composing(ui.ctx());
+                    let focused = focus::is_focused(ui.ctx(), name.response.id);
+                    if !(focused && composing) {
+                        focus::request(ui.ctx(), FocusTarget::Id(name.response.id));
+                    }
+                    // A measuring run selects nothing: the real run that follows still has to.
+                    if focused
+                        && !composing
+                        && !crate::runtime::measure::active(ui.ctx())
+                        && let Some(on) = select.as_deref_mut()
+                    {
+                        *on = false;
+                    }
+                }
             });
             if offered != WorkspaceKeeps::NONE {
                 let keeps = &mut value.keeps;
@@ -144,7 +183,7 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
                     }
                 });
             }
-            check.is_ok()
+            app_judges || check.is_ok()
         });
         NewWorkspaceDialogOutput { response: shown.response, closed: shown.closed, accepted: shown.accepted }
     }
@@ -158,7 +197,7 @@ pub struct DeleteWorkspaceDialogOutput {
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
     pub closed: Option<CloseReason>,
-    /// The id of the saved workspace to delete, the pass the dialog closed as OK.
+    /// The id of the saved workspace to delete, the pass Delete closed the dialog.
     pub accepted: Option<String>,
 }
 
@@ -176,7 +215,13 @@ impl Outcome for DeleteWorkspaceDialogOutput {
 ///   shows disabled with its reason, since `WorkspaceSet::delete` refuses it, and the pick starts on the first saved
 ///   workspace that is not current; under [`WorkspaceDeletes::Current`] it can be picked too, and the pick starts on
 ///   the first saved workspace.
-/// - OK is refused while nothing deletable is picked. Enter is OK and Escape cancels.
+/// - The accepting button reads Delete and is refused while nothing deletable is picked. Enter presses it and Escape
+///   cancels.
+/// - It opens with the list focused: the arrow keys, Home and End change the pick without opening the list, Space opens
+///   it, and Enter on the closed list presses Delete.
+/// - On Windows and Linux F4 opens the focused list, as Alt+Down does.
+/// - On Windows and Linux Alt+W focuses the list and Alt+D presses Delete. While Alt is held their labels underline the
+///   letters, where the shown words have them, and Cancel stays Cancel.
 /// - The host deletes the answer with `WorkspaceSet::delete_live`, passing its live workspace, which switches to the
 ///   first built-in when the answer is the current workspace (`WorkspaceSet::delete` where the current one is never
 ///   offered).
@@ -217,9 +262,12 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
             Some(bound) => FormDialog::new(words.delete_title.clone(), bound),
             None => FormDialog::<String>::own(words.delete_title.clone()),
         };
+        // The body has no text field, so the default first focus would go to Delete.
+        form = form.initial_focus(Initial::Control);
         if let Some(open) = open {
             form = form.opened(open);
         }
+        form = form.ok_label(Env::of(ui).words::<ListManagerWords>().delete.clone()).ok_access_key('D').alt_resets(false);
         let label: Label = words.workspace.clone();
         let shown = form.show(ui, |ui, cx, value| {
             if owns
@@ -228,20 +276,45 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
             {
                 value.clone_from(first);
             }
-            Field::new(label.clone()).show(ui, |ui, _| {
-                if let Some(picked) = Select::new(label.clone(), Bind::given(value.clone()), &entries).show(ui).value() {
-                    value.clone_from(picked);
-                }
+            let ctx = ui.ctx().clone();
+            let ((), stops) = focus::stops_in(&ctx, || {
+                Field::new(label.clone()).side(SideLabel::new().access_key('W', None)).show(ui, |ui, _| {
+                    let list = Select::new(label.clone(), Bind::given(value.clone()), &entries).enter_submits(true).opens_on_f4();
+                    if let Some(picked) = list.show(ui).value() {
+                        value.clone_from(picked);
+                    }
+                });
             });
+            if let Some(list) = stops.first {
+                focus_by_key(ui, cx.id.with("list-key"), Key::W, list);
+            }
             can_delete(set, value)
         });
         DeleteWorkspaceDialogOutput { response: shown.response, closed: shown.closed, accepted: shown.accepted }
     }
 }
 
+/// On Windows and Linux, Alt with `key` moves the focus to `target` while the dialog being drawn is the top modal,
+/// whatever has the focus. The capture for `owner` holds the chord, so a focused control and the menu bar do not get it.
+fn focus_by_key(ui: &Ui, owner: Id, key: Key, target: FocusTarget) {
+    let ctx = ui.ctx();
+    if ui.is_sizing_pass() || os_of(ctx).is_mac() || !drawing_top_modal(ctx) {
+        return;
+    }
+    let chord = Chord::new(Mods::ALT, key);
+    keys::capture(ctx, owner, chord);
+    if keys::take_claimed(ctx, owner, chord) {
+        focus::request(ctx, target);
+    }
+}
+
 /// A [`NewWorkspaceDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, over a copy of the workspace set. It
 /// answers with the [`NewWorkspace`] at OK. It opens with its [`value`](HostedNewWorkspace::value): an empty name with
 /// every box off unless the app gives one.
+///
+/// With [`held_ok`](HoldsOk::held_ok) OK is enabled whatever the name is and files the answer for the app, which checks
+/// the name with `WorkspaceSet::check_name` and says why it refuses one. A refusal keeps the dialog open with the name
+/// selected, once no dialog is over it.
 pub struct HostedNewWorkspace<P> {
     id: DialogId,
     set: WorkspaceSet<P>,
@@ -250,6 +323,9 @@ pub struct HostedNewWorkspace<P> {
     open: bool,
     /// The dialog's automation key; the command id `workspace.new` without one.
     automation_key: Arc<str>,
+    held: Option<HeldAnswer<NewWorkspace>>,
+    /// A refusal waits to select the name.
+    select_name: bool,
 }
 
 /// The id of the first deletable workspace: where Delete Workspace starts.
@@ -279,6 +355,8 @@ impl<P: Clone> HostedNewWorkspace<P> {
             value: NewWorkspace::default(),
             open: true,
             automation_key: Arc::from(NEW_KEY),
+            held: None,
+            select_name: false,
         }
     }
 
@@ -310,6 +388,31 @@ const NEW_KEY: &str = "workspace.new";
 /// The command id of `WorkspaceCommands::Delete`, which the dialog answers for.
 const DELETE_KEY: &str = "workspace.delete";
 
+impl<P: Clone + Eq + Hash + Send + 'static> HoldsOk for HostedNewWorkspace<P> {
+    type Answer = NewWorkspace;
+
+    fn held_ok(mut self) -> Self {
+        self.held = Some(HeldAnswer::new());
+        self
+    }
+
+    fn take_ok(&mut self) -> Option<NewWorkspace> {
+        let filed = self.held.as_mut()?.take()?;
+        // A new answer ends the last refusal, and what it had yet to select.
+        self.select_name = false;
+        Some(filed)
+    }
+
+    fn answer_ok(&mut self, answer: Result<(), Label>) {
+        let refused = answer.is_err();
+        if let Some(held) = &mut self.held
+            && held.answer(answer)
+        {
+            self.select_name = refused;
+        }
+    }
+}
+
 impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P> {
     type Result = NewWorkspace;
 
@@ -317,13 +420,19 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
         self.id
     }
 
-    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<NewWorkspace>> {
-        let shown = NewWorkspaceDialog::new(&self.set)
+    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<NewWorkspace>> {
+        let select = stack.is_top(self.id).then_some(&mut self.select_name);
+        let mut dialog = NewWorkspaceDialog::new(&self.set)
             .offered(self.offered)
             .value(Bind::bound(&mut self.value))
             .opened(Bind::bound(&mut self.open))
-            .automation_key(self.automation_key.clone())
-            .show(ui);
+            .automation_key(self.automation_key.clone());
+        dialog.held = self.held.as_mut().map(|answer| HeldName { answer, select });
+        let shown = dialog.show(ui);
+        // A refusal that ended while another dialog was over this one leaves no name to select.
+        if self.held.as_ref().and_then(HeldAnswer::refusal).is_none() {
+            self.select_name = false;
+        }
         match (shown.accepted, shown.closed) {
             (Some(value), _) => Some(DialogResult::Ok(value)),
             (None, Some(_)) => Some(DialogResult::Cancel),
@@ -335,9 +444,21 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
         Some(NEW_KEY)
     }
 
-    /// The answer OK gives: the value while its name passes the check the drawn dialog's OK applies.
+    /// The answer OK gives: the value while its name passes the check the drawn dialog's OK applies. A held OK files the
+    /// value for the app, and gives it once the app accepted it.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
+        if let Some(held) = &mut self.held {
+            let accepted = held.finish();
+            if accepted.is_none() && !held.is_waiting() {
+                held.file(self.value.clone());
+            }
+            return accepted;
+        }
         self.set.check_name(&self.value.name).is_ok().then(|| self.value.clone())
+    }
+
+    fn held_state(&self) -> Option<HeldOk> {
+        self.held.as_ref().and_then(HeldAnswer::state)
     }
 
     fn json_fields(&self) -> Option<serde_json::Value> {
@@ -373,7 +494,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedNewWorkspace<P
 }
 
 /// A [`DeleteWorkspaceDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, over a copy of the workspace set. It
-/// answers with the id of the picked workspace at OK.
+/// answers with the id of the picked workspace at Delete.
 pub struct HostedDeleteWorkspace<P> {
     id: DialogId,
     set: WorkspaceSet<P>,
@@ -408,7 +529,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
         Some(DELETE_KEY)
     }
 
-    /// The answer OK gives: the picked id while it is a saved workspace the set lets go.
+    /// The answer Delete gives: the picked id while it is a saved workspace the set lets go.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
         can_delete(&self.set, &self.value).then(|| self.value.clone())
     }
@@ -423,7 +544,9 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedDeleteWorkspac
             return Err(FieldRefusal::Unknown.message(field));
         }
         let serde_json::Value::String(wanted) = &value else { return Err(rejected(field, &value)) };
-        let picked = self.set.saved.iter().find(|w| w.id == *wanted || w.name == *wanted);
+        // A name goes before an id: " mine " can hold the id "mine" beside a workspace named "mine".
+        let saved = &self.set.saved;
+        let picked = saved.iter().find(|w| w.name == *wanted).or_else(|| saved.iter().find(|w| w.id == *wanted));
         match picked {
             Some(w) if can_delete(&self.set, &w.id) => {
                 self.value.clone_from(&w.id);
@@ -510,7 +633,8 @@ impl Outcome for EditWorkspacesOutput {
 ///   it under [`WorkspaceDeletes::NotCurrent`], so a host that keeps the default reports that refusal);
 ///   a built-in workspace offers neither, and Restore Original while the set holds an override for it. Delete and
 ///   Restore Original are two buttons, or one that switches by the selected workspace ([`WorkspaceRemoval`]).
-/// - Rename (also Enter or a double click on a saved row) starts the row's in-place rename; its commit is the action.
+/// - Rename (also Enter or a double click on a saved row) starts the row's in-place rename; its commit is the action. A
+///   name the set does not take ([`WorkspaceSet::check_name`]) is refused with the reason and reports nothing.
 /// - The dialog stays open after an action and reports it in [`EditWorkspacesOutput::action`] for that pass; the
 ///   host runs it on the set (`WorkspaceSet::rename`, `delete_live` and `restore_original` with its live workspace) and
 ///   shows the dialog over the changed set from the next pass. Close or Escape ends it.
@@ -546,7 +670,12 @@ impl<'a, P: Clone + Eq + Hash> EditWorkspacesDialog<'a, P> {
         // A binding that holds a value lends its name to the name box for the pass; a kept one leaves the text to the
         // list manager's own memory.
         let mut name = bound.as_mut().and_then(read_bind).map(|value| value.name);
-        let mut list = ListManager::new(words.edit_title.clone(), words.name.clone(), edit_entries(set), &actions[..]).cancel_label(close);
+        // The list manager refuses the names of the other entries itself.
+        let refusal = |name: &str| set.check_name(name).err().and_then(|error| name_refusal(&error, &words));
+        let mut list = ListManager::new(words.edit_title.clone(), words.name.clone(), edit_entries(set), &actions[..])
+            .cancel_label(close)
+            .exact_names(true)
+            .rename_refusal(&refusal);
         if let Some(open) = open {
             list = list.opened(open);
         }
@@ -560,6 +689,16 @@ impl<'a, P: Clone + Eq + Hash> EditWorkspacesDialog<'a, P> {
             write_bind(bind, EditWorkspaces { name });
         }
         EditWorkspacesOutput { response: shown.response, action: shown.choice.and_then(action_of) }
+    }
+}
+
+/// Why the set refuses a name, for the user; `None` for a refusal that needs no words, as of an empty name.
+fn name_refusal(error: &WorkspaceError, words: &WorkspaceDialogWords) -> Option<Label> {
+    match error {
+        WorkspaceError::NameTaken => Some(words.built_in.clone()),
+        WorkspaceError::SpecialCharacters => Some(words.special_characters.clone()),
+        WorkspaceError::Period => Some(words.period.clone()),
+        _ => None,
     }
 }
 
@@ -634,6 +773,7 @@ impl<P: Clone> HostedEditWorkspaces<P> {
         let list = HostedListManager::new(EDIT_KEY, words.edit_title.clone(), words.name.clone(), actions)
             .cancel_label(CommonWords::default().close.clone())
             .automation_key(EDIT_KEY)
+            .exact_names()
             .entries(edit_entries(set));
         HostedEditWorkspaces { list, set: set.clone() }
     }
@@ -680,10 +820,13 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedEditWorkspaces
         self.list.id()
     }
 
-    fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<EditWorkspacesAction>> {
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<EditWorkspacesAction>> {
+        let words = Env::of(ui).words::<WorkspaceDialogWords>();
+        let set = &self.set;
+        let refusal = |name: &str| set.check_name(name).err().and_then(|error| name_refusal(&error, &words));
         // Every action keeps the dialog open, so it ends only by Close, Escape or the close box; a choice the list
         // manager reports in that closing pass is the answer.
-        self.list.show(ui, stack).map(|answer| match answer.ok().and_then(action_of) {
+        self.list.show_refusing(ui, Some(&refusal)).map(|answer| match answer.ok().and_then(action_of) {
             Some(action) => DialogResult::Ok(action),
             None => DialogResult::Cancel,
         })
@@ -697,13 +840,16 @@ impl<P: Clone + Eq + Hash + Send + 'static> StackDialog for HostedEditWorkspaces
         Some(serde_json::json!({ "name": self.list.name_text() }))
     }
 
-    /// `name` puts a workspace of the set, by id, name or title, in the name box (as its row shows it), which picks its row.
+    /// `name` puts a workspace of the set, by name, title or id, in the name box (as its row shows it), which picks its
+    /// row. A name goes before a title and a title before an id, since a name with spaces around it can hold the id of
+    /// another workspace.
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         if field != "name" {
             return Err(FieldRefusal::Unknown.message(field));
         }
         let serde_json::Value::String(wanted) = &value else { return Err(rejected(field, &value)) };
-        let named = self.set.builtin.iter().chain(&self.set.saved).find(|w| w.id == *wanted || w.name == *wanted || w.title() == wanted);
+        let all = || self.set.builtin.iter().chain(&self.set.saved);
+        let named = all().find(|w| w.name == *wanted).or_else(|| all().find(|w| w.title() == wanted)).or_else(|| all().find(|w| w.id == *wanted));
         let Some(w) = named else { return Err(rejected(field, &value)) };
         self.list.set_name(w.title().to_owned());
         Ok(())

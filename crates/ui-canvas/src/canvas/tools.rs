@@ -8,7 +8,7 @@
 
 use super::navigate::{BirdsEyeView, FlickPan, NavigationOptions, PanRest, pan, whole_device_pixels};
 use super::readout::angle_row;
-use super::rotate::ViewTurn;
+use super::rotate::{RotateViewOverlay, ViewTurn};
 use super::scrollbars::CanvasScrollbars;
 use super::zoom_motion::{EaseToken, HoldZoom, ZoomDrag};
 use super::{CanvasTool, CanvasWords, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, ViewZoom};
@@ -612,25 +612,32 @@ impl ViewRequest {
 }
 
 /// The Hand tool: a drag pans the view with the document under the pointer; a release while still moving glides on
-/// with [`FlickPan`] when Flick Panning is on, unless Shift was held at the press (Scroll All Windows: no glide, as in
-/// the reference application, photocraft#16007); Escape during the drag puts the view back. It does not autoscroll.
+/// with [`FlickPan`] when Flick Panning is on, unless the drag scrolls all windows (the Scroll All Windows option, or
+/// Shift held at the press: no glide, as in the reference application, photocraft#16007); Escape during the drag puts
+/// the view back. A wheel zoom or scroll during the drag stays, and the drag pans on from it. It does not autoscroll.
+/// Its cursor is the open hand, closed during a press with [`NavigationOptions::grabbing_hand`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct HandTool {
-    /// The user's navigation choices (Flick Panning).
+    /// The user's navigation choices (Flick Panning, the closed hand).
     pub options: NavigationOptions,
     /// The view and pointer when the drag began.
     start: Option<(CanvasView, Pos2)>,
+    /// The view and pointer the drag maps from: `start`, or the canvas's view and the last pointer once something else
+    /// (a wheel zoom or scroll, a page key) moved the view during the drag; a scroll replaces only the axis it moved.
+    /// `start` stays the view `cancel` restores.
+    base: Option<(CanvasView, Pos2)>,
+    /// The view the drag last set, or the canvas's target at the press before any drag: a target that differs from it
+    /// was moved by something else.
+    seen: Option<CanvasView>,
     /// The pointer at the previous drag pass: a drag step is the flick's input.
     last: Pos2,
     flick: FlickPan,
     birds_eye: Option<BirdsEyeView>,
     /// Lent by the momentary set: a secondary press pans too.
     lent: bool,
-    /// The press's scroll-all-windows choice, reported with every pan of the gesture and of its glide.
+    /// The press's scroll-all-windows choice, reported with every pan of the gesture; its release does not glide.
     scroll_all: bool,
-    /// Shift was held at the press: the release does not glide.
-    shift_pressed: bool,
     /// The part of a device pixel the glide's steps have not moved yet.
     rest: PanRest,
 }
@@ -641,12 +648,13 @@ impl HandTool {
         Self {
             options,
             start: None,
+            base: None,
+            seen: None,
             last: Pos2::ZERO,
             flick: FlickPan::default(),
             birds_eye: None,
             lent: false,
             scroll_all: false,
-            shift_pressed: false,
             rest: PanRest::default(),
         }
     }
@@ -673,9 +681,8 @@ impl HandTool {
     /// go, with 100 points of the document left in view at the opposite edge of the part the canvas's chrome leaves
     /// ([`CanvasScrollbars::clamp_overscroll`], photocraft#12025); a turned view keeps 100 points of the turned
     /// document's screen-aligned bounds instead (photocraft#18745, [`clamp_hand_overscroll`]). With Overscroll off the
-    /// canvas clamps the view it is given to the document's edges; an upright view's glide steps are the tool's own
-    /// motion and keep their run, because the issue measured none. A view the drag began past the limit is not pulled
-    /// back ([`limit_drag`]).
+    /// canvas clamps the view it is given to the document's edges. A glide's steps stop at the same limit
+    /// ([`limit_glide`](Self::limit_glide)). A view the drag began past the limit is not pulled back ([`limit_drag`]).
     fn limit_pan(&self, start: &CanvasView, view: &mut CanvasView, cx: &ToolContext<'_>) {
         if !self.options.overscroll {
             return;
@@ -706,15 +713,19 @@ impl HandTool {
         Some(next)
     }
 
-    /// The limit of a glide's step from `from` to `view` in a turned view: the drag's ([`limit_pan`](Self::limit_pan)),
-    /// and a step it stops ends the glide, without a bounce (photocraft#18745). An upright view's glide keeps its run.
+    /// The limit of a glide's step from `from` to `view`: the drag's ([`limit_pan`](Self::limit_pan)), without a bounce.
+    /// In an upright view the glide ends along the axis that reached its limit and runs on along the other
+    /// (photocraft#32944); in a turned view a step the limit stops ends the whole glide (photocraft#18745).
     fn limit_glide(&mut self, from: &CanvasView, view: &mut CanvasView, cx: &ToolContext<'_>) {
-        if from.rotation.abs() < 1e-8 {
-            return;
-        }
         let stepped = view.center;
         self.limit_pan(from, view, cx);
-        if view.center != stepped {
+        // The limit is measured in the part of the view the chrome leaves, and the way there and back can round the
+        // center: only a move past that rounding is the limit's.
+        let limited = |at: f64, stepped: f64| (at - stepped).abs() > 1e-6;
+        let (x, y) = (limited(view.center.x, stepped.x), limited(view.center.y, stepped.y));
+        if from.rotation.abs() < 1e-8 {
+            self.flick.stop_axes(x, y);
+        } else if x || y {
             self.flick.stop();
         }
     }
@@ -723,6 +734,51 @@ impl HandTool {
     /// device pixels and stays within half a pixel of the pointer.
     fn drag_offset(offset: egui::Vec2, cx: &ToolContext<'_>) -> egui::Vec2 {
         cx.space().map_or(offset, |space| whole_device_pixels(offset, space.pixels_per_point))
+    }
+
+    /// Maps the drag from the canvas's view and the last pointer when something else moved the view since the drag last
+    /// set it, so the pan keeps that move. The canvas's own clamp of the view the drag set is not such a move, and
+    /// neither is a zoom that was already easing at the press. A scroll keeps the drag origin on each screen axis
+    /// the scroll did not move.
+    fn rebase_on_moved_view(&mut self, cx: &ToolContext<'_>) {
+        let (Some(space), Some(mut seen), Some((base, from))) = (cx.space(), self.seen, self.base.as_mut()) else { return };
+        let target = space.target();
+        seen.rect = target.rect;
+        let rezoomed = |zoom: f64| (target.zoom - zoom).abs() > 1e-6 * zoom;
+        let turned = (target.rotation - seen.rotation).abs() > 1e-6 || target.flip_x != seen.flip_x;
+        // This tolerance absorbs single-precision rounding when measuring the scroll in device pixels. A host can also
+        // keep the center itself in single precision: the view the drag set then comes back with a rounded center.
+        let scrolled_from = |view: CanvasView| {
+            let moved = |center: Point| target.map_vec(target.center - center).abs() * space.pixels_per_point;
+            let rounded = Point::new(f64::from(view.center.x as f32), f64::from(view.center.y as f32));
+            let moved = moved(view.center).min(moved(rounded));
+            (moved.x > 0.05, moved.y > 0.05)
+        };
+        let (set, settled) = (scrolled_from(seen), scrolled_from(cx.pan_clamped(seen)));
+        let (x, y) = (set.0 && settled.0, set.1 && settled.1);
+        if rezoomed(seen.zoom) || turned || ((x || y) && rezoomed(base.zoom)) {
+            (*base, *from) = (target, self.last);
+            return;
+        }
+        if !x && !y {
+            return;
+        }
+        let offset = self.last - *from;
+        // Shrink the remainder so it stays below half a device pixel after the f32 round trip through the origin.
+        let remainder = (offset - Self::drag_offset(offset, cx)) * 0.999;
+        let origin = self.last - remainder;
+        let mut masked = target.map_vec(target.center - base.center);
+        if x {
+            from.x = origin.x;
+        } else {
+            masked.x = 0.0;
+        }
+        if y {
+            from.y = origin.y;
+        } else {
+            masked.y = 0.0;
+        }
+        base.center += target.unmap_vec(masked);
     }
 }
 
@@ -760,6 +816,8 @@ impl CanvasTool for HandTool {
         // Use the retained center so a zero-distance pan cannot report display pixel alignment as movement.
         // During a zoom ease, a real drag still takes over from the currently displayed view.
         self.start = cx.space().map(|space| (if space.easing() { space.view } else { space.target() }, pointer.pos));
+        self.base = self.start;
+        self.seen = cx.space().map(|space| space.target());
         self.last = pointer.pos;
         self.birds_eye = if pointer.button == PointerButton::Primary && pointer.kind == PointerKind::Mouse && cx.held(Key::H) {
             cx.space()
@@ -771,9 +829,8 @@ impl CanvasTool for HandTool {
         if let Some(overview) = self.birds_eye {
             cx.set_view(overview.fitted());
         }
-        // Chosen here so a Shift released during the drag or the glide does not change where the pan goes.
+        // Chosen here so a Shift released during the drag does not change where the pan goes.
         self.scroll_all = self.options.scroll_all_windows || pointer.mods.shift;
-        self.shift_pressed = pointer.mods.shift;
         ToolAction::Claimed
     }
 
@@ -789,13 +846,15 @@ impl CanvasTool for HandTool {
             cx.request_repaint();
             return;
         }
-        let Some((view, from)) = self.start else { return };
+        self.rebase_on_moved_view(cx);
+        let Some((view, from)) = self.base else { return };
         let delta = pointer.pos - self.last;
         self.last = pointer.pos;
         let mut next = view;
         pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
         self.limit_pan(&view, &mut next, cx);
         cx.pan_view(next, self.scroll_all);
+        self.seen = Some(next);
         self.flick.drag(pointer.time, delta);
         if delta != egui::Vec2::ZERO {
             cx.request_repaint();
@@ -806,16 +865,21 @@ impl CanvasTool for HandTool {
         if let Some(mut overview) = self.birds_eye.take() {
             overview.move_to(pointer.pos);
             self.start = None;
+            self.base = None;
+            self.seen = None;
             cx.set_view(overview.restored());
             return;
         }
-        let Some((view, from)) = self.start.take() else { return };
+        self.rebase_on_moved_view(cx);
+        self.start = None;
+        self.seen = None;
+        let Some((view, from)) = self.base.take() else { return };
         let mut next = view;
         pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
         // The drag's own end, before the glide: the same limit the drag stops at.
         self.limit_pan(&view, &mut next, cx);
         // Letting go while the pointer still moves starts the glide, whose first step is this pass's.
-        self.flick.release(pointer.time, self.options.flick_panning && !self.shift_pressed);
+        self.flick.release(pointer.time, self.options.flick_panning && !self.scroll_all);
         let pixels_per_point = cx.space().map_or(0.0, |space| space.pixels_per_point);
         if let Some(mut view) = self.glide(&next, pointer.time, pixels_per_point) {
             self.limit_glide(&next, &mut view, cx);
@@ -836,6 +900,8 @@ impl CanvasTool for HandTool {
         if let Some((view, _)) = self.start.take() {
             cx.set_view(view);
         }
+        self.base = None;
+        self.seen = None;
         self.flick.stop();
     }
 
@@ -854,7 +920,9 @@ impl CanvasTool for HandTool {
     }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
-        PaintedCursor::Hand.into()
+        // The press sets `start`, for Bird's Eye View too, and its release or cancel takes it: a glide has an open hand.
+        let holds = self.options.grabbing_hand && self.start.is_some();
+        if holds { PaintedCursor::Grabbing } else { PaintedCursor::Hand }.into()
     }
 
     fn autoscrolls(&self) -> bool {
@@ -1338,18 +1406,62 @@ impl CanvasTool for ZoomTool {
     }
 }
 
+/// State of an active Rotate View drag.
+#[derive(Clone, Copy, Debug)]
+struct RotateDrag {
+    turn: ViewTurn,
+    start: CanvasView,
+    /// Angle produced by `drag` in the current pass, cleared at the start of each pass so stationary passes follow
+    /// `space.view.rotation` when a view command turns the canvas.
+    drag_angle: Option<f64>,
+    last_sign: f64,
+    /// Overlay latched when the drag began so changing the overlay mid-drag does not mix readouts.
+    overlay: RotateViewOverlay,
+}
+
+fn update_last_sign(last_sign: &mut f64, rotation: f64) {
+    let mut norm = rotation.rem_euclid(360.0);
+    if norm > 180.0 {
+        norm -= 360.0;
+    }
+    if norm.abs() > 0.05 && (norm.abs() - 180.0).abs() > 0.05 {
+        *last_sign = norm.signum();
+    }
+}
+
 /// The Rotate View tool: a drag turns the view about the canvas centre ([`ViewTurn`]); a double click or Escape (with
 /// no drag running) resets the angle to 0.
 #[derive(Clone, Debug, Default)]
 pub struct RotateViewTool {
-    drag: Option<(ViewTurn, CanvasView)>,
+    drag: Option<RotateDrag>,
     dragged: bool,
+    overlay: RotateViewOverlay,
+}
+
+impl RotateViewTool {
+    /// Sets what the tool paints over the canvas during a drag. Defaults to [`RotateViewOverlay::Compass`].
+    #[must_use]
+    pub fn overlay(mut self, overlay: RotateViewOverlay) -> Self {
+        self.overlay = overlay;
+        self
+    }
+
+    /// Changes what the tool paints over the canvas during a drag. An active drag keeps the overlay it started with;
+    /// the new overlay takes effect on the next drag.
+    pub fn set_overlay(&mut self, overlay: RotateViewOverlay) {
+        self.overlay = overlay;
+    }
 }
 
 impl CanvasTool for RotateViewTool {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
-        if cx.space().is_some_and(|space| space.rotation_reset()) {
-            self.drag = None;
+        if let Some(space) = cx.space() {
+            if space.rotation_reset() {
+                self.drag = None;
+            } else if let Some(drag) = &mut self.drag {
+                drag.drag_angle = None;
+                update_last_sign(&mut drag.last_sign, space.view.rotation);
+            }
         }
     }
 
@@ -1358,30 +1470,43 @@ impl CanvasTool for RotateViewTool {
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
-        self.drag = cx.space().map(|space| (ViewTurn::begin(&space.view, pointer.pos), space.view));
+        self.drag = cx.space().map(|space| {
+            let rot = space.view.rotation;
+            RotateDrag {
+                turn: ViewTurn::begin(&space.view, pointer.pos),
+                start: space.view,
+                drag_angle: None,
+                last_sign: if rot < 0.0 { -1.0 } else { 1.0 },
+                overlay: self.overlay,
+            }
+        });
         self.dragged = false;
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Some((turn, start)) = &self.drag else { return };
+        let Some(drag) = &mut self.drag else { return };
         self.dragged = true;
-        let mut view = *start;
-        view.rotation = turn.drag(pointer.pos, pointer.mods.shift, start.flip_x);
-        let rows = angle_row(&cx.words::<CanvasWords>(), &cx.units(), view.rotation);
+        let mut view = drag.start;
+        view.rotation = drag.turn.drag(pointer.pos, pointer.mods.shift, drag.start.flip_x);
+        update_last_sign(&mut drag.last_sign, view.rotation);
+        drag.drag_angle = Some(view.rotation);
+        let rows = (drag.overlay == RotateViewOverlay::Compass).then(|| angle_row(&cx.words::<CanvasWords>(), &cx.units(), view.rotation));
         // A second press resets only this view on release, so its interim turns stay local too.
         if pointer.clicks >= 2 {
             cx.set_view(view);
         } else {
             cx.rotate_view(view);
         }
-        cx.readout(rows);
+        if let Some(rows) = rows {
+            cx.readout(rows);
+        }
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Some((turn, start)) = self.drag.take() else { return };
-        let mut view = start;
-        view.rotation = if pointer.clicks >= 2 { 0.0 } else { turn.drag(pointer.pos, pointer.mods.shift, start.flip_x) };
+        let Some(drag) = self.drag.take() else { return };
+        let mut view = drag.start;
+        view.rotation = if pointer.clicks >= 2 { 0.0 } else { drag.turn.drag(pointer.pos, pointer.mods.shift, drag.start.flip_x) };
         if std::mem::take(&mut self.dragged) && pointer.clicks < 2 {
             cx.rotate_view(view);
         } else {
@@ -1403,14 +1528,21 @@ impl CanvasTool for RotateViewTool {
 
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
         self.dragged = false;
-        if let Some((_, view)) = self.drag.take() {
-            cx.set_view(view);
+        if let Some(drag) = self.drag.take() {
+            cx.set_view(drag.start);
         }
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let (Some(_), Some(space), Some(style)) = (self.drag, cx.space(), cx.style()) else { return };
-        super::rotate::paint_drag_compass(draw, style, &space.view);
+        let (Some(drag), Some(space), Some(style)) = (self.drag, cx.space(), cx.style()) else { return };
+        match drag.overlay {
+            RotateViewOverlay::Compass => super::rotate::paint_drag_compass(draw, style, &space.view),
+            RotateViewOverlay::AngleGuide => {
+                let units = cx.units();
+                let rotation = drag.drag_angle.unwrap_or(space.view.rotation);
+                super::rotate::paint_drag_angle_guide(draw, style, &units, &space.view, rotation, drag.last_sign, cx.readouts_shown());
+            }
+        }
     }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {

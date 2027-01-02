@@ -4,6 +4,7 @@
 use super::FileReference;
 use super::ids::{cls, def, pid};
 use super::linked_audio::DescriptorKind;
+use super::mobs::slots_by_id;
 use super::read::{DataKind, data_kind, package_umid};
 use super::store::{self, Obj};
 use crate::{Error, Result};
@@ -204,6 +205,8 @@ impl Mix {
 }
 struct Files<'a> {
     mobs: HashMap<[u8; 32], &'a Obj>,
+    /// The slots by id of each mob that a clip led to.
+    slots: HashMap<[u8; 32], HashMap<u32, &'a Obj>>,
     embedded: HashSet<[u8; 32]>,
     sources: Vec<FileSource>,
     indices: HashMap<FileReference, usize>,
@@ -229,7 +232,8 @@ impl<'a> Files<'a> {
                 return Err(bad("Cyclic or too deep source chain"));
             }
             let mob = *self.mobs.get(&id).ok_or_else(|| bad("Unresolved source mob"))?;
-            let slot = mob.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(slot_id)).ok_or_else(|| bad("Unresolved source slot"))?;
+            let slots = self.slots.entry(id).or_insert_with(|| slots_by_id(mob));
+            let slot = *slots.get(&slot_id).ok_or_else(|| bad("Unresolved source slot"))?;
             let er = rate(slot)?;
             offset = offset.plus(er.units(clip.i64(pid::START_TIME).ok_or_else(|| bad("Missing SourceClip start"))?)?)?;
             if mob.class == cls::SOURCE_MOB {
@@ -356,7 +360,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>) -> Result<Turno
     };
     let embedded = essence.into_keys().collect();
     let mut component_count = 0usize;
-    let mut files = Files { mobs, embedded, indices: HashMap::new(), sources: Vec::new() };
+    let mut files = Files { mobs, slots: HashMap::new(), embedded, indices: HashMap::new(), sources: Vec::new() };
     let mut out = Turnover { name: comp.string(pid::MOB_NAME), timecode: None, sources: Vec::new(), tracks: Vec::new(), warnings: Vec::new() };
     let primary = primary_clock(comp.objs(pid::SLOTS).iter())?;
     for slot in comp.objs(pid::SLOTS) {

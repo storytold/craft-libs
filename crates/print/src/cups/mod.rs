@@ -8,10 +8,10 @@
 //!
 //! # Blocking and authorization
 //! The caller authorizes endpoint selection. The absolute exchange deadline covers all request
-//! writes and reply reads **after connection**. Standard-library DNS resolution and Unix socket
-//! connection are blocking OS calls outside that deadline. TCP connection attempts have their
-//! own timeout. This is not a whole-operation deadline API: do not call it on a UI thread or
-//! promise bounded completion for arbitrary named hosts/Unix listeners. No detached timeout
+//! writes and reply reads **after connection**. Each attempt to connect, to a Unix socket or over
+//! TCP, has a timeout of its own. Standard-library DNS resolution is a blocking OS call outside
+//! both. This is not a whole-operation deadline API: do not call it on a UI thread or
+//! promise bounded completion for arbitrary named hosts. No detached timeout
 //! thread is spawned; callers needing cancellation must supply a separately bounded transport.
 
 #[cfg(test)]
@@ -182,7 +182,7 @@ pub fn cups_reachable() -> bool {
 }
 
 /// Probe a caller-authorized endpoint without sending a print request.
-/// DNS and Unix connect have the blocking limitations documented on this module.
+/// DNS has the blocking limitation documented on this module.
 pub fn reachable(server: &Server) -> bool {
     connect(server).is_ok()
 }
@@ -190,7 +190,7 @@ pub fn reachable(server: &Server) -> bool {
 fn connect(server: &Server) -> std::io::Result<Stream> {
     match server {
         #[cfg(unix)]
-        Server::Unix(path) => UnixStream::connect(path).map(Stream::Unix),
+        Server::Unix(path) => craft_unix_connect::connect_unix(path, CONNECT_TIMEOUT).map(Stream::Unix),
         #[cfg(not(unix))]
         Server::Unix(_) => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Unix sockets unavailable")),
         Server::Named(host, port) => {

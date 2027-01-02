@@ -15,7 +15,9 @@
 //! [`is_rtl_paragraph`] gives a name's direction and [`elide`] cuts a right-to-left name at its
 //! logical end.
 
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use unicode_bidi::BidiClass::{self, AL, AN, B, BN, FSI, LRE, LRI, LRO, PDF, PDI, R, RLE, RLI, RLO, S, WS};
 use unicode_bidi::{BidiInfo, Level, bidi_class};
@@ -304,10 +306,18 @@ pub fn visual_order(levels: &[u8]) -> Vec<usize> {
 }
 
 /// The mirrored counterpart of `c` (Bidi_Mirroring_Glyph), for a character at an odd level (rule
-/// L4): `(` for `)`, `»` for `«`. `None` when it has none; some Bidi_Mirrored characters (`∑`)
-/// need a mirrored glyph from the font instead.
+/// L4). Either character of a pair gives the other one: `(` and `)`, `«` and `»`, `≤` and `≥`.
+/// `None` when it has none; some Bidi_Mirrored characters (`∑`) need a mirrored glyph from the font
+/// instead.
 pub fn mirror(c: char) -> Option<char> {
-    unicode_bidi_mirroring::get_mirrored(c)
+    // `get_mirrored` finds the first character of every pair, and of some pairs, such as `≤` and `≥`,
+    // not the second one. All pairs are in the Basic Multilingual Plane.
+    #[expect(clippy::disallowed_methods, reason = "the map holds each pair both ways")]
+    static MIRRORED: LazyLock<HashMap<char, char>> = LazyLock::new(|| {
+        let pairs = ('\0'..='\u{FFFF}').filter_map(|c| Some((c, unicode_bidi_mirroring::get_mirrored(c)?)));
+        pairs.flat_map(|(c, mirror)| [(c, mirror), (mirror, c)]).collect()
+    });
+    MIRRORED.get(&c).copied()
 }
 
 /// Whether `text` reads right to left as a paragraph: its first strong character is Hebrew,

@@ -1,12 +1,12 @@
 //! [`ColorWheel`]: a hue ring round a fixed saturation and brightness triangle, as PhotoCraft's Color Wheel.
 
 use super::area::{AreaShape, ColorArea};
-use super::channels::{channel_step, finite, primary, settled, spoken};
+use super::channels::{channel_step, finite, primary, settled, spoken, unset_values};
 use super::disc::nearest_within;
 use super::ramp::Gamut;
 use crate::AreaMode;
 use craft_behavior::nav::{NavShape, Roving};
-use craft_behavior::{HitLevel, HitPriority, HitShape, Metrics, Mixed, NavMove, PartKey, PressPhase, Sense};
+use craft_behavior::{GesturePhase, HitLevel, HitPriority, HitShape, Insets, Metrics, Mixed, NavMove, PartKey, PressPhase, Sense};
 use craft_theme::{ColorModel, HsbModel, ModelValues, Srgba};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, Outcome,
@@ -64,7 +64,7 @@ craft_ui::words! {
 pub enum WheelPart {
     /// The ring: a press or drag sets the hue to the pointer's angle.
     Ring,
-    /// The triangle: a press or drag sets saturation and brightness.
+    /// The triangle, or the square of a [`WheelInner::Square`] wheel: a press or drag sets saturation and brightness.
     Triangle,
 }
 
@@ -89,6 +89,9 @@ pub struct ColorWheelOutput {
     pub picked: Option<usize>,
     /// The marker a press is holding.
     pub held: Option<usize>,
+    /// The part a press, key or assistive action works on in this pass, even if the app refuses the value or it is
+    /// already shown. A held press can report `None`, as can a press or drag in the square that sets no new value.
+    pub part: Option<WheelPart>,
 }
 
 impl Outcome for ColorWheelOutput {
@@ -150,7 +153,7 @@ impl WheelGeometry {
         }
     }
 
-    /// How far the triangle's corners reach past it for a press: `reach`, at most half the ring's width.
+    /// How far the triangle's or the square's corners reach past it for a press: `reach`, at most half the ring's width.
     pub fn corner_reach(&self, reach: f32) -> f32 {
         reach.min((self.outer - self.inner) / 2.0).max(0.0)
     }
@@ -170,17 +173,31 @@ impl WheelGeometry {
     /// further along each direction from the centre.
     pub fn triangle_reach(&self, disc: f32, reach: f32) -> Vec<Pos2> {
         let corners = self.corners(reach);
-        // Every step round the ring, and the corners themselves so their tips are kept.
+        self.reach_outline(disc, &CORNER_TURNS.map(|turn| (TOP + turn).rem_euclid(360.0)), |dir| {
+            ray_to_triangle(self.center, dir, corners).unwrap_or(0.0)
+        })
+    }
+
+    /// The outline of what a press on the square takes: the disc of radius `disc` round the centre and the
+    /// [`square`](Self::square) with its corners `reach` points further out, whichever reaches further along each
+    /// direction from the centre.
+    fn square_reach(&self, disc: f32, reach: f32) -> Vec<Pos2> {
+        let half = (self.triangle + reach) / SQRT_2;
+        self.reach_outline(disc, &[45.0, 135.0, 225.0, 315.0], |dir| half / dir.x.abs().max(dir.y.abs()))
+    }
+
+    /// The outline round the centre at every step of the ring and at the angles `corners`, so that their tips are kept:
+    /// at the distance `edge` gives along a direction, at least `disc`.
+    fn reach_outline(&self, disc: f32, corners: &[f32], edge: impl Fn(Vec2) -> f32) -> Vec<Pos2> {
         let mut angles: Vec<f32> = (0..RING_STEPS).map(|k| k as f32 / RING_STEPS as f32 * 360.0).collect();
-        angles.extend(CORNER_TURNS.map(|turn| (TOP + turn).rem_euclid(360.0)));
+        angles.extend(corners);
         angles.sort_by(f32::total_cmp);
         angles.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
         angles
             .into_iter()
             .map(|hue| {
                 let dir = hue_direction(hue);
-                let edge = ray_to_triangle(self.center, dir, corners).unwrap_or(0.0);
-                self.center + dir * edge.max(disc)
+                self.center + dir * edge(dir).max(disc)
             })
             .collect()
     }
@@ -269,28 +286,35 @@ pub fn triangle_sv([hue, white, black]: [Pos2; 3], p: Pos2) -> Option<(f32, f32)
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColorWheelStyle {
+    /// The least size. The wheel fills its rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The least ring width, and the largest.
-    ring_min: f32,
-    ring_max: f32,
+    pub focus: FocusLook,
+    /// The least width of the ring, `size.icon.sm`, up to `ring_max`.
+    pub ring_min: f32,
+    /// The largest width of the ring: `size.control.md`.
+    pub ring_max: f32,
     /// The gap between the area's edge and the ring.
-    outer_inset: f32,
+    pub outer_inset: f32,
     /// The gap between the ring's inner edge and the circle round the triangle's corners or the square's.
-    triangle_inset: f32,
+    pub triangle_inset: f32,
     /// A press this far outside the ring still takes it, and this far inside its inner edge.
-    grab: f32,
-    /// How far past the triangle's corners a press still takes the triangle, at most half the ring's width.
-    corner_reach: f32,
+    pub grab: f32,
+    /// How far past the triangle's or the square's corners a press still takes it, at most half the ring's width.
+    pub corner_reach: f32,
     /// The edge round the ring and the triangle.
-    edge: StyleColor,
+    pub edge: StyleColor,
     /// The knobs.
-    knob: MarkerLook,
-    /// The least side of the picture, and the most it takes of the width it is given.
-    least: f32,
-    most: f32,
+    pub knob: MarkerLook,
+    /// The width the picture asks for where it is offered none. A narrower room shrinks it, down to `size.plot.height`.
+    pub least: f32,
+    /// The largest height the picture asks for where the host gives no [`ColorWheel::room_height`]: `size.plot.width`.
+    pub most: f32,
+    /// The padding round the field of the square inside the ring.
+    #[style(closed = "it is the padding of the square's picker; an `Adjust` of `PointPickerStyle` changes both")]
+    field_padding: Insets,
 }
 
 /// A hue ring round a saturation and brightness triangle, editing a colour's HSB values.
@@ -309,8 +333,9 @@ pub struct ColorWheelStyle {
 /// - The triangle stays put while the hue turns: pure hue at the top, white lower left, black lower right. A press
 ///   inside it, or just past a corner where the corners reach into the ring's grab, sets saturation and brightness.
 /// - Two Tab stops, the ring and then the triangle; then the markers, one roving stop, when there are any.
-/// - [`WheelInner::Square`]: the largest square inside the ring is a `ColorArea` with its own stop, keys and node; a
-///   press between the square and the ring sets the square's closest point.
+/// - [`WheelInner::Square`]: the largest square inside the ring is a `ColorArea` with its own stop, keys and node. It
+///   takes the square, its corners grown by `corner_reach`, and the disc inside the ring's grab. Just inside the
+///   ring's inner edge away from the corners, a press goes to the ring.
 /// - Markers: a click, Enter or Space on one reports [`picked`](ColorWheelOutput::picked); a press on one still drags
 ///   the ring and reports it as [`held`](ColorWheelOutput::held).
 /// - AccessKit: a `Group` named `label` holding a `Slider` for the hue (0 to 360, step 1, increment, decrement and
@@ -330,6 +355,12 @@ pub struct ColorWheel<'a> {
     #[prop]
     #[style_key]
     inner: WheelInner,
+    /// The height the host's layout leaves for the wheel. The wheel's side is then the smaller of the width it is
+    /// offered and this height, without the largest size of [`ColorWheelStyle::most`]; a height below
+    /// [`ColorWheelStyle::least`], or one that is not a number, counts as `least`. Without it, the width alone sets the
+    /// side, up to `most`. A wheel shown at a rect the host chose (`show_at`) fills that rect whatever this height.
+    #[prop(quantity = "height the host's layout leaves, in points")]
+    room_height: Option<f32>,
     /// Markers on the ring, one roving Tab stop after it; a click, Enter or Space picks one.
     #[prop]
     markers: &'a [Srgba],
@@ -338,20 +369,24 @@ pub struct ColorWheel<'a> {
     marker_names: Vec<Label>,
     picked: Option<usize>,
     held: Option<usize>,
+    used: Option<WheelPart>,
 }
 
 impl<'a> ColorWheel<'a> {
-    /// A wheel named `label` ("Color wheel") showing `values`, HSB values.
+    /// A wheel named `label` ("Color wheel") showing `values`, HSB values. While they are mixed, the ring sets a hue at
+    /// full saturation and brightness, and the triangle or the square shows and sets shades of red.
     pub fn new(label: impl Into<Label>, values: Bind<'a, ModelValues>) -> Self {
         ColorWheel {
             common: Common::new(),
             values,
             gamut: None,
             inner: WheelInner::Triangle,
+            room_height: None,
             markers: &[],
             marker_names: Vec::new(),
             picked: None,
             held: None,
+            used: None,
         }
         .label(label)
         .ltr_axis()
@@ -374,9 +409,9 @@ struct Held {
     marker: Option<usize>,
 }
 
-/// The HSB values the wheel shows when the host gives none.
+/// The HSB values the wheel shows and edits when the host gives none: a hue picked on the ring is that pure hue.
 fn blank() -> ModelValues {
-    ModelValues::new(HsbModel.id(), &[])
+    unset_values(&HsbModel)
 }
 
 /// The square's area over `values`: the one point-to-value mapping of the square, for the child and for a press
@@ -392,8 +427,8 @@ fn snapped(hue: f32) -> f32 {
 
 /// `base` with what a press at `pos` in `part` picks: the hue for the ring (to a multiple of 45 degrees when `snap`),
 /// saturation and brightness for the triangle (turned to `base`'s hue) or the square's closest point; `base` when
-/// `pos` picks nothing.
-fn value_at(geometry: &WheelGeometry, base: &ModelValues, part: WheelPart, inner: WheelInner, pos: Pos2, snap: bool) -> ModelValues {
+/// `pos` picks nothing. `field` is the square's field.
+fn value_at(geometry: &WheelGeometry, field: Rect, base: &ModelValues, part: WheelPart, inner: WheelInner, pos: Pos2, snap: bool) -> ModelValues {
     let mut out = *base;
     match (part, inner) {
         (WheelPart::Ring, _) => {
@@ -407,7 +442,7 @@ fn value_at(geometry: &WheelGeometry, base: &ModelValues, part: WheelPart, inner
                 out.values[2] = (b * 100.0).round();
             }
         }
-        (WheelPart::Triangle, WheelInner::Square) => out = square_area("", *base).value_at(geometry.square(), base, pos),
+        (WheelPart::Triangle, WheelInner::Square) => out = square_area("", *base).value_at(field, base, pos),
     }
     out
 }
@@ -468,6 +503,10 @@ impl Component for ColorWheel<'_> {
             metrics: Metrics::new(),
             least: tokens.size.plot.height,
             most: tokens.size.plot.width,
+            field_padding: match key.inner {
+                WheelInner::Triangle => Insets::uniform(0.0),
+                WheelInner::Square => square_area("", blank()).field_padding(cx),
+            },
             focus: cx.focus_look(),
             ring_min: tokens.size.icon.sm,
             ring_max: tokens.size.control.md,
@@ -485,7 +524,9 @@ impl Component for ColorWheel<'_> {
 
     /// A band across the width it is given, as tall as the square that fits it: the picture is centred in it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let most = cx.style.most.max(cx.style.least);
+        // The padding is added to this size, so the host's height holds it too. `f32::max` drops a NaN height.
+        let padding = cx.style.metrics.padding;
+        let most = self.room_height.map_or(cx.style.most, |height| height - padding.top - padding.bottom).max(cx.style.least);
         cx.picture_size(cx.style.least, f32::INFINITY, |width| width.min(most))
     }
 
@@ -503,12 +544,13 @@ impl Component for ColorWheel<'_> {
             .sense(Sense::DRAG | Sense::SETS_ON_PRESS | Sense::CLICK)
             .focusable()
             .focus_shape(FocusShape::Circle);
-        // The square of a `WheelInner::Square` wheel takes only that circle.
+        // The square of a `WheelInner::Square` wheel takes that circle and itself: its knob only drags, so the click of a
+        // press on it goes to the part of the wheel below, which is this one also in the square's corners.
         let disc = (geometry.inner - reach).max(0.0);
-        let inner_hit = match self.inner {
-            WheelInner::Triangle => HitShape::Polygon(geometry.triangle_reach(disc, corner_reach)),
-            WheelInner::Square => HitShape::circle(geometry.center, disc),
-        };
+        let inner_hit = HitShape::Polygon(match self.inner {
+            WheelInner::Triangle => geometry.triangle_reach(disc, corner_reach),
+            WheelInner::Square => geometry.square_reach(disc, corner_reach),
+        });
         let triangle =
             cx.part(TRIANGLE, inner_hit).sense(Sense::DRAG | Sense::SETS_ON_PRESS | Sense::CLICK).priority(HitPriority::new(HitLevel::Handle, 0));
         // The square is a child with its own stop; only the triangle is a stop of the wheel's.
@@ -536,6 +578,7 @@ impl Component for ColorWheel<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let geometry = ColorWheel::geometry(cx.style, cx.rect);
+        let field = ColorArea::field_in(geometry.square(), cx.style.field_padding);
         let inner = self.inner;
         let marker_reach = Marker::reach(&cx.style.knob, MarkerSize::Regular);
         let places = self.places(&geometry);
@@ -545,7 +588,8 @@ impl Component for ColorWheel<'_> {
             if !primary(&press) {
                 continue;
             }
-            if matches!(press.phase, PressPhase::Down { .. }) {
+            let down = matches!(press.phase, PressPhase::Down { .. });
+            if down {
                 if part == WheelPart::Ring {
                     cx.memory::<Held>().marker =
                         press.phase.start().and_then(|start| nearest_within(places.iter().map(|place| place.distance(start.origin)), marker_reach));
@@ -554,9 +598,13 @@ impl Component for ColorWheel<'_> {
                     cx.focus_part(key);
                 }
             }
+            let running = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
+            if down || (running && !matches!(press.phase, PressPhase::Cancel { .. })) {
+                self.used = Some(part);
+            }
             let now = current(&*cx);
             let snap = press.mods.shift;
-            cx.follow_press(key, |pos| Some(value_at(&geometry, &now, part, inner, pos, snap)));
+            cx.follow_press(key, |pos| Some(value_at(&geometry, field, &now, part, inner, pos, snap)));
         }
         let held = cx.memory::<Held>().marker;
         self.held = held;
@@ -587,12 +635,14 @@ impl Component for ColorWheel<'_> {
                 }
                 if let Some(next) = keyed(&now, part, mv, mods.extend) {
                     now = next;
+                    self.used = Some(part);
                     cx.set(now);
                 }
             }
         }
-        if let Some(value) = cx.intents().take_set_value_at(RING).filter(|value| value.is_finite() && !running) {
+        if let Some(value) = cx.intents().take_set_value_at(RING).filter(|_| !running) {
             now.values[0] = value.round().rem_euclid(360.0) as f32;
+            self.used = Some(WheelPart::Ring);
             cx.set(now);
         }
     }
@@ -656,6 +706,9 @@ impl Component for ColorWheel<'_> {
                 None => area,
             };
             let edit = ui.child("square", geometry.square(), area);
+            if edit.value().is_some() {
+                self.used = Some(WheelPart::Triangle);
+            }
             cx.adopt(&edit, &blank(), |point, mine| *mine = *point);
         }
         let draw = ui.draw();
@@ -676,8 +729,8 @@ impl Component for ColorWheel<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ColorWheelOutput {
-        let (picked, held) = (self.picked, self.held);
-        ColorWheelOutput { edit: cx.edit_response(), picked, held }
+        let (picked, held, part) = (self.picked, self.held, self.used);
+        ColorWheelOutput { edit: cx.edit_response(), picked, held, part }
     }
 }
 
