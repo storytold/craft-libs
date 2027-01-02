@@ -1647,8 +1647,9 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         state.apply_press(focused, on_app_widget)
     };
     if acts.is_empty() {
-        // A focus on loan that leaves with the layer around the borrower goes back to its lender below.
-        acts = match state.restored_focus(focused).filter(|_| state.running_loan().is_none()) {
+        // A focus on loan goes back to its lender below, not to what is around a borrower that is gone.
+        acts = match state.restored_focus(focused) {
+            _ if state.running_loan().is_some() => state.borrower_gone(focused),
             Some(rec) => state.give_back(rec),
             None => state.removed_focus(focused).unwrap_or_default(),
         };

@@ -8,12 +8,13 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
 use craft_ui::pickers::ComboBox;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::focus::{FocusTarget, Initial, request};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::runtime::focus::{FocusTarget, Initial, give_back_bar, request, take_for_bar};
+use craft_ui::testing::focus::{AccessActionKind, key_release};
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{NumberField, NumberPick, TextField, ZoomField};
-use egui::{Event, Id, Key, Modifiers, Pos2, Rect};
+use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -29,6 +30,13 @@ struct Held {
     lender: bool,
     popover: bool,
     ids: [Id; 5],
+    /// A popover that takes the focus, as an app's own dialog does; `alert_on_pick` opens it in the pass of a pick.
+    alert: bool,
+    alert_on_pick: bool,
+    /// The button takes the keyboard as a menu bar does (`true`) or gives it back in the next pass.
+    bar: Option<bool>,
+    lender_clicks: usize,
+    font_commits: usize,
 }
 
 const LENDER: usize = 0;
@@ -46,15 +54,33 @@ struct Scene {
 
 impl Scene {
     fn new(in_popover: bool) -> Self {
-        let held = Held { font: "Arial".to_owned(), note: String::new(), size: Some(12.0), lender: true, popover: false, ids: [Id::NULL; 5] };
+        let held = Held {
+            font: "Arial".to_owned(),
+            note: String::new(),
+            size: Some(12.0),
+            lender: true,
+            popover: false,
+            ids: [Id::NULL; 5],
+            alert: false,
+            alert_on_pick: false,
+            bar: None,
+            lender_clicks: 0,
+            font_commits: 0,
+        };
         let held = Rc::new(RefCell::new(held));
         let shown = Rc::clone(&held);
         let fixture = Fixture::new(move |ui| {
-            let Held { font, note, size, lender, popover, ids } = &mut *shown.borrow_mut();
+            let Held { font, note, size, lender, popover, ids, alert, alert_on_pick, bar, lender_clicks, font_commits } = &mut *shown.borrow_mut();
             let options: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), *family)).collect();
             if *lender {
                 let button = Button::new("Lender").show(ui);
                 ids[LENDER] = button.id;
+                *lender_clicks += usize::from(button.clicked());
+                match bar.take() {
+                    Some(true) => take_for_bar(ui.ctx(), button.id, FocusTarget::Id(button.id)),
+                    Some(false) => assert!(give_back_bar(ui.ctx()), "the bar took the keyboard from a stop"),
+                    None => {}
+                }
                 if in_popover {
                     Popover::new("Type", Bind::bound(popover)).opened_by(&button).initial_focus(Initial::Keep).show(ui, |ui, _| {
                         ids[FONT] = ComboBox::new("Font", Bind::bound(font), &options).show(ui).edit.response.id;
@@ -68,8 +94,15 @@ impl Scene {
             let view = CanvasView::new(canvas, Point::new(1000.0, 750.0), 1.0);
             ids[ZOOM] = ZoomField::new("Zoom", Some(view), Size::new(2000.0, 1500.0)).show(ui).response.id;
             if !in_popover {
-                ids[FONT] = ComboBox::new("Font", Bind::bound(font), &options).show(ui).edit.response.id;
+                let out = ComboBox::new("Font", Bind::bound(font), &options).show(ui);
+                ids[FONT] = out.edit.response.id;
+                let committed = out.edit.events.committed().is_some();
+                *font_commits += usize::from(committed);
+                *alert |= committed && std::mem::take(alert_on_pick);
             }
+            Popover::new("Alert", Bind::bound(alert)).at_point(Pos2::new(560.0, 300.0)).show(ui, |ui, _| {
+                Button::new("OK").show(ui);
+            });
         });
         let mut scene = Scene { fixture, held };
         scene.fixture.settle();
@@ -391,4 +424,127 @@ fn a_popover_forgets_a_borrowed_focus() {
     request(scene.fixture.ctx(), FocusTarget::Id(scene.id(NOTE)));
     scene.fixture.settle();
     assert_eq!((scene.focused(), scene.held.borrow().popover), (Some(NOTE), true));
+}
+
+/// A layer that takes the focus while it is on loan, opened by the app in the pass of a pick or while the list is open,
+/// gives it back to where it was before the press on the arrow, not to the field.
+#[trial]
+fn a_layer_that_opens_during_the_loan_gives_the_focus_back_to_the_lender() {
+    for lender in [None, Some(NOTE)] {
+        for by_pick in [true, false] {
+            let mut scene = Scene::new(false);
+            scene.focus(lender);
+            scene.click_arrow(FONT, "chevron");
+            if by_pick {
+                scene.held.borrow_mut().alert_on_pick = true;
+                scene.click_text("Georgia");
+            } else {
+                scene.held.borrow_mut().alert = true;
+                scene.fixture.settle();
+            }
+            assert!(scene.held.borrow().alert, "{lender:?}, by a pick {by_pick}: the popover is open");
+            assert!(!list_open(&mut scene.fixture), "{lender:?}, by a pick {by_pick}: the list is closed");
+            scene.key(Key::Escape);
+            assert!(!scene.held.borrow().alert, "{lender:?}, by a pick {by_pick}: Escape closes the popover");
+            assert_eq!(scene.focused(), lender, "{lender:?}, by a pick {by_pick}");
+        }
+    }
+}
+
+/// A menu bar that takes the keyboard while the list is open gives it back to the lender.
+#[trial]
+fn a_menu_bar_gives_the_keyboard_back_to_the_lender() {
+    let mut scene = Scene::new(false);
+    scene.focus(Some(NOTE));
+    scene.click_arrow(FONT, "chevron");
+    for (takes, focused) in [(true, LENDER), (false, NOTE)] {
+        scene.held.borrow_mut().bar = Some(takes);
+        scene.fixture.settle();
+        assert_eq!(scene.focused(), Some(focused), "the bar takes the keyboard: {takes}");
+    }
+}
+
+/// The repeats of an Enter that ended the typing in the field are none of the lender's: a button is not pressed by them.
+#[trial]
+fn a_held_enter_that_ends_the_typing_presses_no_lender() {
+    let mut scene = Scene::new(false);
+    scene.focus(Some(LENDER));
+    scene.click_arrow(FONT, "chevron");
+    scene.type_text("xyz");
+    scene.fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    for _ in 0..4 {
+        scene.fixture.frame(vec![key_repeat(Key::Enter, Modifiers::NONE)]);
+    }
+    scene.fixture.frame(vec![key_release(Key::Enter, Modifiers::NONE)]).settle();
+    assert_eq!((scene.font().as_str(), scene.focused()), ("Arialxyz", Some(LENDER)));
+    assert_eq!(scene.held.borrow().lender_clicks, 0, "the held Enter presses nothing");
+    scene.key(Key::Enter);
+    assert_eq!(scene.held.borrow().lender_clicks, 1, "a fresh one does");
+}
+
+/// Text an input method commits in the frame of the pick is none of the field's.
+#[trial]
+fn an_input_methods_text_behind_a_pick_stays_out_of_the_field() {
+    let mut scene = Scene::new(false);
+    scene.click_arrow(FONT, "chevron");
+    let at = scene.fixture.by_label("Georgia").expect("the row").center();
+    scene.fixture.frame(vec![moved(at)]).frame(vec![press(at)]);
+    scene.fixture.frame(vec![release(at), Event::Ime(ImeEvent::Commit("v".to_owned()))]).settle();
+    scene.click(EMPTY);
+    assert_eq!((scene.font().as_str(), scene.focused()), ("Georgia", None));
+}
+
+/// A pick is one commit, also where the keys put its text in the field before Enter picked it.
+#[trial]
+fn probe_commits_without_a_loan() {
+    for (how, close, font) in CLOSES.into_iter().filter(|(.., font)| *font == "Georgia") {
+        let mut scene = Scene::new(false);
+        scene.focus(Some(FONT));
+        scene.click_arrow(FONT, "chevron");
+        close(&mut scene);
+        scene.click(EMPTY);
+        assert_eq!((scene.font().as_str(), scene.held.borrow().font_commits), (font, 1), "{how}");
+    }
+}
+
+/// A field in a table's cell that goes away while its list is open gives the focus back to the lender, not to the table.
+#[trial]
+fn a_field_that_leaves_its_row_gives_the_focus_back() {
+    use craft_behavior::{ColumnKey, ColumnWidth, keyed};
+    use craft_ui::contract::{ColumnSpec, ShowCollection as _};
+    use craft_ui::list::ListRow;
+    use craft_ui::table::Table;
+    use egui::Vec2;
+    const SIZES: ColumnKey = ColumnKey::new("size");
+    let shown = Rc::new(RefCell::new((true, [Id::NULL; 2])));
+    let held = Rc::clone(&shown);
+    let mut fixture = Fixture::new(move |ui| {
+        let (with_field, ids) = &mut *held.borrow_mut();
+        let (with_field, field) = (*with_field, Rc::new(RefCell::new(ids[1])));
+        ids[0] = Button::new("Lender").show(ui).id;
+        let columns = vec![ColumnSpec::new(SIZES, "Size", ColumnWidth::fill(1.0))];
+        let presets = [8.0, 24.0].map(|size| Entry::new(NumberPick::Number(size), format!("{size} pt")));
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        let cell = Rc::clone(&field);
+        Table::<usize>::new("Styles", columns).show_items(ui, &source, &mut |_, icx| {
+            let row = ListRow::new("Caption").cells(icx.cells());
+            if !with_field {
+                return row;
+            }
+            let cell = Rc::clone(&cell);
+            let size = NumberField::new("Size", Bind::given(Some(12.0))).presets(&presets);
+            row.cell_field(SIZES, size, move |out| *cell.borrow_mut() = out.edit.response.id)
+        });
+        ids[1] = *field.borrow();
+    });
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+    let [lender, field] = shown.borrow().1;
+    request(fixture.ctx(), FocusTarget::Id(lender));
+    fixture.settle();
+    let arrow = fixture.part_rect(field, PartKey::new("presets")).expect("the field's arrow").center();
+    fixture.click_at(arrow).settle();
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(field), "the field has the focus");
+    shown.borrow_mut().0 = false;
+    fixture.settle();
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(lender));
 }

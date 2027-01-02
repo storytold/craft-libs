@@ -162,7 +162,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             })
     };
     let canvas_space = |press: &Press| plain_stop && ((over_canvas && fresh_space(press)) || (press.key == Key::Space && holds_command(press)));
-    let held_over = capture_holds_across_layers(ctx, &batch, modal, keyboard_popup);
+    let on_loan = focus::on_loan(ctx);
+    let held_over = capture_holds_across_layers(ctx, &batch, modal, keyboard_popup, on_loan);
     // The app reads the chord of a command it runs itself from egui's input, so a repeat with the chord's modifiers stays
     // there, as a fresh press of the chord does.
     let command_owns = |chord: &Chord| {
@@ -441,6 +442,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.pasted = pasted;
         stage.modal_open = modal;
         stage.keyboard_popup = keyboard_popup;
+        stage.on_loan = on_loan;
         stage.escape_mods = cancel_mods;
         stage.alt_tapped = alt_tapped;
     });
@@ -492,11 +494,12 @@ fn remap_mods(mods: &[(usize, Mods)], kept: &[bool]) -> Vec<(usize, Mods)> {
     mods.iter().map(|(at, held)| (kept.get(..*at).unwrap_or(kept).iter().filter(|stays| **stays).count(), *held)).collect()
 }
 
-/// Captures holds already in progress at a layer transition. A repeat before the release still belongs to that hold.
-fn capture_holds_across_layers(ctx: &Context, batch: &Batch, modal: bool, popup: Option<Id>) -> Vec<(Key, HeldAcross, Option<usize>)> {
+/// Captures holds already in progress at a layer transition, or where a focus on loan went back, as after the Enter that
+/// ended the borrower's typing. A repeat before the release still belongs to that hold.
+fn capture_holds_across_layers(ctx: &Context, batch: &Batch, modal: bool, popup: Option<Id>, on_loan: bool) -> Vec<(Key, HeldAcross, Option<usize>)> {
     current(ctx, |stage| {
         let modal_changed = modal != stage.modal_open;
-        let popup_changed = popup != stage.keyboard_popup;
+        let popup_changed = popup != stage.keyboard_popup || (stage.on_loan && !on_loan);
         let held: Vec<_> = batch
             .previous_holds
             .iter()

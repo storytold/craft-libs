@@ -26,12 +26,12 @@ pub(super) fn dismissal(
 ) -> Option<CloseReason> {
     let dismiss = layer.overlay.dismiss;
     // Both start from actual layer membership; any opt-in opener Escape eligibility is handled separately.
-    let inside = focus::focus_in_layer(ctx, layer.id);
+    let inside = focus::focus_rests_in_layer(ctx, layer.id);
     let was_inside = memory.focus.inside;
     if let Some(now) = inside {
         memory.focus.inside = now;
     }
-    if let Some(reason) = escape(ctx, layer, scope, inside, was_inside) {
+    if let Some(reason) = escape(ctx, layer, scope, focus::focus_in_layer(ctx, layer.id), was_inside) {
         return Some(reason);
     }
     // A layer that stays open under a modal (an alert its own field raised) leaves the modal's presses and focus to it,
@@ -116,12 +116,12 @@ pub(super) fn dismissal(
 /// window gets after a press in it ([`dismissal`]).
 pub(super) fn opener_dismissal(ctx: &Context, layer: &Layer<'_>, scope: FocusPolicy, memory: &mut LayerMemory) -> Option<CloseReason> {
     let dismiss = layer.overlay.dismiss;
-    let inside = focus::focus_in_layer(ctx, layer.id);
+    let inside = focus::focus_rests_in_layer(ctx, layer.id);
     let was_inside = memory.focus_at_opener.inside;
     if let Some(now) = inside {
         memory.focus_at_opener.inside = now;
     }
-    if let Some(reason) = escape(ctx, layer, Some(scope), inside, was_inside) {
+    if let Some(reason) = escape(ctx, layer, Some(scope), focus::focus_in_layer(ctx, layer.id), was_inside) {
         return Some(reason);
     }
     if dismiss.enter && overlay::top(ctx) == Some(layer.id) && keys::take_submit(ctx) {

@@ -1258,9 +1258,15 @@ pub(crate) fn input_hook(
                 later.push(arrived.clone());
                 return false;
             }
-            closes_list |= record.on_loan
+            let may_close = record.on_loan
                 && (matches!(arrived.event, egui::Event::PointerButton { .. })
                     || matches!(read, KeyEvent::Press { key: Key::Enter | Key::Escape, .. }));
+            closes_list |= may_close;
+            // Text an input method sends behind it waits too, except the end of a composition that it ends.
+            if may_close && split.is_none() {
+                let behind = crate::runtime::ime::split_behind(ctx, viewport, batch.place);
+                split = crate::runtime::ime::queued_edits_behind(ctx, viewport, behind).then_some(behind);
+            }
             // Only now: a press held for a later frame is read again, by the focus of then.
             if let Some(chord) = alt_gr {
                 arrived.event = chord;

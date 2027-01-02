@@ -149,7 +149,7 @@ fn recall_shown(layer: &Layer<'_>, ctx: &Context, appears: bool) -> LayerMemory 
     if appears {
         let pointed = popups::pointed(ctx, layer.id);
         let keeps = pointed && layer.overlay.focus.initial == focus::Initial::FirstUnlessPointed;
-        let kept_on = if keeps { focus::focused_stop(ctx) } else { None };
+        let kept_on = if keeps { focus::resting_stop(ctx) } else { None };
         return LayerMemory { pointed, kept_on, ..LayerMemory::default() };
     }
     let mut memory = recall(layer, ctx);
@@ -182,7 +182,8 @@ fn scope_focus(policy: FocusPolicy, pointed: bool) -> FocusPolicy {
 /// anchor's key focus belongs to the component that opened it: a press moves the key focus onto that component only at the
 /// end of the frame that opens the layer, so the stop focused then is the previous one. A layer the app opens from a
 /// recorded opener (a button whose click the app answers) returns focus to that opener's stop, or to the stop inside it
-/// that held focus (a row's part of a list whose menu the keyboard opened), as a menu button gives focus back.
+/// that held focus (a row's part of a list whose menu the keyboard opened), as a menu button gives focus back. A focus
+/// on loan to a field for its open list goes back to the stop that lent it.
 fn opener_stop(ctx: &Context, layer: &Layer<'_>) -> Option<focus::StopKey> {
     let overlay = layer.overlay;
     let owned = keeps_anchor(overlay).then(|| focus::stop_rec(ctx, (layer.owner, None))).flatten();
@@ -197,7 +198,8 @@ fn opener_stop(ctx: &Context, layer: &Layer<'_>) -> Option<focus::StopKey> {
         inside.or_else(|| focus::stop_rec(ctx, (first.id, None)))
     });
     let recorded = recorded.map(|rec| rec.stop.key());
-    owned.map(|rec| rec.stop.key()).or(pressed).or(recorded).or_else(|| focus::focused_stop(ctx))
+    let focused = || if keeps_anchor(overlay) { focus::focused_stop(ctx) } else { focus::resting_stop(ctx) };
+    owned.map(|rec| rec.stop.key()).or(pressed).or(recorded).or_else(focused)
 }
 
 /// Whether the layer leaves the key focus on the stop it was opened from while it is in use (`Initial::KeepAnchor`).

@@ -17,15 +17,16 @@ use craft_font_manager::{Catalog, FontEnv};
 use craft_theme::{Contrast, Mode, Variant};
 use craft_ui::buttons::{Button, ControlPlace, PushButtonLook};
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, Entry, Show as _};
 use craft_ui::fonts::FontRef;
 use craft_ui::runtime::env::{Label, RootEnv, with_env};
+use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, secondary, trackpad, wheel_lines};
+use craft_ui::testing::pointer::{moved, press, release, secondary, trackpad, wheel_lines};
 use craft_ui::testing::{Fixture, Room, last_frame_derived_builds, trial};
-use craft_ui::text::FieldStyle;
+use craft_ui::text::{FieldStyle, NumberField, NumberPick};
 use egui::{Color32, Event, Key, Modifiers, Shape};
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
@@ -4250,4 +4251,60 @@ fn a_control_in_the_list_keeps_the_loan() {
     fx.click(&row).settle();
     assert!(fx.by_label("Inter: Abc").is_none(), "the pick closes the list");
     assert_eq!(fx.focused_stop(), None, "the pick gives the focus back");
+}
+
+/// The arrow of the next field takes the loan over from the picker's list, which the picker's arrow opened or its name.
+/// The focus then goes back to where it was before, or to the picker that was clicked into.
+#[trial]
+fn the_next_fields_arrow_lends_after_the_font_list_too() {
+    for by_arrow in [true, false] {
+        let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]);
+        let ids = Rc::new(Cell::new((egui::Id::NULL, egui::Id::NULL)));
+        let (shown, mut family, mut size) = (Rc::clone(&ids), "Inter".to_owned(), Some(12.0));
+        // The size field comes first, so that the font list does not cover its arrow.
+        let mut fx = Fixture::new(move |ui| {
+            let presets = [8.0, 12.0, 24.0].map(|size| Entry::new(NumberPick::Number(size), format!("{size} pt")));
+            let number = NumberField::new("Size", Bind::bound(&mut size)).presets(&presets).show(ui).response.id;
+            let font = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).show(ui).edit.response.id;
+            shown.set((font, number));
+        });
+        fx.in_room(Room::Window);
+        fx.settle();
+        let (font, number) = ids.get();
+        if by_arrow {
+            let arrow = fx.part_rect(font, PartKey::new("chevron")).expect("the font's arrow").center();
+            fx.click_at(arrow).settle();
+        } else {
+            open_focused(&mut fx, font);
+        }
+        assert!(fx.by_label("Inter").is_some(), "by the arrow {by_arrow}: the font list is open");
+        let arrow = fx.part_rect(number, PartKey::new("presets")).expect("the size's arrow").center();
+        fx.click_at(arrow).settle();
+        assert_eq!(fx.focused_stop().map(|(stop, _)| stop), Some(number), "by the arrow {by_arrow}: the size field has the focus");
+        fx.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(fx.focused_stop().map(|(stop, _)| stop), (!by_arrow).then_some(font), "by the arrow {by_arrow}");
+    }
+}
+
+/// Focuses the picker `font` and opens its list with the keyboard.
+fn open_focused(fx: &mut Fixture, font: egui::Id) {
+    request(fx.ctx(), FocusTarget::Id(font));
+    fx.settle();
+    fx.key(Key::ArrowDown, Modifiers::ALT).settle();
+}
+
+/// A pick by mouse ends the loan at once where a query is typed in the field too: a letter in the next frame is no text of
+/// the field, and the pick is the only commit.
+#[trial]
+fn a_pick_after_a_query_ends_the_loan() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), Vec::new());
+    let id = seen.borrow().id.expect("the picker ran");
+    let arrow = fx.part_rect(id, PartKey::new("chevron")).expect("the arrow").center();
+    fx.click_at(arrow).settle();
+    fx.type_text("Int").settle();
+    let row = fx.by_label("Inter").expect("the query lists Inter").center();
+    fx.frame(vec![moved(row)]).frame(vec![press(row)]).frame(vec![release(row)]);
+    fx.frame(vec![Event::Text("v".to_owned())]).settle();
+    assert_eq!(fx.focused_stop(), None, "the focus is back where it was");
+    assert_eq!((seen.borrow().family.as_str(), seen.borrow().picks.len()), ("Inter", 1), "one pick, and the letter went elsewhere");
 }

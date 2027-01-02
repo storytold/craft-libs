@@ -620,7 +620,9 @@ pub(crate) struct Stage {
     modal_open: bool,
     /// The popup that held or redirected the keyboard focus in the previous pass.
     keyboard_popup: Option<Id>,
-    /// Keys held across a modal or popup transition, until their hold ends.
+    /// The focus was on loan at the previous pass (`focus::on_loan`).
+    on_loan: bool,
+    /// Keys held across a modal or popup transition or the end of a loan, until their hold ends.
     held_over: Vec<(Key, HeldAcross)>,
     /// The Space held down began as the canvas's, over the document canvas with a control focused elsewhere: its repeats
     /// are the canvas's too, whether or not its press fired a command that holds the key.

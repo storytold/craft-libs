@@ -11,7 +11,7 @@ mod press;
 #[doc(hidden)]
 pub mod registration;
 
-pub(crate) use loan::{give_back, lend, lender, note_popup};
+pub(crate) use loan::{give_back, lend, lender, note_popup, on_loan, resting_stop};
 pub(crate) use nav::{enter_row, field_left_by, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
 pub(crate) use registration::{Group, Stop};
@@ -992,7 +992,8 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
         for (id, mut scope) in placed.scopes {
             // A replayed scope keeps the opener the last pass held: an overlay's scope, the one kind that notes an opener,
             // took it in the pass that first showed the layer, which ran.
-            scope.opener = opener(state, id, None, focused, false);
+            let anchored = scope.policy.initial == Initial::KeepAnchor;
+            scope.opener = opener(state, id, None, focused, false, anchored);
             if scope.entering.is_none() {
                 state.seen.insert(id, frame);
             }
@@ -1220,7 +1221,7 @@ pub(crate) fn push_scope_from(
         // A scope that takes the focus only from the keyboard has no opener the pointer left focused.
         let focused = focused.filter(|_| !back && (policy.initial != Initial::KeyboardControl || state.visible));
         let noted = noted.filter(|_| !back);
-        let opener = opener(state, id, noted, focused, entering == Some(true));
+        let opener = opener(state, id, noted, focused, entering == Some(true), policy.initial == Initial::KeepAnchor);
         state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None, pane_boundary: false, pane_order: None });
         state.scope_order.push(id);
         let first = state.stops.len();
@@ -1240,16 +1241,19 @@ pub(crate) fn nest_scope(ctx: &Context, id: Id, parent: Id) {
 
 /// The opener of the scope `id` registered in the running pass, by a run or a replay alike: taken once, when the scope
 /// first appears (and again each time its layer appears anew, `entering`), as the stop `noted` or else the stop of the
-/// focused widget `focused`; then kept from the pass before, with what focus entering it noted there (`note_entry`). It
-/// is never taken again from the focus of a later pass, which may be a stop inside the scope itself. A layer that
-/// appears anew while the pass before still showed it (a dialog that replaces an open one under the same id) keeps the
-/// opener of the one it replaces, unless the focus stands outside them: a stop inside is gone once the layer closes.
-fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, entering: bool) -> Option<StopKey> {
+/// focused widget `focused`, or the stop that lent it the focus (`State::resting`); then kept from the pass before, with
+/// what focus entering it noted there (`note_entry`). It is never taken again from the focus of a later pass, which may be
+/// a stop inside the scope itself. A layer that appears anew while the pass before still showed it (a dialog that replaces
+/// an open one under the same id) keeps the opener of the one it replaces, unless the focus stands outside them: a stop
+/// inside is gone once the layer closes. `anchored`: the scope leaves the focus on its opener (`Initial::KeepAnchor`).
+fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, entering: bool, anchored: bool) -> Option<StopKey> {
     let last = state.last_scopes.get(&id);
     if let Some(last) = last.filter(|_| !entering) {
         return last.opener;
     }
-    let at = noted.or_else(|| focused.map(|root| state.focused.get(&root).copied().unwrap_or((root, None))));
+    let now = focused.map(|root| state.focused.get(&root).copied().unwrap_or((root, None)));
+    // A scope that leaves the focus on its opener takes its keys from the focused stop, also where that has it on loan.
+    let at = noted.or_else(|| if anchored { now } else { now.and_then(|now| state.resting(Some(now))) });
     let inside = |at: StopKey| state.last_stops.iter().any(|rec| rec.stop.key() == at && state.within(rec.scope, id));
     match last.filter(|last| !last.closing) {
         Some(replaced) if at.is_none_or(inside) => replaced.opener,
@@ -1351,13 +1355,13 @@ pub fn takes_letters(keys: &KeyUse) -> bool {
 }
 
 /// A registered menu bar takes the keyboard (F10, a lone Alt): focus moves to `target`, a stop of the bar, in this
-/// pass, and the stop that held it is remembered for [`give_back_bar`]. With nothing focused, that is the window's
-/// document canvas, the key target then: a shortcut pressed on the bar (Space, the canvas's momentary Hand) matches
-/// there and gives the keyboard back to it, as Escape does. Focus already inside the bar leaves the remembered stop
-/// as it is.
+/// pass, and the stop that held it is remembered for [`give_back_bar`]: the lender, where the focus is on loan to a field
+/// for its open list. With nothing focused, that is the window's document canvas, the key target then: a shortcut pressed
+/// on the bar (Space, the canvas's momentary Hand) matches there and gives the keyboard back to it, as Escape does. Focus
+/// already inside the bar leaves the remembered stop as it is.
 #[doc(hidden)]
 pub fn take_for_bar(ctx: &Context, bar: Id, target: FocusTarget) {
-    let held = focused_stop(ctx).filter(|(id, _)| *id != bar);
+    let held = resting_stop(ctx).filter(|(id, _)| *id != bar);
     let in_bar = held.is_none() && is_focused(ctx, bar);
     let from_nothing = held.is_none() && !in_bar;
     with(ctx, |state| {
@@ -2546,25 +2550,8 @@ pub(crate) fn opener_takes_keys(ctx: &Context, need: KeyNeed) -> bool {
 
 /// Whether the focus is in the focus scope of the layer `layer`, or, for an `Initial::KeepAnchor` scope, on the stop
 /// the layer opened from: that scope leaves the focus on its opener while its list is in use. `None` when nothing
-/// is focused. The layer's dismissal and its Escape both read it.
-///
-/// A focus on loan (`loan::lend`) counts as where its lender is, so that no layer takes the loan for the focus coming
-/// or its end for the focus leaving. Only what the borrower opened, such as its list, counts the borrower.
+/// is focused. A layer's Escape and the key routing read it: a borrowed focus counts where it is, as the keys go there.
 pub(crate) fn focus_in_layer(ctx: &Context, layer: Id) -> Option<bool> {
-    let lent = with(ctx, |state| {
-        let loan = state.running_loan()?;
-        let scope = state.scopes.get(&layer).or_else(|| state.last_scopes.get(&layer));
-        let opened = layer == loan.layer || scope.and_then(|scope| scope.opener).is_some_and(|(id, _)| id == loan.borrower);
-        (!opened).then(|| {
-            let held = loan.held?;
-            let rec = state.find_stop(held)?;
-            let anchored = scope.is_some_and(|scope| scope.policy.initial == Initial::KeepAnchor && scope.opener == Some(held));
-            Some(anchored || state.within(rec.scope, layer))
-        })
-    });
-    if let Some(inside) = lent {
-        return inside;
-    }
     if focus_in_scope(ctx, layer)? {
         return Some(true);
     }
@@ -2573,4 +2560,23 @@ pub(crate) fn focus_in_layer(ctx: &Context, layer: Id) -> Option<bool> {
         (scope.policy.initial == Initial::KeepAnchor).then_some(scope.opener).flatten()
     });
     Some(opener.is_some_and(|stop| focused_stop(ctx) == Some(stop)))
+}
+
+/// `focus_in_layer`, with a focus on loan (`loan::lend`) where its lender is: a layer that closes when the focus leaves it
+/// takes neither the loan for the focus coming in nor its end for the focus leaving. The list the focus is on loan for,
+/// what opened inside it and the other layers the borrower opened count the focus where it is.
+pub(crate) fn focus_rests_in_layer(ctx: &Context, layer: Id) -> Option<bool> {
+    let now = focus_in_layer(ctx, layer);
+    let lent = with(ctx, |state| {
+        let loan = state.loan_in_use()?;
+        let scope = state.scopes.get(&layer).or_else(|| state.last_scopes.get(&layer));
+        let opened = state.within(Some(layer), loan.layer) || scope.and_then(|scope| scope.opener).is_some_and(|(id, _)| id == loan.borrower);
+        (!opened).then(|| {
+            let held = loan.held?;
+            let rec = state.find_stop(held)?;
+            let anchored = scope.is_some_and(|scope| scope.policy.initial == Initial::KeepAnchor && scope.opener == Some(held));
+            Some(anchored || state.within(rec.scope, layer))
+        })
+    });
+    lent.unwrap_or(now)
 }
