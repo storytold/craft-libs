@@ -77,6 +77,8 @@ pub(crate) struct RowInfo {
     /// Later entries win: the `Shd` arrays override the `Shd80` fallback before them, and an
     /// automatic `Shd` (`None`) clears it.
     shading: Vec<(u8, Option<Rgb>)>,
+    /// The borders each cell's TC80 sets, by (pre-merge) cell index; cells that set none are absent.
+    cell_borders: Vec<(u8, Borders)>,
     widths: Vec<(u8, f32)>,
     width_pcts: Vec<(u8, f32)>,
     valign: Vec<(u8, VAlign)>,
@@ -162,7 +164,10 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
             P_IN_TABLE => r.in_table = prl.operand.first().copied().unwrap_or(0) != 0,
             P_TTP => r.ttp = prl.operand.first().copied().unwrap_or(0) != 0,
             P_ITAP => r.depth = i32_of(&prl).unwrap_or(0).max(0) as u32,
-            T_DEF_TABLE => r.edges = def_table_edges(prl.operand),
+            T_DEF_TABLE => {
+                r.edges = def_table_edges(prl.operand);
+                r.cell_borders = def_table_cell_borders(prl.operand);
+            }
             T_TABLE_HEADER => r.header = prl.operand.first().copied().unwrap_or(0) != 0,
             T_CANT_SPLIT | T_CANT_SPLIT_90 => r.cant_split = prl.operand.first().copied().unwrap_or(0) != 0,
             T_ROW_HEIGHT => {
@@ -339,6 +344,9 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
         }
         if let Some((_, s)) = info.shading.iter().rfind(|(k, _)| *k == i) {
             props.shading = *s;
+        }
+        if let Some((_, b)) = info.cell_borders.iter().find(|(k, _)| *k == i) {
+            props.borders = Some(*b);
         }
         if let Some((_, v)) = info.valign.iter().rfind(|(k, _)| *k == i) {
             props.valign = Some(*v);
@@ -568,6 +576,27 @@ fn def_table_edges(operand: &[u8]) -> Vec<f32> {
     edges
 }
 
+/// The borders each cell's TC80 sets, from a `sprmTDefTable` operand: after the edges, a 20-byte
+/// TC80 per cell (flags, width, then the top, left, bottom and right Brc80s). A side of all
+/// zeros is not set (the table's border shows); all ones is nil (no border, over the table's).
+/// A cell that sets no side is left out; a missing or cut-off TC80 is ignored.
+fn def_table_cell_borders(operand: &[u8]) -> Vec<(u8, Borders)> {
+    let itc = operand.get(2).copied().unwrap_or(0) as usize;
+    let tcs = operand.get(3 + (itc + 1) * 2..).unwrap_or(&[]);
+    let mut out = Vec::new();
+    for (i, tc) in tcs.as_chunks::<20>().0.iter().take(itc.min(MAX_COLS)).enumerate() {
+        let side = |k: usize| match tc.get(4 + k * 4..8 + k * 4) {
+            Some([0, 0, 0, 0]) | None => None,
+            Some(b) => fmt::brc80(b),
+        };
+        let b = Borders { top: side(0), left: side(1), bottom: side(2), right: side(3), ..Default::default() };
+        if b != Borders::default() {
+            out.push((i as u8, b));
+        }
+    }
+    out
+}
+
 /// Table borders from `sprmTTableBorders80`: cb (0x18) then six Brc80s in the order top,
 /// left, bottom, right, inside-horizontal, inside-vertical, read as paragraph borders are.
 fn table_borders(operand: &[u8]) -> Option<Borders> {
@@ -578,7 +607,7 @@ fn table_borders(operand: &[u8]) -> Option<Borders> {
 /// Background colour from a 10-byte `Shd`: cvFore, cvBack (COLORREFs), ipat. Solid patterns
 /// show the foreground; clear (0) and the other patterns show the background (Word writes a
 /// plain cell fill as clear with cvBack); nil (0xFFFF) and automatic colours are no fill.
-fn shd_rgb(b: &[u8]) -> Option<Rgb> {
+pub(crate) fn shd_rgb(b: &[u8]) -> Option<Rgb> {
     let cv = |b: &[u8]| -> Option<Rgb> {
         match b {
             [_, _, _, 0xFF] => None, // fAuto
@@ -597,7 +626,7 @@ fn shd_rgb(b: &[u8]) -> Option<Rgb> {
 /// Background colour from a 2-byte `Shd80` (icoFore, icoBack, ipat bit-fields). As in
 /// [`shd_rgb`], solid shows the foreground and clear (0) the background, which is how Word
 /// 97 writes a plain fill; ico 0 is automatic (no fill).
-fn shd80_rgb(b: &[u8]) -> Option<Rgb> {
+pub(crate) fn shd80_rgb(b: &[u8]) -> Option<Rgb> {
     let v = u16::from_le_bytes([*b.first()?, *b.get(1)?]);
     let fore = v & 0x1F;
     let back = (v >> 5) & 0x1F;
