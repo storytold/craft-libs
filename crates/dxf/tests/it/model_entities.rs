@@ -144,8 +144,11 @@ fn caret_encoding() {
     assert_eq!(decode_contents("a^Ib^Jc^ d^2^"), "a\tb\nc^d^2^");
     assert_eq!(decode_line("a^Ib^Jc^ d"), "a\tb^Jc^d", "a single line has no line feed");
     assert_eq!(encode_contents("a\tb\nc^d\u{7}"), "a^Ib^Jc^ d", "other control characters are dropped");
+    assert_eq!(decode_contents("A^MB^M^JC"), "A\rB\r\nC");
+    assert_eq!(decode_line("A^MB"), "A^MB", "a single line has no carriage return");
+    assert_eq!(encode_contents("A\rB\r\nC"), "A^MB^M^JC");
     assert_eq!(encode_line("10^2\t"), "10^ 2^I");
-    for s in ["", "plain", "10^2", "tab\there", "^^ ^I"] {
+    for s in ["", "plain", "10^2", "tab\there", "^^ ^I", "a\rb", "a\r\nb"] {
         assert_eq!(decode_line(&encode_line(s)), s);
         assert_eq!(decode_contents(&encode_contents(s)), s);
     }
