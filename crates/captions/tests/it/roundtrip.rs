@@ -313,3 +313,20 @@ fn interrupted_load_keeps_extended_characters_and_repeated_basic_pairs() {
         }
     }
 }
+
+/// A cue that ends when it starts is skipped with a warning that says so, not that it ends
+/// before it starts; one that does end before it starts still says that.
+#[test]
+fn a_cue_with_no_duration_is_reported_as_such() {
+    let cases = [
+        (Format::Srt, "1\n00:00:01,000 --> 00:00:01,000\nx\n\n2\n00:00:02,000 --> 00:00:01,500\ny\n"),
+        (Format::WebVtt, "WEBVTT\n\n00:01.000 --> 00:01.000\nx\n\n00:02.000 --> 00:01.500\ny\n"),
+    ];
+    for (format, text) in cases {
+        let doc = parse(text.as_bytes(), format).unwrap();
+        assert!(doc.cues.is_empty(), "{format:?}");
+        let [none, backwards] = doc.warnings.as_slice() else { panic!("{format:?}: {:?}", doc.warnings) };
+        assert!(none.contains("00:00:01") && none.contains("ends when it starts"), "{format:?}: {none}");
+        assert!(backwards.contains("00:00:02") && backwards.contains("end before start"), "{format:?}: {backwards}");
+    }
+}
