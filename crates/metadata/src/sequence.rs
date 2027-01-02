@@ -26,7 +26,10 @@ use craft_tiff::{Ifd, Tiff};
 use serde::{Deserialize, Serialize};
 
 /// How the shutter was released, and the photo's frame number within that press.
+///
+/// Built with [`CaptureSequence::new`]: more of what a camera records about a press may be added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CaptureSequence {
     /// The drive mode the photo was taken in.
     pub drive: Drive,
@@ -51,6 +54,18 @@ pub enum Drive {
 }
 
 impl CaptureSequence {
+    /// A photo taken in `drive` as frame `frame` of its press (0 for a single shot).
+    pub fn new(drive: Drive, frame: u32) -> Self {
+        Self { drive, frame, pre_capture: None }
+    }
+
+    /// The same, with whether the frame was pre-captured (`None`: the body's records aren't known to say).
+    #[must_use]
+    pub fn with_pre_capture(mut self, pre_capture: Option<bool>) -> Self {
+        self.pre_capture = pre_capture;
+        self
+    }
+
     /// The frame number within a press of the shutter, when the photo was taken in continuous drive as
     /// part of one (1 is a press's first frame); `None` for a single shot or another drive mode.
     pub fn press_frame(&self) -> Option<u32> {
@@ -106,7 +121,7 @@ pub(crate) fn sony(ifd: &Ifd, model: Option<&str>) -> Option<CaptureSequence> {
         2 => Drive::Continuous,
         v => Drive::Other(v),
     };
-    Some(CaptureSequence { drive, frame: u32::from(short(SEQUENCE_NUMBER)?), pre_capture: pre_capture(ifd, model) })
+    Some(CaptureSequence::new(drive, u32::from(short(SEQUENCE_NUMBER)?)).with_pre_capture(pre_capture(ifd, model)))
 }
 
 #[cfg(test)]

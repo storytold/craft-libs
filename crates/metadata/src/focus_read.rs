@@ -59,6 +59,7 @@ const SIZED_BLOCKS: [(u16, u64); 2] =
 
 /// What [`read_header`] found, and what it cost.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct HeaderRead {
     /// The focus point a whole-file read gives: [`crate::extract`]`(file).focus`, or for a HEIF, which
     /// [`crate::extract`] does not open, [`crate::read_exif`] of the Exif [`craft_heif::items::read`] returns.
