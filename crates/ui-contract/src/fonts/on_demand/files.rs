@@ -270,7 +270,9 @@ fn file_names(script: &str) -> &'static [&'static str] {
             "kinnari",
             "norasi",
         ],
-        "Laoo" => &["notosanslao", "notosanslaoui", "notoseriflao", "leelawui", "laosangammn", "laomn", "phetsarathot", "saysetthaot"],
+        "Laoo" => {
+            &["notosanslao", "notosanslaoui", "notoseriflao", "leelawui", "laoui", "dokchamp", "laosangammn", "laomn", "phetsarathot", "saysetthaot"]
+        }
         "Khmr" => {
             &["notosanskhmer", "notosanskhmerui", "notoserifkhmer", "leelawui", "daunpenh", "khmersangammn", "khmermn", "khmeros", "khmerossys"]
         }
