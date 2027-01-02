@@ -33,8 +33,9 @@ pub(super) const MAX_SYMBOL_PIXELS: usize = 1 << 24;
 pub(super) const MAX_CODED_SYMBOLS: usize = (1 << 15) - 1;
 
 /// The most symbol instances one text region places. `hayro-jbig2`, the decoder the Craft apps render JBIG2 with,
-/// refuses a text region of more than 10,000 (a page it then draws blank), so a page with more is
-/// placed by several regions, each over a band of rows, all referring to the one dictionary.
+/// used to refuse a text region of more than 10,000 (storytold/pdfcraft#10667), and released apps
+/// still draw such a page blank, so a page with more is placed by several regions, each over a band
+/// of rows, all referring to the one dictionary.
 const MAX_REGION_INSTANCES: usize = 10_000;
 
 /// The most symbols a group's shared dictionary holds ([`encode_shared`]): half of what a page may
@@ -961,7 +962,7 @@ mod tests {
         let (data, columns, rows) = codes(max + 1, 0);
         let past = page(&data, columns).unwrap();
         assert!(plan_within(&past, columns, rows, 1, None, None, max).is_none() && plan_within(&past, columns, rows, 2, None, None, max).is_none());
-        if craft_testkit::hostile::divisor() > 1 {
+        if !craft_testkit::hostile::full_run("a page with as many distinct marks as are coded") {
             return;
         }
         let (data, columns, rows) = codes(MAX_CODED_SYMBOLS, 0);
@@ -1350,8 +1351,8 @@ mod tests {
     /// in. Ten marks of the first image are in two images after it, with 464 first seen there.
     #[test]
     fn past_the_marks_a_group_holds_later_ones_arent_shared() {
-        // 66,000 marks coded in four images: nightly only.
-        if craft_testkit::hostile::divisor() > 1 {
+        // Nightly only.
+        if !craft_testkit::hostile::full_run("66,000 marks coded in four images") {
             return;
         }
         let (a, b) = (samples(&combs(0..40_000)), samples(&combs(40_000..65_536)));
@@ -1372,8 +1373,8 @@ mod tests {
     /// or a generic region, whichever is smaller).
     #[test]
     fn past_the_shared_limit_the_most_widely_held_marks_are_shared() {
-        // 50,000 marks coded in three images: nightly only.
-        if craft_testkit::hostile::divisor() > 1 {
+        // Nightly only.
+        if !craft_testkit::hostile::full_run("50,000 marks coded in three images") {
             return;
         }
         let (both, first) = (combs(0..20_000), combs(0..10_000));

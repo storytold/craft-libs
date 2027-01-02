@@ -27,12 +27,13 @@ const SAMPLE_ASPECT: (u16, u16) = (3, 1);
 pub struct StrokeButtonStyle {
     /// The field well.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     /// No padding of its own: the face carries the field's.
     #[style(metrics)]
-    metrics: craft_behavior::Metrics,
+    pub metrics: craft_behavior::Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// What the popover was opened with: the target, and the value it opened with or its editor last reported. A change
@@ -174,6 +175,10 @@ impl Component for StrokeButton<'_> {
 
     fn bind(&mut self) -> Option<BindMut<'_, StrokeStyle>> {
         Some(self.value.reborrow())
+    }
+
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_none()
     }
 
     /// Enter and Space toggle the popover (a click does through the face's `toggles`). A change of target, or of the

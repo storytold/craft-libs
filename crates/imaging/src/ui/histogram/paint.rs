@@ -5,19 +5,22 @@
 use super::data::{Blend, ChannelColor, HistogramAxis, HistogramData, HistogramLook, HistogramScale, LevelRange, Plot, color32};
 use craft_theme::Stroke as StrokeStep;
 use craft_ui::primitives::{ContentPainterCx, Draw};
-use craft_ui::style::{DataChannel, RuleKind, StyleCx};
-use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, pos2};
+use craft_ui::style::{DataChannel, RuleLook, StyleCx, SurfaceKind, SurfaceStyle};
+use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, pos2};
 
-/// The quarter grid of a plot: vertical divider rules at ¼, ½ and ¾ of `area`'s width, and with `across` horizontal
-/// ones at the same fractions of its height. The one quarter grid of the histogram guides and the curve graph.
-pub(crate) fn quarter_rules(draw: &Draw<'_>, area: Rect, across: bool) {
+/// The alpha (0..=255) of a curve graph's tone backdrop, on `text.muted`: half strength.
+const BACKDROP_ALPHA: u8 = 0x80;
+
+/// The quarter grid of a plot: vertical rules at ¼, ½ and ¾ of `area`'s width, and with `across` horizontal
+/// ones at the same fractions of its height, in `rule`. The one quarter grid of the histogram guides and the curve graph.
+pub(crate) fn quarter_rules(draw: &Draw<'_>, area: Rect, across: bool, rule: &RuleLook) {
     for i in 1..4 {
         let f = i as f32 / 4.0;
         let x = area.left() + f * area.width();
-        draw.rule(RuleKind::Divider, pos2(x, area.top()), pos2(x, area.bottom()));
+        draw.rule_with(rule, pos2(x, area.top()), pos2(x, area.bottom()));
         if across {
             let y = area.top() + f * area.height();
-            draw.rule(RuleKind::Divider, pos2(area.left(), y), pos2(area.right(), y));
+            draw.rule_with(rule, pos2(area.left(), y), pos2(area.right(), y));
         }
     }
 }
@@ -31,19 +34,19 @@ pub(crate) fn quarter_rules(draw: &Draw<'_>, area: Rect, across: bool) {
 pub struct HistogramInks {
     /// The tone look's colour per [`ChannelColor`], in [`ChannelColor::ALL`] order: the data tokens, `text.muted` for
     /// neutral.
-    tones: [Color32; ChannelColor::ALL.len()],
+    pub tones: [Color32; ChannelColor::ALL.len()],
     /// The colour of each [`ChannelColor`] on the scope, in [`ChannelColor::ALL`] order: its data token, `data.luma`
     /// for neutral.
-    inks: [Color32; ChannelColor::ALL.len()],
+    pub inks: [Color32; ChannelColor::ALL.len()],
     /// The plot behind ribbons: `data.scope`, dark in every theme.
-    scope: Color32,
+    pub scope: Color32,
     /// The tone look's outline in the neutral channel: `text.normal`, so it stands out from the `text.muted` neutral
     /// fill.
-    outline_neutral: Color32,
+    pub outline_neutral: Color32,
     /// The tone look behind a curve, in every channel: `text.muted` at half opacity.
-    backdrop: Color32,
+    pub backdrop: Color32,
     /// Width of the outlines: `stroke.thin`.
-    line: f32,
+    pub line: f32,
 }
 
 impl HistogramInks {
@@ -59,7 +62,7 @@ impl HistogramInks {
             inks: ChannelColor::ALL.map(|channel| channel.tone(cx)),
             scope: color32(colors.data.scope),
             outline_neutral: color32(colors.text.normal),
-            backdrop: color32(colors.data.backdrop),
+            backdrop: color32(colors.text.muted.with_alpha(BACKDROP_ALPHA)),
             line: cx.tokens.stroke.thin,
         }
     }
@@ -100,21 +103,23 @@ impl HistogramInks {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct PlotFrame {
-    fill: Color32,
-    edge: Color32,
+    /// The sunken surface: its fill and its edge. The corners are square whatever its radius says.
+    pub surface: SurfaceStyle,
+    /// The ink that hatches the levels the data does not reach.
+    pub edge: Color32,
 }
 
 impl PlotFrame {
     /// The frame in the tokens of `cx`: `surface.sunken` and `line.control_edge`, with square corners.
     pub fn new(cx: &StyleCx<'_>) -> Self {
         let colors = &cx.tokens.color;
-        Self { fill: color32(colors.surface.sunken), edge: color32(colors.line.control_edge) }
+        Self { surface: SurfaceStyle { radius: CornerRadius::ZERO, ..cx.surface(SurfaceKind::Sunken) }, edge: color32(colors.line.control_edge) }
     }
 
     /// The frame with the plot filled by `fill`, for a plot on the scope.
     #[must_use]
     pub fn on(mut self, fill: Color32) -> Self {
-        self.fill = fill;
+        self.surface.fill = fill;
         self
     }
 
@@ -126,7 +131,7 @@ impl PlotFrame {
 
 /// Paints the well of a plot over `rect`, and its edge when `bordered`.
 pub fn paint_frame(painter: &ContentPainterCx<'_>, rect: Rect, frame: &PlotFrame, bordered: bool) {
-    painter.painter.rect_filled(rect, CornerRadius::ZERO, frame.fill);
+    painter.painter.rect_filled(rect, CornerRadius::ZERO, frame.surface.fill);
     if bordered {
         paint_edge(painter, rect, frame);
     }
@@ -134,8 +139,9 @@ pub fn paint_frame(painter: &ContentPainterCx<'_>, rect: Rect, frame: &PlotFrame
 
 /// Paints the edge of a plot over `rect`, over what the plot drew, as wide as the border of a field.
 pub fn paint_edge(painter: &ContentPainterCx<'_>, rect: Rect, frame: &PlotFrame) {
-    let width = StrokeStep::W1.width(painter.pixels_per_point());
-    painter.painter.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(width, frame.edge), StrokeKind::Inside);
+    painter.with_draw(|draw| {
+        draw.surface_styled(rect, &SurfaceStyle { fill: Color32::TRANSPARENT, shadow: None, radius: CornerRadius::ZERO, ..frame.surface })
+    });
 }
 
 /// The bin axis and ink multiplier.

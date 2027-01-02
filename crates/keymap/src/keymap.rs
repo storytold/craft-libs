@@ -4,6 +4,7 @@ pub(crate) mod overrides;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,9 +25,11 @@ pub const MAX_BINDING_TEXT: usize = 128;
 /// Most entries [`Keymap::conflicts`] returns.
 pub const MAX_CONFLICTS: usize = 4096;
 
+mod basis;
 mod binding;
 mod command;
 
+pub use basis::KeymapBasis;
 pub use binding::{Binding, BindingError};
 pub use command::{CommandDef, CommandKind, DeleteKeys, Dispatch, ModalRule, TypingRule};
 
@@ -109,7 +112,9 @@ pub enum AssignError {
         /// The shortcut that cannot be saved.
         trigger: Trigger,
     },
-    /// A hold uses a letter, digit or punctuation key, with optional Shift and Alt. Space, Backtick, Cmd and Ctrl are excluded.
+    /// A hold uses a letter, digit or punctuation key, with optional Shift and Alt. Space, Backtick, Cmd and Ctrl are
+    /// excluded. The command's own default holds are accepted on any chord that is not reserved, in the scope of the
+    /// default.
     NotHoldable(Trigger),
 }
 
@@ -180,6 +185,13 @@ pub enum Problem {
         /// The binding text.
         text: String,
     },
+    /// A hold on a chord that cannot be held ([`AssignError::NotHoldable`]); not bound.
+    NotHoldable {
+        /// The overrides key.
+        key: String,
+        /// The binding text.
+        text: String,
+    },
     /// Another entry names the same command; this one is ignored.
     DuplicateKey {
         /// The overrides key.
@@ -233,6 +245,7 @@ type BindingWrites = Vec<(usize, Vec<Bound>)>;
 type StoredBindingWrites = Vec<(usize, Vec<Bound>, Option<Vec<String>>)>;
 
 /// Presses can start any command. Holds need a letter, digit or punctuation key, with optional Shift and Alt.
+/// [`Keymap::accepts_hold`] also takes a command's default holds.
 fn holdable(trigger: &Trigger) -> bool {
     match *trigger {
         Trigger::Keys { chord: Chord { mods, key }, press: PressKind::Hold } => {
@@ -258,16 +271,17 @@ type Pair<'a> = (usize, usize, bool, (usize, &'a Bound), (usize, &'a Bound));
 /// The catalog, the scope registry, the platform and the user's overrides.
 #[derive(Clone, Debug)]
 pub struct Keymap {
-    catalog: Vec<CommandDef>,
+    /// Never changes once the keymap is built; a [`KeymapBasis`] shares it.
+    catalog: Arc<Vec<CommandDef>>,
     keys: Vec<String>,
     index: HashMap<String, usize>,
     defaults: Vec<Vec<Bound>>,
     current: Vec<Vec<Bound>>,
     /// Effective trigger → (command, position in its `current` list), kept in step with `current`.
     by_trigger: HashMap<Trigger, BTreeSet<(usize, usize)>>,
-    /// Each command's [`shown_chord`](Keymap::shown_chord), kept in step with `current`. A change to one command's
+    /// Each command's [`shown_chords`](Keymap::shown_chords), kept in step with `current`. A change to one command's
     /// bindings can shadow or free another's chord, so every change rebuilds the whole table.
-    shown: Vec<Option<Chord>>,
+    shown: Vec<Arc<[Chord]>>,
     /// How many times `shown` was built ([`Keymap::shown_builds`]).
     shown_builds: u64,
     /// The overrides entry each command reads, when it has one.
@@ -294,7 +308,7 @@ impl Keymap {
     /// [`MAX_KEY`] bytes, or repeating an earlier key are left out.
     pub fn new(catalog: Vec<CommandDef>, scopes: Scopes, platform: Platform) -> Keymap {
         let mut km = Keymap {
-            catalog: Vec::new(),
+            catalog: Arc::default(),
             keys: Vec::new(),
             index: HashMap::new(),
             defaults: Vec::new(),
@@ -314,21 +328,23 @@ impl Keymap {
             shared_tool_keys: false,
             holds: false,
         };
+        let mut kept = Vec::with_capacity(catalog.len().min(MAX_COMMANDS));
         for b in catalog {
             let key = b.command.key();
-            if km.catalog.len() >= MAX_COMMANDS || key.len() > MAX_KEY || km.index.contains_key(&key) {
+            if kept.len() >= MAX_COMMANDS || key.len() > MAX_KEY || km.index.contains_key(&key) {
                 continue;
             }
             let defaults = km.normalize(b.defaults.iter().cloned(), &b.scope);
             km.catalog_scopes.insert(b.scope.clone());
             km.catalog_scopes.extend(defaults.iter().map(|(_, s)| s.clone()));
-            km.index.insert(key.clone(), km.catalog.len());
+            km.index.insert(key.clone(), kept.len());
             km.keys.push(key);
             km.current.push(defaults.clone());
             km.defaults.push(defaults);
             km.stored.push(None);
-            km.catalog.push(b);
+            kept.push(b);
         }
+        km.catalog = Arc::new(kept);
         km.rebuild_index();
         km
     }
@@ -346,13 +362,25 @@ impl Keymap {
     }
 
     /// Chords that cannot be assigned or bound, e.g. [`reserved::system`](crate::reserved::system).
-    /// Without this call the keymap reserves no chord. A default binding on a reserved chord is dropped.
+    /// Without this call the keymap reserves no chord. A default binding on a reserved chord is dropped; a later call
+    /// replaces the chords and brings back the defaults only the earlier ones dropped.
     pub fn with_reserved(mut self, chords: Vec<Chord>) -> Keymap {
         self.reserved = chords;
-        let mut defaults = std::mem::take(&mut self.defaults);
-        defaults.iter_mut().for_each(|list| list.retain(|(trigger, _)| !self.reserves(trigger)));
+        let defaults: Vec<Vec<Bound>> = self
+            .catalog
+            .iter()
+            .map(|b| {
+                let mut list = self.normalize(b.defaults.iter().cloned(), &b.scope);
+                list.retain(|(trigger, _)| !self.reserves(trigger));
+                list
+            })
+            .collect();
+        let changed = defaults != self.defaults;
         self.defaults = defaults;
-        self.reload();
+        // Without overrides the bindings are the defaults: they and their index are current when none changed.
+        if changed || !self.overrides.is_empty() {
+            self.reload();
+        }
         self
     }
 
@@ -362,10 +390,15 @@ impl Keymap {
         self
     }
 
-    /// Replaces the user's overrides and rebuilds the bindings.
+    /// Replaces the user's overrides and rebuilds the bindings. Overrides equal to the held ones (the same entries)
+    /// leave the bindings as they are, so an app may hand its overrides on every frame; their load notes are still
+    /// the new ones.
     pub fn set_overrides(&mut self, overrides: Overrides) {
+        let same = overrides == self.overrides;
         self.overrides = overrides;
-        self.reload();
+        if !same {
+            self.reload();
+        }
     }
 
     /// The user's overrides.
@@ -538,7 +571,8 @@ impl Keymap {
         Some((winners, best))
     }
 
-    /// The chord a menu row, a tooltip or a button shows for `command`: its first single-press binding, one in its
+    /// The chord a menu row or a button shows for `command`, where a tooltip lists all of
+    /// [`shown_chords`](Self::shown_chords): its first single-press binding, one in its
     /// home scope first, that runs it. A binding runs the command when the lookup of its chord, where the binding
     /// applies (an application binding with no panel focused, a panel binding with its panel focused, a context
     /// binding with its context active), gives the command or a cycle that holds it. `None` when every binding is
@@ -547,26 +581,31 @@ impl Keymap {
     /// A command the app runs itself ([`Dispatch::App`]) shows its first single-press binding wherever it is, home
     /// scope first: nothing here matches its chords, so nothing here can shadow them.
     pub fn shown_chord(&self, command: &CommandRef) -> Option<Chord> {
-        self.find(command).and_then(|i| self.shown[i])
+        self.find(command).and_then(|i| self.shown[i].first().copied())
     }
 
-    /// How many times the keymap worked out the chords it shows ([`shown_chord`](Self::shown_chord)): once when it is
-    /// built and once per change to its bindings, never per call.
+    /// Every chord a tooltip lists for `command`: its single-press bindings that run it, by the rule of
+    /// [`shown_chord`](Self::shown_chord), which is the first of them. A chord bound in two scopes is there once. Empty
+    /// when every binding is shadowed or the command has none.
+    pub fn shown_chords(&self, command: &CommandRef) -> Arc<[Chord]> {
+        self.find(command).map(|i| Arc::clone(&self.shown[i])).unwrap_or_default()
+    }
+
+    /// How many times the keymap worked out the chords it shows ([`shown_chords`](Self::shown_chords)): once when it
+    /// is built and once per change to its bindings, never per call.
     #[doc(hidden)]
     pub fn shown_builds(&self) -> u64 {
         self.shown_builds
     }
 
-    /// [`shown_chord`](Self::shown_chord) of the command at catalog position `i`, from the bindings.
-    fn shown_of(&self, i: usize) -> Option<Chord> {
+    /// [`shown_chords`](Self::shown_chords) of the command at catalog position `i`, from the bindings.
+    fn shown_of(&self, i: usize) -> Arc<[Chord]> {
         let home = &self.catalog[i].scope;
         let single = || self.current[i].iter().filter_map(|(trigger, scope)| trigger.single_chord().map(|chord| (chord, scope)));
         // The app runs a command marked `Dispatch::App` on its own, so the keymap cannot tell whether a chord it also
-        // binds takes the key first: it shows the command's first binding rather than dropping it as shadowed.
-        if self.catalog[i].dispatch == Dispatch::App {
-            return single().filter(|(_, scope)| *scope == home).chain(single().filter(|(_, scope)| *scope != home)).map(|(chord, _)| chord).next();
-        }
-        let runs = |(chord, scope): &(Chord, &Scope)| {
+        // binds takes the key first: it shows the command's bindings rather than dropping them as shadowed.
+        let by_app = self.catalog[i].dispatch == Dispatch::App;
+        let runs = |chord: Chord, scope: &Scope| {
             let name = [scope.as_str()];
             let active = match self.scopes.kind(scope) {
                 ScopeKind::Application => Active::NONE,
@@ -579,7 +618,15 @@ impl Keymap {
                 Some((Winners::Cycle(cycle), _)) => cycle.contains(&i),
             }
         };
-        single().filter(|(_, scope)| *scope == home).chain(single().filter(|(_, scope)| *scope != home)).find(runs).map(|(chord, _)| chord)
+        let mut shown: Vec<Chord> = Vec::new();
+        for (chord, scope) in single().filter(|(_, scope)| *scope == home).chain(single().filter(|(_, scope)| *scope != home)) {
+            let listed = shown.iter().any(|other| other.effective(self.platform) == chord.effective(self.platform));
+            if !listed && (by_app || runs(chord, scope)) {
+                shown.push(chord);
+            }
+        }
+        // The default shares one empty list, where a conversion allocates one for every command without a chord.
+        if shown.is_empty() { Arc::default() } else { shown.into() }
     }
 
     /// Rebuilds the table of shown chords from the current bindings.
@@ -761,7 +808,7 @@ impl Keymap {
     }
 
     /// What is wrong with the stored overrides: load notes, unknown commands, texts that do not
-    /// parse, reserved chords, unknown scopes, duplicate entries.
+    /// parse, reserved chords, unknown scopes, chords that cannot be held, duplicate entries.
     pub fn problems(&self) -> Vec<Problem> {
         let mut out = self.overrides.load_notes().to_vec();
         for (key, texts) in self.overrides.iter() {
@@ -780,6 +827,7 @@ impl Keymap {
                     Err(error) => out.push(Problem::BadBinding { key, text, error }),
                     Ok(b) if self.reserves(&b.trigger) => out.push(Problem::Reserved { key, text }),
                     Ok(b) if !self.usable_scope(b.scope_or(home), home) => out.push(Problem::UnknownScope { key, text }),
+                    Ok(b) if !self.accepts_hold(i, &b.trigger, b.scope_or(home)) => out.push(Problem::NotHoldable { key, text }),
                     Ok(_) => {}
                 }
             }
@@ -850,8 +898,11 @@ impl Keymap {
     fn normalize(&self, bindings: impl IntoIterator<Item = Binding>, home: &Scope) -> Vec<Bound> {
         let mut out: Vec<Bound> = Vec::new();
         for b in bindings {
+            if out.len() >= MAX_BINDINGS {
+                break;
+            }
             let bound = (b.trigger, b.scope_or(home).clone());
-            if out.len() < MAX_BINDINGS && !out.contains(&bound) {
+            if !out.contains(&bound) {
                 out.push(bound);
             }
         }
@@ -965,12 +1016,12 @@ impl Keymap {
         if let Some((t, _)) = new.iter().find(|(t, _)| self.reserves(t)) {
             return Err(AssignError::Reserved(*t));
         }
-        if let Some((t, _)) = new.iter().find(|(t, _)| !holdable(t)) {
-            return Err(AssignError::NotHoldable(*t));
-        }
         let home = &self.catalog[i].scope;
         if let Some((_, s)) = new.iter().find(|(_, s)| !self.usable_scope(s, home)) {
             return Err(AssignError::UnknownScope(s.clone()));
+        }
+        if let Some((t, _)) = new.iter().find(|(t, s)| !self.accepts_hold(i, t, s)) {
+            return Err(AssignError::NotHoldable(*t));
         }
         let clashes = self.clashes(i, new);
         let holders: Vec<Holder> =
@@ -1076,9 +1127,18 @@ impl Keymap {
         list.len() == defaults.len() && list.iter().zip(defaults).all(|(a, b)| self.same(a, b))
     }
 
-    /// Whether a stored binding of a command with home scope `home` works here.
-    fn usable(&self, binding: &Binding, home: &Scope) -> bool {
-        holdable(&binding.trigger) && !self.reserves(&binding.trigger) && self.usable_scope(binding.scope_or(home), home)
+    /// Whether command `i` may have `trigger` in `scope`: a press, a hold that is [`holdable`], or one of the command's
+    /// default holds.
+    fn accepts_hold(&self, i: usize, trigger: &Trigger, scope: &Scope) -> bool {
+        let is = |(t, s): &Bound| s == scope && t.effective(self.platform) == trigger.effective(self.platform);
+        holdable(trigger) || self.defaults[i].iter().any(is)
+    }
+
+    /// Whether a stored binding of command `i` works here.
+    fn usable(&self, i: usize, binding: &Binding) -> bool {
+        let home = &self.catalog[i].scope;
+        let scope = binding.scope_or(home);
+        self.accepts_hold(i, &binding.trigger, scope) && !self.reserves(&binding.trigger) && self.usable_scope(scope, home)
     }
 
     /// The command's overrides texts as stored, when it has an entry.
@@ -1088,11 +1148,10 @@ impl Keymap {
     }
 
     /// The texts of a command's overrides entry this build cannot use: a key name from a newer
-    /// version, a scope this app lacks, a chord this platform reserves.
+    /// version, a scope this app lacks, a chord this platform reserves, a hold this command does not take.
     fn unusable_texts(&self, i: usize) -> Vec<String> {
         let Some(texts) = self.stored[i].as_deref().and_then(|key| self.overrides.get(key)) else { return Vec::new() };
-        let home = &self.catalog[i].scope;
-        texts.iter().filter(|t| !Binding::parse(t).is_ok_and(|b| self.usable(&b, home))).cloned().collect()
+        texts.iter().filter(|t| !Binding::parse(t).is_ok_and(|b| self.usable(i, &b))).cloned().collect()
     }
 
     fn set_current(&mut self, i: usize, list: Vec<Bound>) {
@@ -1155,7 +1214,7 @@ impl Keymap {
                 continue;
             }
             let home = &self.catalog[i].scope;
-            let usable = texts.iter().filter_map(|t| Binding::parse(t).ok()).filter(|b| self.usable(b, home));
+            let usable = texts.iter().filter_map(|t| Binding::parse(t).ok()).filter(|b| self.usable(i, b));
             let list = self.normalize(usable, home);
             // An entry none of whose texts is usable here (a key name from a newer version, a scope
             // this app lacks, a chord this platform reserves) keeps the defaults; `[]` means no

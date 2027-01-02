@@ -5,10 +5,12 @@ use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, CancelReason, CanvasView};
 use craft_ui::canvas::{CanvasTool, Guide, GuideKey, Snap, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::reading::{GuideReading, running};
-use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides, Measure, SmartGuides, SmartLine};
-use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _};
+use craft_ui::canvas_controls::{CanvasControlWords, GuideDragLine, GuideReadout, Guides, Measure, SmartGuides, SmartLine};
+use craft_ui::contract::{Bind, BodyCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::{Draw, StrokeWidth};
 use craft_ui::style::{DataColor, StyleColor};
+use craft_ui::testing::access::Declared;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{ToolFixture, pointer, tool_fixture, trial};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -98,6 +100,54 @@ fn a_command_press_takes_a_guide_when_the_guides_are_not_interactive() {
     fixture.drag_from(pos2(100.0, 300.0), vec2(200.0, 0.0));
     assert!(at(&guides, Axis::Y, 240.0).is_some(), "a tool drag across a guide leaves it: {:?}", guides.borrow());
     assert_eq!(fixture.tool().presses, 3, "the press reaches the tool");
+}
+
+/// Assistive technology moves an interactive guide within the control's bounds. A locked guide, and one of a control
+/// that is not interactive, offer no value to set; a request during a drag is dropped.
+#[trial]
+fn a_set_value_request_moves_a_guide_that_can_move() {
+    let mut locked = guide(2, Axis::Y, 400.0);
+    locked.locked = true;
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::Y, 80.0), locked]));
+    let interactive = Rc::new(Cell::new(true));
+    let (shown, live) = (Rc::clone(&guides), Rc::clone(&interactive));
+    let mut fixture = ToolFixture::with_view("Document", Recorder::default(), view_at(1.0), move |ui, cx| {
+        let _ =
+            Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *shown.borrow_mut())).interactive(live.get()).bounds(BOUNDS).show_at(ui, cx.rect);
+    });
+    let fixture = fixture.fixture();
+    fixture.settle();
+    let positions = || guides.borrow().iter().map(|guide| guide.position).collect::<Vec<_>>();
+    let sliders = fixture.by_role(Role::SLIDER);
+    let [target] = sliders[..] else { panic!("the unlocked guide alone has a node: {}", sliders.len()) };
+    let shown = fixture.tree().numeric_of(target.node).and_then(|number| number.value).expect("the guide has a position");
+    assert!(shown < BOUNDS.x0);
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        if fixture.tree().focused_key() == target.node {
+            break;
+        }
+    }
+    assert_eq!(fixture.tree().focused_key(), target.node);
+    assert_eq!(positions(), [shown, 400.0], "keyboard focus leaves the guide outside the movement bounds");
+    fixture.access(AccessActionKind::SetValue(shown), &target).settle();
+    assert_eq!(positions(), [shown, 400.0]);
+
+    fixture.access(AccessActionKind::SetValue(260.0), &target).settle();
+    assert_eq!(positions(), [260.0, 400.0]);
+
+    fixture.drag_hold_at(pos2(260.0, 300.0), vec2(40.0, 0.0));
+    let dragged = positions();
+    fixture.access(AccessActionKind::SetValue(100.0), &target).settle();
+    assert_eq!(positions(), dragged);
+    fixture.release_at(pos2(300.0, 300.0)).settle();
+
+    interactive.set(false);
+    fixture.settle();
+    assert!(!fixture.tree().declares_key(target.node, Declared::SetValue), "a guide that cannot move offers no value to set");
+    interactive.set(true);
+    fixture.settle().access(AccessActionKind::SetValue(1e9), &target).settle();
+    assert_eq!(positions(), [BOUNDS.x1, 400.0]);
 }
 
 #[trial]
@@ -521,6 +571,32 @@ fn a_guide_dragged_past_its_bounds_has_the_dark_line_at_the_pointer_beyond_the_e
     fixture.fixture().frame(vec![pointer::release(pos2(x, past))]);
 }
 
+// The live line of a guide drag is dark grey unless the app asks for the guides' own colour (FilmCraft's), with its
+// outline in either case.
+#[trial]
+fn the_live_line_of_a_drag_takes_the_colour_the_app_picks() {
+    use craft_theme::{Contrast, Mode};
+    let core = |line: GuideDragLine| -> egui::Color32 {
+        let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::X, 200.0)]));
+        let mut fixture = ruled(1.0, &guides);
+        fixture.fixture().root_value(line).settle();
+        let x = 450.0;
+        fixture.fixture().frame(vec![pointer::moved(pos2(x, 200.0))]);
+        fixture.fixture().frame(vec![pointer::press(pos2(x, 200.0))]);
+        fixture.fixture().frame(vec![pointer::moved(pos2(x, 280.0))]);
+        let dragging = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, 300.0))]));
+        fixture.fixture().frame(vec![pointer::release(pos2(x, 300.0))]);
+        let live = lines_at(&dragging, 300.0);
+        let [outline, core] = live.as_slice() else { panic!("{line:?}: expected an outlined live line: {dragging:?}") };
+        assert!(outline.stroke.width > core.stroke.width, "{line:?}: the outline lies under the core: {live:?}");
+        core.stroke.color
+    };
+    let guide_colour = craft_ui::testing::style::tokens(Mode::Dark, Contrast::Standard).color.overlay.guide;
+    let [r, g, b, a] = guide_colour.0;
+    assert_eq!(core(GuideDragLine::Dark), egui::Color32::from_rgb(0x33, 0x33, 0x33), "PhotoCraft's dark grey by default");
+    assert_eq!(core(GuideDragLine::GuideColor), egui::Color32::from_rgba_unmultiplied(r, g, b, a), "the guides' own colour on request");
+}
+
 // Delete on a focused guide removes it, and the focus the removal hands to the next guide selects nothing: no guide is
 // selected after a delete, as in Photoshop.
 #[trial]
@@ -626,10 +702,10 @@ fn a_smart_guide_extension_takes_the_themes_dash_pattern() {
     assert!((pitch(&smart) - pitch(&theme)).abs() < 0.5, "the extension repeats as the theme's dashes: {smart:?} against {theme:?}");
 }
 
-// A selected guide is drawn in the theme's selected-guide colour, which stands apart from the guide colour and is not
-// the theme's accent; the guide beside it keeps the guide colour (photocraft#19592).
+// A selected guide is drawn pure blue, which stands apart from the guide colour and is not the theme's accent; the guide
+// beside it keeps the guide colour (photocraft#19592).
 #[trial]
-fn a_selected_guide_is_drawn_in_the_selected_guide_colour_not_the_accent() {
+fn a_selected_guide_is_drawn_pure_blue_not_in_the_accent() {
     use craft_theme::{Contrast, Mode};
     use craft_ui::testing::style::tokens;
     let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::Y, 200.0), guide(2, Axis::Y, 400.0)]));
@@ -655,14 +731,15 @@ fn a_selected_guide_is_drawn_in_the_selected_guide_colour_not_the_accent() {
         let [r, g, b, a] = color.0;
         egui::Color32::from_rgba_unmultiplied(r, g, b, a)
     };
+    let blue = egui::Color32::from_rgb(0x00, 0x00, 0xff);
     for mode in [Mode::Dark, Mode::Light] {
-        let overlay = tokens(mode, Contrast::Standard).color;
-        let (chosen, line, accent) = (overlay.overlay.guide_selected, overlay.overlay.guide, overlay.accent.solid);
-        assert!(chosen != line && chosen != accent, "{mode:?}: the selected-guide colour is its own: {chosen:?} {line:?} {accent:?}");
+        let color = tokens(mode, Contrast::Standard).color;
+        let (line, accent) = (rgba(color.overlay.guide), rgba(color.accent.indicator));
+        assert!(blue != line && blue != accent, "{mode:?}: the selected guide stands apart: {line:?} {accent:?}");
     }
     let theme = tokens(Mode::Dark, Contrast::Standard).color;
     let (selected_line, other_line) = (upright_at(200.0), upright_at(400.0));
-    assert_eq!(selected_line, vec![rgba(theme.overlay.guide_selected)], "the selected guide takes the selected-guide colour");
+    assert_eq!(selected_line, vec![blue], "the selected guide is pure blue");
     assert_eq!(other_line, vec![rgba(theme.overlay.guide)], "the other guide keeps the guide colour");
 }
 
@@ -834,4 +911,16 @@ fn a_marked_distance_end_gets_an_open_arrowhead_of_one_size_at_every_zoom() {
         assert!(upright.iter().all(|back| back.y > 0.0) && upright[0].x * upright[1].x < 0.0, "{upright:?}");
     }
     assert!(reach.iter().all(|r| *r > 2.0 && (r - reach[0]).abs() < 0.05), "one size in points at every zoom and scale: {reach:?}");
+}
+
+/// A slow click on a guide leaves it where it is, a drift within slop included.
+#[trial]
+fn a_slow_click_on_a_guide_moves_nothing() {
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::Y, 200.0)]));
+    let shown = Rc::clone(&guides);
+    let mut fixture = ToolFixture::with_view("Document", Recorder::default(), view_at(1.0), move |ui, cx| {
+        let _ = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *shown.borrow_mut())).interactive(true).show_at(ui, cx.rect);
+    });
+    fixture.fixture().drag_slowly_at(pos2(200.0, 300.0), vec2(2.0, 0.0)).settle();
+    assert!(at(&guides, Axis::Y, 200.0).is_some(), "{:?}", guides.borrow());
 }

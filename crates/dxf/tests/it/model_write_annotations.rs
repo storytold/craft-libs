@@ -203,6 +203,33 @@ fn the_styles_read_back_in_their_dictionaries() {
     }
 }
 
+/// R2004 is the first version with table styles and the first with true color.
+#[test]
+fn the_true_colors_of_a_table_style_read_back() {
+    let mut style = table_style();
+    style.cell_types.truncate(1);
+    let data = &mut style.cell_types[0];
+    data.text_color = Some(Color::Rgb([255, 1, 1]));
+    data.fill = Some(Color::Rgb([250, 0, 255]));
+    data.borders[0].color = Some(Color::Rgb([0, 0, 254]));
+    data.borders[1].color = Some(Color::ByLayer);
+    data.borders[2].color = None;
+    data.borders[5].color = Some(Color::Rgb([255, 127, 1]));
+    let mut drawing = drawing(Format::R2004);
+    drawing.entities.clear();
+    drawing.table_styles = vec![("Plain".into(), style.clone())];
+    let t = through_text(&drawing);
+    let d = Document::read(&t);
+    let record = d.objects_of("TABLESTYLE").next().expect("the style");
+    assert_eq!(TableStyle::read(record), style);
+    // A true color follows the nearest index, which a reader without true color shows. An index has
+    // no true color group, and the border without a color has neither.
+    let colors: Vec<(i32, i64)> = record.tags.iter().filter(|t| matches!(t.code, 62..=69 | 420..=427)).map(|t| (t.code, t.i64())).collect();
+    let text_and_fill = [(62, 1), (420, 0xff0101), (63, 6), (421, 0xfa00ff)];
+    let borders = [(64, 5), (422, 0x0000fe), (65, 256), (67, 4), (68, 5), (69, 30), (427, 0xff7f01)];
+    assert_eq!(colors, [&text_and_fill[..], &borders[..]].concat());
+}
+
 #[test]
 fn versions_without_them_leave_them_out() {
     // 2004: tables and table styles, no multileaders or their styles.

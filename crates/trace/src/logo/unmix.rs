@@ -117,11 +117,11 @@ fn subsets(classes: &[[f64; 4]]) -> Vec<Subset> {
 pub(crate) fn count_ambiguous(pix: &[Px], width: usize, height: usize, classes: &[[f64; 4]]) -> usize {
     let mut seen = HashSet::new();
     for (i, px) in pix.iter().take(width.saturating_mul(height)).enumerate() {
-        let p = [f64::from(px[0]), f64::from(px[1]), f64::from(px[2]), f64::from(px[3])];
         let key = px.map(f32::to_bits);
         if seen.contains(&key) {
             continue;
         }
+        let p = [f64::from(px[0]), f64::from(px[1]), f64::from(px[2]), f64::from(px[3])];
         if !classes.iter().any(|cv| (0..4).map(|j| (p[j] - cv[j]).powi(2)).sum::<f64>().sqrt() < PURE)
             || !in_flat_area(pix, width, height, i % width, i / width)
         {
@@ -227,16 +227,19 @@ pub(crate) fn unmix(pix: &[Px], width: usize, height: usize, classes: &[[f64; 4]
     let mut between_rows = (!between.is_empty()).then(|| RowDistances::new(|j| between.get(j).copied().unwrap_or([None; 2]), width, height, k));
     let mut dist = vec![NEARBY + 1; k];
     let mut kept = vec![NEARBY + 1; k];
+    let mut edges = Vec::new();
     for (i, key) in tied {
         if of_class.get(i).copied().flatten().is_some() && runs.get(i).is_some_and(|&r| r >= LINE) {
             continue;
         }
         let Some(mixes) = mixed.get(&key) else { continue };
-        let edges: Vec<(&Weights, usize)> = mixes
-            .tied
-            .iter()
-            .filter_map(|m| across_edge(pix, (&flat, &stands_for, &colors), (width, height), i, classes, &mixes.best, m).map(|r| (m, r)))
-            .collect();
+        edges.clear();
+        edges.extend(
+            mixes
+                .tied
+                .iter()
+                .filter_map(|m| across_edge(pix, (&flat, &stands_for, &colors), (width, height), i, classes, &mixes.best, m).map(|r| (m, r))),
+        );
         if edges.is_empty() {
             continue;
         }
@@ -249,7 +252,7 @@ pub(crate) fn unmix(pix: &[Px], width: usize, height: usize, classes: &[[f64; 4]
             }
         }
         let now = farthest(&mixes.best, &kept);
-        let other = edges.into_iter().map(|(m, r)| (m, farthest(m, &dist).min(r))).filter(|&(_, d)| d < now).min_by_key(|&(_, d)| d);
+        let other = edges.iter().copied().map(|(m, r)| (m, farthest(m, &dist).min(r))).filter(|&(_, d)| d < now).min_by_key(|&(_, d)| d);
         if let Some((other, _)) = other {
             switched.push((i, planes.iter().map(|pl| pl.get(i).copied().unwrap_or(0.0)).collect()));
             // (`residual` keeps the best mix's error; the mix taken comes within `REPRODUCES` of the
@@ -518,8 +521,8 @@ fn area_colors(pix: &[Px], classes: &[[f64; 4]], flat: &[Option<usize>], between
     for (i, px) in pix.iter().enumerate() {
         let Some(c) = flat.get(i).copied().flatten().or_else(|| between.get(i).and_then(|b| b[0])) else { continue };
         let (Some(cv), Some(seen), Some(off)) = (classes.get(c), colors.get_mut(c), off_named.get_mut(c)) else { continue };
-        *off = *off || (0..4).map(|j| (f64::from(px[j]) - cv[j]).powi(2)).sum::<f64>().sqrt() >= PURE;
         if kept.insert((c, px.map(f32::to_bits))) {
+            *off = *off || (0..4).map(|j| (f64::from(px[j]) - cv[j]).powi(2)).sum::<f64>().sqrt() >= PURE;
             seen.push(*px);
         }
     }

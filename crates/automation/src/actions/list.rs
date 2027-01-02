@@ -23,7 +23,7 @@ pub enum ActionListError {
     OutOfRange,
     /// No set of this name.
     NoSuchSet(String),
-    /// Another action (or set) already has the name.
+    /// Another set already has the name (action names may repeat, as in Photoshop).
     NameTaken(String),
     /// The name is empty or only white space.
     EmptyName,
@@ -53,12 +53,16 @@ impl std::error::Error for ActionListError {}
 pub struct MergedFile {
     /// The indices of the actions added.
     pub added: Vec<usize>,
-    /// The (name in the file, name given) pair of each action renamed to stay unique.
+    /// The (name in the file, name given) pair of each action renamed. A file's action names are
+    /// kept (they may repeat), so a merge leaves this empty; it stays for the callers that pass it on.
     pub renames: Vec<(String, String)>,
     /// The (stored id, name given) pair of each action a PhotoCraft file gave an `action_id`, so
     /// the app moves what it keyed by the id (`actions.playById:<id>` shortcuts, calls by
     /// `actionId`) to the name. An id the file repeats is left out, as PhotoCraft ignores it.
     pub ids: Vec<(String, String)>,
+    /// The (stored id, index in the list) pair of each entry of [`ids`](Self::ids), in the same
+    /// order: the action the id names, where another action has its name.
+    pub id_rows: Vec<(String, usize)>,
 }
 
 /// Which whole-list command an undo reverts: the Actions panel's Clear All Actions, Reset
@@ -93,9 +97,10 @@ struct LibrarySnapshot {
 /// so a store can skip unchanged writes; the revision only moves forward, also when the whole list
 /// is [replaced](Self::replace). Indices are into [`actions`](Self::actions).
 ///
-/// Action names are unique across the whole list, whatever their sets: the app finds an action
-/// by its name (calls, function keys, scripts). An edit that would repeat a name is refused, and
-/// a loaded file's repeated names are renamed (`Foo`, `Foo 2`). Set names are unique likewise.
+/// Action names may repeat, in two sets and within one, as in Photoshop: a name reference means
+/// the first action of that name in list order (in the named set when the reference has one), and
+/// an index names one row. No edit refuses a name another action has, and a loaded file keeps its
+/// names. Set names are unique: a taken one is refused, a loaded one renamed (`Set 2`).
 ///
 /// Clear All, Reset and Replace keep one undo: [`undo_library`](Self::undo_library) restores the
 /// list as it was before the last of them, until any other edit ends it.
@@ -172,16 +177,14 @@ impl ActionList {
         names.claim(base)
     }
 
-    /// Adds an empty action named `name` at the end (in `set` when given); returns its index.
+    /// Adds an empty action named `name` at the end (in `set` when given); returns its index. Another
+    /// action may have the name.
     pub fn new_action(&mut self, name: &str, set: Option<String>) -> Result<usize, ActionListError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(ActionListError::EmptyName);
         }
         let set = set.map(|set| set.trim().to_owned()).filter(|set| !set.is_empty());
-        if self.name_in_use(name) {
-            return Err(ActionListError::NameTaken(name.to_owned()));
-        }
         if let Some(set) = &set {
             self.record_set(set);
         }
@@ -204,9 +207,9 @@ impl ActionList {
         Ok(())
     }
 
-    /// Renames the action at `index` to `name` (trimmed name not empty, not taken; the same name
-    /// is a success that changes nothing). `calls` sees every step of every action with the old
-    /// and new names, so the app rewrites its own calls (PhotoCraft: `actions.play`'s `action`,
+    /// Renames the action at `index` to `name` (trimmed name not empty; another action may have it;
+    /// the same name is a success that changes nothing). `calls` sees every step of every action
+    /// with the old and new names, so the app rewrites its own calls (PhotoCraft: `actions.play`'s `action`,
     /// `actions.conditional`'s `then` and `else`); the app also moves its shortcut override and
     /// rewrites its pending journal itself.
     pub fn rename(&mut self, index: usize, name: &str, mut calls: impl FnMut(&mut ActionStep, &str, &str)) -> Result<(), ActionListError> {
@@ -217,9 +220,6 @@ impl ActionList {
         }
         if old == name {
             return Ok(());
-        }
-        if self.name_in_use(name) {
-            return Err(ActionListError::NameTaken(name.to_owned()));
         }
         self.actions[index].name = name.to_owned();
         for step in self.actions.iter_mut().flat_map(|action| action.steps.iter_mut()) {
@@ -420,13 +420,10 @@ impl ActionList {
         Ok(())
     }
 
-    /// Appends a whole action and returns its index; an empty or taken name is refused.
+    /// Appends a whole action and returns its index; an empty name is refused, a taken one is not.
     pub fn push(&mut self, action: Action) -> Result<usize, ActionListError> {
         if action.name.trim().is_empty() {
             return Err(ActionListError::EmptyName);
-        }
-        if self.name_in_use(&action.name) {
-            return Err(ActionListError::NameTaken(action.name));
         }
         if let Some(set) = &action.set {
             self.record_set(set);
@@ -565,16 +562,15 @@ impl ActionList {
         Ok(())
     }
 
-    /// Adds the actions of `file`, each under a name unique in the list; with `replace`, the
+    /// Adds the actions of `file` under their own names (another action may have one); with `replace`, the
     /// actions of every set the file names are dropped first. The file's empty sets are added when
     /// absent. `calls(step, &renames)` runs once on every step of every action just added, after
-    /// all renames are known (also when there are none).
+    /// the actions are added, with the renames (none: names are kept).
     ///
     /// A PhotoCraft file's folder occurrences become sets: the first occurrence of a set name
     /// keeps it (and joins a set of that name already in the list, as a plain file's set does),
-    /// each later one gets a unique name (`Set 2`), and an empty one becomes an empty set. Of the
-    /// actions sharing a name, the file's shortcut owner keeps the name. The stored ids come back
-    /// in [`MergedFile::ids`].
+    /// each later one gets a unique name (`Set 2`), and an empty one becomes an empty set. The stored
+    /// ids come back in [`MergedFile::ids`] and [`MergedFile::id_rows`].
     pub fn merge_file(&mut self, file: ActionsFile, replace: bool, mut calls: impl FnMut(&mut ActionStep, &[(String, String)])) -> MergedFile {
         let ActionsFile { mut actions, sets, set_order, occurrences, .. } = file;
         if replace {
@@ -589,27 +585,16 @@ impl ActionList {
         }
         let fields = |index: usize| occurrences.actions.get(index).cloned().unwrap_or_default();
         let empty_sets = self.fold_occurrences(&mut actions, sets, &occurrences.set_rows, &fields);
-        // The shortcut owners claim first, so each keeps its name over an earlier namesake.
-        let owners = (0..actions.len()).filter(|&i| fields(i).legacy_shortcut_owner);
-        let order: Vec<usize> = owners.chain((0..actions.len()).filter(|&i| !fields(i).legacy_shortcut_owner)).collect();
-        let claimed = Names::of(&self.actions).claim_all(order.iter().map(|&i| actions[i].name.as_str()));
-        let mut given = vec![String::new(); actions.len()];
-        for (&i, name) in order.iter().zip(claimed) {
-            given[i] = name;
-        }
         for set in &set_order {
             self.record_set(set);
         }
         let mut merged = MergedFile::default();
         let ids = file_ids(&occurrences.actions);
-        for (index, (mut action, name)) in actions.into_iter().zip(given).enumerate() {
-            if name != action.name {
-                merged.renames.push((action.name.clone(), name.clone()));
-            }
+        for (index, action) in actions.into_iter().enumerate() {
             if let Some(Some(id)) = ids.get(index) {
-                merged.ids.push((id.clone(), name.clone()));
+                merged.ids.push((id.clone(), action.name.clone()));
+                merged.id_rows.push((id.clone(), self.actions.len()));
             }
-            action.name = name;
             if let Some(set) = &action.set {
                 self.record_set(set);
             }
@@ -784,11 +769,6 @@ impl ActionList {
         }
     }
 
-    /// Whether an action has `name`.
-    fn name_in_use(&self, name: &str) -> bool {
-        self.actions.iter().any(|action| action.name == name)
-    }
-
     /// Calls `shift(step, at, count)` on every step of every action, after `count` actions were
     /// inserted at `at`.
     fn shift_calls(&mut self, at: usize, count: usize, shift: &mut impl FnMut(&mut ActionStep, usize, usize)) {
@@ -837,15 +817,6 @@ impl Names {
     /// The names of `actions`.
     fn of(actions: &[Action]) -> Self {
         Self::new(actions.iter().map(|action| action.name.clone()))
-    }
-
-    /// The names for `bases`, in order. Every base that is free keeps its name, even when an
-    /// earlier repeat of another base would have picked it as a suffix; only the repeats and the
-    /// clashes with taken names go through [`claim`](Self::claim).
-    fn claim_all<'a>(&mut self, bases: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-        let bases: Vec<&str> = bases.into_iter().collect();
-        let free: Vec<bool> = bases.iter().map(|base| self.taken.insert((*base).to_owned())).collect();
-        bases.iter().zip(free).map(|(base, free)| if free { (*base).to_owned() } else { self.claim(base) }).collect()
     }
 
     /// `base` if it is free, else `base 2`, `base 3` … the first free one; the name returned is

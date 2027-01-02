@@ -326,6 +326,21 @@ fn variable_faces_draw_at_regular_weight() {
     assert!(!set_weight(&mut set, 400));
 }
 
+/// A face can have a weight axis whose minimum is above its maximum. No weight is in its range, and the face stays at its
+/// default.
+#[trial]
+fn a_weight_axis_with_its_minimum_above_its_maximum_keeps_its_default() {
+    let backward = super::with_backward_axis(&super::synthetic_variable_wght_ttf("Backward", 'ع', 500, 100));
+    let range = FontData::from_owned(backward.clone()).variation_axes().first().map(|axis| (axis.range.min, axis.range.max));
+    assert_eq!(range, Some((400.0, 100.0)));
+
+    for weight in [0, 100, 250, 400, 900] {
+        let mut data = FontData::from_owned(backward.clone());
+        assert!(!set_weight(&mut data, weight), "the weight {weight} is not set");
+        assert!(data.tweak.coords.as_ref().is_empty(), "the weight {weight} sets no axis");
+    }
+}
+
 /// What a context can draw follows the stack installed in it last: nothing before an install, a language its system
 /// provider lacks stays uncovered, and installing a stack whose system provider has the script covers it.
 #[trial]
@@ -356,6 +371,44 @@ fn covers_language_follows_the_installed_stack() {
     install(Arc::new(with_cjk));
     assert!(covers_language(&ctx, "ja", true), "a system provider with CJK covers Japanese");
     assert!(!covers_language(&ctx, "ja", false), "the stack's own faces still have no CJK face");
+}
+
+/// Providers set while another thread is between reading the list and giving it to egui are the ones egui asks from then
+/// on: the older list does not come back over them.
+#[trial]
+fn providers_set_during_a_reload_stay() {
+    use std::sync::{Mutex, PoisonError};
+
+    let asked: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let install = {
+        let asked = Arc::clone(&asked);
+        move |ctx: &egui::Context, name: &'static str| {
+            let asked = Arc::clone(&asked);
+            let system = move |request: &FallbackRequest<'_>| -> Option<FontInsert> {
+                asked.lock().unwrap_or_else(PoisonError::into_inner).push(name);
+                request.cluster.contains('中').then(|| FontInsert::new("system:CJK", FontData::from_static(CJK), Vec::new()))
+            };
+            UiFonts::new(&I18nScripts)
+                .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+                .system_provider(Arc::new(system))
+                .install(ctx);
+        }
+    };
+    let mut frames = Frames::new();
+    install(&frames.ctx, "old");
+    frames.frame(vec![], |ui| {
+        ui.label("H");
+    });
+    let (ctx, newer) = (frames.ctx.clone(), install.clone());
+    craft_ui::testing::before_providers_given(move || newer(&ctx, "new"));
+    install(&frames.ctx, "old");
+    asked.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    frames.frame(vec![], |ui| {
+        ui.label("中");
+    });
+    let mut asked = std::mem::take(&mut *asked.lock().unwrap_or_else(PoisonError::into_inner));
+    asked.dedup();
+    assert_eq!(asked, ["new"], "egui asks the provider set last");
 }
 
 /// A CJK face the system fonts provide fits the rows of the app's face, as the stack's own CJK faces do: Han text lays

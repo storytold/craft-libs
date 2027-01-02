@@ -9,7 +9,7 @@ use craft_ui::canvas_controls::CanvasControlWords;
 use craft_ui::canvas_controls::brush::{
     BrushCursor, BrushCursorOptions, BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, BrushTip, PaintingCursor, ResizeAxes, ResizeChords,
 };
-use craft_ui::primitives::{Draw, PaintShape};
+use craft_ui::primitives::Draw;
 use egui::Pos2;
 
 use super::{BrushSizes, EditPhase, SelectMaskTool, SelectMaskToolOptions};
@@ -19,6 +19,8 @@ use crate::ui::select_mask::edits::{EditMode, ObjectTarget, RefineStroke, Select
 /// The distance between the points of a freehand Lasso, in document pixels: a sampling step of the
 /// edit's points, not a size on screen (PhotoCraft's).
 const FREEHAND_STEP: f64 = 0.5;
+/// The alpha (0..=255) of the brush stroke being drawn on the mask before it is committed, on `accent.indicator`: 43 %.
+const TRAIL_ALPHA: u8 = 0x6e;
 
 /// The brush outline options Photoshop's defaults give.
 pub(super) fn default_cursor_options() -> BrushCursorOptions {
@@ -510,13 +512,11 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
         let canvas = &*self.canvas;
         let view = space.view;
-        let ink = style.color(style.tokens.color.overlay.trail);
+        let ink = style.color(style.tokens.color.accent.indicator.with_alpha(TRAIL_ALPHA));
         let screen = |points: &[Point]| points.iter().map(|p| view.to_screen(*p)).collect::<Vec<Pos2>>();
         let stroke = |tool: SelectMaskTool, points: &[Point]| {
             let radius = (self.options.sizes.get(tool) / 2.0 * view.zoom) as f32;
-            for at in screen(points) {
-                draw.fill(&PaintShape::Circle(at, radius), ink);
-            }
+            draw.fill_swept_disc(&screen(points), radius, ink);
         };
         // The released stroke stays until the preview shows it.
         if canvas.gesture.is_none()

@@ -1037,6 +1037,20 @@ pub struct TableExtra {
     pub rtl: bool,
 }
 
+// Each cell `FTable::insert_covered` walks past to find a grid column.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static COVERED_WALK_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` cells walked while inserting covered cells (tests check that a walk stays short).
+fn covered_walk_steps(n: usize) {
+    #[cfg(test)]
+    COVERED_WALK_STEPS.with(|steps| steps.set(steps.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
 impl FTable {
     pub fn cols(&self) -> usize {
         self.rows.iter().map(|r| r.iter().map(|c| c.colspan.clamp(1, 63) as usize).sum::<usize>()).max().unwrap_or(0)
@@ -1079,10 +1093,16 @@ impl FTable {
                             return;
                         }
                         let Some(row) = self.rows.get_mut(r + k) else { break };
+                        if row.len() >= 64 {
+                            // A full row takes no covered cell: skip it before walking it, so
+                            // each walk below is at most 63 cells, however wide the row.
+                            continue;
+                        }
                         // Find the index in that row at grid column `g`.
                         let mut x = 0usize;
                         let mut at = row.len();
                         for (i, cc) in row.iter().enumerate() {
+                            covered_walk_steps(1);
                             if x >= g {
                                 at = i;
                                 break;
@@ -1095,9 +1115,7 @@ impl FTable {
                             // row. Avoid adding a duplicate covered cell which would make the row ragged.
                             continue;
                         }
-                        if row.len() < 64 {
-                            row.insert(at, Cell { colspan: span as u32, covered: true, synthetic_covered: true, ..Default::default() });
-                        }
+                        row.insert(at, Cell { colspan: span as u32, covered: true, synthetic_covered: true, ..Default::default() });
                     }
                 }
                 g += span;
@@ -1176,11 +1194,11 @@ pub fn clean_text(s: &str) -> String {
 
 /// Whether the paragraph at `i` in `blocks` is a list item's further paragraph, and the level of
 /// its item: HTML and Markdown keep it in its item, so the list doesn't start again after it.
-/// A plain paragraph or a heading (ODF's `text:h` may sit in a list item); the writers have no
-/// way to put the other kinds in an item.
+/// A plain or quoted paragraph, or a heading (ODF's `text:h` may sit in a list item); the writers
+/// have no way to put the other kinds in an item.
 pub fn continues_list(blocks: &[FBlock], i: usize) -> Option<u8> {
     match blocks.get(i) {
-        Some(FBlock::Para(p)) if p.list.is_none() && matches!(p.kind, Kind::Normal | Kind::Heading(_)) => p.item.map(|l| l.min(8)),
+        Some(FBlock::Para(p)) if p.list.is_none() && matches!(p.kind, Kind::Normal | Kind::Quote | Kind::Heading(_)) => p.item.map(|l| l.min(8)),
         _ => None,
     }
 }

@@ -4,21 +4,21 @@
 use craft_behavior::geometry::{Homography, SnapSuspend, screen_step};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size, Vec2 as DocVec};
 use craft_behavior::{
-    CanvasView, CursorIcon, CursorPriority, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PaintedCursor, PartKey, PartRef,
-    PointerButton, PressPhase, Roving, Sense,
+    CanvasView, CursorIcon, CursorPriority, GesturePhase, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PaintedCursor, PartKey,
+    PartRef, PointerButton, PressPhase, Roving, Sense,
 };
 use craft_keymap::Mods;
 use craft_theme::variant::Tone;
-use craft_ui::canvas::{CanvasSpace, CropShield, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, paint_outside};
+use craft_ui::canvas::{CanvasSpace, CanvasStyle, CropShield, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, paint_outside};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, HandleLook, StyleColor, StyleCx};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{Pos2, Rect, Response, Vec2};
 
 use super::words::CropWords;
 
@@ -56,35 +56,45 @@ fn outside_mods(at: u64) -> Mods {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PerspectiveCropStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    /// The corner squares.
-    handle: HandleLook,
+    /// The squares at the corners and at the middles of the edges.
+    pub handle: HandleLook,
     /// The outline of a quad that can be committed.
-    line: StyleColor,
+    pub line: StyleColor,
     /// Under the outline.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The outline of a quad that cannot be committed.
-    invalid: StyleColor,
+    pub invalid: StyleColor,
     /// A perspective grid line: the white of the handles on the document, faded towards the canvas.
-    grid: StyleColor,
-    /// Reach of a corner in screen points.
-    reach: f32,
+    pub grid: StyleColor,
+    /// Reach of a corner and of an edge's middle in screen points: change it with `handle`.
+    pub reach: f32,
     /// Screen points of the longest side per grid step.
-    grid_step: f32,
+    pub grid_step: f32,
     /// The canvas colour the shield may match.
+    #[style(closed = "the shield takes the colour of the canvas under it: change `CanvasStyle::surface` app-wide or in a scope")]
     canvas: StyleColor,
 }
 
-/// Screen points of the longest side per grid step: the one scale of the quad's grid and the tool's preview grid.
-pub(super) fn grid_step(cx: &StyleCx<'_>) -> f32 {
-    cx.tokens.size.handle.md * GRID_CELL
-}
-
-/// A perspective grid line: the white of the handles on the document, faded towards the canvas.
-pub(super) fn grid_color(cx: &StyleCx<'_>) -> StyleColor {
-    let tokens = cx.tokens;
-    craft_theme::Mix::mix(cx.color(tokens.color.overlay.handle_fill), cx.color(tokens.color.surface.canvas), GRID_FADE)
+impl PerspectiveCropStyle {
+    /// The style in the theme of `cx`: the quad's, and the tool's preview of it.
+    pub(super) fn of(cx: &StyleCx<'_>) -> Self {
+        let tokens = cx.tokens;
+        let handle = cx.handle();
+        PerspectiveCropStyle {
+            metrics: Metrics::new().min_size(Vec2::splat(handle.side)),
+            handle,
+            line: cx.color(tokens.color.overlay.line),
+            halo: cx.color(tokens.color.overlay.halo),
+            invalid: cx.tone(Tone::Bad),
+            grid: craft_theme::Mix::mix(cx.color(tokens.color.overlay.handle_fill), cx.color(tokens.color.surface.canvas), GRID_FADE),
+            reach: tokens.size.hit.target,
+            grid_step: tokens.size.handle.md * GRID_CELL,
+            canvas: CanvasStyle::ground(cx),
+        }
+    }
 }
 
 /// What a drag does to the quad.
@@ -109,6 +119,37 @@ enum Pressed {
     Outside,
 }
 
+/// Every part a press can land on, with what it is pressed as.
+fn grabs() -> impl Iterator<Item = (PartRef, Pressed)> {
+    [(PartRef::from(INSIDE), Pressed::Inside)]
+        .into_iter()
+        .chain((0..OUTSIDE_PARTS).map(|at| (OUTSIDE.at(at), Pressed::Outside)))
+        .chain((0..CORNERS).map(|at| (CORNER.at(at), Pressed::Corner(at as usize))))
+        .chain((0..CORNERS).map(|at| (EDGE.at(at), Pressed::Edge(at as usize))))
+}
+
+/// Where the pointer is on the quad, which is what a drag from there does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PerspectiveCropZone {
+    /// Inside the quad: a drag moves it.
+    Inside,
+    /// On a corner or an edge midpoint: a drag reshapes the quad.
+    Handle,
+    /// Outside the quad: a drag turns it.
+    Outside,
+}
+
+impl From<Grab> for PerspectiveCropZone {
+    fn from(grab: Grab) -> Self {
+        match grab {
+            Grab::Corner { .. } | Grab::Edge { .. } => PerspectiveCropZone::Handle,
+            Grab::Move => PerspectiveCropZone::Inside,
+            Grab::Turn => PerspectiveCropZone::Outside,
+        }
+    }
+}
+
 /// A drag in progress, kept between passes.
 #[derive(Clone, Copy, Debug)]
 struct Drag {
@@ -123,6 +164,10 @@ struct Drag {
 #[derive(Clone, Default)]
 struct Live {
     drag: Option<Drag>,
+    /// A press still held is spent: the runtime cancelled the edit under it (an undo or a change of the host's value),
+    /// or the host removed the quad, whether or not the press was dragging yet. It drags and commits nothing, its
+    /// release included.
+    cancelled: bool,
 }
 
 /// What the quad reports beyond the edit.
@@ -132,6 +177,7 @@ struct Report {
     discard: bool,
     /// A corner or the whole quad is being dragged: Auto Adjust Opacity lightens the shield.
     dragging: bool,
+    zone: Option<PerspectiveCropZone>,
 }
 
 /// The Perspective Crop tool's quad over the host's document, as Photoshop's Perspective Crop: the user marks four
@@ -202,6 +248,11 @@ pub struct PerspectiveCropOutput {
     pub discard: bool,
     /// The corner the keys act on, picked by the pointer or the Page keys; `None` for the whole quad.
     pub picked: Option<usize>,
+    /// A corner, an edge or the whole quad is being dragged or turned.
+    pub dragging: bool,
+    /// What the running drag does, or, with none, what one from the pointer's place would do; `None` with no quad
+    /// shown, and with no drag while the pointer is not over the canvas.
+    pub zone: Option<PerspectiveCropZone>,
 }
 
 impl Outcome for PerspectiveCropOutput {
@@ -555,20 +606,7 @@ impl Component for PerspectiveCropQuad<'_> {
     type Output = PerspectiveCropOutput;
 
     fn style(cx: &StyleCx<'_>, _: PerspectiveCropQuadStyleKey) -> PerspectiveCropStyle {
-        let tokens = cx.tokens;
-        let handle = cx.handle();
-        let (canvas, line) = (cx.color(tokens.color.surface.canvas), cx.color(tokens.color.overlay.line));
-        PerspectiveCropStyle {
-            metrics: Metrics::new().min_size(Vec2::splat(handle.side)),
-            handle,
-            line,
-            halo: cx.color(tokens.color.overlay.halo),
-            invalid: cx.tone(Tone::Bad),
-            grid: grid_color(cx),
-            reach: tokens.size.hit.target,
-            grid_step: grid_step(cx),
-            canvas,
-        }
+        PerspectiveCropStyle::of(cx)
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -584,15 +622,16 @@ impl Component for PerspectiveCropQuad<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let space = space_of(&cx.env, rect);
         let Some(quad) = shown(cx.value()) else { return };
+        let reach = cx.style.reach;
         let screen = quad.map(|p| space.view.to_screen(p));
         cx.part(INSIDE, HitShape::Polygon(screen.to_vec()))
-            .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+            .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS | Sense::TAKE_FOCUS)
             .priority(HitPriority::BODY)
             .cursor(CursorIcon::Move)
             .focusable()
             .selected();
         for (at, corner) in screen.into_iter().enumerate() {
-            cx.part(CORNER.at(at as u64), HitShape::circle(corner, cx.style.reach))
+            cx.part(CORNER.at(at as u64), HitShape::circle(corner, reach))
                 .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
                 .cursor(PaintedCursor::arrow(false))
@@ -601,7 +640,7 @@ impl Component for PerspectiveCropQuad<'_> {
         // Below the corners, so a corner wins where both reach.
         for at in 0..CORNERS {
             let mid = space.view.to_screen(edge_mid(&quad, at as usize));
-            cx.part(EDGE.at(at), HitShape::circle(mid, cx.style.reach))
+            cx.part(EDGE.at(at), HitShape::circle(mid, reach))
                 .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Edge, 0))
                 .cursor(PaintedCursor::arrow(false))
@@ -621,19 +660,31 @@ impl Component for PerspectiveCropQuad<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let space = space_of(&cx.env, cx.rect);
-        let Some(quad) = shown(cx.value()) else { return };
+        let mut live = cx.memory::<Live>().clone();
+        let Some(quad) = shown(cx.value()) else {
+            // A press does not outlast its quad: one still held, dragging or not yet past slop, is cancelled, so a quad
+            // shown again under it does not move.
+            live.cancelled = grabs().any(|(part, _)| cx.part_if_declared(part).is_some_and(|result| result.press.phase.button_down()));
+            live.drag = None;
+            *cx.memory::<Live>() = live;
+            return;
+        };
         let view = space.view;
         let bounds = self.bounds;
-        let mut live = cx.memory::<Live>().clone();
-        let grabs = [(PartRef::from(INSIDE), Pressed::Inside)]
-            .into_iter()
-            .chain((0..OUTSIDE_PARTS).map(|at| (OUTSIDE.at(at), Pressed::Outside)))
-            .chain((0..CORNERS).map(|at| (CORNER.at(at), Pressed::Corner(at as usize))))
-            .chain((0..CORNERS).map(|at| (EDGE.at(at), Pressed::Edge(at as usize))));
+        // The drag ends with its cancelled edit, and its press changes nothing until it is released.
+        if matches!(cx.gesture(), Some(GesturePhase::Cancel)) {
+            live.drag = None;
+            live.cancelled = true;
+        }
+        let mut held = false;
         let mut turn_at = None;
-        for (part, pressed) in grabs {
+        for (part, pressed) in grabs() {
             let Some(result) = cx.part_if_declared(part) else { continue };
             let press = result.press;
+            held |= press.phase.button_down();
+            if live.cancelled {
+                continue;
+            }
             // Only this pass's own modifiers apply: a second pass of the frame reads the same press state.
             let mods = press.mods;
             match press.phase {
@@ -665,6 +716,8 @@ impl Component for PerspectiveCropQuad<'_> {
                 _ => {}
             }
         }
+        // The cancelled press ends with its release (or its own cancel), which the loop above has now passed.
+        live.cancelled &= held;
         // The turn pointer bends round the corner nearest the pointer outside the quad, and stays during a turn.
         let hovered = (0..OUTSIDE_PARTS).find_map(|at| cx.hover_pos(OUTSIDE.at(at)));
         if let Some(at) = hovered.or(turn_at) {
@@ -675,6 +728,18 @@ impl Component for PerspectiveCropQuad<'_> {
             }
         }
         self.report.dragging = live.drag.is_some();
+        // Only whether a part is hovered: `hover_pos` would run a pass on every move over it.
+        let over = |part: PartRef| cx.part_if_declared(part).is_some_and(|result| result.hovered);
+        let on_handle = || (0..CORNERS).any(|at| over(CORNER.at(at)) || over(EDGE.at(at)));
+        self.report.zone = if let Some(drag) = &live.drag {
+            Some(drag.grab.into())
+        } else if on_handle() {
+            Some(PerspectiveCropZone::Handle)
+        } else if over(INSIDE.into()) {
+            Some(PerspectiveCropZone::Inside)
+        } else {
+            hovered.map(|_| PerspectiveCropZone::Outside)
+        };
         self.run_keys(cx, &view, quad);
         *cx.memory::<Live>() = live;
     }
@@ -706,15 +771,15 @@ impl Component for PerspectiveCropQuad<'_> {
         draw.stroke(&outline, StrokeWidth::Medium, if valid { style.line } else { style.invalid });
         let look = &style.handle;
         for (at, corner) in screen.into_iter().enumerate() {
-            let square = PaintShape::Rect(Rect::from_center_size(corner, Vec2::splat(look.side)), CornerRadius::ZERO);
+            let square = look.outline(HandleShape::Square, corner, look.side);
             draw.fill(&square, cx.resolve_part(CORNER.at(at as u64), &look.fill));
-            draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+            draw.stroke(&square, look.rim(), look.stroke);
         }
         for at in 0..CORNERS {
             let mid = view.to_screen(edge_mid(&quad, at as usize));
-            let square = PaintShape::Rect(Rect::from_center_size(mid, Vec2::splat(look.side)), CornerRadius::ZERO);
+            let square = look.outline(HandleShape::Square, mid, look.side);
             draw.fill(&square, cx.resolve_part(EDGE.at(at), &look.fill));
-            draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+            draw.stroke(&square, look.rim(), look.stroke);
         }
     }
 
@@ -733,7 +798,8 @@ impl Component for PerspectiveCropQuad<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> PerspectiveCropOutput {
         let picked = cx.active_part().filter(|part| part.key == CORNER).and_then(|part| part.index).map(|index| index as usize);
-        PerspectiveCropOutput { edit: cx.edit_response(), apply: self.report.apply, discard: self.report.discard, picked }
+        let Report { apply, discard, dragging, zone } = self.report;
+        PerspectiveCropOutput { edit: cx.edit_response(), apply, discard, picked, dragging, zone }
     }
 }
 
@@ -761,7 +827,6 @@ fn wound_clockwise(q: &[Point; 4]) -> bool {
     if !finite(q) {
         return false;
     }
-    let mut area2 = 0.0;
     for i in 0..4 {
         let (a, b, c) = (q[i], q[(i + 1) % 4], q[(i + 2) % 4]);
         let (e1, e2) = (b - a, c - b);
@@ -770,8 +835,9 @@ fn wound_clockwise(q: &[Point; 4]) -> bool {
         if cross.is_nan() || cross <= 1e-3 * e1.hypot() * e2.hypot() {
             return false;
         }
-        area2 += a.x * b.y - b.x * a.y;
     }
+    // The cross product of the diagonals gives twice the signed area.
+    let area2 = (q[2] - q[0]).cross(q[3] - q[1]);
     area2.is_finite() && area2 >= 2.0
 }
 

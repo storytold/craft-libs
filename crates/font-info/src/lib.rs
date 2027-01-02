@@ -24,8 +24,12 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+pub mod authored_names;
+mod windows_lcid;
+
 use std::collections::{BTreeMap, BTreeSet};
 
+use craft_font_cmap::CharacterMap;
 use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};
 use skrifa::raw::tables::layout::{CoverageTable, FeatureList, FeatureParams, FeatureRecord};
 use skrifa::raw::{ReadError, TableProvider};
@@ -182,6 +186,36 @@ impl std::error::Error for NotAFont {}
 /// `GSUB` still has its axes).
 pub fn read(data: &[u8], index: u32) -> Result<FaceDetails, NotAFont> {
     Ok(read_face(&face(data, index)?))
+}
+
+/// The layout feature tags present in a face, without names or substitution previews.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LayoutTags {
+    /// Sorted by tag, each tag once across GSUB and GPOS.
+    pub tags: Vec<[u8; 4]>,
+    /// The feature list of a present layout table was unreadable, or exceeded the record cap.
+    /// A missing tag cannot be treated as absent when this is true.
+    pub partial: bool,
+}
+
+/// Read only the layout feature lists. A missing GSUB or GPOS table is a complete answer for that
+/// table. Lookup contents, feature names, variation axes and mapped characters are not inspected.
+/// Use [`read`] when the caller also needs readout and previews for individual features.
+pub fn read_layout_tags(data: &[u8], index: u32) -> Result<LayoutTags, NotAFont> {
+    let font = face(data, index)?;
+    let mut tags = BTreeSet::new();
+    let mut partial = false;
+    for list in [font.gsub().map(|table| table.feature_list()), font.gpos().map(|table| table.feature_list())] {
+        match list {
+            Ok(Ok(list)) => {
+                tags.extend(capped_records(&list, &mut partial).iter().map(|record| record.feature_tag().to_be_bytes()));
+            }
+            Err(ReadError::TableIsMissing(_)) => {}
+            Ok(Err(_)) | Err(_) => partial = true,
+        }
+    }
+    Ok(LayoutTags { tags: tags.into_iter().collect(), partial })
 }
 
 /// Reads only the variation axes and their bounded display names, not instances or layout features.
@@ -674,7 +708,9 @@ fn read_coverage(table: &CoverageTable, set: &mut BTreeSet<u16>, budget: &mut Bu
 /// Nominal glyph → its lowest character (enough for samples), from the first 2^17 mappings.
 fn reverse_cmap(font: &FontRef) -> BTreeMap<u16, char> {
     let mut out = BTreeMap::new();
-    for (cp, gid) in font.charmap().mappings().take(1 << 17) {
+    for (cp, gid) in CharacterMap::new(font).mappings().take(1 << 17) {
+        #[cfg(test)]
+        name_tests::REVERSE_CMAP_VISITS.set(name_tests::REVERSE_CMAP_VISITS.get() + 1);
         let (Some(c), Ok(g)) = (char::from_u32(cp), u16::try_from(gid.to_u32())) else { continue };
         if !c.is_control() && !c.is_whitespace() {
             out.entry(g).or_insert(c);

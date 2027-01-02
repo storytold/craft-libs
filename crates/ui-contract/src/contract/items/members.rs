@@ -25,6 +25,8 @@ pub(super) struct Member<K, I> {
     pub row: Rect,
     /// The row's clip: below the frozen rows.
     pub clip: Rect,
+    /// The collection view in the transformed body's coordinates, before any ancestor clip.
+    pub body_view: Option<Rect>,
     /// The row's flags: selected, lead, expanded, current, dragging, drop target.
     pub flags: Flags,
     pub position: SetPosition,
@@ -54,14 +56,15 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
         let mut prepared: Vec<Prepared<C::Key, C::Item<'r>>> = members
             .into_iter()
             .map(|member| {
-                let Member { at, key, mut item, row, clip, flags, position, renaming, openers, shown } = member;
+                let Member { at, key, mut item, row, clip, body_view, flags, position, renaming, openers, shown } = member;
                 let member_id = item_id(ctx, id, &key);
                 let on = enabled && item.common_mut(Internal::new()).enabled.unwrap_or(true);
                 let item_sense = item.sense();
                 // Read before the run takes the item: the member node carries it.
                 let automation_key = item.common(Internal::new()).automation_key.clone();
-                let prep = run::member_prepare(ui, env, member_id, row, hover.find(|hit| hit.owner == member_id).is_some(), item);
-                let member = Member { at, key, item: (), row, clip, flags, position, renaming, openers, shown };
+                // Parts align with the same visible area the row gets for input, paint and access, clear of a docked bar.
+                let prep = run::member_prepare(ui, env, member_id, (row, clip), hover.find(|hit| hit.owner == member_id).is_some(), item);
+                let member = Member { at, key, item: (), row, clip, body_view, flags, position, renaming, openers, shown };
                 (member, member_id, on, item_sense, automation_key, prep)
             })
             .collect();
@@ -80,9 +83,10 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
         drop(specs);
         let clip = ui.clip_rect();
         for ((member, member_id, on, item_sense, automation_key, prep), sensed) in prepared.drain(..).zip(sensed) {
-            let Member { at, key, row, clip: row_clip, flags, position, renaming, openers, shown, .. } = member;
+            let Member { at, key, row, clip: row_clip, body_view, flags, position, renaming, openers, shown, .. } = member;
             let node = run::MemberNode {
                 owner: id,
+                body_view,
                 part: ITEM_NODE.at(item_hash(ctx, id, &key)),
                 parent,
                 position,
@@ -93,7 +97,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 automation_key,
             };
             ui.set_clip_rect(row_clip);
-            let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node);
+            let run::MemberShown { output, tip } = run::member_show(ui, env, (member_id, row), prep, sensed, &node, cx.core.memory);
             ui.set_clip_rect(clip);
             if tip.is_some() {
                 cx.core.member_tip = tip;
@@ -120,6 +124,19 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
 pub(super) fn item_id<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ctx: &Context, id: Id, key: &K) -> Id {
     let (hash, slot) = key_slot(ctx, id, key);
     if slot == 0 { crate::runtime::memory::sub(id, ("key", hash)) } else { crate::runtime::memory::sub(id, ("key", hash, slot)) }
+}
+
+/// Counts the primary press `start` as one on the item `key` of the collection `collection` and returns how many presses
+/// in a row went down on that item, this one included. The item step counts the presses on the rows. A collection whose
+/// own part stands for an item that is no row (a tab that peeks out before the overflow button) counts the presses
+/// there, so that a double click whose first click brings the item into the rows is one on the item.
+pub fn count_item_press<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
+    ctx: &Context,
+    collection: Id,
+    key: &K,
+    start: craft_behavior::PressStart,
+) -> u32 {
+    crate::runtime::pointer::presses_on(ctx, item_id(ctx, collection, key), start)
 }
 
 /// The hash that stands for the item `key` of the collection `id` in its part indexes, access nodes and measures: the

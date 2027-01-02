@@ -52,6 +52,18 @@ pub(crate) fn point_list(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut 
     points(b, r, count, p, budget, warn)
 }
 
+/// The path of a complete point list with 32-bit coordinates (R16) of at most `most` points, which
+/// takes nothing from the limit of curve points. `None` for a longer list or one cut short.
+pub(crate) fn short_point_list(b: &[u8], p: &Profile, most: usize) -> Option<Path> {
+    let mut r = Rd::new(b);
+    let n = r.u32()? as usize;
+    if n > most {
+        return None;
+    }
+    let points = (0..n).map(|_| Some(Pt { x: coord(&mut r, p)?, y: coord(&mut r, p)? })).collect::<Option<Vec<_>>>()?;
+    Some(path_of(&points, r.bytes(n)?))
+}
+
 /// A path record (object type 0x25, R30): 4 bytes, two u16 counts whose sum is the point count, 16
 /// bytes, then the points and their type bytes as in a point list.
 pub(crate) fn path_record(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<Path> {
@@ -173,6 +185,35 @@ fn rect_f64(b: &[u8], p: &Profile) -> Option<Geometry> {
     Some(Geometry::Rect { w, h, radii })
 }
 
+/// The corner radii a rectangle of `w` by `h` is drawn with, in the order of [`Geometry::Rect`]. On
+/// each edge a corner's radius reaches no further than where its neighbor's begins, unless that
+/// leaves it less than half the edge.
+pub(crate) fn corner_radii(w: f64, h: f64, radii: [f64; 4]) -> [f64; 4] {
+    // A negative or NaN radius leaves its corner square.
+    let radii = radii.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 });
+    // Edge i runs from corner i to corner i + 1: the height, the width, the height, the width.
+    let len = |i: usize| if i.is_multiple_of(2) { h.abs() } else { w.abs() };
+    // On each of its edges a corner reaches up to where its neighbor's corner begins, and at
+    // least halfway.
+    let room = |len: f64, other: f64| (len - other).max(len / 2.0);
+    std::array::from_fn(|i| {
+        let (next, prev) = ((i + 1) % 4, (i + 3) % 4);
+        radii[i].min(room(len(i), radii[next])).min(room(len(prev), radii[prev]))
+    })
+}
+
+/// Where a cubic Bezier turns back along one axis, from its points' coordinates on that axis: the
+/// roots of its derivative, which may lie outside the curve or not be numbers.
+pub(crate) fn turns(points: [f64; 4]) -> [f64; 2] {
+    // As shares of the largest, whose squares an f64 holds.
+    let most = points.iter().fold(0f64, |m, v| m.max(v.abs()));
+    let [p0, p1, p2, p3] = points.map(|v| v / most);
+    // The derivative is 3 (a t² + 2 b t + c).
+    let (a, b, c) = (p3 - p0 + 3.0 * (p1 - p2), p0 - 2.0 * p1 + p2, p1 - p0);
+    let q = -(b + (b * b - a * c).sqrt().copysign(b));
+    [q / a, c / q]
+}
+
 /// An ellipse record (R17): the box's width and height, the start and end angles and whether
 /// the arc closes through the centre. Equal angles make a whole ellipse.
 pub(crate) fn ellipse(b: &[u8], p: &Profile) -> Option<Geometry> {
@@ -185,6 +226,22 @@ pub(crate) fn ellipse(b: &[u8], p: &Profile) -> Option<Geometry> {
         return Some(Geometry::Ellipse { w, h });
     }
     Some(Geometry::Path(arc(w, h, a1, sweep, pie)))
+}
+
+/// A whole ellipse's record (R17) as a closed path that starts and ends at the record's angle,
+/// where text set along the ellipse starts to count (R114). `None` for an arc.
+pub(crate) fn whole_ellipse(b: &[u8], p: &Profile) -> Option<Path> {
+    let mut r = Rd::new(b);
+    let (w, h) = (coord(&mut r, p)?, coord(&mut r, p)?);
+    let (a1, a2) = (angle(&mut r, p)?, angle(&mut r, p)?);
+    if (a2 - a1).rem_euclid(360.0).abs() >= 1e-9 {
+        return None;
+    }
+    let mut path = arc(w, h, a1, 360.0, false);
+    for s in &mut path.subpaths {
+        s.closed = true;
+    }
+    Some(path)
 }
 
 /// The arc of the ellipse in the box from the origin to (`w`, `h`), from `start` degrees through

@@ -307,6 +307,9 @@ impl<K: Value> SelectionModel<K> for Selection<K> {
 /// The empty selection has no ranges and no active cell. A selection that holds ranges holds an active cell.
 /// A range holds rows by key and places them with the display order of the pass, so the rules check the row of the
 /// active cell against its range when they run, and collapse a selection that fails the check to its active cell.
+/// A table can lose columns while the selection is stored: the rules cut the ranges at the last column and take the
+/// active cell and the anchor to it, or to the first cell of a merged cell there. [`fit`](CellSelection::fit) does the
+/// same to a selection by position, for rows too.
 ///
 /// Stored as `ranges`, `current`, `active`, `anchor`, `tab_run` and, when not empty, `toggled`. `current` absent
 /// means the last range. Loading fails when the ranges are empty but an active cell is given, when `current` is out
@@ -321,7 +324,8 @@ pub struct CellSelection<K> {
     anchor: Option<CellAt<K>>,
     /// The column the current run of Tabs started in, while the last move was a Tab.
     tab_run: Option<u32>,
-    /// Cells taken out of the ranges: a cell is selected when a range holds it and it is not listed here.
+    /// Cells taken out of the ranges: a cell is selected when a range holds it and it is not listed here. A merged
+    /// cell is listed by its top-left cell.
     toggled: Vec<CellAt<K>>,
 }
 
@@ -352,7 +356,7 @@ impl<K> CellSelection<K> {
         self.anchor.as_ref()
     }
 
-    /// The cells taken out of the ranges.
+    /// The cells taken out of the ranges, a merged cell by its top-left cell.
     pub fn toggled(&self) -> &[CellAt<K>] {
         &self.toggled
     }

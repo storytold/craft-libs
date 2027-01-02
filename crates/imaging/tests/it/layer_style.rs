@@ -89,6 +89,156 @@ fn focus(fixture: &mut Fixture, target: &Target) {
 }
 
 #[trial]
+fn pattern_overlay_dial_edits_keep_the_stored_start() {
+    let kind = EffectKind::PatternOverlay;
+    let rig = |stored| {
+        let mut overlay = instance(1, kind, true);
+        overlay.params.set("angle", StyleValue::Number(stored));
+        let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![overlay], ..LayerStyle::default() });
+        draft.page = LayerStylePage::Effect(EffectId(1));
+        rig_of(host(draft, vec![EffectSpec::photoshop(kind)]))
+    };
+    let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+
+    let (mut fixture, host) = rig(270.0);
+    let dial = one(&fixture, Role::SLIDER, "Angle");
+    assert_eq!(fixture.tree().numeric_of(dial.node).and_then(|value| value.value), Some(-90.0));
+    focus(&mut fixture, &dial);
+    fixture.frame(
+        [Key::ArrowRight, Key::ArrowUp]
+            .into_iter()
+            .map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+            .collect(),
+    );
+    let session = host.borrow();
+    let steps: Vec<_> = session
+        .edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Set { before: Mixed::Same(before), after, .. } => Some((angle(before), angle(after))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [(Some(270.0), Some(-89.0)), (Some(-89.0), Some(-88.0))]);
+
+    for (stored, cancel) in [(270.0, false), (-270.0, true)] {
+        let (mut fixture, host) = rig(stored);
+        let dial = one(&fixture, Role::SLIDER, "Angle");
+        let start = dial.rect.center() + Vec2::new(0.0, -10.0);
+        let movement = Vec2::new(15.0, 18.0);
+        fixture.drag_hold_at(start, movement);
+        {
+            let session = host.borrow();
+            assert_ne!(angle(&session.draft.style), Some(stored), "the host applied the live proposal");
+            assert!(
+                session.edits.iter().any(|event| matches!(event, EditEvent::Begin { before: Mixed::Same(before), .. }
+                if angle(before) == Some(stored))),
+                "{:?}",
+                session.edits
+            );
+        }
+        if cancel {
+            fixture.key(Key::Escape, Modifiers::NONE);
+        }
+        fixture.release_at(start + movement).idle(2);
+        let session = host.borrow();
+        if cancel {
+            let event = session.edits.iter().find(|event| matches!(event, EditEvent::Cancel { .. })).expect("Escape cancelled the dial");
+            let mut restored = session.draft.style.clone();
+            event.apply(&mut restored);
+            assert_eq!(angle(&restored), Some(stored));
+        } else {
+            assert!(
+                session.edits.iter().any(|event| matches!(event, EditEvent::Commit { before: Mixed::Same(before), .. }
+                if angle(before) == Some(stored))),
+                "{:?}",
+                session.edits
+            );
+        }
+    }
+
+    let (mut fixture, host) = rig(270.0);
+    let dial = one(&fixture, Role::SLIDER, "Angle");
+    let start = dial.rect.center() + Vec2::new(0.0, -10.0);
+    let movement = Vec2::new(15.0, 18.0);
+    fixture.drag_hold_at(start, movement);
+    let applied = angle(&host.borrow().draft.style).expect("the dial proposed an angle");
+    assert_ne!(applied, 270.0);
+    let replacement = if applied > 0.0 { applied - 360.0 } else { applied + 360.0 };
+    host.borrow_mut().draft.style.effects[0].params.set("angle", StyleValue::Number(replacement));
+    fixture.key(Key::Escape, Modifiers::NONE).release_at(start + movement).idle(2);
+    let session = host.borrow();
+    assert!(session.edits.iter().any(|event| matches!(event, EditEvent::Cancel { before: None, .. })), "{:?}", session.edits);
+    assert_eq!(angle(&session.draft.style), Some(replacement), "the host's replacement survived cancellation");
+}
+
+#[trial]
+fn batched_number_steps_undo_through_the_normalized_angle() {
+    let kind = EffectKind::PatternOverlay;
+    let mut effect = instance(1, kind, true);
+    effect.params.set("angle", StyleValue::Number(359.0));
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![effect], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(kind)]));
+    let field = one(&fixture, Role::SPIN_BUTTON, "Angle");
+    focus(&mut fixture, &field);
+    fixture.frame(
+        [Key::ArrowUp, Key::ArrowDown]
+            .into_iter()
+            .map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE })
+            .collect(),
+    );
+    let session = host.borrow();
+    let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+    let steps: Vec<_> = session
+        .edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Set { before: Mixed::Same(before), after, .. } => Some((angle(before), angle(after))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [(Some(359.0), Some(0.0)), (Some(0.0), Some(359.0))]);
+}
+
+#[trial]
+fn a_step_undoes_to_the_normalized_angle_from_a_wheel_commit() {
+    let kind = EffectKind::PatternOverlay;
+    let mut effect = instance(1, kind, true);
+    effect.params.set("angle", StyleValue::Number(359.0));
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![effect], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(kind)]));
+    let field = one(&fixture, Role::SPIN_BUTTON, "Angle");
+    focus(&mut fixture, &field);
+    fixture.frame(vec![
+        pointer::moved(field.center()),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::Y,
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    let angle = |style: &LayerStyle| style.effects[0].params.number("angle");
+    assert_eq!(angle(&host.borrow().draft.style), Some(360.0), "the live wheel proposal is untouched");
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    let session = host.borrow();
+    let steps: Vec<_> = session
+        .edits
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. } => {
+                Some((angle(before), angle(after)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, [(Some(359.0), Some(0.0)), (Some(0.0), Some(359.0))]);
+}
+
+#[trial]
 fn the_selected_stroke_plus_inserts_an_independent_copy_above_its_source() {
     let mut style = LayerStyle::default();
     let mut blue = instance(1, EffectKind::Stroke, true);
@@ -378,6 +528,46 @@ fn page_shows_defaults_under_the_values_and_writes_only_edits() {
     let written = edit.value().and_then(|style| style.effect(EffectId(1))).map(|e| e.params.clone()).unwrap_or_default();
     assert!(written.number("distance") > defaults.number("distance"), "the arrow key steps the distance up from its default");
     assert_eq!(written.number("opacity"), None, "only the edited key is written");
+}
+
+/// Snap to Origin beside Pattern Overlay's pattern moves a moved pattern's origin back to (0, 0), both parts in one edit, and
+/// leaves the other values as they are.
+#[trial]
+fn pattern_overlay_snap_to_origin_sets_the_phase_to_zero() {
+    let mut params = EffectSpec::photoshop(EffectKind::PatternOverlay).defaults;
+    params.set("phaseX", StyleValue::Number(12.0));
+    params.set("phaseY", StyleValue::Number(-7.0));
+    params.set("scale", StyleValue::Number(250.0));
+    let (mut fixture, host) = page_rig(EffectKind::PatternOverlay, Some(params));
+    let snap = one(&fixture, Role::BUTTON, "Snap to Origin");
+    fixture.click(&snap);
+    fixture.idle(2);
+    let host = host.borrow();
+    let [edit] = host.edits.as_slice() else { panic!("one edit: {}", host.edits.len()) };
+    let written = edit.value().and_then(|style| style.effect(EffectId(1))).map(|e| e.params.clone()).unwrap_or_default();
+    assert_eq!(written.number("phaseX"), Some(0.0));
+    assert_eq!(written.number("phaseY"), Some(0.0));
+    assert_eq!(written.number("scale"), Some(250.0), "the other values stay");
+}
+
+/// An instance with no stored phase already shows (0, 0), so Snap to Origin moves nothing and records no edit.
+#[trial]
+fn snap_to_origin_without_a_stored_phase_records_no_edit() {
+    let (mut fixture, host) = page_rig(EffectKind::PatternOverlay, Some(StyleParams::default()));
+    let snap = one(&fixture, Role::BUTTON, "Snap to Origin");
+    fixture.click(&snap);
+    fixture.idle(2);
+    assert!(host.borrow().edits.is_empty(), "no edit: {}", host.borrow().edits.len());
+}
+
+/// Only Pattern Overlay's page offers Snap to Origin.
+#[trial]
+fn only_the_pattern_overlay_page_offers_snap_to_origin() {
+    for kind in EffectKind::ALL {
+        let (fixture, _host) = page_rig(kind, None);
+        let shown = !named(&fixture, Role::BUTTON, "Snap to Origin").is_empty();
+        assert_eq!(shown, kind == EffectKind::PatternOverlay, "{kind:?}");
+    }
 }
 
 /// The number of Drop Shadows in the host's draft.

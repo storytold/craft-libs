@@ -4,12 +4,20 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
+use crate::confined::{Confinement, FoundIn, is_refused, open_font};
+use crate::env::is_store_working_folder;
+use crate::saved::{self, SavedList};
 use crate::scan::{self, Face, FaceInfo, IndexedStamp, Source, norm, style_italic, style_weight, style_width};
+use crate::watch::{self, Notice, Watch, WatchedFolders};
 use crate::{FaceData, FontEnv, Os, font_dirs, font_store_dir};
+
+#[cfg(test)]
+mod saved_list_tests;
 
 /// Lists font files that the platform's font service knows outside the font folders. Called by
 /// every scan.
@@ -23,6 +31,8 @@ const MAX_ENTRIES: usize = 200_000;
 const MAX_SCAN_READ: u64 = 256 << 20;
 /// The largest font file loaded.
 const MAX_LOAD: u64 = 512 << 20;
+/// The most bytes read of the font store's manifest; a larger one, cut off, doesn't parse and lists nothing.
+const MAX_STORE_MANIFEST: u64 = 16 << 20;
 /// The most font files a change check compares one by one ([`Catalog::installed_fonts_changed`]). Files in the app's
 /// folders and the font store come first.
 const MAX_STAMPED_FILES: usize = 8192;
@@ -32,18 +42,18 @@ const MAX_STAMPED_FILES: usize = 8192;
 /// other than a regular file (a FIFO) is not a font, and the open does not wait for a writer.
 /// The opened file must match `expected` before and after the read.
 pub(crate) fn read_capped(path: &Path, max: u64, expected: FileStamp) -> Result<Vec<u8>, FontFileError> {
+    read_opened(&open_font(path, None)?, max, expected)
+}
+
+/// [`read_capped`] of a file opened already ([`open_font`]).
+fn read_opened(file: &std::fs::File, max: u64, expected: FileStamp) -> Result<Vec<u8>, FontFileError> {
     use std::io::Read as _;
-    let file = scan::open_nonblocking(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(FontFileError::NotAFont);
-    }
     let changed = || std::io::Error::other("the font file changed while it was being loaded");
-    if FileStamp::of(&meta) != expected {
+    if FileStamp::of(&file.metadata()?) != expected {
         return Err(changed().into());
     }
     let mut bytes = Vec::new();
-    (&file).take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     let size = bytes.len() as u64;
     if size > max {
         return Err(FontFileError::TooLarge { size, max });
@@ -65,12 +75,13 @@ pub(crate) fn read_capped(path: &Path, max: u64, expected: FileStamp) -> Result<
 /// When the file can't be opened or read, isn't a plain sfnt font or collection (a WOFF file, a suitcase), has no face
 /// `index`, its face's tables are larger than `max`, or it changes while it is read.
 pub fn read_single_face(path: &Path, index: u32, max: u64) -> Result<Vec<u8>, FontFileError> {
-    let file = scan::open_nonblocking(path)?;
+    single_face_of(&open_font(path, None)?, index, max)
+}
+
+/// [`read_single_face`] of a file opened already ([`open_font`]).
+fn single_face_of(file: &std::fs::File, index: u32, max: u64) -> Result<Vec<u8>, FontFileError> {
     let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(FontFileError::NotAFont);
-    }
-    let font = crate::single_face::read(&mut &file, meta.len(), index, max)?;
+    let font = crate::single_face::read(&mut &*file, meta.len(), index, max)?;
     if FileStamp::of(&file.metadata()?) != FileStamp::of(&meta) {
         return Err(std::io::Error::other("the font file changed while it was being loaded").into());
     }
@@ -103,6 +114,22 @@ pub enum FontFileError {
     /// The face is no longer in the catalog (its data was removed).
     #[error("the font is no longer available")]
     Gone,
+}
+
+impl FontFileError {
+    /// The same error once more, for another face of the file one failed read was for.
+    fn again(&self) -> Self {
+        match self {
+            Self::Io(error) => Self::Io(match error.raw_os_error() {
+                Some(code) => std::io::Error::from_raw_os_error(code),
+                None => std::io::Error::new(error.kind(), error.to_string()),
+            }),
+            Self::TooLarge { size, max } => Self::TooLarge { size: *size, max: *max },
+            Self::NotAFont => Self::NotAFont,
+            Self::TooManyFaces { max } => Self::TooManyFaces { max: *max },
+            Self::Gone => Self::Gone,
+        }
+    }
 }
 
 /// Limits on fonts added from files or bytes ([`Catalog::add_bytes`], [`Catalog::add_file`]),
@@ -182,12 +209,13 @@ struct Index {
 impl Index {
     /// Added faces first: a document's or the app's own face wins over an installed face of the
     /// same family and style. Among scanned duplicates the font store's face wins, so a store
-    /// font copied into the OS font folder stays the store's wherever the folders sort, then a
-    /// face the platform lists wins over a hidden one ([`FaceInfo::is_hidden`]).
+    /// font copied into the OS font folder stays the store's wherever the folders sort, then a file
+    /// the store's manifest lists wins over an earlier build left beside it, then a face the
+    /// platform lists wins over a hidden one ([`FaceInfo::is_hidden`]).
     fn build(added: &[Face], scanned: &[Face]) -> Self {
         let all: Vec<&Face> = added.iter().chain(scanned).collect();
         // How a scanned face ranks among its versions: lower wins.
-        let rank = |f: &Face| (f.info.source != Source::Store, f.info.hidden);
+        let rank = |f: &Face| (f.info.source != Source::Store, f.unlisted, f.info.hidden);
         // The positions in `all` of each face's versions, the listed one first.
         let mut groups: HashMap<_, Vec<usize>> = HashMap::new();
         for (i, f) in all.iter().enumerate() {
@@ -274,12 +302,20 @@ impl Index {
             .iter()
             .map(|(key, faces)| {
                 let mut h = DefaultHasher::new();
-                for f in faces.iter().filter_map(|i| self.face(*i)) {
+                for (at, f) in faces.iter().filter_map(|i| Some((i, self.face(*i)?))) {
                     let i = &f.info;
                     (&i.family, &i.style, &i.postscript_name, &i.path, i.index, i.blob, i.source, i.italic, i.indexed_stamp.observed()).hash(&mut h);
-                    (i.weight.to_bits(), i.width.to_bits()).hash(&mut h);
+                    (i.weight.to_bits(), i.width.to_bits(), i.confinement()).hash(&mut h);
+                    // What a font read without one of its tables, or without its file's size, gets from a later read of the
+                    // same file.
+                    (i.fs_type, i.code_pages, i.weight_class, i.family_class, i.panose, i.fixed_pitch).hash(&mut h);
+                    (i.variable, i.file_bytes, &f.keys).hash(&mut h);
                     for (tag, value) in &i.variations {
                         (tag, value.to_bits()).hash(&mut h);
+                    }
+                    // The confined files among the face's other versions, which are in path order.
+                    for v in self.versions.get(at).into_iter().flatten().filter(|v| v.confinement().is_some()) {
+                        (&v.path, v.index, v.confinement()).hash(&mut h);
                     }
                 }
                 (key.clone(), h.finish())
@@ -467,14 +503,26 @@ fn style_key(style: &str) -> String {
 /// What the catalog reads besides the platform's font folders.
 struct Config {
     app_dirs: Vec<PathBuf>,
-    /// Folders a link inside is followed from only when it leads inside one of them ([`Catalog::set_confined_dirs`]).
-    confined_dirs: Vec<PathBuf>,
+    /// The folders whose fonts are read only from inside them ([`Catalog::set_confined_dirs`]); `None` without any.
+    confinement: Option<Confinement>,
+    /// The app's folders that were in a confined folder when either was set.
+    held_app_dirs: Vec<PathBuf>,
     listers: Vec<Lister>,
     /// Listers that name every font the platform lists as available ([`Catalog::with_complete_lister`]).
     complete_listers: Vec<Lister>,
     font_service: bool,
     /// Scans on Windows read the fonts the registry lists, and change checks compare them ([`Catalog::with_registry`]).
     registry: bool,
+    /// The folder of the saved font list ([`Catalog::set_saved_list_dir`]).
+    list_dir: Option<PathBuf>,
+}
+
+impl Config {
+    /// Finds which app folders are in a confined folder.
+    fn hold_app_dirs(&mut self) {
+        let held = |dir: &&PathBuf| self.confinement.as_ref().is_some_and(|confinement| confinement.holds_dir(dir));
+        self.held_app_dirs = self.app_dirs.iter().filter(held).cloned().collect();
+    }
 }
 
 /// A file found by a scan, remembered so a rescan reads only files that changed.
@@ -482,11 +530,121 @@ struct Cached {
     len: u64,
     modified: Option<SystemTime>,
     faces: Vec<Face>,
+    /// The file couldn't be opened, the system failed to read a part of it or it changed while it was read, so it can have
+    /// other faces than these and the next scan tries again.
+    unread: bool,
+    /// The file whose faces this scan took from the saved font list, which its path may not lead to any more.
+    recalled: Option<saved::Identity>,
+}
+
+impl Cached {
+    /// Whether the faces are those of the file with `stamp`, found under `confinement`.
+    fn is_of(&self, stamp: FileStamp, confinement: Option<&Confinement>) -> bool {
+        let found_so = |face: &Face| face.info.indexed_stamp.for_fallback().is_some() && face.info.confinement() == confinement;
+        stamp == FileStamp { len: self.len, modified: self.modified } && self.faces.first().is_none_or(found_so)
+    }
 }
 
 #[derive(Default)]
 struct ScanState {
     files: HashMap<PathBuf, Cached>,
+    list: ListState,
+}
+
+/// What the scans know of the saved font list.
+#[derive(Default)]
+struct ListState {
+    /// The folder whose list was read.
+    dir: Option<PathBuf>,
+    /// The list as it was read, without the files found since: a folder the app adds after the first scan, or a drive
+    /// that is there later, has its files found by a later scan.
+    saved: Option<SavedList>,
+    /// Which file the faces of each remembered path were read from.
+    reads: HashMap<PathBuf, ReadAs>,
+    /// A scan found other fonts than the list has.
+    unsaved: bool,
+    /// The digest of the list last read or written.
+    digest: Option<u64>,
+}
+
+/// The file a scan found before it read it.
+struct ReadAs {
+    identity: saved::Identity,
+    /// The file hadn't changed for a while then ([`saved::Identity::settled_by`]), and the faces were read from it: its
+    /// path didn't lead to another file, nor did it change, by the time they were.
+    settled: bool,
+}
+
+impl ScanState {
+    /// Before a scan reads the files it `walked`: remembers the faces the saved list in `dir` has for files that are
+    /// still the ones it was written for, as if an earlier scan had read them, and notes which file each path leads to.
+    /// The scan then looks at every remembered file as in a rescan, confined folders included. Returns whether that
+    /// changed what is remembered of a file.
+    fn recall(&mut self, dir: &Path, walk: &Walk, walked: &[WalkedFile]) -> bool {
+        let scan = saved::now();
+        let mut recalled = false;
+        if self.list.dir.as_deref() != Some(dir) {
+            let saved = saved::read(dir).and_then(|bytes| SavedList::parse(&bytes));
+            let digest = saved.as_ref().map(|saved| saved.digest);
+            self.list = ListState { dir: Some(dir.to_path_buf()), saved, reads: std::mem::take(&mut self.list.reads), unsaved: true, digest };
+        }
+        let found = in_parallel(walked, |file| {
+            let meta = std::fs::metadata(&file.path).ok().filter(std::fs::Metadata::is_file)?;
+            Some((saved::Identity::of(&file.path, &meta), meta))
+        });
+        let mut reads = HashMap::new();
+        for (file, found) in walked.iter().zip(found) {
+            let path = &file.path;
+            let Some((identity, meta)) = found else { continue };
+            let Entry::Vacant(read) = reads.entry(path.clone()) else { continue };
+            let remembered = self.files.get(path).is_some_and(|cached| identity.is_version(cached.len, cached.modified));
+            if let Some(earlier) = self.list.reads.remove(path).filter(|_| remembered) {
+                // The faces are those of the file that was there when they were read, which can be another by now.
+                read.insert(earlier);
+                continue;
+            }
+            // Also what a scan without the list read: which file that was is not known.
+            recalled |= self.files.remove(path).is_some();
+            read.insert(ReadAs { identity, settled: identity.settled_by(scan) });
+            let scanned = || walk.is_scanned(file).unwrap_or(false);
+            let record = self.list.saved.as_mut().filter(|_| scanned()).and_then(|saved| saved.take(path));
+            if let Some(record) = record.filter(|record| record.identity == identity) {
+                read_from_list(&mut self.files, walk, file, &meta, record);
+                reads.insert(path.clone(), ReadAs { identity, settled: true });
+                recalled = true;
+            }
+        }
+        self.list.reads = reads;
+        #[cfg(test)]
+        saved::recalled();
+        recalled
+    }
+
+    /// The folder of the saved font list and the list to write there; `None` when it has it already. Leaves out a file
+    /// that gave no faces (it may have been unreadable for the moment), that wasn't read whole, or that changed while or
+    /// shortly before it was read: the next launch reads those.
+    fn list_to_save(&mut self) -> Option<(PathBuf, Vec<u8>)> {
+        let dir = self.list.dir.clone().filter(|_| std::mem::take(&mut self.list.unsaved))?;
+        let files = self.files.iter().filter_map(|(path, cached)| {
+            let read = self.list.reads.get(path).filter(|read| read.settled && read.identity.is_version(cached.len, cached.modified))?;
+            let verified = |face: &Face| face.info.indexed_stamp.for_fallback().is_some();
+            let whole = !cached.unread && !cached.faces.is_empty() && cached.faces.iter().all(verified);
+            whole.then_some((path.as_path(), &read.identity, cached.faces.as_slice()))
+        });
+        let (bytes, digest) = saved::encode(files)?;
+        (self.list.digest.replace(digest) != Some(digest)).then_some((dir, bytes))
+    }
+}
+
+/// Remembers the faces of `record`, which the saved list has for `file`, as a scan that read the file now would.
+fn read_from_list(files: &mut HashMap<PathBuf, Cached>, walk: &Walk, file: &WalkedFile, meta: &std::fs::Metadata, record: saved::Record) {
+    let saved::Record { identity, mut faces } = record;
+    let stamp = FileStamp::of(meta);
+    for face in &mut faces {
+        face.info.indexed_stamp = IndexedStamp::Verified(stamp.hash());
+        face.info.found_in = FoundIn(walk.confinement.clone().filter(|_| file.confined));
+    }
+    files.insert(file.path.clone(), Cached { len: stamp.len, modified: stamp.modified, faces, unread: false, recalled: Some(identity) });
 }
 
 /// What a change check compares with.
@@ -503,6 +661,38 @@ struct Stamp {
     files: Vec<(PathBuf, FileStamp)>,
     /// The fonts registered with Windows.
     registered: Vec<PathBuf>,
+    /// The folders the scan started from, also missing ones.
+    roots: Vec<PathBuf>,
+    /// The files of the fonts the system had loaded ([`crate::system::loaded_files`]).
+    loaded: Vec<PathBuf>,
+    /// What the listers named, sorted.
+    listed: Named,
+}
+
+/// What an app's listers name.
+#[derive(Default, PartialEq, Eq)]
+struct Named {
+    files: Vec<PathBuf>,
+    /// A complete lister named a file ([`Catalog::with_complete_lister`]). Without a complete list (none set, or the
+    /// platform listed nothing) no face is hidden.
+    complete: bool,
+}
+
+impl Named {
+    /// Asks the listers, then the complete ones.
+    fn by(listers: &[Lister], complete_listers: &[Lister]) -> Self {
+        let mut files: Vec<PathBuf> = listers.iter().flat_map(|lister| lister()).collect();
+        let others = files.len();
+        files.extend(complete_listers.iter().flat_map(|lister| lister()));
+        Self { complete: files.len() > others, files }
+    }
+
+    /// The files in order, each once, to compare with another list.
+    fn sorted(mut self) -> Self {
+        self.files.sort();
+        self.files.dedup();
+        self
+    }
 }
 
 #[derive(Default)]
@@ -537,18 +727,53 @@ struct AddedFile {
 enum Blob {
     /// Bytes the catalog holds ([`Catalog::add_bytes`]).
     Shared(Arc<[u8]>),
-    /// Static bytes ([`Catalog::add_static`]), and the copy [`Catalog::load`] made of them while one is held.
-    Static(&'static [u8], Option<Weak<[u8]>>),
+    /// A static font ([`Catalog::add_static`], [`Catalog::add_unpacked_later`]), and the copy [`Catalog::load`] made of
+    /// its file while one is held.
+    Static(StaticFont, Option<Weak<[u8]>>),
+}
+
+/// A font file in the app's binary.
+#[derive(Clone)]
+enum StaticFont {
+    /// The whole file.
+    File(&'static [u8]),
+    /// A font with the tables its faces are listed from, and what gives the whole file.
+    Later(&'static [u8], Arc<dyn Fn() -> Option<&'static [u8]> + Send + Sync>),
+}
+
+impl StaticFont {
+    /// A font file with the tables the faces are listed from.
+    fn listed(&self) -> &'static [u8] {
+        match self {
+            Self::File(bytes) | Self::Later(bytes, _) => bytes,
+        }
+    }
+
+    /// The whole file, which may be unpacked now: call it without holding the catalog's locks.
+    fn file(&self) -> Result<&'static [u8], FontFileError> {
+        match self {
+            Self::File(bytes) => Ok(bytes),
+            Self::Later(_, file) => file().ok_or(FontFileError::NotAFont),
+        }
+    }
 }
 
 /// A family's faces, loaded once ([`Catalog::load_family`]).
-type FamilyLoad = Arc<OnceLock<Arc<[LoadedFace]>>>;
+type FamilyLoad = Arc<OnceLock<LoadedFamily>>;
+
+/// What [`Catalog::load_family`] loaded of a family.
+struct LoadedFamily {
+    faces: Arc<[LoadedFace]>,
+    /// When a face was left out because its data couldn't be read: the count of scans done as the load began.
+    incomplete_at: Option<u64>,
+}
 
 /// The installed fonts: the platform's font folders, the files its font service knows, the font
 /// store and the app's own folders, plus faces added from files or bytes.
 ///
-/// The first scan runs on the first lookup or on a background thread ([`Catalog::scan_in_background`]);
-/// lookups wait for it. Lookups read an immutable snapshot, so they never wait for a rescan.
+/// The first scan runs on the first lookup or on a background thread ([`Catalog::scan_in_background`];
+/// on this thread where threads are unsupported); lookups wait for it. Lookups read an immutable
+/// snapshot, so they never wait for a rescan.
 /// Each family's files load once ([`Catalog::load_family`]): other threads asking for the same
 /// family wait for that load, other families load at the same time.
 pub struct Catalog {
@@ -557,14 +782,18 @@ pub struct Catalog {
     config: RwLock<Config>,
     index: RwLock<Arc<Index>>,
     ready: OnceLock<()>,
-    /// The first scan was started on a background thread.
+    /// The first scan was started by [`Catalog::scan_in_background`] (on a background thread, or on
+    /// this thread where threads are unsupported).
     scanning: AtomicBool,
     scan: Mutex<ScanState>,
+    /// Locked while the saved font list is written, before `scan` ([`Catalog::save_list`]).
+    list_writes: Mutex<()>,
     /// The faces the last scan found, by path: what an added face is indexed with, read without waiting for a
     /// running scan.
     scanned: Mutex<Arc<[Face]>>,
     stamp: Mutex<Stamp>,
     generation: AtomicU64,
+    scans: AtomicU64,
     /// Locked while [`Catalog::publish`] moves the generation on, so it and the history agree.
     history: Mutex<History>,
     added: Mutex<Added>,
@@ -572,10 +801,13 @@ pub struct Catalog {
     pending: AtomicBool,
     loaded: Mutex<HashMap<String, FamilyLoad>>,
     /// The bytes of each file read, while a face of it is loaded. A file's own lock is held while it is read, so faces of
-    /// one collection loading on several threads read it once and share the bytes.
-    files: Mutex<HashMap<PathBuf, FileSlot>>,
+    /// one collection loading on several threads read it once and share the bytes. Bytes are shared only among faces
+    /// found under the same confined folders, so a confined face never gets bytes read without the check.
+    files: Mutex<HashMap<(PathBuf, Option<Confinement>), FileSlot>>,
     on_ready: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     on_scan_failure: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+    /// The watches to tell of each scan and of new app folders ([`Catalog::watch`]).
+    watches: Mutex<Vec<(Weak<()>, Sender<Notice>)>>,
 }
 
 /// One file's shared bytes while any face of it is loaded, with the file's size and modification time when it was
@@ -609,7 +841,7 @@ impl FileStamp {
         }
     }
 
-    fn of(meta: &std::fs::Metadata) -> Self {
+    pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
         Self { len: meta.len(), modified: meta.modified().ok() }
     }
 
@@ -618,11 +850,40 @@ impl FileStamp {
         std::fs::metadata(path).ok().map(|m| Self::of(&m))
     }
 
-    fn hash(&self) -> u64 {
+    pub(crate) fn hash(&self) -> u64 {
         let mut h = DefaultHasher::new();
         Hash::hash(self, &mut h);
         h.finish()
     }
+}
+
+/// Adds faces from `new` for collection indexes missing from `faces`, including partial reads. The faces of a partly read
+/// font are replaced with those of a whole read in `new`, or with those that both partial reads give together.
+fn add_missing_faces(faces: &mut Vec<Face>, new: Vec<Face>) {
+    let previous: HashMap<_, _> = faces.iter().map(|face| (face.info.index, face.partly_read.clone())).collect();
+    let mut accepted = HashSet::new();
+    let mut added = Vec::new();
+    for read in new.chunk_by(|a, b| a.info.index == b.info.index) {
+        let Some(first) = read.first() else { continue };
+        let better = match (previous.get(&first.info.index), &first.partly_read) {
+            (Some(None), _) => None,
+            (Some(Some(earlier)), Some(later)) => earlier.joined(later, first),
+            (None, _) | (_, None) => Some(read.to_vec()),
+        };
+        if let Some(better) = better {
+            accepted.insert(first.info.index);
+            added.extend(better);
+        }
+    }
+    faces.retain(|face| !accepted.contains(&face.info.index));
+    faces.extend(added);
+    faces.sort_by_key(|face| face.info.index);
+}
+
+/// Whether two reads of a file gave the same: its faces in the same order, with what they say and the names they answer
+/// to.
+fn are_same_faces(a: &[Face], b: &[Face]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (&a.info, &a.keys, a.unlisted) == (&b.info, &b.keys, b.unlisted))
 }
 
 /// Keeps the faces of at most `fonts` fonts of a file (collection indexes), as [`Catalog::add_file`] does.
@@ -672,9 +933,9 @@ fn keep_faces(faces: &mut Vec<Face>, n: usize) {
 /// A file that left out faces for that limit is read again by a later scan that has room for them, even when the file
 /// did not change. A file that keeps fewer faces than it holds keeps each font's own face before named instances. A
 /// file added more than once is read once, and its new faces replace the faces of each time it was added. A file that
-/// can't be read, that holds no font now (one being written), whose path no longer names a regular file, or that grew
-/// past its `max_file_bytes` while it was read, keeps its faces and its stamp, so a later scan tries again. Returns
-/// whether any file was read again.
+/// can't be read, or not all of it, that holds no font now (one being written), whose path no longer names a regular
+/// file, or that grew past its `max_file_bytes` while it was read, keeps its faces and its stamp, so a later scan tries
+/// again. Returns whether any file was read again.
 fn refresh_added_files(added: &mut Added) -> bool {
     type Key = (PathBuf, Source);
     /// A file read again.
@@ -724,7 +985,7 @@ fn refresh_added_files(added: &mut Added) -> bool {
         if !(changed || file.left_out && counted < file.max_added_faces) || stamp.len > file.max_file_bytes {
             continue;
         }
-        let mut new = scan::file_faces(path, file.max_file_bytes, source);
+        let Ok(mut new) = scan::file_faces(path, file.max_file_bytes, source) else { continue };
         keep_fonts(&mut new, file.fonts);
         // A file that grew past its limit after the check above keeps its faces too.
         if new.is_empty() || read_size(&new).is_some_and(|s| s > file.max_file_bytes) {
@@ -800,14 +1061,41 @@ fn refresh_added_files(added: &mut Added) -> bool {
 }
 
 /// The faces of the font file at `path` as a scan reads them, named instances included, with
-/// `source` as their source. Empty when it isn't a font.
+/// `source` as their source. Empty when it isn't a font or can't be read now; when only a part of it can't be read, the
+/// faces read from the rest.
 pub fn read_faces(path: &Path, source: Source) -> Vec<FaceInfo> {
     let stamp = FileStamp::now(path);
-    let mut faces = scan::file_faces(path, MAX_SCAN_READ, source);
+    let mut faces = scan::confined_faces(path, MAX_SCAN_READ, source, None, false).unwrap_or_default().faces;
     if let Some(stamp) = stamp {
         stamp.record_parse(path, &mut faces);
     }
     faces.into_iter().map(|face| face.info).collect()
+}
+
+/// Opens the font file at `path` for reading only the parts a caller needs. On Unix, opening a named pipe
+/// does not wait for a writer. The opened file must be a regular file.
+/// It isn't checked against confined folders: [`FaceInfo::open_file`] opens a cataloged face's file with that check.
+pub fn open_font_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = scan::open_nonblocking(path)?;
+    if file.metadata()?.is_file() { Ok(file) } else { Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")) }
+}
+
+/// Up to 256 fonts from the Mac suitcase at `path`, from one read of its resource fork: [`FaceInfo::index`] is a face's
+/// place in the list. Empty when the file isn't a suitcase, and off macOS. A fork past the 256 MiB read cap gives the
+/// fonts of that prefix. An error when the file or its fork can't be read now, which a later call may be able to.
+/// It isn't checked against confined folders: [`FaceInfo::read_suitcase_fonts`] reads the suitcase of a cataloged face with
+/// that check, and [`Catalog::load_faces_within`] loads the cataloged faces of one.
+pub fn read_suitcase_fonts(path: &Path) -> std::io::Result<Vec<Vec<u8>>> {
+    let meta = std::fs::metadata(path)?;
+    if crate::suitcase::check_suitcase_of(path, &meta)? { crate::suitcase::read_fonts(path, None) } else { Ok(Vec::new()) }
+}
+
+/// `bytes`, or an error when they are more than `max`.
+fn within(bytes: Arc<[u8]>, max: u64) -> Result<Arc<[u8]>, FontFileError> {
+    match bytes.len() as u64 {
+        size if size > max => Err(FontFileError::TooLarge { size, max }),
+        _ => Ok(bytes),
+    }
 }
 
 impl Catalog {
@@ -820,19 +1108,23 @@ impl Catalog {
             env,
             config: RwLock::new(Config {
                 app_dirs: Vec::new(),
-                confined_dirs: Vec::new(),
+                confinement: None,
+                held_app_dirs: Vec::new(),
                 listers: Vec::new(),
                 complete_listers: Vec::new(),
                 font_service: cfg!(feature = "system"),
                 registry: cfg!(feature = "system"),
+                list_dir: None,
             }),
             index: RwLock::new(Arc::new(Index::default())),
             ready: OnceLock::new(),
             scanning: AtomicBool::new(false),
             scan: Mutex::new(ScanState::default()),
+            list_writes: Mutex::new(()),
             scanned: Mutex::new(Arc::from([])),
             stamp: Mutex::new(Stamp::default()),
             generation: AtomicU64::new(0),
+            scans: AtomicU64::new(0),
             history: Mutex::new(History::default()),
             added: Mutex::new(Added::default()),
             pending: AtomicBool::new(false),
@@ -840,6 +1132,7 @@ impl Catalog {
             files: Mutex::new(HashMap::new()),
             on_ready: Mutex::new(Vec::new()),
             on_scan_failure: Mutex::new(Vec::new()),
+            watches: Mutex::new(Vec::new()),
         }
     }
 
@@ -902,14 +1195,59 @@ impl Catalog {
     /// with their subfolders from the next scan on. A change shows in
     /// [`Catalog::installed_fonts_changed`].
     pub fn set_app_dirs(&self, dirs: Vec<PathBuf>) {
-        self.write_config().app_dirs = dirs;
+        {
+            let mut config = self.write_config();
+            config.app_dirs = dirs;
+            config.hold_app_dirs();
+        }
+        self.tell_watches(|| Notice::Folders { paths: Vec::new(), lost: false });
     }
 
     /// Folders in which a link is followed only when it stays inside a confined folder, from the next scan on: a link
     /// in one of them (or in a folder below) that leads outside all of them is skipped, so a folder the user picked
     /// reads no fonts from elsewhere.
+    ///
+    /// The folders are the ones the paths lead to during this call. One that is replaced by a link later doesn't take
+    /// the link's target in: call this again to read a folder that moved, or one made after the call under a name of
+    /// other letter case. Each font file found in a confined folder is checked again once it is open, by the scan, by the
+    /// catalog's loads and by [`FaceInfo::open_file`], so a file or folder replaced by a link after the scan listed it
+    /// gives no font from outside: a load gives an error, or the bytes read from inside the folder while a caller still
+    /// holds them. On Windows, a confined folder on a volume without a drive letter or share name, which can't name the
+    /// opened file, gives no fonts.
     pub fn set_confined_dirs(&self, dirs: Vec<PathBuf>) {
-        self.write_config().confined_dirs = dirs;
+        let confinement = (!dirs.is_empty()).then(|| Confinement::new(&dirs));
+        let mut config = self.write_config();
+        config.confinement = confinement;
+        config.hold_app_dirs();
+    }
+
+    /// Keeps a list of the scanned fonts in `dir`, from the next scan on, so the first scan of the next launch reads
+    /// only new and changed font files. `None`, as a new catalog has it, keeps no list and leaves a list that is there.
+    /// Call this before the first scan: that scan reads every file otherwise, and the next one reads again those the
+    /// list doesn't have. Without effect on wasm, which has no font folders.
+    ///
+    /// The font folders are listed at every launch as without a list. What the list says of a file counts only while
+    /// the file has the same size, modification time, change time where the file system keeps one (on Windows with the
+    /// `system` feature), and file number (creation time on Windows); otherwise the file is read. The faces of a
+    /// removed file go, and the checks of confined folders ([`Catalog::set_confined_dirs`]) are the same as for a file
+    /// that is read. A list that is damaged, too large or from another build of the app is not used: the scan then
+    /// reads every file and replaces it. When a list can't be written, the one before it stays.
+    ///
+    /// On Windows a scan compares a file's change time once. A file rewritten later in that scan with its old size and
+    /// modification time keeps the faces of the list until the next launch, which reads it.
+    ///
+    /// The list has the paths and names of the installed fonts, and paths can hold the user's name. Give a folder of
+    /// the app's own data on this computer (the app's data folder in a portable copy). On Unix only the user can read
+    /// the file, except on a drive that keeps no permissions; on Windows it has the folder's permissions. A missing
+    /// `dir` is made. Apps with their own font folders each need their own `dir`; several copies of one app can share
+    /// it. The list is written after a scan that found a change, on the thread that scanned, once lookups no longer
+    /// wait for the scan. Nothing is written through a link in the list's place, and no list is written in a folder
+    /// whose real path the system can't give, as on some virtual drives on Windows.
+    pub fn set_saved_list_dir(&self, dir: Option<PathBuf>) {
+        let dir = dir.filter(|_| !cfg!(target_arch = "wasm32")).inspect(|_| {
+            saved::build();
+        });
+        self.write_config().list_dir = dir;
     }
 
     fn write_config(&self) -> std::sync::RwLockWriteGuard<'_, Config> {
@@ -931,24 +1269,45 @@ impl Catalog {
     }
 
     /// Start the first scan on a background thread, so the first lookup doesn't wait for all of
-    /// it. Does nothing once it has started or run, or when no thread can be started (the first
-    /// lookup then scans).
+    /// it. Does nothing once it has started or run. On a target without threads (wasm32) it scans
+    /// on this thread instead, so the catalog becomes ready: there are no font folders there, so
+    /// that scan finds only the added faces. When a thread could not be started for another
+    /// reason, the next call tries again (or the first lookup scans).
+    ///
+    /// A scan that panics on this thread (no threads) unwinds into the caller instead of ending a
+    /// scan thread. The catalog is left as after a failed scan thread: not scanning, the
+    /// `notify_scan_failure` waiters run, and the next call or lookup scans again.
     pub fn scan_in_background(self: &Arc<Self>) {
         drop(self.start_background_scan());
     }
 
     /// [`Catalog::scan_in_background`], returning the thread it started, if it started one.
     pub(crate) fn start_background_scan(self: &Arc<Self>) -> Option<std::thread::JoinHandle<()>> {
+        self.start_scan_with(|scan| std::thread::Builder::new().name("font-catalog-scan".into()).spawn(scan))
+    }
+
+    /// [`Catalog::start_background_scan`] with `spawn` starting the scan's thread.
+    pub(crate) fn start_scan_with(
+        self: &Arc<Self>,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
+    ) -> Option<std::thread::JoinHandle<()>> {
         if self.ready.get().is_some() || self.scanning.swap(true, Ordering::AcqRel) {
             return None;
         }
         let me = Arc::clone(self);
-        let thread = std::thread::Builder::new().name("font-catalog-scan".into()).spawn(move || me.background_scan());
-        if thread.is_err() {
-            self.scanning.store(false, Ordering::Release);
-            self.drain_on_scan_failure();
+        match spawn(Box::new(move || me.background_scan())) {
+            Ok(thread) => Some(thread),
+            // No thread will ever start here, so waiting for one would leave the catalog unready for good.
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                self.background_scan();
+                None
+            }
+            Err(_) => {
+                self.scanning.store(false, Ordering::Release);
+                self.drain_on_scan_failure();
+                None
+            }
         }
-        thread.ok()
     }
 
     /// Runs `f` once the initial background scan is ready (immediately if already ready).
@@ -1027,6 +1386,26 @@ impl Catalog {
         });
         if first {
             self.drain_on_ready();
+            self.save_list();
+        }
+    }
+
+    /// Writes the saved font list when the last scan found other fonts than it has. Called once the scan's fonts are
+    /// published, so no lookup waits for the write. A list that can't be written is left out, and the next scan tries
+    /// again.
+    fn save_list(&self) {
+        if self.read_config().list_dir.is_none() {
+            return;
+        }
+        // Held through the write, so the list of a later scan is written later.
+        let _writing = lock(&self.list_writes);
+        let list = lock(&self.scan).list_to_save();
+        if let Some((dir, bytes)) = list
+            && saved::write(&dir, &bytes).is_err()
+        {
+            let mut state = lock(&self.scan);
+            state.list.digest = None;
+            state.list.unsaved = true;
         }
     }
 
@@ -1036,7 +1415,8 @@ impl Catalog {
     }
 
     /// Scan again, for fonts installed or removed since; only new and changed files are read.
-    /// Families loaded before load again on their next [`Catalog::load_family`]. Returns the
+    /// When it finds a change, families loaded before load again on their next
+    /// [`Catalog::load_family`], as one loaded without all its faces always does. Returns the
     /// number of faces cataloged: the faces [`Catalog::faces`] lists, added faces included, each
     /// face once however many files have it ([`Catalog::versions`]).
     pub fn rescan(&self) -> usize {
@@ -1050,6 +1430,7 @@ impl Catalog {
         } else {
             self.scan_now(true);
         }
+        self.save_list();
         self.snapshot().faces.len()
     }
 
@@ -1070,8 +1451,8 @@ impl Catalog {
     /// folders' and files' metadata, not the files, so it costs far less than a scan. It compares at most 8,192 font
     /// files one by one, those in the app's folders and the font store first. `false` before the first scan.
     ///
-    /// Fonts a font service registers from a folder no scan has seen are found by the next
-    /// [`Catalog::rescan`] only.
+    /// It doesn't ask the font service, so it doesn't see a font that a font manager turns on or off without installing
+    /// it: [`Catalog::font_services_changed`] does.
     pub fn installed_fonts_changed(&self) -> bool {
         if !self.is_ready() {
             return false;
@@ -1089,6 +1470,63 @@ impl Catalog {
         self.read_config().registry && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files()
     }
 
+    /// Whether the font service or a lister ([`Catalog::with_lister`], [`Catalog::with_complete_lister`]) names other
+    /// files than at the last scan: a font manager turned a font on or off for the login session, which changes no font
+    /// folder. It asks them for their whole lists, which takes tens of milliseconds with a few thousand fonts, so call it
+    /// off the interface's thread. Of the font services it asks macOS and Windows; fontconfig's fonts are all in
+    /// folders, which [`Catalog::installed_fonts_changed`] compares. It waits for a running scan. `false` before the
+    /// first scan.
+    pub fn font_services_changed(&self) -> bool {
+        if !self.is_ready() {
+            return false;
+        }
+        // Held so that no scan asks the listers meanwhile: one can keep what it named for the next.
+        let _scan = lock(&self.scan);
+        let (service, listers, complete_listers) = {
+            let c = self.read_config();
+            (c.font_service, c.listers.clone(), c.complete_listers.clone())
+        };
+        let loaded = if service { crate::system::loaded_files() } else { Vec::new() };
+        let listed = Named::by(&listers, &complete_listers).sorted();
+        let stamp = lock(&self.stamp);
+        stamp.loaded != loaded || stamp.listed != listed
+    }
+
+    /// Whether a notice of the system's font service can tell something: scans ask the service, a lister or the
+    /// registry.
+    pub(crate) fn asks_the_system(&self) -> bool {
+        let c = self.read_config();
+        c.font_service || c.registry || !c.listers.is_empty() || !c.complete_listers.is_empty()
+    }
+
+    /// The folders the last scan read, or found missing.
+    pub(crate) fn watched_folders(&self) -> WatchedFolders {
+        let stamp = lock(&self.stamp);
+        WatchedFolders { roots: stamp.roots.clone(), all: stamp.dirs.iter().map(|(dir, _)| dir.clone()).collect() }
+    }
+
+    /// The font store's folders among [`Catalog::watched_folders`].
+    pub(crate) fn store_folders(&self) -> WatchedFolders {
+        let stamp = lock(&self.stamp);
+        WatchedFolders { roots: font_store_dir(&self.env).into_iter().collect(), all: stamp.store_dirs.iter().map(|(dir, _)| dir.clone()).collect() }
+    }
+
+    /// Tells `inbox` of each scan and of new app folders until the watch is dropped.
+    pub(crate) fn add_watch(&self, alive: Weak<()>, inbox: Sender<Notice>) {
+        let mut watches = lock(&self.watches);
+        watches.retain(|(alive, _)| alive.strong_count() != 0);
+        watches.push((alive, inbox));
+    }
+
+    pub(crate) fn tell_watches(&self, notice: impl Fn() -> Notice) {
+        lock(&self.watches).retain(|(alive, inbox)| alive.strong_count() != 0 && inbox.send(notice()).is_ok());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watch_count(&self) -> usize {
+        lock(&self.watches).len()
+    }
+
     /// Whether the font store's folders ([`font_store_dir`]) changed since the last scan: the
     /// suite's font store installed or removed a font. It reads only the store's folders, so it
     /// costs far less than [`Catalog::installed_fonts_changed`] and can be polled often.
@@ -1097,25 +1535,23 @@ impl Catalog {
         self.is_ready() && lock(&self.stamp).store_dirs.iter().any(|(p, t)| modified(p) != *t)
     }
 
-    /// Poll for installed and removed fonts every `interval` on a background thread: when
-    /// [`Catalog::installed_fonts_changed`], rescan and call `on_change`. Stops when the returned
-    /// [`Watch`] or the catalog is dropped.
+    /// Watch for fonts installed, removed, turned on or turned off, on a background thread: when
+    /// [`Catalog::installed_fonts_changed`] or [`Catalog::font_services_changed`], rescan and call `on_change`. Stops
+    /// when the returned [`Watch`] is dropped, or at its next look once the catalog is dropped.
+    ///
+    /// With the `system` feature the thread looks when the system says that something changed:
+    ///
+    /// - in a font folder, one made later included (on macOS the thread checks for missing folders every `interval`),
+    /// - on macOS, in the fonts registered for the login session. macOS tells only a process whose main thread runs its
+    ///   run loop, as an app with a window does,
+    /// - on Windows, in the registry's font lists, or in the fonts loaded for the session when the program that loads
+    ///   one broadcasts `WM_FONTCHANGE`.
+    ///
+    /// It also looks without a notice, for changes the system doesn't tell of, as on a network drive: every 30 seconds,
+    /// or every `interval` when that is longer. While a font folder can't be watched, on systems with kqueue and without
+    /// the `system` feature it looks at the folders every `interval`.
     pub fn watch(self: &Arc<Self>, interval: Duration, on_change: impl Fn(&Catalog) + Send + 'static) -> Watch {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (me, flag) = (Arc::downgrade(self), Arc::clone(&stop));
-        let _ = std::thread::Builder::new().name("font-catalog-watch".into()).spawn(move || {
-            loop {
-                std::thread::sleep(interval);
-                if flag.load(Ordering::Relaxed) {
-                    return;
-                }
-                let Some(catalog) = me.upgrade() else { return };
-                if catalog.rescan_if_changed() {
-                    on_change(&catalog);
-                }
-            }
-        });
-        Watch { stop }
+        watch::start(self, interval, on_change)
     }
 
     /// The catalog's identity: unique among the catalogs of the process, fixed at construction. Clones of the `Arc`
@@ -1132,6 +1568,12 @@ impl Catalog {
             self.publish_pending();
         }
         self.generation.load(Ordering::Acquire)
+    }
+
+    /// Number of completed scans, including scans that found no index changes. A caller
+    /// caching a failed file read can retry after a rescan even if the revision is unchanged.
+    pub fn completed_scans(&self) -> u64 {
+        self.scans.load(Ordering::Acquire)
     }
 
     /// What changed since `generation` (a value of [`Catalog::generation`]): the families added,
@@ -1198,8 +1640,8 @@ impl Catalog {
     fn read_pending(&self, added: &mut Added) -> bool {
         let before = added.faces.len();
         for (blob, source) in std::mem::take(&mut added.pending) {
-            let Some(&Blob::Static(bytes, _)) = added.blobs.get(&blob) else { continue };
-            let mut faces = scan::data_faces(bytes, u32::MAX, None, source);
+            let Some(Blob::Static(font, _)) = added.blobs.get(&blob) else { continue };
+            let mut faces = scan::data_faces(font.listed(), u32::MAX, None, source);
             if faces.is_empty() {
                 added.blobs.remove(&blob);
                 continue;
@@ -1246,6 +1688,14 @@ impl Catalog {
     /// Every face, added faces first.
     pub fn faces(&self) -> Arc<[FaceInfo]> {
         Arc::clone(&self.snapshot().infos)
+    }
+
+    /// Every cataloged face from one snapshot, including versions omitted from [`Catalog::faces`].
+    /// The listed faces come first in their usual order, followed by their other versions.
+    pub fn faces_with_versions(&self) -> Vec<FaceInfo> {
+        let index = self.snapshot();
+        let others = (0..index.infos.len()).filter_map(|i| index.versions.get(&i)).flatten();
+        index.infos.iter().chain(others).cloned().collect()
     }
 
     /// The family `name` names: its own name ignoring ASCII case, or any other of its names
@@ -1305,24 +1755,95 @@ impl Catalog {
     /// [`Catalog::add_static`] gets a copy of its static bytes, shared while it is held; [`Catalog::face_data`] uses
     /// them without copying.
     pub fn load(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
+        self.load_within(face, u64::MAX)
+    }
+
+    /// Like [`Catalog::load`], with a byte limit on the actual file, resource fork or shared bytes.
+    /// Reads at most one byte past `max` of a file even if it has grown or been replaced since the scan.
+    /// `u64::MAX` is [`Catalog::load`]: a resource fork past its 256 MiB read cap gives the fonts of that prefix.
+    /// With any other `max`, a Mac suitcase font's resource fork of more than `max` bytes, or of more than 256 MiB, is
+    /// refused before it is read. Only the list of the fork's fonts and the face's own font are read, and a fork that
+    /// changes meanwhile is an error.
+    ///
+    /// # Errors
+    ///
+    /// [`Catalog::load`]'s, and [`FontFileError::TooLarge`] when the face's bytes are more than `max`.
+    pub fn load_within(&self, face: &FaceInfo, max: u64) -> Result<FontData, FontFileError> {
         if let Some(blob) = face.blob {
-            let mut added = lock(&self.added);
-            let bytes = match added.blobs.get_mut(&blob).ok_or(FontFileError::Gone)? {
-                Blob::Shared(bytes) => Arc::clone(bytes),
-                Blob::Static(bytes, copy) => copy.as_ref().and_then(Weak::upgrade).unwrap_or_else(|| {
-                    let held: Arc<[u8]> = Arc::from(*bytes);
-                    *copy = Some(Arc::downgrade(&held));
-                    held
-                }),
-            };
-            return Ok(FontData { bytes, index: face.index });
+            return Ok(FontData { bytes: within(self.blob_bytes(blob)?, max)?, index: face.index });
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
-        if crate::suitcase::is_suitcase(path) {
-            let font = crate::suitcase::read_fonts(path).into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
-            return Ok(FontData { bytes: font.into(), index: 0 });
+        if crate::suitcase::check_suitcase(path)? {
+            let mut fonts = crate::suitcase::fonts_at(path, face.confinement(), max, &HashSet::from([face.index]))?;
+            return Ok(FontData { bytes: fonts.remove(&face.index).ok_or(FontFileError::NotAFont)?, index: 0 });
         }
-        Ok(FontData { bytes: self.file_bytes(path, face)?, index: face.index })
+        self.load_from_file(path, face, max)
+    }
+
+    /// The bytes of the font added as `blob`; a static font's are a copy, shared while it is held.
+    fn blob_bytes(&self, blob: u64) -> Result<Arc<[u8]>, FontFileError> {
+        let font = match lock(&self.added).blobs.get(&blob).ok_or(FontFileError::Gone)? {
+            Blob::Shared(bytes) => return Ok(Arc::clone(bytes)),
+            Blob::Static(font, copy) => match copy.as_ref().and_then(Weak::upgrade) {
+                Some(held) => return Ok(held),
+                None => font.clone(),
+            },
+        };
+        let file = font.file()?;
+        let mut added = lock(&self.added);
+        // Another thread may have made the copy meanwhile, or removed the font.
+        let Some(Blob::Static(_, copy)) = added.blobs.get_mut(&blob) else { return Err(FontFileError::Gone) };
+        Ok(copy.as_ref().and_then(Weak::upgrade).unwrap_or_else(|| {
+            let held: Arc<[u8]> = Arc::from(file);
+            *copy = Some(Arc::downgrade(&held));
+            held
+        }))
+    }
+
+    /// [`Catalog::load_within`] of `face`, whose file at `path` isn't a suitcase.
+    fn load_from_file(&self, path: &Path, face: &FaceInfo, max: u64) -> Result<FontData, FontFileError> {
+        Ok(FontData { bytes: within(self.file_bytes(path, face, max.min(MAX_LOAD))?, max)?, index: face.index })
+    }
+
+    /// [`Catalog::load_within`] of each of `faces`, in their order. The resource fork of a Mac suitcase font is opened and
+    /// read once for all its faces in `faces`, where loading them one by one opens it and reads its list of fonts for
+    /// each, and named instances of one of its fonts share their bytes. When that one read fails, each of those faces
+    /// gets its error.
+    /// `max` is the limit for each file, not for all of them together.
+    pub fn load_faces_within(&self, faces: &[FaceInfo], max: u64) -> Vec<Result<FontData, FontFileError>> {
+        fn file_of(face: &FaceInfo) -> Option<(&Path, Option<&Confinement>)> {
+            Some((face.path.as_deref().filter(|_| face.blob.is_none())?, face.confinement()))
+        }
+        let mut asked: HashMap<_, HashSet<u32>> = HashMap::new();
+        for face in faces {
+            if let Some(file) = file_of(face) {
+                asked.entry(file).or_default().insert(face.index);
+            }
+        }
+        // Each file's fonts when it is a suitcase, else `None`.
+        let mut suitcases = HashMap::new();
+        let read = |path: &Path, confinement: Option<&Confinement>, indexes: &HashSet<u32>| {
+            if !crate::suitcase::check_suitcase(path)? {
+                return Ok(None);
+            }
+            crate::suitcase::fonts_at(path, confinement, max, indexes).map(Some)
+        };
+        faces
+            .iter()
+            .map(|face| {
+                let Some((file, indexes)) = file_of(face).and_then(|file| Some((file, asked.get(&file)?))) else {
+                    return self.load_within(face, max);
+                };
+                match suitcases.entry(file).or_insert_with(|| read(file.0, file.1, indexes)) {
+                    Ok(Some(fonts)) => {
+                        let bytes = Arc::clone(fonts.get(&face.index).ok_or(FontFileError::NotAFont)?);
+                        Ok(FontData { bytes, index: 0 })
+                    }
+                    Ok(None) => self.load_from_file(file.0, face, max),
+                    Err(error) => Err(error.again()),
+                }
+            })
+            .collect()
     }
 
     /// `face` as a single font in bytes of its own, for a caller that keeps only a part of it (a subset). For a face of
@@ -1332,31 +1853,33 @@ impl Catalog {
     /// changes while it is read is an error. A suitcase font's face and a face added as bytes are [`Catalog::load`]'s.
     pub fn load_single(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
         let Some(path) = face.path.as_deref().filter(|_| face.blob.is_none()) else { return self.load(face) };
-        if crate::suitcase::is_suitcase(path) {
+        if crate::suitcase::check_suitcase(path)? {
             return self.load(face);
         }
-        Ok(FontData { bytes: read_single_face(path, face.index, MAX_LOAD)?.into(), index: 0 })
+        Ok(FontData { bytes: single_face_of(&open_font(path, face.confinement())?, face.index, MAX_LOAD)?.into(), index: 0 })
     }
 
-    /// [`Catalog::load`] as [`FaceData`]: a face added with [`Catalog::add_static`] uses its static bytes, without
-    /// a copy.
+    /// [`Catalog::load`] as [`FaceData`]: a face added with [`Catalog::add_static`] or
+    /// [`Catalog::add_unpacked_later`] uses its static bytes, without a copy.
     pub fn face_data(&self, face: &FaceInfo) -> Result<FaceData, FontFileError> {
-        if let Some(blob) = face.blob
-            && let Some(&Blob::Static(bytes, _)) = lock(&self.added).blobs.get(&blob)
-        {
-            return Ok(FaceData::from_static(bytes, face.index));
+        let font = face.blob.and_then(|blob| match lock(&self.added).blobs.get(&blob)? {
+            Blob::Static(font, _) => Some(font.clone()),
+            Blob::Shared(_) => None,
+        });
+        match font {
+            Some(font) => Ok(FaceData::from_static(font.file()?, face.index)),
+            None => self.load(face).map(FaceData::from),
         }
-        self.load(face).map(FaceData::from)
     }
 
-    fn file_bytes(&self, path: &Path, face: &FaceInfo) -> Result<Arc<[u8]>, FontFileError> {
+    fn file_bytes(&self, path: &Path, face: &FaceInfo, max: u64) -> Result<Arc<[u8]>, FontFileError> {
         let slot = {
             let mut files = lock(&self.files);
             // A slot another thread holds (it reads the file) stays; the others go once their bytes are dropped.
             files.retain(|_, slot| {
                 Arc::strong_count(slot) > 1 || slot.try_lock().ok().is_none_or(|held| held.as_ref().is_some_and(|(w, _)| w.strong_count() > 0))
             });
-            Arc::clone(files.entry(path.to_path_buf()).or_default())
+            Arc::clone(files.entry((path.to_path_buf(), face.confinement().cloned())).or_default())
         };
         let mut held = lock(&slot);
         // Bytes read before the file was saved again are not shared: the file is read again. When the file can't be
@@ -1367,21 +1890,32 @@ impl Catalog {
             let index = self.index.read().unwrap_or_else(PoisonError::into_inner);
             (index.file_stamp(face) == Some(stamp.hash())).then_some(bytes)
         };
-        let stamp = std::fs::metadata(path)
-            .map_err(FontFileError::Io)
-            .and_then(|meta| meta.is_file().then(|| FileStamp::of(&meta)).ok_or(FontFileError::NotAFont));
-        let stamp = match stamp {
-            Ok(stamp) => stamp,
+        // A face found in a confined folder has its file opened and checked first, also when its bytes are still held.
+        let inspected = match face.confinement() {
+            Some(confinement) => open_font(path, Some(confinement)).and_then(|file| {
+                let stamp = FileStamp::of(&file.metadata()?);
+                Ok((Some(file), stamp))
+            }),
+            None => std::fs::metadata(path)
+                .map_err(FontFileError::Io)
+                .and_then(|meta| meta.is_file().then(|| (None, FileStamp::of(&meta))).ok_or(FontFileError::NotAFont)),
+        };
+        let (opened, stamp) = match inspected {
+            Ok(inspected) => inspected,
             Err(error) => return indexed_bytes().ok_or(error),
         };
         if let Some(bytes) = held.as_ref().filter(|(_, s)| *s == stamp).and_then(|(w, _)| w.upgrade()) {
             return Ok(bytes);
         }
         let size = stamp.len;
-        if size > MAX_LOAD {
-            return Err(FontFileError::TooLarge { size, max: MAX_LOAD });
+        if size > max {
+            return Err(FontFileError::TooLarge { size, max });
         }
-        let bytes: Arc<[u8]> = match read_capped(path, MAX_LOAD, stamp) {
+        let read = match opened {
+            Some(file) => read_opened(&file, max, stamp),
+            None => read_capped(path, max, stamp),
+        };
+        let bytes: Arc<[u8]> = match read {
             Ok(bytes) => bytes.into(),
             Err(error @ (FontFileError::Io(_) | FontFileError::NotAFont)) => return indexed_bytes().ok_or(error),
             Err(error) => return Err(error),
@@ -1393,24 +1927,56 @@ impl Catalog {
     /// Every face of the family `family` names ([`Catalog::family`]) with its data. The first
     /// call reads the family's files; calls for the same family on other threads wait for it and
     /// share the result, while other families load at the same time. Faces whose files can't be
-    /// read are left out. After a rescan, the next call reads the files again.
+    /// read are left out. The next call reads the files again after a rescan that found a change, and
+    /// after any rescan when a face was left out.
     pub fn load_family(&self, family: &str) -> Arc<[LoadedFace]> {
         let Some(name) = self.family(family) else { return Arc::from([]) };
-        let cell = Arc::clone(lock(&self.loaded).entry(name.to_ascii_lowercase()).or_default());
-        Arc::clone(
-            cell.get_or_init(|| self.styles(&name).into_iter().filter_map(|info| Some(LoadedFace { data: self.load(&info).ok()?, info })).collect()),
-        )
+        let key = name.to_ascii_lowercase();
+        let scans = || self.scans.load(Ordering::Acquire);
+        let load = || {
+            let began = scans();
+            let infos = self.styles(&name);
+            let all = infos.len();
+            let data = self.load_faces_within(&infos, u64::MAX);
+            let faces: Arc<[LoadedFace]> =
+                infos.into_iter().zip(data).filter_map(|(info, data)| Some(LoadedFace { data: data.ok()?, info })).collect();
+            LoadedFamily { incomplete_at: (faces.len() < all).then_some(began), faces }
+        };
+        let asked = scans();
+        loop {
+            let cell = Arc::clone(lock(&self.loaded).entry(key.clone()).or_default());
+            let family = cell.get_or_init(load);
+            if family.incomplete_at.is_none_or(|began| began >= asked) {
+                return Arc::clone(&family.faces);
+            }
+            // A load that began before the last rescan left a face out, so the family loads once more.
+            let mut loaded = lock(&self.loaded);
+            if loaded.get(&key).is_some_and(|held| Arc::ptr_eq(held, &cell)) {
+                loaded.remove(&key);
+            }
+        }
     }
 
     /// Add the faces of a font file's `bytes` (a font or a collection) for this session, as
     /// `source`. Returns the faces added. Doesn't wait for or start the first scan: the installed
     /// faces join them when a lookup scans.
     pub fn add_bytes(&self, bytes: Vec<u8>, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
+        self.add_bytes_impl(bytes, source, limits, false)
+    }
+
+    /// Like [`Catalog::add_bytes`], also include faces with color bitmap strikes (`sbix` or
+    /// `CBDT`/`CBLC`). Apps that render color bitmap glyphs may opt in for session fonts. Glyph
+    /// rendering remains the caller's responsibility.
+    pub fn add_bytes_with_color_bitmaps(&self, bytes: Vec<u8>, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
+        self.add_bytes_impl(bytes, source, limits, true)
+    }
+
+    fn add_bytes_impl(&self, bytes: Vec<u8>, source: Source, limits: &Limits, color_bitmaps: bool) -> Result<Vec<FaceInfo>, FontFileError> {
         let size = bytes.len() as u64;
         if size > limits.max_file_bytes {
             return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
         }
-        let mut faces = scan::data_faces(&bytes, limits.max_faces_per_file, None, source);
+        let mut faces = scan::data_faces_with_color_bitmaps(&bytes, limits.max_faces_per_file, None, source, color_bitmaps);
         if faces.is_empty() {
             return Err(FontFileError::NotAFont);
         }
@@ -1437,20 +2003,41 @@ impl Catalog {
     /// after these. Returns
     /// [`FontFileError::NotAFont`] when `bytes` is neither a font nor a collection; [`Limits`] do not apply.
     pub fn add_static(&self, bytes: &'static [u8], source: Source) -> Result<(), FontFileError> {
-        if scan::face_count(bytes) == 0 {
+        self.add_static_font(StaticFont::File(bytes), source)
+    }
+
+    /// [`Catalog::add_static`] for a font the app stores compressed: its faces are listed from `metadata`, and `file`
+    /// gives the whole font file when a face is loaded ([`Catalog::load`], [`Catalog::face_data`] and the others).
+    /// `metadata` is a font file whose table directory names every table of the font and which has at least its
+    /// `name`, `OS/2` and `fvar` tables, such as craft-fonts-build's `PackedFont::metadata`. `file` runs on the
+    /// thread that loads the face, for every [`Catalog::face_data`] and for every [`Catalog::load`] that finds no copy
+    /// of the file still held, and it can run on several threads at once, so it should keep what it unpacks. When it
+    /// gives `None`, the load is [`FontFileError::NotAFont`].
+    pub fn add_unpacked_later(
+        &self,
+        metadata: &'static [u8],
+        file: impl Fn() -> Option<&'static [u8]> + Send + Sync + 'static,
+        source: Source,
+    ) -> Result<(), FontFileError> {
+        self.add_static_font(StaticFont::Later(metadata, Arc::new(file)), source)
+    }
+
+    fn add_static_font(&self, font: StaticFont, source: Source) -> Result<(), FontFileError> {
+        if scan::face_count(font.listed()) == 0 {
             return Err(FontFileError::NotAFont);
         }
         let mut added = lock(&self.added);
         let blob = added.next_blob;
         added.next_blob += 1;
-        added.blobs.insert(blob, Blob::Static(bytes, None));
+        added.blobs.insert(blob, Blob::Static(font, None));
         added.pending.push((blob, source));
         self.pending.store(true, Ordering::Release);
         Ok(())
     }
 
     /// Add the faces of the font file at `path` for this session, as `source`, read in place.
-    /// Returns the faces added. Like [`Catalog::add_bytes`], it doesn't scan.
+    /// Returns the faces added. Like [`Catalog::add_bytes`], it doesn't scan. A file that can't be opened, or that the
+    /// system fails to read a needed part of, is [`FontFileError::Io`], and none of its faces are added.
     pub fn add_file(&self, path: &Path, source: Source, limits: &Limits) -> Result<Vec<FaceInfo>, FontFileError> {
         // Stamped before it is read: a file saved again meanwhile changes its stamp after this, so a scan reads it again.
         let meta = std::fs::metadata(path)?;
@@ -1463,7 +2050,7 @@ impl Catalog {
         if size > limits.max_file_bytes {
             return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
         }
-        let mut faces = scan::file_faces(path, limits.max_file_bytes, source);
+        let mut faces = scan::file_faces(path, limits.max_file_bytes, source)?;
         // The file can grow between the check above and the read.
         if let Some(size) = read_size(&faces).filter(|s| *s > limits.max_file_bytes) {
             return Err(FontFileError::TooLarge { size, max: limits.max_file_bytes });
@@ -1536,9 +2123,17 @@ impl Catalog {
 
     fn scan_now(&self, refresh: bool) {
         let mut state = lock(&self.scan);
-        let (app_dirs, confined_dirs, listers, complete_listers, service, registry) = {
+        let (app_dirs, held_app_dirs, confinement, listers, complete_listers, service, registry) = {
             let c = self.read_config();
-            (c.app_dirs.clone(), c.confined_dirs.clone(), c.listers.clone(), c.complete_listers.clone(), c.font_service, c.registry)
+            (
+                c.app_dirs.clone(),
+                c.held_app_dirs.clone(),
+                c.confinement.clone(),
+                c.listers.clone(),
+                c.complete_listers.clone(),
+                c.font_service,
+                c.registry,
+            )
         };
         let ignore_case = self.env.os == Os::Windows;
         let mut roots: Vec<(PathBuf, Source)> = font_dirs(&self.env).into_iter().map(|d| (d, Source::System)).collect();
@@ -1547,52 +2142,47 @@ impl Catalog {
 
         let mut named: Vec<PathBuf> = Vec::new();
         let mut registered = Vec::new();
+        let mut loaded = Vec::new();
         if service {
-            named.extend(crate::system::font_files(refresh));
+            let listed = crate::system::list_fonts(refresh);
+            named.extend(listed.files);
+            loaded = listed.loaded;
         }
         if registry && self.env.os == Os::Windows {
             registered = crate::registry::registered_font_files();
             named.extend(registered.iter().cloned());
         }
-        for lister in &listers {
-            named.extend(lister());
-        }
-        let complete: Vec<PathBuf> = complete_listers.iter().flat_map(|lister| lister()).collect();
-        // Without a complete list (none set, or the platform listed nothing) no face is hidden.
-        let hide_unnamed = !complete.is_empty();
-        named.extend(complete);
+        let by_listers = Named::by(&listers, &complete_listers);
+        let hide_unnamed = by_listers.complete;
+        named.extend(by_listers.files.iter().cloned());
 
-        let mut walk = Walk {
-            ignore_case,
-            confined: Vec::new(),
-            first: Vec::new(),
-            seen_dirs: HashSet::new(),
-            seen_files: HashSet::new(),
-            named_files: HashSet::new(),
-            named_dirs: HashSet::new(),
-            named_roots: Vec::new(),
-            entries: 0,
-            dirs: Vec::new(),
-            files: Vec::new(),
-        };
-        walk.confined = confined_dirs.iter().map(|dir| walk.key(dir)).collect();
+        let store = roots.iter().find(|(_, source)| *source == Source::Store).map(|(dir, _)| dir.clone());
+        let mut walk = Walk::new(ignore_case, store);
+        walk.confinement = confinement;
         // By path as well as by source: an app folder inside a system folder walked first has its files found as system
         // files.
         walk.first = roots.iter().filter(|(_, source)| *source != Source::System).map(|(dir, _)| walk.key(dir)).collect();
-        let mut store_dirs = Vec::new();
+        let mut store_confined = false;
         for (root, source) in &roots {
-            let first = walk.dirs.len();
-            walk.dir(root, *source, 0, false);
-            if *source == Source::Store {
-                store_dirs.extend(walk.dirs.iter().skip(first).cloned());
-            }
+            let held = *source == Source::App && held_app_dirs.contains(root);
+            let in_store = *source == Source::Store;
+            let confined = walk.dir(root, *source, 0, Found { named: false, held, in_store });
+            store_confined |= in_store && confined;
         }
+        #[cfg(test)]
+        crate::confined::walked();
+        // After the store's folders were stamped: writing the manifest later changes the store's folder. A store that was
+        // confined during the walk stays so here: its path can lead elsewhere since.
+        let listed = font_store_dir(&self.env).and_then(|dir| {
+            let confinement = walk.confinement.as_ref().filter(|confinement| store_confined || confinement.holds_dir(&dir));
+            store_manifest_files(&dir, confinement)
+        });
         let mut parents = HashSet::new();
         for file in named {
             if file.is_dir() {
                 let key = walk.key(&file);
                 walk.named_roots.push(key);
-                walk.dir(&file, Source::System, 0, true);
+                walk.dir(&file, Source::System, 0, Found { named: true, ..Found::default() });
                 continue;
             }
             if let Some(parent) = file.parent()
@@ -1600,139 +2190,398 @@ impl Catalog {
             {
                 walk.dirs.push((parent.to_path_buf(), modified(parent)));
             }
-            walk.file(file, Source::System, true, true);
+            walk.file(file, Source::System, true, Found { named: true, ..Found::default() });
         }
 
         let mut files = HashMap::new();
         let mut read = false;
-        // A cached file whose faces became hidden or listed.
+        // A cached file whose faces became hidden or listed, by the platform or the store's manifest.
         let mut relisted = false;
+        // A file that an earlier scan couldn't read whole and this one did, which the saved font list can take now.
+        let mut mended = false;
         // The font files to compare one by one, the app's folders and the font store first.
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
         let walked = std::mem::take(&mut walk.files);
-        for (path, key, source, by_name, first) in walked {
-            let Ok(meta) = std::fs::metadata(&path) else { continue };
-            // Only regular files: opening a FIFO named like a font blocks until something writes to it.
-            if !meta.is_file() {
-                continue;
+        let list_dir = self.read_config().list_dir.clone();
+        if let Some(dir) = &list_dir {
+            // Faces from the list are new to the index, as ones read from the file are.
+            read = state.recall(dir, &walk, &walked);
+            walk.keeps_list = true;
+        }
+        let looks = in_parallel(&walked, |file| walk.look_at(file, state.files.get(&file.path), hide_unnamed));
+        for (file, look) in walked.into_iter().zip(looks) {
+            let Some(mut look) = look else { continue };
+            let mut cached = state.files.remove(&file.path);
+            // Looked at again, now that no other thread has files open: a file that couldn't be opened (the process may
+            // have been out of file handles), and a path the walk found twice, by two keys (a link moved meanwhile). Of
+            // such a path, the first entry took what the last scan remembers, and the later one must be read after it.
+            let twice = files.contains_key(&file.path) || cached.is_none() && matches!(look.found, Faces::Unchanged);
+            if twice || matches!(look.found, Faces::Failed { .. }) {
+                match walk.look_at(&file, cached.as_ref(), hide_unnamed) {
+                    Some(again) => look = again,
+                    None => look.found = Faces::None,
+                }
             }
-            let hidden = hide_unnamed && source == Source::System && !walk.is_named(&key);
-            let stamp = FileStamp::of(&meta);
-            let (len, mtime) = (stamp.len, stamp.modified);
-            let cached = state.files.remove(&path).filter(|c| {
-                c.len == len && c.modified == mtime && c.faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some())
-            });
-            read |= cached.is_none();
-            let mut faces = match cached {
-                Some(c) => {
-                    relisted |= c.faces.iter().any(|f| f.info.hidden != hidden);
+            let Look { stamp, hidden, mut found } = look;
+            let WalkedFile { path, source, first, confined, .. } = file;
+            let confinement = walk.confinement.as_ref().filter(|_| confined);
+            let unlisted = source == Source::Store && listed.as_ref().is_some_and(|files| !files.contains(&path));
+            let unread = matches!(found, Faces::Failed { refused: false } | Faces::Read { whole: false, .. });
+            // Not when the file changed while it was read: its faces can be another version's. Faces say so themselves; a
+            // read that gave none is checked here.
+            let verified = match &found {
+                Faces::Read { faces, .. } => {
+                    faces.first().map_or_else(|| FileStamp::now(&path) == Some(stamp), |face| face.info.indexed_stamp.for_fallback().is_some())
+                }
+                _ => true,
+            };
+            // After an earlier failed read of the same file, only faces that differ from the ones it gave are news, so a
+            // file with a part that can't be read doesn't change the index at every rescan.
+            let mut earlier = None;
+            if verified && let Some(c) = cached.as_mut().filter(|c| c.unread && c.is_of(stamp, confinement)) {
+                if matches!(found, Faces::Read { .. }) {
+                    earlier = Some(c.faces.clone());
+                }
+                if unread && let Faces::Read { faces, .. } = std::mem::replace(&mut found, Faces::Unchanged) {
+                    add_missing_faces(&mut c.faces, faces);
+                }
+            }
+            mended |= !unread && earlier.is_some();
+            let mut faces = match (found, cached) {
+                (Faces::Unchanged, Some(c)) => {
+                    relisted |= c.faces.iter().any(|f| f.info.hidden != hidden || f.unlisted != unlisted);
                     c.faces
                 }
-                None if by_name || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => {
-                    let mut faces = scan::file_faces(&path, MAX_SCAN_READ, source);
-                    stamp.record_parse(&path, &mut faces);
+                (Faces::Read { faces, from, .. }, _) => {
+                    read |= earlier.is_none();
+                    if let Some(noted) = state.list.reads.get_mut(&path) {
+                        noted.settled &= from == Some(noted.identity);
+                    }
                     faces
                 }
-                None => continue,
+                (Faces::Failed { refused: false }, cached) => {
+                    read |= cached.is_none_or(|c| !c.unread || !c.faces.is_empty());
+                    vec![]
+                }
+                // Not a font, or outside the confined folders: a change only when the last scan had it.
+                (_, cached) => {
+                    read |= cached.is_some();
+                    continue;
+                }
             };
             for f in &mut faces {
                 f.info.source = source;
                 f.info.hidden = hidden;
+                f.info.found_in = FoundIn(confinement.cloned());
+                f.unlisted = unlisted;
             }
+            read |= earlier.is_some_and(|earlier| !are_same_faces(&earlier, &faces));
+            let (len, mtime) = (stamp.len, stamp.modified);
             // Also a file with no faces: one read while it was being written is read again once it changes.
             stamped.push((source == Source::System && !first, path.clone(), stamp));
-            files.insert(path, Cached { len, modified: mtime, faces });
+            // What was read of a file that changed meanwhile says nothing of the one with `stamp`, which can come back.
+            files.insert(path, Cached { len, modified: mtime, faces, unread: unread || !verified, recalled: None });
         }
         stamped.sort_by_key(|(later, ..)| *later);
         let stamped_files: Vec<(PathBuf, FileStamp)> = stamped.into_iter().take(MAX_STAMPED_FILES).map(|(_, p, s)| (p, s)).collect();
-        // A rescan that read no file, lost none and hid or listed none keeps the index and its generation, so the
+        // A rescan that read nothing new, lost no file and hid or listed none keeps the index and its generation, so the
         // caches keyed on the generation (the picker's family infos and samples) stay.
         let unchanged = !read && !relisted && state.files.is_empty() && self.generation.load(Ordering::Acquire) > 0;
         if !unchanged {
             let mut by_path: Vec<(&PathBuf, &Cached)> = files.iter().collect();
             by_path.sort_by(|a, b| a.0.cmp(b.0));
-            *lock(&self.scanned) = by_path.into_iter().flat_map(|(_, c)| c.faces.iter().cloned()).collect();
+            // Only the next scan needs what a partial read gave, so the faces that the catalog lists don't keep it.
+            let listed = |face: &Face| Face { partly_read: None, ..face.clone() };
+            *lock(&self.scanned) = by_path.into_iter().flat_map(|(_, c)| c.faces.iter().map(listed)).collect();
         }
         state.files = files;
+        state.list.unsaved |= list_dir.is_some() && (!unchanged || mended);
+        *lock(&self.stamp) = Stamp {
+            app_dirs,
+            dirs: walk.dirs,
+            store_dirs: walk.store_dirs,
+            files: stamped_files,
+            registered,
+            roots: roots.into_iter().map(|(dir, _)| dir).collect(),
+            loaded,
+            listed: by_listers.sorted(),
+        };
+        // After the stamp is set, so a change check that waited for this scan compares with it.
         drop(state);
-
-        *lock(&self.stamp) = Stamp { app_dirs, dirs: walk.dirs, store_dirs, files: stamped_files, registered };
         let mut added = lock(&self.added);
         let read = self.read_pending(&mut added);
         let refreshed = refresh_added_files(&mut added);
         if !unchanged || read || refreshed {
             let scanned = self.scanned();
             self.publish(Index::build(&added.faces, &scanned));
+        } else if mended {
+            // A family loaded while the file couldn't be read whole can have the bytes of another file that was there.
+            lock(&self.loaded).clear();
         }
         self.pending.store(false, Ordering::Release);
+        self.scans.fetch_add(1, Ordering::Release);
+        self.tell_watches(|| Notice::Scanned);
     }
 }
 
-/// Stops a [`Catalog::watch`] when dropped.
-#[must_use = "dropping a Watch stops it"]
-pub struct Watch {
-    stop: Arc<AtomicBool>,
+/// The font files that `manifest.json` in the font store `dir` lists; `None` when there is none to read. A store in a
+/// confined folder passes its `confinement`: a manifest that is a link out of the confined folders is not read.
+fn store_manifest_files(dir: &Path, confinement: Option<&Confinement>) -> Option<HashSet<PathBuf>> {
+    use std::io::Read as _;
+    let file = open_font(&dir.join("manifest.json"), confinement).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_STORE_MANIFEST).read_to_end(&mut bytes).ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let mut files = HashSet::new();
+    for family in manifest.get("families")?.as_array()? {
+        let folder = dir.join(family.get("dir")?.as_str()?);
+        for file in family.get("files")?.as_array()? {
+            files.insert(folder.join(file.get("name")?.as_str()?));
+        }
+    }
+    Some(files)
 }
 
-impl Drop for Watch {
+/// The real path of `path`, or `path` as given when it can't be found.
+fn real_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// How the walk came to a folder or file.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Found {
+    /// A lister or the font service named it, or a folder holding it.
+    named: bool,
+    /// Its place is inside a confined folder, so it is skipped when it leads outside them.
+    held: bool,
+    /// The store's own walk reached it: it is the font store, or is reached through it.
+    in_store: bool,
+}
+
+/// A file the walk found.
+pub(crate) struct WalkedFile {
+    pub(crate) path: PathBuf,
+    key: PathBuf,
+    source: Source,
+    /// It is in one of the [`Walk::first`] folders.
+    first: bool,
+    /// It is in a confined folder.
+    confined: bool,
+}
+
+/// What a scan sees of a file the walk found.
+struct Look {
+    stamp: FileStamp,
+    hidden: bool,
+    found: Faces,
+}
+
+enum Faces {
+    /// The file is the one the last scan read.
+    Unchanged,
+    /// The faces read, and with [`Walk::keeps_list`] the file they came from, where the system tells. Not `whole` when the
+    /// system failed to read a part of the file.
+    Read { faces: Vec<Face>, from: Option<saved::Identity>, whole: bool },
+    /// The file couldn't be opened, or its resource fork couldn't be read, or with `refused` it is outside the confined
+    /// folders. A refused one is not remembered: the next scan looks at the file that is there then.
+    Failed { refused: bool },
+    /// Not a font file. Not remembered either.
+    None,
+}
+
+/// The most threads that read font files in one scan. Opening files is most of the work, and more threads than this
+/// gain little on it.
+const SCAN_THREADS: usize = 8;
+/// Fewer files than this for a thread cost less to read than starting it.
+const FILES_PER_THREAD: usize = 32;
+
+/// `f` of each of `items`, in their order, worked out on up to [`SCAN_THREADS`] threads. The calling thread is one of
+/// them and does all the work where no other can be started.
+fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(SCAN_THREADS).min(items.len() / FILES_PER_THREAD);
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        while let Some(i) = Some(next.fetch_add(1, Ordering::Relaxed)).filter(|i| *i < items.len()) {
+            done.extend(items.get(i).map(|item| (i, f(item))));
+        }
+        done
+    };
+    let mut done = std::thread::scope(|scope| {
+        let spawn = || std::thread::Builder::new().name("font-catalog-read".into()).spawn_scoped(scope, work).ok();
+        let others: Vec<_> = (1..threads).map_while(|_| spawn()).collect();
+        let mut done = work();
+        for other in others {
+            done.extend(other.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
+}
+
+/// The most bytes the readers of one scan hold at once: what reading one suitcase font at the cap takes (its fork and
+/// the fonts copied out of it), as a scan on one thread held at most.
+const MAX_READ_HELD: u64 = 2 * MAX_SCAN_READ;
+
+/// The bytes the threads of one scan may hold in memory at once while they read files, so that several large files
+/// read together stay within what one read at a time held.
+pub(crate) struct ReadBudget {
+    limit: u64,
+    pub(crate) held: Mutex<u64>,
+    freed: Condvar,
+}
+
+impl Default for ReadBudget {
+    fn default() -> ReadBudget {
+        ReadBudget::with_limit(MAX_READ_HELD)
+    }
+}
+
+impl ReadBudget {
+    pub(crate) fn with_limit(limit: u64) -> ReadBudget {
+        ReadBudget { limit, held: Mutex::new(0), freed: Condvar::new() }
+    }
+
+    /// Waits until `bytes` more fit within the limit, then holds them until the grant is dropped. A read holding
+    /// nothing else always goes ahead, whatever it takes, so that no read waits forever; `bytes` past the limit count
+    /// as the limit.
+    pub(crate) fn take(&self, bytes: u64) -> ReadGrant<'_> {
+        let bytes = bytes.min(self.limit);
+        let mut held = lock(&self.held);
+        while *held > 0 && *held + bytes > self.limit {
+            held = self.freed.wait(held).unwrap_or_else(PoisonError::into_inner);
+        }
+        *held += bytes;
+        ReadGrant { budget: self, bytes }
+    }
+}
+
+/// Bytes held from a [`ReadBudget`], given back when dropped (a panic of the read included).
+pub(crate) struct ReadGrant<'a> {
+    budget: &'a ReadBudget,
+    pub(crate) bytes: u64,
+}
+
+impl Drop for ReadGrant<'_> {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        *lock(&self.budget.held) -= self.bytes;
+        self.budget.freed.notify_all();
     }
 }
 
 /// The files of one scan: each folder and file once, however links lead back to it.
-struct Walk {
+#[derive(Default)]
+pub(crate) struct Walk {
+    /// What the threads reading files may hold together.
+    reads: ReadBudget,
     ignore_case: bool,
-    /// The keys of the confined folders ([`Catalog::set_confined_dirs`]).
-    confined: Vec<PathBuf>,
+    /// The scan keeps a saved font list ([`Catalog::set_saved_list_dir`]).
+    keeps_list: bool,
+    /// The confined folders ([`Catalog::set_confined_dirs`]).
+    confinement: Option<Confinement>,
     /// The keys of the app's folders and the font store, whose files a change check compares first.
     first: Vec<PathBuf>,
+    /// The font store, which a walk of a system folder around it can reach first.
+    store: Option<PathBuf>,
+    /// The key of the font store, none until the walk finds that the store exists.
+    store_key: Option<PathBuf>,
     seen_dirs: HashSet<PathBuf>,
+    /// The keys of the folders in `store_dirs`.
+    seen_store_dirs: HashSet<PathBuf>,
     seen_files: HashSet<PathBuf>,
     /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
     /// the folder walk found first.
     named_files: HashSet<PathBuf>,
+    /// Files named directly by a lister, whose names need not end in a font extension.
+    explicitly_named_files: HashSet<PathBuf>,
     /// The keys of the folders listed as part of a folder a lister or the font service named.
     named_dirs: HashSet<PathBuf>,
     /// The keys of the folders a lister or the font service named.
     named_roots: Vec<PathBuf>,
     entries: usize,
     dirs: Vec<(PathBuf, Option<SystemTime>)>,
-    /// Each file with its key, where it was found, whether a lister named it and whether it is in one of the `first`
-    /// folders.
-    files: Vec<(PathBuf, PathBuf, Source, bool, bool)>,
+    /// The font store's folders, also those a walk of a system folder listed first.
+    store_dirs: Vec<(PathBuf, Option<SystemTime>)>,
+    pub(crate) files: Vec<WalkedFile>,
 }
 
 impl Walk {
+    pub(crate) fn new(ignore_case: bool, store: Option<PathBuf>) -> Walk {
+        Walk { ignore_case, store, ..Walk::default() }
+    }
+
     fn key(&self, path: &Path) -> PathBuf {
-        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if self.ignore_case { PathBuf::from(real.to_string_lossy().to_lowercase()) } else { real }
+        self.key_of(&real_path(path))
     }
 
-    /// Whether the folder or file with `key` is inside a confined folder.
-    fn confined(&self, key: &Path) -> bool {
-        self.confined.iter().any(|dir| key.starts_with(dir))
+    /// [`Walk::key`] of a real path.
+    fn key_of(&self, real: &Path) -> PathBuf {
+        if self.ignore_case { PathBuf::from(real.to_string_lossy().to_lowercase()) } else { real.to_path_buf() }
     }
 
-    /// Walks `dir` and its subfolders. With `named` (a folder a lister or the font service named) every file found in
-    /// it counts as named, a link's target outside the folder included, and a folder the walk of the font folders
-    /// already listed is listed again to mark its files.
-    fn dir(&mut self, dir: &Path, source: Source, depth: usize, named: bool) {
-        let key = self.key(dir);
-        let confined = self.confined(&key);
+    /// Whether the file with `key` is inside one of the font store's working folders ([`is_store_working_folder`]).
+    fn in_working_folder(&self, key: &Path) -> bool {
+        let inside = self.store_key.as_ref().and_then(|store| key.strip_prefix(store).ok());
+        inside.and_then(|path| path.iter().next()).is_some_and(is_store_working_folder)
+    }
+
+    /// Whether the folder or file with the real path `real` is inside a confined folder.
+    fn confined(&self, real: &Path) -> bool {
+        self.confinement.as_ref().is_some_and(|confinement| confinement.holds(real))
+    }
+
+    /// Whether `path` is in a confined folder as the folders were given, whichever root the walk came from.
+    fn given(&self, path: &Path) -> bool {
+        self.confinement.as_ref().is_some_and(|confinement| confinement.names(path))
+    }
+
+    /// Walks `dir` and its subfolders. With [`Found::named`] (a folder a lister or the font service named) every file
+    /// found in it counts as named, a link's target outside the folder included, and a folder the walk of the font
+    /// folders already listed is listed again to mark its files. With [`Found::in_store`] the folder is recorded as one of
+    /// the store's. A folder inside the store that another walk listed first is listed again to record the folders in it;
+    /// one outside the store is not. Tells whether `dir` is a confined folder or in one.
+    pub(crate) fn dir(&mut self, dir: &Path, source: Source, depth: usize, found: Found) -> bool {
+        let Found { named, in_store, .. } = found;
+        // Another program can create the store during the walk.
+        if self.store_key.is_none() {
+            self.store_key = self.store.as_ref().and_then(|store| std::fs::canonicalize(store).ok()).map(|real| self.key_of(&real));
+        }
+        let real = real_path(dir);
+        let confined = self.confined(&real);
+        // A link out of the confined folders, or a confined folder that a link has replaced.
+        if !confined && (found.held || self.given(dir)) {
+            // An app folder or the font store is stamped, so a change check sees it come back.
+            if depth == 0 {
+                let stamp = (dir.to_path_buf(), modified(dir));
+                if in_store {
+                    self.store_dirs.push(stamp.clone());
+                }
+                self.dirs.push(stamp);
+            }
+            return true;
+        }
+        let key = self.key_of(&real);
+        let is_store = self.store_key.as_ref() == Some(&key);
         let new = self.seen_dirs.insert(key.clone());
+        let inside_store = self.store_key.as_ref().is_some_and(|store| key.starts_with(store));
+        let newly_in_store = in_store && (new || inside_store) && self.seen_store_dirs.insert(key.clone());
         let newly_named = named && self.named_dirs.insert(key);
-        if !new && !newly_named {
-            return;
+        if !new && !newly_named && !newly_in_store {
+            return confined;
         }
         // Stamped before it is listed: a font installed meanwhile changes it after this.
-        if new {
-            self.dirs.push((dir.to_path_buf(), modified(dir)));
+        let stamp = (dir.to_path_buf(), modified(dir));
+        if newly_in_store {
+            self.store_dirs.push(stamp.clone());
         }
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        if new {
+            self.dirs.push(stamp);
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return confined };
         let mut paths: Vec<(PathBuf, bool)> = Vec::new();
         for e in entries.flatten() {
-            // Listing a folder again to mark its files counts nothing more toward the limit.
+            // Listing a folder again counts nothing more toward the limit.
             if new {
                 self.entries += 1;
             }
@@ -1740,8 +2589,7 @@ impl Walk {
                 break;
             }
             let path = e.path();
-            let link = e.file_type().is_ok_and(|t| t.is_symlink());
-            if link && confined && !self.confined(&self.key(&path)) {
+            if is_store && is_store_working_folder(&e.file_name()) {
                 continue;
             }
             let is_dir = e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && path.is_dir()));
@@ -1749,27 +2597,104 @@ impl Walk {
         }
         paths.sort();
         for (path, is_dir) in paths {
+            // By where the entry is, not where it leads: also a confined folder that is itself an entry here.
+            let held = path.file_name().is_some_and(|name| self.confined(&real.join(name)));
+            let found = Found { named, held, in_store };
             if is_dir {
                 if depth < MAX_DEPTH {
-                    self.dir(&path, source, depth + 1, named);
+                    self.dir(&path, source, depth + 1, found);
                 }
             } else {
-                self.file(path, source, false, named);
+                self.file(path, source, false, found);
             }
+        }
+        confined
+    }
+
+    /// Records the file at `path` once. `by_name` is a file a lister named, read whatever its name; [`Found::named`] is
+    /// one found in a folder a lister named. A file in one of the font store's working folders is left out, also one the
+    /// font service found through a link.
+    fn file(&mut self, path: PathBuf, source: Source, by_name: bool, found: Found) {
+        let real = real_path(&path);
+        let confined = self.confined(&real);
+        if !confined && (found.held || self.given(&path)) {
+            return;
+        }
+        let key = self.key_of(&real);
+        if self.in_working_folder(&key) {
+            return;
+        }
+        let first = self.first.iter().any(|dir| key.starts_with(dir));
+        if by_name || found.named {
+            self.named_files.insert(key.clone());
+        }
+        if by_name {
+            self.explicitly_named_files.insert(key.clone());
+        }
+        if self.seen_files.insert(key.clone()) {
+            self.files.push(WalkedFile { path, key, source, first, confined });
         }
     }
 
-    /// Records the file at `path` once. `by_name` is a file a lister named, read whatever its name; `named` is one
-    /// found in a folder a lister named.
-    fn file(&mut self, path: PathBuf, source: Source, by_name: bool, named: bool) {
-        let key = self.key(&path);
-        let first = self.first.iter().any(|dir| key.starts_with(dir));
-        if by_name || named {
-            self.named_files.insert(key.clone());
+    /// What is at `file`'s path now: its faces, read unless `cached` (what the last scan remembers of it) still holds.
+    /// `None` when nothing or no regular file is there. With `hide_unnamed`, a system file no lister named is hidden.
+    fn look_at(&self, file: &WalkedFile, cached: Option<&Cached>, hide_unnamed: bool) -> Option<Look> {
+        let WalkedFile { path, key, source, confined, .. } = file;
+        let confinement = self.confinement.as_ref().filter(|_| *confined);
+        // Only regular files: opening a FIFO named like a font blocks until something writes to it.
+        let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+        let mut stamp = FileStamp::of(&meta);
+        let hidden = hide_unnamed && *source == Source::System && !self.is_named(key);
+        #[cfg(test)]
+        saved::looked();
+        let unchanged = cached.is_some_and(|c| {
+            let is_that_file = |meta: &std::fs::Metadata| {
+                FileStamp::of(meta) == FileStamp { len: c.len, modified: c.modified } && c.recalled.is_none_or(|file| file.is_still(meta))
+            };
+            // A file read only because a lister named it is no font of the folder once no lister does.
+            let remembered = !c.unread && is_that_file(&meta) && c.is_of(stamp, confinement) && !matches!(self.is_scanned(file), Ok(false));
+            if !remembered || confinement.is_none() {
+                return remembered;
+            }
+            // A confined file is opened again too: its path can lead elsewhere since the walk, also to another file of
+            // its folders. That one is then the file to read and remember.
+            let opened = open_font(path, confinement).ok().and_then(|file| file.metadata().ok());
+            opened.is_some_and(|opened| {
+                stamp = FileStamp::of(&opened);
+                is_that_file(&opened)
+            })
+        });
+        let found = if unchanged {
+            Faces::Unchanged
+        } else {
+            match self.is_scanned(file) {
+                Ok(true) => {
+                    // Held while the file is read: a suitcase font's fork is read whole, so a few large ones read at the
+                    // same time could hold more than the scan had on one thread. Other files are read in parts, a few
+                    // tables each.
+                    let _held = self.reads.take(crate::suitcase::read_cost(path));
+                    match scan::confined_faces(path, MAX_SCAN_READ, *source, confinement, self.keeps_list) {
+                        Ok(scan::FileFaces { mut faces, opened, failed }) => {
+                            stamp.record_parse(path, &mut faces);
+                            Faces::Read { faces, from: opened, whole: failed.is_none() }
+                        }
+                        Err(error) => Faces::Failed { refused: is_refused(&error) },
+                    }
+                }
+                Ok(false) => Faces::None,
+                Err(_) => Faces::Failed { refused: false },
+            }
+        };
+        Some(Look { stamp, hidden, found })
+    }
+
+    /// Whether a scan reads `file` as a font: a lister named it, or it is one by its name or as a suitcase. An error when
+    /// it can be a suitcase and its resource fork can't be looked at now.
+    fn is_scanned(&self, file: &WalkedFile) -> std::io::Result<bool> {
+        if self.explicitly_named_files.contains(&file.key) || scan::is_font_file(&file.path) {
+            return Ok(true);
         }
-        if self.seen_files.insert(key.clone()) {
-            self.files.push((path, key, source, by_name, first));
-        }
+        crate::suitcase::check_suitcase(&file.path)
     }
 
     /// Whether a lister or the font service named the file with `key`, a folder it was found in or a folder holding it.

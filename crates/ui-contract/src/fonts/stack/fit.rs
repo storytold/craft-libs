@@ -99,7 +99,7 @@ impl VerticalMetrics {
         let font = FontRef::from_index(data.bytes(), data.index).ok()?;
         let metrics = font.metrics(Size::unscaled(), LocationRef::default());
         let em = f32::from(metrics.units_per_em);
-        (em > 0.0).then(|| Self { ascent: metrics.ascent / em, descent: -metrics.descent / em, line_gap: metrics.leading / em })
+        (em > 0.0).then_some(Self { ascent: metrics.ascent / em, descent: -metrics.descent / em, line_gap: metrics.leading / em })
     }
 
     fn height(&self) -> f32 {
@@ -131,8 +131,15 @@ pub(in crate::fonts) fn cjk_ink_extent(data: &FontData) -> Option<CjkInk> {
     sample_cjk_ink(data, true)
 }
 
+/// Fits the CJK face `data` into `primary`'s rows ([`into_row`]); one that cannot fit sits on the baseline.
+pub(in crate::fonts) fn fit_cjk(primary: &FontData, data: &mut FontData) {
+    if !known_cjk_ink_extent(data).is_some_and(|ink| into_row(primary, data, ink, 1.0)) {
+        data.tweak.set_baseline_fallback(true);
+    }
+}
+
 /// Measures mapped CJK samples, including corner brackets, in a face already identified as CJK.
-pub(super) fn known_cjk_ink_extent(data: &FontData) -> Option<CjkInk> {
+fn known_cjk_ink_extent(data: &FontData) -> Option<CjkInk> {
     sample_cjk_ink(data, false)
 }
 

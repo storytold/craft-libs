@@ -1,7 +1,9 @@
 //! Stories of `Picture`.
 
 use super::{Picture, PictureSize};
-use crate::contract::Show as _;
+use crate::contract::{Props as _, Show as _, ShowContainer as _};
+use crate::display::EmptyFace;
+use crate::layout_components::Row;
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::primitives::Priority;
 use crate::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
@@ -40,6 +42,18 @@ fn picture_rendered(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let thumbnails = Thumbnails::<u64>::in_context(ui.ctx(), "craft_ui::stories::picture_rendered", options);
     let source = FakeThumbSource::<u64>::new().later(true).opaque(true);
     Picture::rendered("Rendered", 1, &thumbnails, &source).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui).into()
+}
+
+/// The faces of a picture with nothing to show: one that is not made yet and one that is waited for.
+#[story(Picture<'static>, covers = [], drive = Drive::Never)]
+fn picture_empty_faces(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let shown = Row::new().show(ui, |ui, _| {
+        for (at, (name, face)) in [("Not made", EmptyFace::Unmade), ("Waiting", EmptyFace::Waiting)].into_iter().enumerate() {
+            let picture = Picture::painter(name, ThumbAspect::SQUARE, |_, _| {});
+            picture.empty_face(face).extent(PictureSize::Thumb(ThumbSize::Large)).id_salt(at).show(ui);
+        }
+    });
+    shown.into()
 }
 
 /// A rendered picture asked for ahead of the tiles around it, as a hover preview is.

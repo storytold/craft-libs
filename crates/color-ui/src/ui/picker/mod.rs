@@ -32,13 +32,15 @@ use craft_theme::{ColorModel, LabModel, ModelValues, Srgba, builtin_models};
 use craft_ui::contract::{Bind, BindMut, BodyCx, EditResponse, Outcome, Props as _, Remember as _, ShowContainer};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::Label;
+use craft_ui::runtime::overlay;
 use craft_ui::text::RangeAlert;
 use egui::{Pos2, Response, Ui};
 
 use super::{AreaMode, ColorWarning};
 pub(crate) use channel::channel_name;
-pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, InkDecimals, TrackRamp};
+pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, InkDecimals, TrackRamp, TrackRampStyle, UnitsCellStyle};
 pub(crate) use full::TWO_COLUMNS;
+pub use screen_pick::ScreenPickButtonStyle;
 pub use system_panel::{PanelSession, SystemPanel};
 pub use value::ColorConstraint;
 use value::Rules;
@@ -112,6 +114,14 @@ pub enum ScreenPickGesture {
         /// The pointer, in the picker's points.
         at: Pos2,
     },
+}
+
+impl ScreenPickGesture {
+    /// A press of the host's own (a canvas tool's), let go at `at`, in the points of the window it was made in, for
+    /// [`ScreenPick::hold`](super::ScreenPick::hold): outside the window the color on the screen there is picked.
+    pub fn released(at: Pos2) -> Self {
+        Self::Released { at }
+    }
 }
 
 /// The space the Compact picker's channel rows show and edit in.
@@ -248,12 +258,27 @@ struct Memo {
     web: bool,
     /// The colour at the picker's first show: the compare block's current half when the host gives none.
     first: Option<PickedColor>,
-    /// The picker has shown, and taken the focus for the hex field.
+    /// `first`, when the host gave it with its model values ([`ColorPicker::given`]).
+    first_given: Option<PickedColor>,
+    /// The picker has shown since its dialog or popover opened, and taken the focus for the hex field.
     opened: bool,
     /// The running gesture of a child and the colour when it began, for the `before` of its end.
     gesture: Option<(GestureId, PickedColor)>,
     /// The last colour the picker's edits made, with its model values.
     emitted: Option<PickedColor>,
+}
+
+impl Memo {
+    /// The picker's memory. It stays for a moment after the dialog or popover around the picker closes, so the pass in
+    /// which that layer opens starts it anew. A popover that its host shows in every pass has not closed: a host may
+    /// keep it open after an Escape, and the picker then keeps its memory, as a list there keeps its lead.
+    fn of(ctx: &egui::Context, body: &mut BodyCx<'_>) -> Memo {
+        let memo = body.memory::<Memo>();
+        if overlay::drawing_parent(ctx).is_some_and(|layer| overlay::opening(ctx, layer)) {
+            *memo = Memo::default();
+        }
+        memo.clone()
+    }
 }
 
 /// How far apart, per channel, a host's colour may be from the one the picker emitted and still be that colour: a host
@@ -486,6 +511,8 @@ pub struct ColorPicker<'a> {
     /// ff8000 keeps a 45 and b 75. For a host whose document is Lab. The Compact layout's channel rows do not use it.
     #[prop]
     lab_values_as_shown: bool,
+    /// Colors whose model values the host gave with them ([`ColorPicker::given`]).
+    given: [Option<PickedColor>; 2],
 }
 
 impl<'a> ColorPicker<'a> {
@@ -520,7 +547,15 @@ impl<'a> ColorPicker<'a> {
             copy: false,
             focus_lab_lightness: false,
             lab_values_as_shown: false,
+            given: [None; 2],
         }
+    }
+
+    /// Colors whose model values the host gave with them. While the picker holds one of them, the fields of that model
+    /// show its values, also when the picker's own model converts them to another sRGB color.
+    pub(crate) fn given(mut self, given: [Option<PickedColor>; 2]) -> Self {
+        self.given = given;
+        self
     }
 
     /// Every key a picker offering `models` may ask the host's catalogue for, each once: the area's names
@@ -597,6 +632,7 @@ impl<'a> ColorPicker<'a> {
             hosted_panel,
             focus_lab_lightness,
             lab_values_as_shown,
+            given,
         } = self;
         // A host that holds the panel itself says whether it is offered; a lent slot opens the platform's panel or a
         // scripted one.
@@ -648,6 +684,7 @@ impl<'a> ColorPicker<'a> {
             space: space.as_mut().map(|held| held.reborrow()),
             focus_lab_lightness,
             lab_values_as_shown,
+            given,
             constrain,
             sampled,
             compare,
@@ -701,6 +738,8 @@ struct Run<'s, 'a> {
     space: Option<BindMut<'s, ShownSpace>>,
     focus_lab_lightness: bool,
     lab_values_as_shown: bool,
+    /// Colors whose model values the host gave with them.
+    given: [Option<PickedColor>; 2],
     constrain: Option<ColorConstraint<'a>>,
     sampled: Option<Srgba>,
     /// The host's compare colour.
@@ -743,7 +782,7 @@ impl<'a> Run<'_, 'a> {
     }
 
     fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> Got {
-        let memo = body.memory::<Memo>().clone();
+        let memo = Memo::of(ui.ctx(), body);
         // Only the Compact rows show a space; the Full layout's fields stay encoded whatever the host binds.
         let space = match self.space.as_ref() {
             Some(held) if !self.full => Some(held.read(&mut *body).and_then(|held| held.same().copied()).unwrap_or_default()),
@@ -758,7 +797,9 @@ impl<'a> Run<'_, 'a> {
         };
         let exact_rgb =
             self.models.iter().copied().find(|model| model.id() == "rgb" && model.channel_precision() == craft_theme::ChannelPrecision::Float32);
-        let rules = Rules { web: held_web, constrain: self.constrain.clone(), exact_rgb, space: shown_space };
+        let [opening, last] = self.given;
+        let given = [opening, last, memo.first_given];
+        let mut rules = Rules { web: held_web, constrain: self.constrain.clone(), exact_rgb, space: shown_space, given };
 
         // The Full layout shows a mode its models offer.
         if self.full {
@@ -787,6 +828,9 @@ impl<'a> Run<'_, 'a> {
         let emitted = memo.emitted.filter(|mine| echoed.is_some_and(|held| same_color(&rules, mine.color, held.color, self.host_echo)));
         let held = emitted.or(held);
         let first = if first_show { held } else { memo.first };
+        if first_show {
+            rules.given[2] = first.filter(|first| rules.is_given(first));
+        }
         {
             let memo = body.memory::<Memo>();
             memo.mode = mode;
@@ -795,6 +839,7 @@ impl<'a> Run<'_, 'a> {
             }
             memo.opened = true;
             memo.first = first;
+            memo.first_given = rules.given[2];
             memo.emitted = emitted;
         }
         let compare = self.compare.unwrap_or_else(|| first.map_or(Mixed::Mixed, Mixed::Same));
@@ -862,7 +907,7 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().web = on,
             }
             if on {
-                let snapped_rules = Rules { web: true, constrain: self.constrain.clone(), exact_rgb, space: shown_space };
+                let snapped_rules = Rules { web: true, ..rules.clone() };
                 let snapped = snapped_rules.apply(self.latest.color);
                 if !snapped_rules.same(snapped, self.latest.color) {
                     let next = self.latest.with_color(snapped, &snapped_rules);
@@ -965,7 +1010,7 @@ pub(crate) mod tests {
 
     #[trial]
     fn a_close_host_color_in_a_different_rgb8_bucket_does_not_reuse_the_picker_color() {
-        let rules = Rules { web: false, constrain: None, exact_rgb: None, space: ShownSpace::Encoded };
+        let rules = Rules { web: false, constrain: None, exact_rgb: None, space: ShownSpace::Encoded, given: [None; 3] };
         let original = Srgba::rgb(0.50004, 0.25, 0.8);
         let rounded_trip = Srgba::rgb(0.50005, 0.25, 0.8);
         let host_changed = Srgba::rgb(0.49996, 0.25, 0.8);
@@ -977,7 +1022,7 @@ pub(crate) mod tests {
     #[trial]
     fn host_echo_signals_respect_channel_tolerance_and_exact_rgb() {
         let float_rgb = craft_theme::FloatRgbModel::raw();
-        let ordinary = Rules { web: false, constrain: None, exact_rgb: None, space: ShownSpace::Encoded };
+        let ordinary = Rules { web: false, constrain: None, exact_rgb: None, space: ShownSpace::Encoded, given: [None; 3] };
         let exact = Rules { exact_rgb: Some(&float_rgb), ..ordinary.clone() };
         let original = Srgba::rgb(0.50004, 0.50004, 0.50004).with_alpha(0.50004);
         for channel in 0..4 {

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use pdf_writer::types::{OutputIntentSubtype, StructRole, StructRole2, TrappingStatus};
+use pdf_writer::types::{OutputIntentSubtype, RoleMapOpts, StructRole, StructRole2, TrappingStatus};
 use pdf_writer::writers::{DocumentInfo, OutputIntent as OutputIntentWriter, StructTreeRoot};
 use pdf_writer::{Chunk, Content, Finish, Limits, Name, Pdf, Ref, Settings, Str, TextStr};
 use xmp_writer::{Namespace, XmpWriter};
@@ -1075,6 +1075,10 @@ impl SerializeContext {
                     let role2 = StructRole2::Heading(*level);
                     role_map.insert(role2.to_name(&mut [0; 6]), StructRole::P);
                 }
+                for (name, role) in self.global_objects.custom_roles.iter() {
+                    let role = role.compatibility_1_7(RoleMapOpts::default()).role();
+                    role_map.insert(Name(name.as_bytes()), role);
+                }
             } else {
                 let mut namespaces = tree.namespaces();
 
@@ -1091,9 +1095,14 @@ impl SerializeContext {
                 ns.ns(TextStr("https://github.com/LaurenzV/krilla"));
 
                 // Custom structure elements.
-                ns.role_map_ns()
+                let mut role_map = ns.role_map_ns();
+                role_map
                     .to_pdf_2_0(Name(b"Datetime"), StructRole2::Span, self.pdf2_ns.ssn_ref)
                     .to_pdf_2_0(Name(b"Terms"), StructRole2::Part, self.pdf2_ns.ssn_ref);
+                for (name, role) in self.global_objects.custom_roles.iter() {
+                    role_map.to_pdf_2_0(Name(name.as_bytes()), *role, self.pdf2_ns.ssn_ref);
+                }
+                role_map.finish();
 
                 ns.finish();
                 sub_chunks.push(ns_chunk);
@@ -1302,6 +1311,9 @@ pub(crate) struct GlobalObjects {
     pub(crate) embedded_files: MaybeTaken<BTreeMap<String, Ref>>,
     /// A list of custom headings numbers used in the document.
     pub(crate) custom_heading_roles: BTreeSet<NonZeroU16>,
+    /// The application-defined structure types used in the document, with the
+    /// standard type each one stands for.
+    pub(crate) custom_roles: BTreeMap<String, StructRole2>,
     /// The context tracking all of the pdfs and their pages that have been inserted.
     #[cfg(feature = "pdf")]
     pub(crate) pdf_ctx: MaybeTaken<PdfSerializerContext>,

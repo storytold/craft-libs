@@ -6,8 +6,9 @@
 
 use craft_i18n::Folder;
 
-/// The label without its `&` marker, and the letter the first marker names. `&&` is a literal ampersand, a
-/// marker before something other than an ASCII letter or digit names no letter, and later markers are dropped.
+/// The label without its `&` marker, and the letter the first marker names. `&&` is a literal ampersand, and so is
+/// an `&` before white space or at the end (`Noise & Tone`); a marker before something else that is not an ASCII
+/// letter or digit names no letter, and later markers are dropped.
 pub fn marked(label: &str, folder: &Folder) -> (String, Option<char>) {
     let (text, mark) = marked_at(label, folder);
     (text, mark.map(|(letter, _)| letter))
@@ -32,7 +33,18 @@ pub fn marked_at(label: &str, folder: &Folder) -> (String, Option<(char, usize)>
             at += 1;
             continue;
         }
-        let Some(next) = chars.next() else { break };
+        // An `&` at the end or before white space marks nothing a reader could mean: it is the word "and" in a name
+        // ("Noise & Tone"), and shows as written.
+        let Some(next) = chars.next() else {
+            text.push(c);
+            break;
+        };
+        if next.is_whitespace() {
+            text.push(c);
+            text.push(next);
+            at += 2;
+            continue;
+        }
         if mark.is_none()
             && next != '&'
             && let Some(key) = letter(next, turkic)
@@ -57,34 +69,67 @@ pub fn assign(labels: &[&str], folder: &Folder) -> Vec<Option<(char, usize)>> {
 /// A mnemonic letter and its character index in the label's text, none when the text does not show it.
 type Placed = (char, Option<usize>);
 
+/// What a label asks for in place of its marker and the level's pick ([`assign_own`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Own {
+    /// This letter, as a `&` marker would name it: the label's own marker wins, and a label whose letter an earlier one
+    /// holds falls back to the level's pick.
+    Letter(char),
+    /// This letter, also when other labels ask to share it. It is held before every marker and every [`Own::Letter`].
+    Shared(char),
+    /// No letter.
+    Unlettered,
+}
+
+impl From<char> for Own {
+    fn from(letter: char) -> Self {
+        Own::Letter(letter)
+    }
+}
+
 /// [`assign`] where a label may come with a letter of its own: a label without a `&` marker holds its `own` letter as a
 /// marker would, at the first character of its text that types it, or with no index when the text has none (a
 /// translated label keeps its English label's key). An own letter that is not a typable key is ignored.
 pub fn assign_with(labels: &[&str], own: &[Option<char>], folder: &Folder) -> Vec<Option<(char, Option<usize>)>> {
+    let own: Vec<Option<Own>> = own.iter().map(|own| own.map(Own::Letter)).collect();
+    assign_own(labels, &own, folder)
+}
+
+/// [`assign_with`] where a label may also share its letter with others ([`Own::Shared`]) or take none
+/// ([`Own::Unlettered`]). A shared letter that is not a typable key is ignored.
+pub fn assign_own(labels: &[&str], own: &[Option<Own>], folder: &Folder) -> Vec<Option<(char, Option<usize>)>> {
     let turkic = folder.turkic();
+    let own = |i: usize| own.get(i).copied().flatten();
+    let shared = |i: usize| match own(i) {
+        Some(Own::Shared(c)) => letter(c, turkic),
+        _ => None,
+    };
     let parsed: Vec<(String, Option<Placed>)> = labels
         .iter()
         .enumerate()
         .map(|(i, label)| {
             let (text, mark) = marked_at(label, folder);
-            let own = own
-                .get(i)
-                .copied()
-                .flatten()
-                .and_then(|c| letter(c, turkic))
-                .map(|key| (key, text.chars().position(|c| letter(c, turkic) == Some(key))));
-            (text, mark.map(|(letter, at)| (letter, Some(at))).or(own))
+            let place = |key: char| (key, text.chars().position(|c| letter(c, turkic) == Some(key)));
+            let mark = mark.map(|(letter, at)| (letter, Some(at)));
+            let asked = match own(i) {
+                Some(Own::Unlettered) => None,
+                Some(Own::Shared(c)) => letter(c, turkic).map(place).or(mark),
+                Some(Own::Letter(c)) => mark.or_else(|| letter(c, turkic).map(place)),
+                None => mark,
+            };
+            (text, asked)
         })
         .collect();
-    let mut used: Vec<char> = Vec::new();
+    let mut used: Vec<char> = (0..labels.len()).filter_map(shared).collect();
     let mut out: Vec<Option<Placed>> = Vec::with_capacity(parsed.len());
-    for (_, mark) in &parsed {
-        let held = mark.filter(|(letter, _)| !used.contains(letter));
+    for (i, (_, mark)) in parsed.iter().enumerate() {
+        let held = mark.filter(|(letter, _)| shared(i).is_some() || !used.contains(letter));
         used.extend(held.map(|(letter, _)| letter));
         out.push(held);
     }
-    for ((text, _), slot) in parsed.iter().zip(&mut out) {
-        if slot.is_none() {
+    for (i, ((text, _), slot)) in parsed.iter().zip(&mut out).enumerate() {
+        if slot.is_none() && own(i) != Some(Own::Unlettered) {
             *slot = first_unused(text, &used, turkic).map(|(letter, at)| (letter, Some(at)));
             used.extend(slot.map(|(letter, _)| letter));
         }

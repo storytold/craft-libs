@@ -1,18 +1,19 @@
 //! `SwatchTable`: a table of touching cells selected by index, for a colour table whose entries may repeat a colour.
 
 use super::swatch::hexagon;
-use super::{CellMarks, Swatch, SwatchMetrics, SwatchShape};
+use super::{CellMarks, Swatch, SwatchShape};
 use crate::contract::{
     ActivateOn, Bind, BindMut, Collection, CollectionEvent, CollectionProps, Common, Component, ContainerProps, Cx, LeadOnOpen, ListDrag, MeasureCx,
-    NoValue, Outcome, Props, Remember as _, Role, SelectMode, ShowCollection as _, Sizing,
+    Meta as _, NoValue, Outcome, Props, Remember as _, Role, SelectMode, ShowCollection as _, Sizing,
 };
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, FocusLook, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, resolve_style};
 use craft_behavior::{
     Axis, DisplayOrder, IconId, ItemLayout, ItemSource, Metrics, NavShape, Preview, Proposal, ScrollPos, Selection, Sense, TileLayout,
 };
 use craft_theme::Srgba;
 use egui::{Pos2, Rect, Response, Ui, Vec2};
+use std::sync::Arc;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -84,6 +85,24 @@ impl<'a, K> RowMarks<'a, K> {
 
     /// The marks of the cell of `key`.
     pub fn of(&self, key: &K) -> CellMarks {
+        (self.0)(key)
+    }
+}
+
+/// The function of a [`RowDrawn`].
+type DrawnFn<'a, K> = dyn Fn(&K) -> Option<Srgba> + 'a;
+
+/// The color the cell of a key draws in place of its entry's: `SwatchTable::drawn`.
+pub struct RowDrawn<'a, K>(Box<DrawnFn<'a, K>>);
+
+impl<'a, K> RowDrawn<'a, K> {
+    /// The colors `drawn` gives.
+    pub fn new(drawn: impl Fn(&K) -> Option<Srgba> + 'a) -> Self {
+        RowDrawn(Box::new(drawn))
+    }
+
+    /// The color the cell of `key` draws; `None` for its entry's.
+    pub fn of(&self, key: &K) -> Option<Srgba> {
         (self.0)(key)
     }
 }
@@ -361,6 +380,22 @@ impl ItemLayout for SwatchLayout {
             SwatchLayout::Honeycomb(cells) => cells.column_shift(from, to),
         }
     }
+
+    /// A cell past the row cap (`SwatchTable::max_rows`) has no place, so the keys do not reach it.
+    fn shown(&self, at: usize) -> bool {
+        match self {
+            SwatchLayout::Grid(tiles) => at < tiles.count,
+            SwatchLayout::Honeycomb(cells) => cells.shown(at),
+        }
+    }
+
+    /// The cells past the row cap are no items.
+    fn item_count(&self, len: usize) -> usize {
+        match self {
+            SwatchLayout::Grid(tiles) => tiles.count,
+            SwatchLayout::Honeycomb(cells) => cells.item_count(len),
+        }
+    }
 }
 
 /// A table of touching colour cells, one per entry, wrapping to the width or to a fixed count per row. Entries are
@@ -424,7 +459,8 @@ pub struct SwatchTable<'a> {
     /// The selection the caller owns.
     #[prop]
     selection: Option<Bind<'a, Selection<usize>>>,
-    /// A fixed number of cells to a row instead of wrapping to the width.
+    /// A fixed number of cells to a row instead of as many as the width holds. A width too narrow for that many holds
+    /// fewer and wraps the rest, unless the cells `span` it.
     #[prop]
     per_row: Option<usize>,
     /// With `per_row`, the cells of a row divide the table's width among them, at the cell height.
@@ -434,6 +470,7 @@ pub struct SwatchTable<'a> {
     #[prop]
     tips: bool,
     /// Whether the cells are wells at the control height, as a palette's swatches are, instead of small touching cells.
+    #[style_key]
     #[prop]
     wells: bool,
     /// Whether the table asks for the width of one cell, not of every cell in one row, where it takes its width from
@@ -443,11 +480,16 @@ pub struct SwatchTable<'a> {
     #[prop]
     follow_width: bool,
     /// How the cells sit: touching, or the theme's item gap apart.
+    #[style_key]
     #[prop]
     spacing: SwatchSpacing,
     /// The marks of each cell, by index, given to the cell's `Swatch::marks`.
     #[prop(func = "Fn(&usize) -> CellMarks")]
     marks: Option<RowMarks<'a, usize>>,
+    /// The color each shown cell draws, by index, given to the cell's `Swatch::drawn`; `None` draws the entry's own. It
+    /// is not asked for the trailing cell. The names, the accessible values and the selection keep the entries' colors.
+    #[prop(func = "Fn(&usize) -> Option<Srgba>")]
+    drawn: Option<RowDrawn<'a, usize>>,
     /// Only the cells of the first `n` rows at the laid-out column count are items; the rest are not shown.
     #[prop]
     max_rows: Option<usize>,
@@ -462,12 +504,22 @@ pub struct SwatchTable<'a> {
     arrangement: SwatchArrangement,
     /// The icon cell after the entries: its name and glyph.
     trailing: Option<(Label, IconId)>,
+    /// Keys each entry for automation as `prefix` followed by its index (`menu.color5` for a prefix `menu.color`), so
+    /// a script finds and picks a colour cell by key, as it does any other control.
+    #[prop(into, must_use)]
+    cell_keys: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> SwatchTable<'a> {
-    /// The side of a cell.
+    /// The side of a cell, which `SwatchStyle::side` sets.
     fn cell(&self, cx: &StyleCx<'_>) -> f32 {
         cell_side(self.wells, cx)
+    }
+
+    /// The style the table shows in under `cx`: its cells are placed with the spaces an app sets.
+    fn shown_style(&self, cx: &StyleCx<'_>) -> Arc<SwatchTableStyle> {
+        // From `cx`: while the table shows, its own adjustments are there and no longer in `self`.
+        resolve_style(cx, self.style_key(), cx.frame_ctx(), Self::style)
     }
 
     /// A table named `label` of `swatches`, each a name and a colour.
@@ -492,10 +544,12 @@ impl<'a> SwatchTable<'a> {
             follow_width: false,
             spacing: SwatchSpacing::Touching,
             marks: None,
+            drawn: None,
             max_rows: None,
             room_for: 0,
             arrangement: SwatchArrangement::default(),
             trailing: None,
+            cell_keys: None,
         }
         .label(label)
     }
@@ -520,22 +574,28 @@ impl<'a> SwatchTable<'a> {
         self.swatches.len() + usize::from(self.trailing.is_some())
     }
 
-    /// The gap between two cells.
-    fn gap(&self, cx: &StyleCx<'_>) -> f32 {
-        cell_gap(self.spacing, cx)
-    }
-
     /// The layout of the cells of `source` in `width`.
     fn tiles(&self, source: &dyn ItemSource<usize>, width: f32, cx: &StyleCx<'_>) -> TileLayout {
-        let (cell, gap) = (self.cell(cx), self.gap(cx));
+        let style = self.shown_style(cx);
+        let (cell, gap) = (self.cell(cx), style.gap.max(0.0));
         let tiles = match self.per_row {
             Some(columns) => {
                 let columns = columns.max(1);
                 let spans = self.span && width.is_finite() && width > 0.0;
-                let tile = if spans { Vec2::new((width - gap * (columns - 1) as f32) / columns as f32, cell) } else { Vec2::splat(cell) };
-                TileLayout::new(source, width, tile, gap).in_columns(columns)
+                if spans {
+                    // A gap that would leave the cells no width takes half of it.
+                    let gaps = (columns - 1) as f32;
+                    let gap = if gap * gaps < width { gap } else { width / 2.0 / gaps };
+                    let tile = Vec2::new((width - gap * gaps) / columns as f32, cell);
+                    TileLayout::new(source, width, tile, gap).row_gap(style.row_gap).in_columns(columns)
+                } else {
+                    // Cells past the room's edge would be cut off and out of reach: a room for fewer takes more rows.
+                    let tiles = TileLayout::new(source, width, Vec2::splat(cell), gap).row_gap(style.row_gap);
+                    let fit = tiles.columns();
+                    tiles.in_columns(columns.min(fit))
+                }
             }
-            None => TileLayout::new(source, width, Vec2::splat(cell), gap),
+            None => TileLayout::new(source, width, Vec2::splat(cell), gap).row_gap(style.row_gap),
         };
         tiles.room_for(self.room_for)
     }
@@ -549,9 +609,12 @@ impl<'a> SwatchTable<'a> {
 
     /// Shows the table.
     pub fn show_all(mut self, ui: &mut Ui) -> SwatchTableOutput {
+        self = self.with_changes(ui);
         let (swatches, tips, wells) = (self.swatches, self.tips, self.wells);
+        let cell_keys = self.cell_keys.take();
         let shape = if self.arrangement == SwatchArrangement::Honeycomb { SwatchShape::Hexagon } else { SwatchShape::Square };
         let marks = self.marks.take();
+        let drawn = self.drawn.take();
         // A clone, not a take: `ideal_width` reads the trailing cell while the table shows.
         let trailing = self.trailing.clone();
         let rows = match &trailing {
@@ -571,15 +634,24 @@ impl<'a> SwatchTable<'a> {
                 Some(marks) => cell.marks(marks.of(key)),
                 None => cell,
             };
+            let cell = match &cell_keys {
+                Some(prefix) if *key < swatches.len() => cell.automation_key(format!("{prefix}{key}")),
+                _ => cell,
+            };
+            let cell = match drawn.as_ref().filter(|_| *key < swatches.len()).and_then(|drawn| drawn.of(key)) {
+                Some(color) => cell.drawn(color),
+                None => cell,
+            };
             if tips { cell.tooltip(name) } else { cell }
         })
     }
 }
 
-/// The side of a table's cell: a well at the control height, or a small touching cell.
+/// The side of a table's cell, as the swatch in it has it: a well at the control height, or a small touching cell.
 fn cell_side(wells: bool, cx: &StyleCx<'_>) -> f32 {
-    let metrics = SwatchMetrics::of(cx);
-    if wells { metrics.side } else { metrics.cell }
+    let cell = Swatch::new(Label::Empty, Srgba::BLACK).cell();
+    let cell = if wells { cell.well() } else { cell };
+    resolve_style(cx, cell.style_key(), cx.frame_ctx(), Swatch::<()>::style).side
 }
 
 /// The gap between two of a table's cells.
@@ -617,14 +689,23 @@ impl SwatchRoom {
     }
 }
 
-/// The style of a [`SwatchRoom`]: the size of its cells and the gap between them.
+/// The style of a [`SwatchRoom`]: the size of its cells, the gap between them and the padding around them.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwatchRoomStyle {
+    /// The padding around the cells and the least size, those of the table this keeps room for
+    /// ([`SwatchTableStyle::metrics`]).
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The side of a cell: `size.icon.md`, or the control height for a room of wells.
+    #[style(closed = "the table this keeps room for sizes its cells as `SwatchStyle::side`; an `Adjust` of it changes both")]
     cell: f32,
+    /// The space between the cells of a row.
+    #[style(closed = "it is the table's; an `Adjust` of `SwatchTableStyle::gap` changes both")]
     gap: f32,
+    /// The space between the rows.
+    #[style(closed = "it is the table's; an `Adjust` of `SwatchTableStyle::row_gap` changes both")]
+    row_gap: f32,
 }
 
 impl Component for SwatchRoom {
@@ -636,7 +717,10 @@ impl Component for SwatchRoom {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: SwatchRoomStyleKey) -> SwatchRoomStyle {
-        SwatchRoomStyle { metrics: Metrics::new(), cell: cell_side(key.wells, cx), gap: cell_gap(key.spacing, cx) }
+        let table = SwatchTable::new(Label::Empty, &[]).spacing(key.spacing).wells(key.wells);
+        let table = resolve_style(cx, table.style_key(), cx.frame_ctx(), SwatchTable::style);
+        let metrics = Metrics::new().padding(table.metrics.padding).min_size(table.metrics.min_size);
+        SwatchRoomStyle { metrics, cell: cell_side(key.wells, cx), gap: table.gap, row_gap: table.row_gap }
     }
 
     fn fills(&self) -> Option<Axis> {
@@ -649,12 +733,17 @@ impl Component for SwatchRoom {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let cell = cx.style.cell;
+        let padding = cx.style.metrics.padding.start + cx.style.metrics.padding.end;
         let width = match cx.proposal {
-            Proposal::Width(width) => width,
-            Proposal::Size(room) => room.x,
+            Proposal::Width(width) => width - padding,
+            Proposal::Size(room) => room.x - padding,
             _ => cx.room.unwrap_or(cell),
         };
-        let height = TileLayout::new(&SwatchRows::new(&[]), width, Vec2::splat(cell), cx.style.gap).room_for(self.cells).content_size().y;
+        let height = TileLayout::new(&SwatchRows::new(&[]), width, Vec2::splat(cell), cx.style.gap.max(0.0))
+            .row_gap(cx.style.row_gap)
+            .room_for(self.cells)
+            .content_size()
+            .y;
         Vec2::new(cell, height as f32)
     }
 
@@ -667,14 +756,24 @@ impl Component for SwatchRoom {
     }
 }
 
-/// The style of a table: the focus ring around the whole table; its cells are swatch faces.
+/// The style of a table: the focus ring around the whole table, the surface an app gives it, and the space
+/// between its cells, which are swatch faces (`SwatchStyle::side` sizes them).
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwatchTableStyle {
+    /// The padding around the cells, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// A surface under the whole table: a frame round it, a fill. The `metrics` padding keeps the cells off a frame.
+    #[style(surface)]
+    pub surface: Option<SurfaceLook>,
+    /// The space between the cells of a row; at least 0.
+    pub gap: f32,
+    /// The space between the rows; at least 0.
+    pub row_gap: f32,
 }
 
 impl Component for SwatchTable<'_> {
@@ -684,8 +783,9 @@ impl Component for SwatchTable<'_> {
     type Style = SwatchTableStyle;
     type Output = SwatchTableOutput;
 
-    fn style(cx: &StyleCx<'_>, _: SwatchTableStyleKey) -> SwatchTableStyle {
-        SwatchTableStyle { metrics: Metrics::new(), focus: cx.focus_look() }
+    fn style(cx: &StyleCx<'_>, key: SwatchTableStyleKey) -> SwatchTableStyle {
+        let gap = cell_gap(key.spacing, cx);
+        SwatchTableStyle { metrics: Metrics::new(), focus: cx.focus_look(), surface: None, gap, row_gap: gap }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> SwatchTableOutput {
@@ -742,15 +842,15 @@ impl Collection for SwatchTable<'_> {
     /// Where the table takes its width from its content it asks for every cell in one row, or its count per row: the
     /// room it is offered then wraps the cells, as it does where it is given the width. With `follow_width` it asks
     /// for one cell and wraps to the width the host's other content sets.
-    fn ideal_width(&self, _item: Option<Vec2>, _line: f32, cx: &StyleCx<'_>) -> f32 {
-        let cells = self.cells();
+    fn ideal_width(&self, _item: Option<Vec2>, _line: crate::contract::Line, cx: &StyleCx<'_>) -> f32 {
+        let (cells, cell) = (self.cells(), self.cell(cx));
         if self.arrangement == SwatchArrangement::Honeycomb {
-            return HoneycombLayout::new(cells, self.cell(cx)).columns() as f32 * self.cell(cx) + 0.5;
+            return HoneycombLayout::new(cells, cell).columns() as f32 * cell + 0.5;
         }
         let wrapped = if self.follow_width { cells.min(1) } else { cells };
         let columns = self.per_row.map_or(wrapped, |columns| columns.max(1).min(cells));
         // Half a point over, so the division that counts the columns back never rounds below `columns`.
-        columns as f32 * self.cell(cx) + columns.saturating_sub(1) as f32 * self.gap(cx) + 0.5
+        columns as f32 * cell + columns.saturating_sub(1) as f32 * self.shown_style(cx).gap.max(0.0) + 0.5
     }
 
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, cx: &StyleCx<'_>) -> SwatchLayout {

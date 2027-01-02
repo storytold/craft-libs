@@ -1,13 +1,16 @@
 //! `Picture`: its SVG source on hostile input, and sizing in device pixels.
 
-use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::contract::{MemoProps, MemoView, Props as _, Show as _};
 use craft_ui::display::{Picture, PictureSize};
 use craft_ui::list::ThumbAspect;
 use craft_ui::runtime::env::Scale;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, MemoRun, audit_replays, last_frame_memo_runs, trial};
+use egui::emath::TSTransform;
+use egui::epaint::ClippedShape;
 use egui::{Color32, ColorImage, Rect, Shape, Vec2, pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A small valid drawing.
 const MARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#2a7"/></svg>"##;
@@ -100,6 +103,105 @@ fn a_malformed_or_oversized_svg_draws_nothing_and_never_panics() {
     }
 }
 
+/// Whether `shape` is a veil-like fill: an untextured rect with a visible fill that covers `rect`.
+fn covers(shape: &Shape, rect: Rect) -> bool {
+    matches!(shape, Shape::Rect(r) if r.fill.a() > 0 && r.brush.is_none() && r.rect.expand(0.5).contains_rect(rect))
+}
+
+/// A picture in a `Ui` egui disabled is faded once, by egui: it paints its picture and no veil over it. A picture
+/// disabled by Craft UI in an enabled `Ui` keeps its veil.
+#[trial]
+fn a_picture_in_an_egui_disabled_ui_takes_no_veil_of_its_own() {
+    let in_disabled = Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 40.0));
+    let craft_disabled = Rect::from_min_size(pos2(80.0, 10.0), vec2(40.0, 40.0));
+    let mut fixture = Fixture::new(move |ui| {
+        ui.add_enabled_ui(false, |ui| {
+            Picture::svg("In a disabled Ui", MARK).show_at(ui, in_disabled);
+        });
+        Picture::svg("Disabled picture", MARK).enabled(false).show_at(ui, craft_disabled);
+    });
+    fixture.room(Vec2::new(200.0, 100.0)).settle();
+    let shapes = fixture.frame_shapes();
+    let drawn = pictures(&shapes);
+    assert!(drawn.iter().any(|picture| in_disabled.expand(0.5).contains_rect(*picture)), "the picture in the disabled Ui draws: {drawn:?}");
+    assert!(drawn.iter().any(|picture| craft_disabled.expand(0.5).contains_rect(*picture)), "the picture disabled by Craft draws: {drawn:?}");
+    assert!(!shapes.iter().any(|shape| covers(shape, in_disabled)), "egui's fade alone: no veil over the picture");
+    assert!(shapes.iter().any(|shape| covers(shape, craft_disabled)), "a picture Craft UI disables keeps its veil");
+}
+
+/// egui dims colours in ordinary shapes but leaves GPU callbacks unchanged. Each callback, in a shape group or in a
+/// paint chunk, takes its veil next, under its own clip and before the caption.
+#[trial]
+fn a_disabled_host_still_veils_the_callbacks_inside_a_picture() {
+    let area = Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 40.0));
+    let grouped = Rect::from_min_size(pos2(14.0, 14.0), vec2(12.0, 12.0));
+    let chunked = Rect::from_min_size(pos2(30.0, 30.0), vec2(12.0, 12.0));
+    let mut fixture = Fixture::new(move |ui| {
+        ui.add_enabled_ui(false, |ui| {
+            Picture::painter("Preview", ThumbAspect::new(1, 1), move |cx, _| {
+                let callback = |rect| Shape::Callback(egui::PaintCallback { rect, callback: Arc::new(()) });
+                cx.painter.add(Shape::Vec(vec![callback(grouped)]));
+                // The chunk's member is shifted into place; its clip is in the painter's coordinates.
+                let shift = vec2(4.0, 4.0);
+                let member = ClippedShape {
+                    clip_rect: chunked.shrink(2.0),
+                    shape: callback(chunked.translate(-shift)),
+                    transform_after_tessellation: TSTransform::from_translation(shift),
+                };
+                cx.painter.add(Shape::PaintChunk(Arc::from([member])));
+            })
+            .placeholder("Paused")
+            .show_at(ui, area);
+        });
+    });
+    fixture.room(Vec2::new(200.0, 100.0)).settle();
+    let shapes = fixture.frame_clipped_shapes();
+    for preview in [grouped, chunked] {
+        let at = shapes.iter().position(|(_, s)| matches!(s, Shape::Callback(c) if c.rect == preview)).expect("the preview draws");
+        let (clip, next) = &shapes[at + 1];
+        assert!(covers(next, preview), "the callback at {preview:?} is dimmed next: {next:?}");
+        assert_eq!(*clip, shapes[at].0, "the veil takes the callback's clip");
+    }
+    assert!(!shapes.iter().any(|(_, s)| covers(s, area)), "the rest of the picture is already dimmed");
+}
+
+/// Two disabled hosts can have the same final opacity, but only one needs the picture's veil.
+#[trial]
+fn a_memoized_picture_tracks_whether_the_host_applies_the_disabled_fade() {
+    use craft_ui::contract::{MemoProps, MemoView};
+
+    #[derive(MemoProps)]
+    struct Preview {
+        side: u32,
+    }
+
+    fn picture(props: &mut Preview, ui: &mut egui::Ui) {
+        let area = Rect::from_min_size(ui.next_widget_position(), Vec2::splat(props.side as f32));
+        Picture::svg("Preview", MARK).show_at(ui, area);
+    }
+
+    let host = Rc::new(Cell::new(true));
+    let faded = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.visuals_mut().disabled_alpha = if faded.get() { 0.5 } else { 1.0 };
+        if !faded.get() {
+            ui.set_opacity(0.5);
+        }
+        ui.disable();
+        assert_eq!(ui.opacity(), 0.5);
+        MemoView::new("preview", Preview { side: 40 }, picture).show(ui);
+    });
+    fixture.room(Vec2::new(200.0, 100.0)).settle();
+    for fades in [true, false, true] {
+        host.set(fades);
+        let shapes = fixture.frame_shapes();
+        let drawn = pictures(&shapes);
+        let rect = *drawn.first().expect("the picture draws");
+        assert_eq!(shapes.iter().any(|s| covers(s, rect)), !fades, "disabled fade from host: {fades}");
+        fixture.settle();
+    }
+}
+
 /// The side, in texels, of the picture's image.
 const SIDE: usize = 32;
 
@@ -125,6 +227,29 @@ fn a_device_pixel_picture_keeps_one_texel_to_a_pixel_at_every_scale() {
             "at scale {scale} the picture is {device:?} device pixels, not {SIDE} square"
         );
     }
+}
+
+/// A `DevicePixels` picture measures its image, but not while it shows an empty face: the image is made once the face
+/// is gone.
+#[trial]
+fn a_device_pixel_picture_with_an_empty_face_makes_no_image() {
+    use craft_ui::display::EmptyFace;
+    let (face, made) = (Rc::new(Cell::new(EmptyFace::Waiting)), Rc::new(Cell::new(0)));
+    let (shown, count) = (Rc::clone(&face), Rc::clone(&made));
+    let mut fixture = Fixture::new(move |ui| {
+        let count = Rc::clone(&count);
+        let source = move || {
+            count.set(count.get() + 1);
+            ColorImage::filled([SIDE, SIDE], Color32::WHITE)
+        };
+        Picture::new("Gradient", 1, source).extent(PictureSize::DevicePixels).empty_face(shown.get()).show(ui);
+    });
+    fixture.settle();
+    assert_eq!(made.get(), 0, "a waiting picture makes no image");
+    assert!(fixture.by_label("Gradient").expect("the picture's node").rect.is_positive(), "the face has a size");
+    face.set(EmptyFace::None);
+    fixture.settle();
+    assert_eq!(made.get(), 1, "the image is made once the face is gone");
 }
 
 /// A `Fill` painter picture takes the room its parent gives: wider in a wider room, never wider than the room, and
@@ -223,6 +348,32 @@ fn a_centred_picture_draws_in_the_middle_of_its_room() {
     }
 }
 
+/// A picture with an empty face asks for no render, so a source that fails shows no failure icon, and what the caller
+/// paints over the picture still shows. Without a face the same picture is asked for.
+#[trial]
+fn an_empty_face_asks_for_no_render_and_keeps_what_is_painted_over_it() {
+    use craft_ui::display::EmptyFace;
+    use craft_ui::primitives::textures::{ThumbnailOptions, Thumbnails};
+    for (face, asked) in [(EmptyFace::None, true), (EmptyFace::Unmade, false), (EmptyFace::Waiting, false)] {
+        let jobs = std::sync::Arc::new(craft_host::ManualJobs::new());
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (queue, source) = (jobs.clone(), OrderedThumb(std::sync::Arc::clone(&order)));
+        let over = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&over);
+        let mut fixture = Fixture::new(move |ui| {
+            let options = ThumbnailOptions::new().lanes(1).jobs(queue.clone());
+            let thumbnails = Thumbnails::<u64>::in_context(ui.ctx(), "picture_empty_face_test", options);
+            let seen = Rc::clone(&seen);
+            Picture::rendered("Poster", 1, &thumbnails, &source).over(move |_, rect| seen.set(rect)).empty_face(face).show(ui);
+        });
+        fixture.settle();
+        jobs.run_next();
+        assert_eq!(!order.lock().expect("the order list").is_empty(), asked, "{face:?}: the render ran");
+        let picture = fixture.by_label("Poster").expect("the picture's node").rect;
+        assert!(over.get().is_positive() && picture.expand(0.5).contains_rect(over.get()), "{face:?}: the overlay paints in the picture");
+    }
+}
+
 /// How many shapes a rendered picture of a transparent image paints: as built, or opted out of its transparency grid.
 fn shapes_of_rendered(opt_out: bool) -> usize {
     use craft_ui::list::ThumbSize;
@@ -285,4 +436,107 @@ fn a_rendered_picture_with_a_higher_priority_is_made_before_the_earlier_asked() 
     jobs.run_next();
     let first = order.lock().expect("the order list").first().copied();
     assert_eq!(first, Some(URGENT), "the urgent picture, asked for last, is made first");
+}
+
+/// The pictures' textures: (size, bytes) of each texture the picture store made.
+fn picture_textures(ctx: &egui::Context) -> Vec<([usize; 2], usize)> {
+    let manager = ctx.tex_manager();
+    let manager = manager.read();
+    manager.allocated().filter(|(_, meta)| meta.name.contains("picture")).map(|(_, meta)| (meta.size, meta.bytes_used())).collect()
+}
+
+/// One SVG picture holds a texture of its drawn size, not a shared page; at another scale its second size too.
+#[trial]
+fn a_lone_svg_picture_holds_a_texture_of_its_own_size() {
+    let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(132.0, 132.0));
+    let mut fixture = Fixture::new(move |ui| {
+        Picture::svg("Mark", MARK).aspect(ThumbAspect::SQUARE).show_at(ui, rect);
+    });
+    fixture.room(Vec2::new(300.0, 300.0)).settle();
+    assert_eq!(picture_textures(fixture.ctx()), vec![([132, 132], 132 * 132 * 4)], "one texture of the picture's size");
+    fixture.scale(Scale::new(2.0));
+    fixture.settle();
+    let mut sizes: Vec<_> = picture_textures(fixture.ctx()).into_iter().map(|(size, _)| size).collect();
+    sizes.sort();
+    assert_eq!(sizes, vec![[132, 132], [264, 264]], "both sizes in textures of their own");
+}
+
+/// The source of the picture a memoized view keeps.
+#[derive(Clone, Copy, Debug, PartialEq, MemoProps)]
+enum Kept {
+    Image,
+    Sized,
+    Svg,
+    /// From thumbnails, at a priority below a visible picture's.
+    Rendered,
+}
+
+/// The thumbnails `Kept::Rendered` draws from.
+fn kept_thumbnails(ctx: &egui::Context) -> craft_ui::primitives::textures::Thumbnails<u32> {
+    craft_ui::primitives::textures::Thumbnails::in_context(ctx, "kept", craft_ui::primitives::textures::ThumbnailOptions::new())
+}
+
+#[derive(MemoProps)]
+struct KeptProps {
+    source: Kept,
+    /// Off, the view draws nothing, so its next record replaces the one holding the picture.
+    pictured: bool,
+}
+
+fn kept(props: &mut KeptProps, ui: &mut egui::Ui) {
+    let (thumbnails, source) = (kept_thumbnails(ui.ctx()), craft_ui::primitives::FakeThumbSource::new());
+    let picture = match props.source {
+        Kept::Rendered => Picture::rendered("", 0, &thumbnails, &source).priority(craft_ui::primitives::Priority::NEAR),
+        Kept::Image => Picture::new("", 0, image),
+        Kept::Sized => Picture::sized("", 0, |side| ColorImage::filled([side, side], Color32::WHITE)),
+        Kept::Svg => Picture::svg("", MARK),
+    };
+    if props.pictured {
+        picture.show_at(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(16.0, 16.0)));
+    }
+}
+
+/// A settled view replays a picture's shapes without running it: the picture's own texture stays until that record goes,
+/// however many other pictures fill the store, and by a clear of the thumbnails it came from. So for every source a store
+/// holds.
+#[trial]
+fn a_replayed_picture_keeps_its_texture_through_eviction() {
+    let room = Rect::from_min_size(pos2(10.0, 10.0), vec2(16.0, 16.0));
+    for source in [Kept::Image, Kept::Sized, Kept::Svg, Kept::Rendered] {
+        // The first key of the crowd, once there is one.
+        let (pictured, crowded) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(None::<u64>)));
+        let (show, crowd) = (Rc::clone(&pictured), Rc::clone(&crowded));
+        let mut fixture = Fixture::new(move |ui| {
+            MemoView::new("kept", KeptProps { source, pictured: show.get() }, kept).show(ui);
+            if let Some(first) = crowd.get() {
+                // More pictures than the store's entry budget, all in view.
+                for key in first..first + 600 {
+                    Picture::new("", key, image).show_at(ui, room.translate(vec2(40.0, 0.0)));
+                }
+                kept_thumbnails(ui.ctx()).cache().clear(ui.ctx());
+            }
+        });
+        audit_replays(fixture.ctx(), false);
+        fixture.settle();
+        let drawn = fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+            Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && room.expand(0.5).contains_rect(mesh.calc_bounds()) => {
+                Some(mesh.texture_id)
+            }
+            _ => None,
+        });
+        let texture = drawn.expect("the recorded picture draws a textured mesh");
+        fixture.idle(3);
+        crowded.set(Some(1));
+        fixture.idle(3);
+        let runs = last_frame_memo_runs(fixture.ctx());
+        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "{source:?}: the view replays: {runs:?}");
+        let allocated = |ctx: &egui::Context| ctx.tex_manager().read().meta(texture).is_some();
+        assert!(allocated(fixture.ctx()), "{source:?}: the replayed picture's texture is still allocated");
+        pictured.set(false);
+        fixture.idle(3);
+        // Each replay marked the entry seen, so it goes with the next pictures past the budget.
+        crowded.set(Some(1000));
+        fixture.idle(3);
+        assert!(!allocated(fixture.ctx()), "{source:?}: the evicted texture is freed once the record is gone");
+    }
 }

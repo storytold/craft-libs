@@ -1,8 +1,8 @@
 //! Stories of `Segmented`.
 
-use super::{Segmented, SegmentedLayout};
+use super::{Segmented, SegmentedLayout, SegmentedLook};
 use crate::buttons::ActiveLook;
-use crate::contract::{Entry, Props as _, Show as _, Sizing, Validity};
+use crate::contract::{Entry, Props as _, Show as _, ShowContainer as _, Sizing, Validity};
 use crate::runtime::env::{Message, with_env};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::{IconId, Mixed};
@@ -59,6 +59,26 @@ fn segmented_five(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     text_row(ui, data, 5, 2, ControlSize::Md)
 }
 
+/// Five choices as buttons (`SegmentedLook::Buttons`) sharing the row's width: each wears the button face, the picked
+/// one the toggle button's on look. Below it, the same row disabled.
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Never, group = "Text", title = "Buttons")]
+fn segmented_buttons(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = modes(5);
+    let (picked, picked_at) = data.value_at("mode", 2u8);
+    let shown: StoryOutput = Segmented::new("Combine (buttons)", picked_at.bind(&mut *picked), &entries)
+        .look(SegmentedLook::Buttons)
+        .sizing(Sizing::FillWidth)
+        .show(ui)
+        .into();
+    let readout = format!("Selected: {}", MODES[usize::from(*picked)]);
+    let _ = Segmented::new("Combine (buttons, disabled)", data.bind("disabled_mode", 2u8), &entries)
+        .look(SegmentedLook::Buttons)
+        .sizing(Sizing::FillWidth)
+        .enabled(false)
+        .show(ui);
+    shown.readout(readout)
+}
+
 /// Five segments that wrap in a room narrower than one row, as a narrow properties panel shows its subject chips: the
 /// later segments flow onto further lines, a gap apart.
 #[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_add), group = "Text", title = "Wrap")]
@@ -113,6 +133,40 @@ fn segmented_icons(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(Segmented<'static, u8>, covers = [], drive = Drive::Never, group = "Icons", title = "Five icons")]
 fn segmented_icons_five(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     icon_row(ui, data, 5, 2)
+}
+
+/// An options form of an app that sets `ActiveLook::Solid` at its root (LoopCraft's dialogs): labels at the rows'
+/// start in one column with no colon (`LabelScheme::Inspector`), each choice a row of equal button cells across the
+/// field column with the picked one solid, and an on/off setting a field lamp (`SwitchLook::FieldLamp`).
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Never, group = "Text", title = "Solid look in a form")]
+fn segmented_solid_form(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let formats = [Entry::new(0u8, "WAV"), Entry::new(1, "FLAC"), Entry::new(2, "MP3"), Entry::new(3, "OGG"), Entry::new(4, "MIDI")];
+    let ranges = [Entry::new(0u8, "Full song"), Entry::new(1, "Pattern"), Entry::new(2, "Loop region")];
+    let mut output = StoryOutput::default();
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ActiveLook::Solid);
+        },
+        |ui| {
+            crate::form::FieldGroup::new("Export options").labels(crate::contract::LabelScheme::Inspector).show(ui, |ui, _| {
+                crate::form::Field::new("Format").id_salt("format").show(ui, |ui, _| {
+                    output = Segmented::new("Format", data.bind("format", 0u8), &formats)
+                        .look(SegmentedLook::Buttons)
+                        .sizing(Sizing::FillWidth)
+                        .show(ui)
+                        .into();
+                });
+                crate::form::Field::new("Range").id_salt("range").show(ui, |ui, _| {
+                    Segmented::new("Range", data.bind("range", 0u8), &ranges).look(SegmentedLook::Buttons).sizing(Sizing::FillWidth).show(ui);
+                });
+                crate::form::Field::new("Master effects").id_salt("fx").show(ui, |ui, _| {
+                    crate::choice::Switch::new(data.bind("fx", true)).look(crate::choice::SwitchLook::FieldLamp).label("Master effects").show(ui);
+                });
+            });
+        },
+    );
+    output
 }
 
 /// The row of an app that sets `ActiveLook::Pressed` at its root: the picked segment takes the pressed

@@ -80,9 +80,11 @@ fn sweep(pts: &[Point], c: Point) -> Option<(f64, f64)> {
     for p in pts.iter().skip(1) {
         let a = ang(p);
         let mut d = a - prev;
+        #[expect(clippy::while_float, reason = "the difference of two `atan2` angles is at most a turn")]
         while d > std::f64::consts::PI {
             d -= std::f64::consts::TAU;
         }
+        #[expect(clippy::while_float, reason = "the difference of two `atan2` angles is at most a turn")]
         while d < -std::f64::consts::PI {
             d += std::f64::consts::TAU;
         }
@@ -210,19 +212,20 @@ fn styled_fit(p: &[Point], st: &Style, stats: &mut Stats) -> Option<Vec<Cubic>> 
     let (mut r, step) = resample_closed(p, st.step)?;
     let sg = st.sigma / step;
     let light = (0.18 / step).max(1.0);
-    let mut s0 = smooth_closed(&r, light);
+    let s0 = smooth_closed(&r, light);
     let mut forced: Vec<usize> = Vec::new();
     if let Some(rp) = &st.restore {
         let (nr, f) = restore_corners(&r, &s0, step, rp);
         if !f.is_empty() {
             stats.restored += f.len();
-            s0 = nr.clone();
             r = nr;
             forced = f;
         }
     }
     let w = ((st.corner_win / step).round() as usize).max(2);
-    let mut corners = find_corners(&s0, w, st.corner_deg);
+    let corner_samples = if forced.is_empty() { &s0 } else { &r };
+    let mut corners = find_corners(corner_samples, w, st.corner_deg);
+    drop(s0);
     corners.extend(forced);
     corners.sort_unstable();
     corners.dedup();
@@ -256,9 +259,15 @@ fn styled_fit(p: &[Point], st: &Style, stats: &mut Stats) -> Option<Vec<Cubic>> 
     let mut segs: Vec<Cubic> = Vec::new();
     for (ci, &i0) in corners.iter().enumerate() {
         let i1 = *corners.get((ci + 1) % corners.len())?;
-        let count = if i1 <= i0 { i1 + n - i0 } else { i1 - i0 } + 1;
-        let run: Vec<Point> = (0..count).filter_map(|k| r.get((i0 + k) % n).copied()).collect();
-        fit_run(&run, sg, st, stats, &mut segs);
+        if i1 > i0 {
+            fit_run(r.get(i0..=i1)?, sg, st, stats, &mut segs);
+        } else {
+            // Only the run across the end of the closed outline needs a contiguous copy.
+            let mut run = Vec::with_capacity(n - i0 + i1 + 1);
+            run.extend_from_slice(r.get(i0..)?);
+            run.extend_from_slice(r.get(..=i1)?);
+            fit_run(&run, sg, st, stats, &mut segs);
+        }
     }
     (!segs.is_empty()).then_some(segs)
 }

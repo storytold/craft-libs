@@ -1504,7 +1504,7 @@ mod tests {
     }
 
     // Adapted from storytold/pdfcraft#5320 (MIT OR Apache-2.0), using this tree's 64-level cap.
-    fn overdeep_value(depth: usize, kind: &str) -> alloc::string::String {
+    fn overdeep_value(depth: usize, kind: &str) -> String {
         let (open, close) = match kind {
             "array" => ("[", "]"),
             "dict" => ("<< /N ", ">>"),
@@ -1537,7 +1537,7 @@ mod tests {
     #[test]
     fn the_last_dictionary_entry_still_wins_when_a_value_is_omitted() {
         let deep = overdeep_value(crate::byte_reader::MAX_CONTAINER_DEPTH + 1, "array");
-        let padding: alloc::string::String = (0..=super::EAGER_DICT_ENTRIES)
+        let padding: String = (0..=super::EAGER_DICT_ENTRIES)
             .map(|i| alloc::format!("/Padding{i} {i} "))
             .collect();
         for prefix in ["", padding.as_str()] {

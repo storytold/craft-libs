@@ -1,8 +1,9 @@
-//! `Common`, `Props`, `Resolved` and `Tooltip` (chapter 3).
+//! `Common`, `Props` and `Resolved` (chapter 3).
 
 use super::{IdSource, Internal, Meta, Sizing};
 use crate::runtime::commands::{CommandRef, CommandScope};
 use crate::runtime::env::Label;
+use crate::runtime::tip::Tooltip;
 use crate::style::GlyphRole;
 use craft_behavior::DocKey;
 use craft_theme::{ControlSize, Variant};
@@ -49,6 +50,10 @@ pub struct Common {
     pub(crate) fill_weight: Option<f32>,
     /// `CanvasControl::canvas_layer`: where a canvas control paints among the canvas's controls.
     pub(crate) canvas_layer: super::CanvasLayer,
+    /// `Props::adjust`.
+    pub(crate) adjust: Option<crate::style::Adjustments>,
+    /// The changes of the scopes around it that ran on the component (`Change`).
+    pub(crate) taken: super::Taken,
 }
 
 /// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
@@ -91,6 +96,8 @@ impl Common {
             live: Live::Idle,
             fill_weight: None,
             canvas_layer: super::CanvasLayer::Shown,
+            adjust: None,
+            taken: super::Taken::NONE,
         }
     }
 }
@@ -170,6 +177,37 @@ pub trait Props: Meta + Sized {
         self
     }
 
+    /// Changes this instance's style with `adjust`, after the app-wide adjustments and those of the scopes around it.
+    /// Several run in the order added.
+    /// It reaches the component's own style; `Overrides::adjust` also reaches the components a composite is made of.
+    fn adjust(mut self, adjust: &'static crate::style::Adjust<Self::Style>) -> Self
+    where
+        Self: super::Component,
+    {
+        self.common_mut(Internal::new()).adjust.get_or_insert_default().extend([adjust as &'static dyn crate::style::AnyAdjust]);
+        self
+    }
+
+    /// The component with the changes the scopes around `ui` make to it (`Change`), for one that is measured where its
+    /// size is needed before it shows: `Text::new(name).with_changes(ui).measure_in(ui, Proposal::Ideal)`. Each change
+    /// runs once, so a component measured this way, once or several times, and then shown is changed once. Showing a
+    /// component, and measuring one with `MeasureCx::built_child`, does this by itself.
+    fn with_changes(self, ui: &egui::Ui) -> Self
+    where
+        Self: super::Component,
+    {
+        if crate::runtime::env::Env::changing(ui.ctx()) { self.with_changes_of(&crate::runtime::env::Env::of(ui)) } else { self }
+    }
+
+    /// [`with_changes`](Self::with_changes) for a component measured in `env`, with no `Ui`
+    /// (`ShowContainer::measure_with_env`). The component is then shown in that scope or in one inside it.
+    fn with_changes_of(self, env: &crate::runtime::env::Env) -> Self
+    where
+        Self: super::Component,
+    {
+        super::changed(self, env)
+    }
+
     /// The tooltip.
     fn tooltip(mut self, tooltip: impl Into<Tooltip>) -> Self {
         self.common_mut(Internal::new()).tooltip = Some(tooltip.into());
@@ -207,9 +245,14 @@ pub trait Props: Meta + Sized {
     }
 
     /// The letter that activates the component from the keyboard, reported as its AccessKit `access_key`. The
-    /// component that owns the key handling reads the letter; the node only reports it.
+    /// component that owns the key handling reads the letter; the node only reports it. A control that shows its own
+    /// label after it (a check box, a radio button, a switch) also underlines the first character of the label that
+    /// types the letter while Alt is held, never on macOS; [`access_key_at`](Props::access_key_at) picks the character.
+    /// A later call replaces the character an earlier `access_key_at` set.
     fn access_key(mut self, key: char) -> Self {
-        self.common_mut(Internal::new()).access_key = Some(key);
+        let common = self.common_mut(Internal::new());
+        common.access_key = Some(key);
+        common.access_at = None;
         self
     }
 
@@ -235,9 +278,13 @@ pub trait Props: Meta + Sized {
 
     /// The component's horizontal axis keeps its left-to-right order under a right-to-left interface: a time axis, a
     /// ruler, a document view. The component sits where its parent's flow puts it (mirrored); its own content flow,
-    /// keys and roving order, the components inside it, and its access node do not mirror. A container declares it on
-    /// the one part of its content that is such an axis, and its other parts mirror. A layer opened from inside it (a
-    /// popover, a bar, a menu) mirrors as the interface does.
+    /// keys and roving order, its scrub drags and directional icons, the components and faces inside it, and its access
+    /// node do not mirror. A face or a collection's member that declares it keeps that order too. A container that
+    /// scrolls shows the left of its content at offset zero, and its header, end region and scroll bars keep that order
+    /// too. A labeled one lines up with the rows around it: its label, the places of its header and end region and the side of
+    /// its vertical bar mirror, and the order inside each region does not. When only part of a larger component is such
+    /// an axis, the nested component that is the axis declares it, and the rest of the larger component mirrors. A layer
+    /// opened from inside it (a popover, a bar, a menu) follows the interface unless the layer declares its own.
     fn ltr_axis(mut self) -> Self {
         self.common_mut(Internal::new()).ltr_axis = true;
         self
@@ -316,6 +363,8 @@ pub struct Resolved<'p> {
     pub(crate) canvas_layer: super::CanvasLayer,
     /// `Common.sizing`: a leaf's own sizing.
     pub(crate) sizing: Option<Sizing>,
+    /// `Common.adjust`.
+    pub(crate) adjust: Option<&'p crate::style::Adjustments>,
     /// The padding the shape's props add on every side, over the style's: a collection's `ContainerProps::pad`.
     pub(crate) pad: f32,
     /// `Common.description`.
@@ -353,97 +402,5 @@ impl Resolved<'_> {
     /// disabled. `None` when the component has no tooltip.
     pub fn tooltip_text(&self, env: &crate::runtime::env::EnvView<'_>) -> Option<String> {
         self.tooltip.map(|tooltip| super::tooltip::resolve_spec(env, tooltip.spec(), self.enabled))
-    }
-}
-
-/// A tooltip: one type for components and parts.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Tooltip(Box<TooltipSpec>);
-
-/// What a tooltip shows and when.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct TooltipSpec {
-    /// The text.
-    pub text: Label,
-    /// The text shown while the control is disabled; the control then stays focusable.
-    pub disabled_text: Option<Label>,
-    /// Where it appears.
-    pub at: TooltipAt,
-    /// When it appears.
-    pub when: TooltipWhen,
-    /// Whether rich content can show when the window's plain tooltips are disabled.
-    pub(super) independent_rich_content: bool,
-}
-
-/// Where a tooltip appears.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TooltipAt {
-    /// Below the control.
-    Control,
-    /// At the pointer.
-    Pointer,
-}
-
-/// When a tooltip appears.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TooltipWhen {
-    /// After the hover delay.
-    Hover,
-    /// At once.
-    Now,
-}
-
-impl TooltipSpec {
-    /// A tooltip of `text` under the control, after the hover delay.
-    pub fn new(text: impl Into<Label>) -> Self {
-        TooltipSpec { text: text.into(), disabled_text: None, at: TooltipAt::Control, when: TooltipWhen::Hover, independent_rich_content: false }
-    }
-
-    /// The text shown while the control is disabled.
-    pub fn disabled_text(mut self, text: impl Into<Label>) -> Self {
-        self.disabled_text = Some(text.into());
-        self
-    }
-
-    /// Where it appears.
-    pub const fn at(mut self, at: TooltipAt) -> Self {
-        self.at = at;
-        self
-    }
-
-    /// When it appears.
-    pub const fn when(mut self, when: TooltipWhen) -> Self {
-        self.when = when;
-        self
-    }
-
-    /// Allows content from `show_with_tip` to appear even when the window disables tooltips.
-    /// Use this for rich content governed by a separate host preference. Text-only tooltips still follow the
-    /// window setting.
-    pub const fn independent_rich_content(mut self) -> Self {
-        self.independent_rich_content = true;
-        self
-    }
-}
-
-impl From<TooltipSpec> for Tooltip {
-    fn from(spec: TooltipSpec) -> Self {
-        Tooltip(Box::new(spec))
-    }
-}
-
-impl<T: Into<Label>> From<T> for Tooltip {
-    fn from(text: T) -> Self {
-        Tooltip(Box::new(TooltipSpec::new(text)))
-    }
-}
-
-impl Tooltip {
-    /// What the tooltip shows and when.
-    pub fn spec(&self) -> &TooltipSpec {
-        &self.0
     }
 }

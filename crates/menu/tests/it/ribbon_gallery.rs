@@ -7,10 +7,12 @@ use craft_behavior::IconId;
 use craft_menu::{Gallery, GalleryFace, GalleryItem, GroupLevel, Ribbon, RibbonGroup, RibbonTab};
 use craft_ui::buttons::{IconButton, RibbonLook};
 use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui::display::PictureStyle;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Label, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::tile_grid::CaptionPlace;
 use egui::Rect;
@@ -229,8 +231,8 @@ fn a_tile_under_the_pointer_fills_and_names_its_item() {
     assert!(texts.iter().any(|text| text == "Tile 1"), "the tile's item names it: {texts:?}");
 }
 
-/// The current tile paints an `accent.soft` fill and a 1 pt `accent.solid` edge stroked inside it, and a non-current
-/// tile paints neither; nothing filled `accent.solid` lies under the tile's content (a translucent `accent.soft`
+/// The current tile paints an `accent.soft` fill and a 1 pt `accent.indicator` edge stroked inside it, and a non-current
+/// tile paints neither; nothing filled `accent.indicator` lies under the tile's content (a translucent `accent.soft`
 /// would show it through); the fill stays under the focus ring, so a focused current tile still reads as current.
 /// This holds in light and dark, at standard and high contrast.
 #[trial]
@@ -262,7 +264,7 @@ fn the_current_tile_paints_an_accent_fill_and_edge_even_when_focused() {
         let held = colors.clone();
         let mut fixture = Fixture::new(move |ui| {
             let accent = Env::of(ui).tokens.tokens().color.accent;
-            held.set((accent.soft, accent.solid));
+            held.set((accent.soft, accent.indicator));
             let paint = |_: &ContentPainterCx, _: Rect| {};
             let items: Vec<GalleryItem<'_, usize>> =
                 (0..3).map(|at| GalleryItem { key: at, label: Label::from(format!("Tile {at}")), face: GalleryFace::Paint(&paint) }).collect();
@@ -286,10 +288,10 @@ fn the_current_tile_paints_an_accent_fill_and_edge_even_when_focused() {
         let shapes = seen(&mut fixture);
         let who = format!("{mode:?} {contrast:?}");
         assert!(shapes.iter().any(|p| p.fill == fill && near(p, current)), "{who}: the current tile fills accent.soft");
-        assert!(shapes.iter().any(|p| p.stroke == Some(edge) && near(p, current)), "{who}: the current tile's edge is an accent.solid stroke");
+        assert!(shapes.iter().any(|p| p.stroke == Some(edge) && near(p, current)), "{who}: the current tile's edge is an accent.indicator stroke");
         assert!(
             !shapes.iter().any(|p| p.fill == edge && p.rect.contains_rect(current.shrink(2.0))),
-            "{who}: no accent.solid fill lies under the tile"
+            "{who}: no accent.indicator fill lies under the tile"
         );
         assert!(!shapes.iter().any(|p| (p.fill == fill || p.stroke == Some(edge)) && near(p, other)), "{who}: another tile paints neither");
 
@@ -438,4 +440,21 @@ fn the_more_popup_keeps_thumb_height_and_scales_width_by_gallery_aspect() {
     assert!(square.is_positive() && wide.is_positive(), "both More tiles show: {square:?} vs {wide:?}");
     assert!((wide.height() - square.height()).abs() < 0.5, "wide More tile keeps square thumb height: {wide:?} vs {square:?}");
     assert!(wide.width() > 1.5 * square.width(), "wide More tile scales width by gallery aspect: {wide:?} vs {square:?}");
+}
+
+static HIGH_PICTURE: Adjust<PictureStyle> = Adjust::new("test.high-picture", |style, _| style.height = 80.0);
+
+/// A tile's name stands under the whole picture an app made higher.
+#[trial]
+fn a_captioned_tile_keeps_the_height_of_its_picture() {
+    let mut fixture = Fixture::new(move |ui| {
+        let paint = |_: &ContentPainterCx, _: Rect| {};
+        let items = [GalleryItem { key: 0_usize, label: Label::from("Tile 0"), face: GalleryFace::Paint(&paint) }];
+        let gallery = Gallery::new("Shapes", &items, None).tiles(1, 1).caption(CaptionPlace::Below);
+        with_env(ui, |scope| _ = scope.adjust(&HIGH_PICTURE), |ui| gallery.show(ui));
+    });
+    fixture.room(egui::vec2(800.0, 600.0)).settle();
+    let tile = fixture.by_label("Tile 0").expect("the tile").rect;
+    let name = fixture.texts().iter().find(|text| text.text == "Tile 0").expect("the tile's name").rect;
+    assert!(name.top() >= tile.top() + 80.0 && name.bottom() <= tile.bottom() + 0.5, "the name {name:?} in the tile {tile:?}");
 }

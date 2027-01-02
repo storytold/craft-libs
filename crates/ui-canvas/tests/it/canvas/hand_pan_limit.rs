@@ -15,7 +15,7 @@ use craft_ui::canvas::{
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Event, Key, Modifiers, Pos2, Rect};
+use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2};
 
 /// The document of the issue's measured rows: 3000 by 2000 px.
 const DOCUMENT: Size = Size::new(3000.0, 2000.0);
@@ -109,6 +109,8 @@ fn middle(at: Pos2, pressed: bool) -> Event {
 struct Rig {
     fixture: Fixture,
     view: Rc<Cell<CanvasView>>,
+    /// The view to ease from on the next pass, set by [`ease_to`](Self::ease_to).
+    ease_from: Rc<Cell<Option<CanvasView>>>,
 }
 
 impl Rig {
@@ -129,11 +131,16 @@ impl Rig {
         let document = target.bounds().size();
         let start = CanvasView::new(VIEW, Point::new(document.width / 2.0, document.height / 2.0), zoom);
         let view = Rc::new(Cell::new(start));
-        let (shown_tool, shown_set, shown_view) = (Rc::clone(&tool), Rc::clone(&set), Rc::clone(&view));
+        let ease_from = Rc::new(Cell::new(None));
+        let (shown_tool, shown_set, shown_view, shown_ease) = (Rc::clone(&tool), Rc::clone(&set), Rc::clone(&view), Rc::clone(&ease_from));
         let mut fixture = Fixture::new(move |ui| {
             let current = shown_view.get();
             let mut reply = None;
-            let shown = Canvas::new("Document").document(target).navigation(navigation).view(current).show_at(ui, VIEW, |ui, body| {
+            let mut canvas = Canvas::new("Document").document(target).navigation(navigation).view(current);
+            if let Some(from) = shown_ease.take() {
+                canvas = canvas.ease_from(from, None);
+            }
+            let shown = canvas.show_at(ui, VIEW, |ui, body| {
                 if let Some(pass) = tool_pass(&body.env) {
                     let mut held = shown_set.borrow_mut();
                     let mut host = ToolHost::new();
@@ -146,11 +153,22 @@ impl Rig {
             shown_view.set(reply.as_ref().and_then(|reply| reply.view).or(shown.output.view).unwrap_or(current));
         });
         fixture.room(VIEW.size()).settle();
-        Rig { fixture, view }
+        Rig { fixture, view, ease_from }
     }
 
     fn view(&self) -> CanvasView {
         self.view.get()
+    }
+
+    /// Starts a zoom ease to `zoom` from the view shown and runs its first frame, leaving the ease running for the
+    /// next press. The target stays given after the first frame, so the ease keeps paying out.
+    fn ease_to(&mut self, zoom: f64) {
+        let from = self.view();
+        let mut target = from;
+        target.zoom = zoom;
+        self.ease_from.set(Some(from));
+        self.view.set(target);
+        self.tick(FRAME, Vec::new());
     }
 
     /// The view's rect the canvas gave back: the trials measure the issue's image area, so check the rig really has it.
@@ -490,10 +508,9 @@ fn a_turned_view_stops_with_100_points_of_its_turned_bounds_in_view() {
     assert!((f64::from(kept) - LEFT_IN_VIEW).abs() <= SHOWN, "the turned bounds keep {kept} points in view");
 }
 
-/// A flick glide keeps today's run: the issue does not measure whether a glide stops at the limit, so it goes on past
-/// it. With Flick Panning off the same release stops where the drag stopped.
+/// A flick released at the limit stays there, as the same release does with Flick Panning off (photocraft#32944).
 #[trial]
-fn a_flick_glide_keeps_today_s_run_past_the_limit_and_flick_off_stops_at_it() {
+fn a_flick_released_at_the_limit_stays_there_with_flick_panning_on_and_off() {
     for flick in [true, false] {
         let label = if flick { "Flick Panning on" } else { "Flick Panning off" };
         let navigation = options(|o| (o.overscroll, o.flick_panning) = (true, flick));
@@ -510,12 +527,66 @@ fn a_flick_glide_keeps_today_s_run_past_the_limit_and_flick_off_stops_at_it() {
             rig.tick(FRAME, Vec::new());
         }
         let after = rig.view().center.x;
-        if flick {
-            assert!(after < at_release - 1.0, "{label}: the glide runs on: {at_release} -> {after}");
-            assert!(after < past_start(Axis::X, 1.0), "{label}: and past the drag's limit: {after}");
-        } else {
-            assert_eq!(after, at_release, "{label}: the release starts no glide: {at_release} -> {after}");
+        assert!((after - past_start(Axis::X, 1.0)).abs() < SHOWN, "{label}: the view stands at the drag's limit: {after}");
+        assert_eq!(after, at_release, "{label}: the release moves it no further: {at_release} -> {after}");
+    }
+}
+
+/// A flick released inside the limits glides to the limit of the axis that reaches it, without passing it or bouncing,
+/// and runs on along the other axis (photocraft#32944).
+#[trial]
+fn a_glide_stops_at_the_limit_of_one_axis_and_runs_on_along_the_other() {
+    let navigation = options(|o| o.overscroll = true);
+    let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
+    let from = Pos2::new(1100.0, 600.0);
+    let to = Pos2::new(400.0, 400.0);
+    rig.press(from);
+    rig.drag_to(from, to, 8, FRAME);
+    rig.tick(FRAME, vec![pointer::release(to)]);
+    let limit = past_end(Axis::X, DOCUMENT, 1.0);
+    let mut last = rig.view().center;
+    assert!(last.x < limit - 100.0, "the release is well inside the limit: {last:?}");
+    let mut at_limit = None;
+    for _ in 0..150 {
+        rig.tick(FRAME, Vec::new());
+        let center = rig.view().center;
+        assert!(center.x < limit + SHOWN, "the glide does not pass the limit {limit}: {center:?}");
+        assert!(center.x >= last.x, "and does not bounce off it: {last:?} -> {center:?}");
+        if at_limit.is_none() && center.x > limit - SHOWN {
+            at_limit = Some(center);
         }
+        last = center;
+    }
+    let at_limit = at_limit.expect("the glide reaches the limit");
+    assert!(last.y > at_limit.y + 50.0, "the other axis glides on: {at_limit:?} -> {last:?}");
+    assert!(last.y < past_end(Axis::Y, DOCUMENT, 1.0) - SHOWN, "and ends inside its own limit: {last:?}");
+}
+
+/// A glide inside the limits runs as far in a window whose scroll bars cover two edges as without them. The center
+/// passes zero at a fractional zoom, where measuring the limit in the uncovered part rounds it (photocraft#32944).
+#[trial]
+fn a_glide_inside_the_limits_runs_as_far_beside_covered_edges() {
+    let navigation = options(|o| o.overscroll = true);
+    let glided = |covered: CoveredEdges, rotation: f64| {
+        let target = ViewTarget::new(DOCUMENT).covered(covered);
+        let mut rig = Rig::with_target(HandTool::new(navigation), navigation, None, target, 1.3);
+        let mut start = rig.view();
+        (start.center.x, start.rotation) = (60.0, rotation);
+        rig.view.set(start);
+        let (from, to) = (Pos2::new(620.0, 400.0), Pos2::new(700.0, 400.0));
+        rig.press(from);
+        rig.drag_to(from, to, 8, FRAME);
+        rig.tick(FRAME, vec![pointer::release(to)]);
+        let released = rig.view().center;
+        for _ in 0..90 {
+            rig.tick(FRAME, Vec::new());
+        }
+        (rig.view().center - released).hypot()
+    };
+    for rotation in [0.0, 30.0] {
+        let (open, beside_bars) = (glided(CoveredEdges::default(), rotation), glided(CoveredEdges::new(0.0, 0.0, 16.0, 16.0), rotation));
+        assert!(open > 50.0, "turned {rotation}: the flick glides: {open}");
+        assert!((beside_bars - open).abs() < SHOWN, "turned {rotation}: {beside_bars} beside the bars, {open} without them");
     }
 }
 
@@ -530,4 +601,264 @@ fn a_wheel_scroll_with_overscroll_on_stops_at_the_scroll_bar_range() {
     let got = rig.view().center.y;
     let limit = past_start(Axis::Y, 1.0);
     assert!((got - limit).abs() <= SHOWN, "the wheel stops at the drag's limit: {got} against {limit}");
+}
+
+/// One wheel line up with Alt held, which zooms in about the pointer.
+fn alt_wheel() -> Event {
+    Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, 1.0),
+        phase: TouchPhase::Move,
+        modifiers: Modifiers::ALT,
+        source: MouseWheelSource::Wheel,
+    }
+}
+
+/// A flick released after a wheel zoom during the drag glides on at the wheel's zoom.
+#[trial]
+fn a_flick_after_a_wheel_zoom_during_the_drag_glides_at_the_new_zoom() {
+    let navigation = options(|o| (o.overscroll, o.flick_panning, o.animated_zoom) = (true, true, false));
+    let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
+    let (from, middle, to) = (Pos2::new(900.0, 400.0), Pos2::new(860.0, 400.0), Pos2::new(700.0, 400.0));
+    rig.press(from);
+    rig.drag_to(from, middle, 2, FRAME);
+    rig.tick(FRAME, vec![alt_wheel()]);
+    let zoomed = rig.view().zoom;
+    assert!(zoomed > 1.0, "the wheel zooms during the drag: {zoomed}");
+    rig.drag_to(middle, to, 8, FRAME);
+    let dragged = rig.view();
+    rig.tick(FRAME, vec![pointer::release(to)]);
+    for _ in 0..30 {
+        rig.tick(FRAME, Vec::new());
+    }
+    let glided = rig.view();
+    assert!(glided.center.x > dragged.center.x + 10.0, "the flick glides on: {dragged:?} -> {glided:?}");
+    assert!((glided.zoom - zoomed).abs() < 1e-9, "at the wheel's zoom {zoomed}: {glided:?}");
+}
+
+/// Escape during a Hand drag puts back the view of the press, also after a wheel zoom during the drag.
+#[trial]
+fn escape_after_a_wheel_zoom_during_a_hand_drag_restores_the_press_view() {
+    let navigation = options(|o| (o.overscroll, o.flick_panning, o.animated_zoom) = (true, false, false));
+    let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
+    let pressed = rig.view();
+    let (from, to) = (Pos2::new(900.0, 400.0), Pos2::new(800.0, 400.0));
+    rig.press(from);
+    rig.drag_to(from, to, 3, FRAME);
+    rig.tick(FRAME, vec![alt_wheel()]);
+    rig.drag_to(to, from, 3, FRAME);
+    assert!(rig.view().zoom > 1.0, "the drag keeps the wheel's zoom: {:?}", rig.view());
+    rig.tick(FRAME, vec![key_press(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(rig.view(), pressed, "Escape restores the view of the press");
+}
+
+/// A wheel scroll during a Hand drag stays when the drag goes on: a sideways move after it changes only the horizontal
+/// position.
+#[trial]
+fn a_wheel_scroll_during_a_hand_drag_stays_when_the_drag_goes_on() {
+    let navigation = options(|o| (o.overscroll, o.flick_panning, o.eased_wheel) = (true, false, false));
+    let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
+    let (from, middle, to) = (Pos2::new(900.0, 400.0), Pos2::new(800.0, 400.0), Pos2::new(700.0, 400.0));
+    rig.press(from);
+    rig.drag_to(from, middle, 3, FRAME);
+    let panned = rig.view();
+    rig.tick(FRAME, vec![pointer::wheel_lines(-2.0)]);
+    let scrolled = rig.view();
+    assert!(scrolled.center.y > panned.center.y + SHOWN, "the wheel scrolls during the drag: {panned:?} -> {scrolled:?}");
+    rig.drag_to(middle, to, 3, FRAME);
+    rig.release(to, FRAME);
+    let released = rig.view();
+    assert!((released.center.y - scrolled.center.y).abs() < SHOWN, "the scroll stays: {scrolled:?} -> {released:?}");
+    assert!((released.center.x - scrolled.center.x - 100.0).abs() < SHOWN, "and the drag pans on from it: {scrolled:?} -> {released:?}");
+}
+
+/// A wheel scroll while the drag stands half a device pixel off stays when the button is released at the same place.
+#[trial]
+fn a_wheel_scroll_at_a_half_pixel_drag_offset_stays_after_release() {
+    let navigation = options(|o| (o.overscroll, o.flick_panning, o.eased_wheel) = (true, false, false));
+    for (pixels_per_point, offset) in [(1.0, 10.5), (1.25, 34.0)] {
+        let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
+        rig.fixture.pixels_per_point(pixels_per_point).settle();
+        let from = Pos2::new(900.0, 400.0);
+        let to = from + Vec2::new(0.0, offset);
+        rig.press(from);
+        rig.drag_to(from, to, 1, FRAME);
+        let dragged = rig.view();
+        rig.tick(FRAME, vec![pointer::wheel_lines(-1.0)]);
+        let scrolled = rig.view();
+        assert!(scrolled.center.y > dragged.center.y, "at {pixels_per_point} px/pt, the wheel scrolls down during the drag");
+        rig.release(to, FRAME);
+        let released = rig.view();
+        assert!(
+            (released.center - scrolled.center).hypot() < 0.1,
+            "at {pixels_per_point} px/pt, the release keeps the scrolled view: {scrolled:?} -> {released:?}"
+        );
+    }
+}
+
+/// An app that keeps the view's center in single precision rounds it after every frame. Far from the origin at a high
+/// zoom that rounding is not a scroll, and it does not add up in the drag.
+#[trial]
+fn a_hand_drag_ignores_the_rounding_of_a_center_kept_in_single_precision() {
+    let navigation = overscroll();
+    let drag = |rounds: bool| {
+        let mut rig = Rig::new(HandTool::new(navigation), navigation, None, Size::new(60_000.0, 40_000.0), 90.0);
+        let (from, by) = (Pos2::new(900.0, 400.0), Vec2::new(-7.3, 3.7));
+        rig.press(from);
+        let mut shown = rig.view();
+        for step in 1..=60 {
+            if rounds {
+                let mut kept = shown;
+                kept.center = Point::new(f64::from(shown.center.x as f32), f64::from(shown.center.y as f32));
+                rig.view.set(kept);
+            }
+            rig.tick(FRAME, vec![pointer::moved(from + by * step as f32)]);
+            shown = rig.view();
+        }
+        shown.center
+    };
+    let (exact, rounded) = (drag(false), drag(true));
+    assert!((exact.x - 30_000.0).abs() > 4.0, "setup: the drag pans the view: {exact:?}");
+    assert!((exact - rounded).hypot() * 90.0 < 0.01, "the drag pans by the pointer's distance: {exact:?} -> {rounded:?}");
+}
+
+/// Subpixel Hand moves add up while wheel scrolls move the view along the same axis.
+#[trial]
+fn a_hand_drag_keeps_subpixel_motion_during_consecutive_wheel_scrolls() {
+    let navigation = options(|o| (o.overscroll, o.flick_panning, o.eased_wheel) = (true, false, false));
+    let scroll = |drag| {
+        let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
+        let (from, to) = (Pos2::new(900.0, 400.0), Pos2::new(900.0, 440.0));
+        rig.press(from);
+        rig.drag_to(from, to, 2, FRAME);
+        for step in 1..=5 {
+            let mut events = Vec::new();
+            if drag {
+                events.push(pointer::moved(to + Vec2::new(0.0, step as f32 * 0.4)));
+            }
+            events.push(pointer::wheel_lines(-1.0));
+            rig.tick(FRAME, events);
+        }
+        rig.view().center.y
+    };
+    let (scrolled, dragged) = (scroll(false), scroll(true));
+    assert!((scrolled - dragged - 2.0).abs() < 0.25, "five moves of 0.4 points pan two pixels: {scrolled} -> {dragged}");
+}
+
+/// With Overscroll off, the view stays at the edge while the pointer is still past where it reached the edge.
+/// A wheel scroll along the other screen axis keeps that behavior in upright and turned views.
+#[trial]
+fn a_hand_drag_that_comes_back_from_past_the_edge_stays_at_the_edge() {
+    let off = options(|o| (o.overscroll, o.flick_panning, o.eased_wheel) = (false, false, false));
+    for rotation in [0.0, 30.0] {
+        for scroll in [false, true] {
+            let mut rig = Rig::new(HandTool::new(off), off, None, DOCUMENT, 1.0);
+            let mut start = rig.view();
+            start.rotation = rotation;
+            rig.view.set(start);
+            let (from, to) = gesture(Axis::X, true, full_drag(Axis::X));
+            rig.press(from);
+            rig.drag_to(from, to, 7, FRAME);
+            let at_edge = rig.view();
+            if scroll {
+                rig.tick(FRAME, vec![pointer::wheel_lines(-2.0)]);
+            }
+            let scrolled = rig.view();
+            let wheel = at_edge.map_vec(scrolled.center - at_edge.center);
+            assert_eq!(f64::from(wheel.y) > SHOWN, scroll, "The wheel scrolls down when used.");
+            let back = to - Vec2::new(200.0, 0.0);
+            rig.drag_to(to, back, 4, FRAME);
+            let returned = rig.view();
+            let horizontal = at_edge.map_vec(returned.center - at_edge.center).x;
+            let vertical = scrolled.map_vec(returned.center - scrolled.center).y;
+            assert!(f64::from(horizontal.abs()) < SHOWN, "The view stays at the edge at {rotation} degrees.");
+            assert!(f64::from(vertical.abs()) < SHOWN, "The view keeps the vertical scroll at {rotation} degrees.");
+            rig.release(back, FRAME);
+        }
+    }
+}
+
+/// A turn or a flip the app makes during a Hand drag stays, and the drag pans on in the changed view.
+#[trial]
+fn a_hand_drag_continues_from_an_app_turn_or_flip() {
+    for (rotation, flip_x) in [(30.0, false), (0.0, true)] {
+        let mut rig = Rig::new(HandTool::new(overscroll()), overscroll(), None, DOCUMENT, 1.0);
+        let from = Pos2::new(900.0, 400.0);
+        let held = from + Vec2::new(-40.0, 20.0);
+        rig.press(from);
+        rig.drag_to(from, held, 2, FRAME);
+        let mut changed = rig.view();
+        changed.rotation = rotation;
+        changed.flip_x = flip_x;
+        rig.view.set(changed);
+        let to = held + Vec2::new(-60.0, 30.0);
+        rig.drag_to(held, to, 3, FRAME);
+        let dragged = rig.view();
+        rig.release(to, FRAME);
+        for view in [dragged, rig.view()] {
+            assert!((view.rotation - rotation).abs() < 1e-6, "The view keeps the app's rotation.");
+            assert_eq!(view.flip_x, flip_x, "The view keeps the app's flip state.");
+            let panned = changed.map_vec(changed.center - view.center);
+            assert!(f64::from((panned - (to - held)).length()) < SHOWN, "The view pans by the pointer's movement after the app changes it.");
+        }
+    }
+}
+
+/// An Alt-wheel zoom during a Hand drag at the overscroll limit persists through the drag that follows it, and that
+/// drag still stops at the limit at the new zoom (photocraft#35359). The held drag stands at the limit, so a drag
+/// that recomputes from the press would lose the zoom, and one that ignores the limit would pass it.
+#[trial]
+fn alt_wheel_zoom_persists_during_a_hand_drag_at_the_overscroll_limit() {
+    let mut rig = Rig::new(HandTool::new(overscroll()), overscroll(), None, DOCUMENT, 1.0);
+    let (from, to) = gesture(Axis::X, true, full_drag(Axis::X));
+    // The first drag leaves the centre at 100.
+    rig.drag(from, to, 7);
+    assert!((rig.view().center.x - 100.0).abs() < SHOWN, "The first drag leaves the centre at 100.");
+    rig.press(from);
+    rig.drag_to(from, to, 7, FRAME);
+    let at_limit = rig.view().center.x;
+    assert!((at_limit - past_start(Axis::X, 1.0)).abs() < SHOWN, "The held drag reaches the limit.");
+    rig.tick(FRAME, vec![alt_wheel()]);
+    let zoomed = rig.view();
+    assert!(zoomed.zoom > 1.0, "The Alt-wheel zooms while the drag is held.");
+    let limit = past_start(Axis::X, zoomed.zoom);
+    let further = to + Vec2::new(50.0, 0.0);
+    rig.drag_to(to, further, 3, FRAME);
+    let dragged = rig.view();
+    assert!((dragged.zoom - zoomed.zoom).abs() < 1e-9, "The drag keeps the wheel's zoom.");
+    assert!((dragged.center.x - limit).abs() < SHOWN, "The drag reaches the limit {limit} at the new zoom: {dragged:?}");
+    rig.release(further, FRAME);
+    let released = rig.view();
+    assert!((released.zoom - zoomed.zoom).abs() < 1e-9, "The release keeps the wheel's zoom.");
+    assert!((released.center.x - limit).abs() < SHOWN, "The release stays at the limit {limit}: {released:?}");
+}
+
+/// A press that interrupts a zoom ease takes over from the displayed zoom, and the drags that follow keep the
+/// cumulative whole-device-pixel rounding of the press: two moves of 10.4 points pan 10 then 21 points in total, not
+/// 10 then 10. The first drag emits the displayed zoom; mistaking that own emission for a fresh zoom would reset the
+/// anchor to the last pointer and lose the second move's fraction.
+#[trial]
+fn a_hand_drag_interrupting_a_zoom_ease_keeps_cumulative_whole_pixel_rounding() {
+    let navigation = options(|o| (o.overscroll, o.flick_panning, o.animated_zoom) = (true, false, true));
+    let mut rig = Rig::new(HandTool::new(navigation), navigation, None, DOCUMENT, 1.0);
+    rig.ease_to(2.0);
+    let from = Pos2::new(500.0, VIEW.center().y);
+    let first = from + Vec2::new(10.4, 0.0);
+    let second = from + Vec2::new(20.8, 0.0);
+    rig.press(from);
+    rig.drag_to(from, first, 1, FRAME);
+    let after_first = rig.view();
+    assert!(after_first.zoom > 1.0 && after_first.zoom < 2.0, "the press interrupts the ease at the displayed zoom: {after_first:?}");
+    rig.drag_to(first, second, 1, FRAME);
+    let after_second = rig.view();
+    assert!((after_second.zoom - after_first.zoom).abs() < 1e-9, "the second drag keeps the interrupted zoom: {after_first:?} -> {after_second:?}");
+    let want = after_first.center.x - 11.0 / after_first.zoom;
+    assert!(
+        (after_second.center.x - want).abs() < 0.25,
+        "the second drag rounds from the press: {after_first:?} -> {after_second:?}, want centre x {want}"
+    );
+    rig.release(second, FRAME);
+    let released = rig.view();
+    assert!((released.zoom - after_first.zoom).abs() < 1e-9, "the release keeps the interrupted zoom: {after_first:?} -> {released:?}");
+    assert!((released.center.x - want).abs() < 0.25, "the release rounds from the press too: {after_second:?} -> {released:?}, want centre x {want}");
 }

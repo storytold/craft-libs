@@ -16,6 +16,10 @@ use crate::App;
 /// The key that marks an entry as written by the launcher.
 pub const MARKER: &str = "X-ArtCraft-Launcher=true";
 
+/// The largest menu entry that is read back.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub(crate) const LIMIT: u64 = 1 << 20;
+
 /// The menu categories and the window class each app's own `.desktop` file declares.
 pub fn meta(app: &App) -> (&'static str, Option<&'static str>) {
     match app.id {

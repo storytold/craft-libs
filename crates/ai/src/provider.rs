@@ -47,6 +47,13 @@ pub trait Provider: Send {
 /// Ollama (`http://localhost:11434/v1`), LM Studio, Groq, OpenRouter…
 /// The token is a plain string — storage (OS keyring, settings file) is
 /// the app's choice, and it is never logged or echoed into errors.
+///
+/// The HTTP client writes whole requests to the log at trace level. While
+/// the log records them, no request with a token, or with a user name or
+/// password in the endpoint, is sent: the call fails with
+/// [`AiError::Http`]. The level can be raised while an answer is on its
+/// way, so an app's logger must also keep the client's targets below trace
+/// (`craft_http_log::level_for`; the log of `craft-platform` does).
 #[cfg(not(target_arch = "wasm32"))]
 pub struct OpenAiCompat {
     /// Base URL ending at the API root, e.g. `https://api.openai.com/v1`.
@@ -73,7 +80,11 @@ impl OpenAiCompat {
     /// budgets are generous: a non-streamed chat completion only sends
     /// headers once generation is done, which can take minutes.
     fn agent() -> ureq::Agent {
-        ureq::Agent::config_builder()
+        let builder = ureq::Agent::config_builder();
+        // Tests talk to a loopback server, which a proxy from the environment can't reach.
+        #[cfg(test)]
+        let builder = builder.proxy(None);
+        builder
             .timeout_connect(Some(std::time::Duration::from_secs(15)))
             .timeout_send_request(Some(std::time::Duration::from_secs(30)))
             .timeout_send_body(Some(std::time::Duration::from_secs(60)))
@@ -89,6 +100,24 @@ impl OpenAiCompat {
             _ => req,
         }
     }
+
+    /// The endpoint without its scheme and path: `user:password@host:port`.
+    fn authority(&self) -> &str {
+        let e = self.endpoint.trim();
+        let after_scheme = e.split_once("://").map_or(e, |(_, rest)| rest);
+        after_scheme.split(['/', '?', '#']).next().unwrap_or("")
+    }
+
+    /// Refuses to send a credential while the log records requests. The
+    /// client sends a user name and password in the endpoint as an
+    /// `Authorization` header.
+    fn log_is_safe(&self) -> Result<(), AiError> {
+        let credential = self.token.as_ref().is_some_and(|t| !t.is_empty()) || self.authority().contains('@');
+        if credential && craft_http_log::records_bytes() {
+            return Err(AiError::Http("not sent while the log records network data; turn off trace logging".into()));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -101,6 +130,7 @@ impl Provider for OpenAiCompat {
         if self.endpoint.trim().is_empty() {
             return Err(AiError::NotConfigured);
         }
+        self.log_is_safe()?;
         let body = serde_json::json!({
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
@@ -133,6 +163,7 @@ impl Provider for OpenAiCompat {
         if self.endpoint.trim().is_empty() {
             return Err(AiError::NotConfigured);
         }
+        self.log_is_safe()?;
         // GET /v1/models — a handshake only, no user text leaves the app.
         let mut req = Self::agent().get(self.url("models"));
         if let Some(t) = &self.token
@@ -160,10 +191,7 @@ impl Provider for OpenAiCompat {
         // Parse the authority properly — a prefix match would call
         // `localhost.example.com` or `127.0.0.1.example.com` "local"
         // while document text leaves the machine.
-        let e = self.endpoint.trim();
-        let after_scheme = e.split_once("://").map_or(e, |(_, rest)| rest);
-        let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-        let host_port = authority.rsplit('@').next().unwrap_or(""); // strip userinfo
+        let host_port = self.authority().rsplit('@').next().unwrap_or(""); // strip userinfo
         let host = if let Some(rest) = host_port.strip_prefix('[') {
             rest.split(']').next().unwrap_or("")
         } else {
@@ -173,9 +201,69 @@ impl Provider for OpenAiCompat {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use super::*;
+    use craft_testkit::log::records;
+    use log::LevelFilter;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    /// Answers one request with a model list and a completion and gives back the request's head.
+    #[expect(clippy::disallowed_methods, reason = "a test server that starts no child process")]
+    fn answer_one(listener: TcpListener) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut head).unwrap() > 0, "the request ended early");
+            }
+            let sent = head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok());
+            reader.read_exact(&mut vec![0; sent.unwrap_or(0)]).unwrap();
+            let mut stream = stream;
+            let body = r#"{"data":[{"id":"m"}],"choices":[{"message":{"content":"done"}}]}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            head
+        })
+    }
+
+    #[test]
+    fn no_credential_is_sent_while_the_log_records_requests() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let plain = format!("http://{address}/v1");
+        let cases = [(plain.clone(), Some("needle".to_string())), (format!("http://user:needle@{address}/v1"), None)];
+        for (endpoint, token) in cases {
+            let mut provider = OpenAiCompat::new(endpoint, token, "m");
+            let (answers, _) =
+                records(LevelFilter::Trace, || [provider.complete("hi", &GenOpts::default()).map(drop), provider.test().map(drop)]).unwrap();
+            for answer in answers {
+                assert!(matches!(&answer, Err(AiError::Http(why)) if why.contains("trace logging")), "{answer:?}");
+            }
+        }
+        assert!(listener.accept().is_err(), "nothing connected");
+
+        // Without a credential the request goes out, and with one it does below trace level.
+        listener.set_nonblocking(false).unwrap();
+        for (level, token) in [(LevelFilter::Trace, None), (LevelFilter::Debug, Some("needle".to_string()))] {
+            let sends_token = token.is_some();
+            let mut provider = OpenAiCompat::new(plain.clone(), token, "m");
+            let server = answer_one(listener.try_clone().unwrap());
+            let (tested, mut lines) = records(level, || provider.test()).unwrap();
+            assert_eq!(tested.unwrap().models, ["m"]);
+            assert_eq!(server.join().unwrap().contains("needle"), sends_token);
+            let server = answer_one(listener.try_clone().unwrap());
+            let (completed, more) = records(level, || provider.complete("hi", &GenOpts::default())).unwrap();
+            assert_eq!(completed.unwrap(), "done");
+            assert_eq!(server.join().unwrap().contains("needle"), sends_token);
+            lines.extend(more);
+            assert!(!lines.is_empty(), "the client logged");
+            assert!(lines.iter().all(|line| !line.message.contains("needle")), "{lines:?}");
+        }
+    }
 
     #[test]
     fn is_local_accepts_only_real_loopback() {

@@ -1,18 +1,17 @@
 //! `Picture`: an image from pixels the caller makes, a content painter or an SVG asset, at the icon side or a
 //! thumbnail step.
 
-use super::display_sense;
+use super::{EmptyFace, display_sense, empty_edge};
 use crate::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::primitives::{
-    ContentPainterCx, Priority, Revision, TextureState, TextureStore, TextureStoreOptions, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails,
-    fit_rect, svg_tree,
+    ContentPainterCx, Priority, Revision, TextureStore, TextureStoreOptions, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails, fit_rect, svg_tree,
 };
 use crate::primitives::{HAlign, TextRun};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleCx, TypeRole};
+use crate::style::{ComponentStyle, StyleColor, StyleCx, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
-use egui::{Color32, ColorImage, Id, Rect, Response, Vec2};
+use egui::{ColorImage, Id, Rect, Response, Vec2};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -52,10 +51,14 @@ pub enum PictureSize {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PictureStyle {
+    /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The picture's height.
-    height: f32,
+    pub metrics: Metrics,
+    /// The picture's height. A picture that takes its size from its room or its pixels (`PictureSize::Fill`, `Fit`,
+    /// `FitCentred`, `DevicePixels`) uses it only where the room has no bound, or not at all.
+    pub height: f32,
+    /// The thin edge of an empty face ([`Picture::empty_face`]), dashed for something not made yet.
+    pub empty_edge: StyleColor,
 }
 
 /// A content painter that paints into the picture's rect.
@@ -117,6 +120,11 @@ pub struct Picture<'a> {
     /// screen reader as the image's description: a picture with nothing of its own to show ("Audio only").
     #[prop(into)]
     placeholder: Option<Label>,
+    /// The face shown in place of the picture. While it is set the source is neither asked for nor painted, so a render
+    /// that failed shows no failure icon; what `over` paints and the `placeholder` text still show on it. A
+    /// `PictureSize::DevicePixels` picture, whose size is its image's, has the icon side then.
+    #[prop]
+    empty_face: EmptyFace,
 }
 
 impl<'a> Picture<'a> {
@@ -157,6 +165,9 @@ impl<'a> Picture<'a> {
                 paint: Box::new(move |ctx, painter, rect, checker, priority| {
                     let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
                     let state = thumbnails.state(ctx, source, &key, &request, priority);
+                    if priority < Priority::VISIBLE && state.shown().is_some() {
+                        thumbnails.cache().keep_for_replay(ctx, &key);
+                    }
                     thumbnails.paint(painter, rect, &state, &ThumbPaint::default().checker(checker));
                 }),
             },
@@ -180,6 +191,7 @@ impl<'a> Picture<'a> {
             over: None,
             priority: Priority::VISIBLE,
             placeholder: None,
+            empty_face: EmptyFace::None,
         }
         .label(label)
     }
@@ -189,7 +201,9 @@ impl<'a> Picture<'a> {
     fn paint_source(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect) {
         match &self.source {
             Source::Image { key, image } => {
-                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, *key), self.revision, &**image);
+                let store = store(&cx.ctx);
+                let key = (cx.resolved.id, *key);
+                let texture = store.get_or_put(&cx.ctx, key, self.revision, &**image);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -201,7 +215,9 @@ impl<'a> Picture<'a> {
                 }
                 // The saturating cast keeps an absurd side finite; the image closure decides what it makes for it.
                 let side = side as usize;
-                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, sized_key(*key, side)), self.revision, || image(side));
+                let store = store(&cx.ctx);
+                let key = (cx.resolved.id, sized_key(*key, side));
+                let texture = store.get_or_put(&cx.ctx, key, self.revision, || image(side));
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -221,17 +237,15 @@ impl<'a> Picture<'a> {
                 let (width, height) = (width as u32, height as u32);
                 let store = store(&cx.ctx);
                 let key = (cx.resolved.id, svg_key(svg, width, height));
-                let texture = match store.state(&cx.ctx, &key, self.revision) {
-                    TextureState::Ready(texture) => texture,
-                    TextureState::Empty | TextureState::Failed { .. } => return,
-                    _ => match rasterise_svg(svg, width, height) {
-                        Some(image) => store.put(&cx.ctx, key, self.revision, image),
-                        None => {
-                            log::error!("picture {:?}: the SVG is refused or does not draw at {width}x{height}", cx.resolved.id);
-                            store.put_empty(&cx.ctx, key, self.revision);
-                            return;
-                        }
-                    },
+                let texture = store.get_or_put_if(&cx.ctx, key, self.revision, || {
+                    let image = svg_tree::rasterise(svg, width, height);
+                    if image.is_none() {
+                        log::error!("picture {:?}: the SVG is refused or does not draw at {width}x{height}", cx.resolved.id);
+                    }
+                    image
+                });
+                let Some(texture) = texture else {
+                    return;
                 };
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
@@ -269,7 +283,7 @@ impl Component for Picture<'_> {
             PictureSize::Sample(step) => step.pick([thumbs.sample.sm, thumbs.sample.md, thumbs.sample.lg]),
             PictureSize::Band => thumbs.band,
         };
-        PictureStyle { metrics: Metrics::new(), height }
+        PictureStyle { metrics: Metrics::new(), height, empty_edge: empty_edge(cx) }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -279,7 +293,7 @@ impl Component for Picture<'_> {
             let width = cx.room.filter(|room| room.is_finite()).map_or(cx.style.height, |room| room.max(0.0));
             return Vec2::new(width, cx.style.height);
         }
-        if let (PictureSize::DevicePixels, Source::Image { key, image }) = (self.extent, &self.source) {
+        if let (PictureSize::DevicePixels, EmptyFace::None, Source::Image { key, image }) = (self.extent, self.empty_face, &self.source) {
             // The texture is the measured content: its size is known only once the image is made, so it is made here
             // and `paint` finds it at this revision and makes nothing.
             let ctx = cx.ui.ctx();
@@ -304,6 +318,8 @@ impl Component for Picture<'_> {
                     Proposal::Width(_) => return Vec2::new(width, height),
                     _ => cx.ui.available_size(),
                 };
+                let padding = cx.style.metrics.padding;
+                let room = room - Vec2::new(padding.start + padding.end, padding.top + padding.bottom);
                 if self.extent == PictureSize::FitCentred && room.is_finite() {
                     // `paint` draws the fitted picture in the middle of the room.
                     return room.max(Vec2::ZERO);
@@ -350,12 +366,15 @@ impl Component for Picture<'_> {
 }
 
 impl Picture<'_> {
-    /// What the source paints into the picture's rect.
+    /// What the source, or the empty face in its place, paints into the picture's rect.
     fn paint_content(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         // A centred picture's rect is its room; it draws at its aspect in the room's middle.
         let aspect = Vec2::new(self.width(cx.style.height), cx.style.height);
         let rect = if self.extent == PictureSize::FitCentred { fit_rect(cx.content_rect, aspect) } else { cx.content_rect };
-        self.paint_source(ui, cx, rect);
+        match self.empty_face {
+            EmptyFace::None => self.paint_source(ui, cx, rect),
+            face => face.paint(&ui.draw(), rect, Some(cx.env.surface()), cx.style.empty_edge),
+        }
         if let Some(over) = &self.over {
             over(&ui.content_painter(cx), rect);
         }
@@ -364,19 +383,16 @@ impl Picture<'_> {
 
 /// The pictures' store of `ctx`: packed, so many small pictures (style tiles, font samples, SVG assets) share a few
 /// page textures; a larger picture takes a texture of its own.
-fn store(ctx: &egui::Context) -> TextureStore<(Id, u64)> {
-    TextureStore::in_context(ctx, "picture", TextureStoreOptions::thumbnails().packed_small())
+pub(super) fn store(ctx: &egui::Context) -> TextureStore<(Id, u64)> {
+    // A single icon at two display scales only needs two small textures. Keep the number
+    // of separate textures bounded even in a grid of very small icons.
+    TextureStore::in_context(ctx, "picture", TextureStoreOptions::thumbnails().packed_small().pack_after(2))
 }
-
-/// The longest side, in physical pixels, an SVG picture rasterises at; past it the picture draws nothing.
-const MAX_SVG_SIDE: u32 = 4096;
-/// Bytes drawing one SVG picture may allocate, its target included.
-const SVG_DRAW_BUDGET: u64 = 96 << 20;
 
 /// The widest and narrowest width-to-height ratio a view box gives a picture.
 const SVG_RATIO_LIMITS: (f32, f32) = (1.0 / 16.0, 16.0);
 
-/// The width-to-height ratio of `svg`'s view box, from the same bounded parse `rasterise_svg` does; `None` for an SVG
+/// The width-to-height ratio of `svg`'s view box, from the same bounded parse `svg_tree::rasterise` does; `None` for an SVG
 /// that is refused or has no usable size.
 fn svg_ratio(svg: &[u8]) -> Option<f32> {
     let size = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| svg_tree::parse(svg).ok().map(|tree| tree.size()))).ok().flatten()?;
@@ -397,31 +413,4 @@ fn svg_key(svg: &'static [u8], width: u32, height: u32) -> u64 {
     let mut hasher = DefaultHasher::new();
     (svg.as_ptr() as usize, svg.len(), width, height).hash(&mut hasher);
     hasher.finish()
-}
-
-/// `svg` at `width` x `height` physical pixels in its own colours, fitted by its larger side and centred; `None` for
-/// a side outside `1..=MAX_SVG_SIDE` or an SVG the bounded parser refuses or the renderer cannot draw.
-fn rasterise_svg(svg: &[u8], width: u32, height: u32) -> Option<ColorImage> {
-    use craft_svg::tree::draw::{self, tiny_skia};
-    if !(1..=MAX_SVG_SIDE).contains(&width) || !(1..=MAX_SVG_SIDE).contains(&height) {
-        return None;
-    }
-    // usvg and resvg panic on some malformed drawings (a filter offset past the pixmap): such an asset draws
-    // nothing, it does not crash the app.
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<ColorImage> {
-        let tree = svg_tree::parse(svg).ok()?;
-        let view = tree.size();
-        let (w, h) = (width as f32, height as f32);
-        let scale = (w / view.width()).min(h / view.height());
-        if !scale.is_finite() || scale <= 0.0 {
-            return None;
-        }
-        let (dx, dy) = ((w - view.width() * scale) / 2.0, (h - view.height() * scale) / 2.0);
-        let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(dx, dy);
-        let pixmap = draw::render(&tree, transform, width, height, 0, SVG_DRAW_BUDGET).ok()?;
-        let pixels = pixmap.pixels().iter().map(|p| Color32::from_rgba_premultiplied(p.red(), p.green(), p.blue(), p.alpha())).collect();
-        Some(ColorImage::new([width as usize, height as usize], pixels))
-    }))
-    .ok()
-    .flatten()
 }

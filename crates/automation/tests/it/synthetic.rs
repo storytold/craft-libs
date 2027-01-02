@@ -906,3 +906,28 @@ fn ui_move_refuses_a_missing_coordinate() {
         assert!(hook_without_pass(&ctx, ViewportId::ROOT).is_empty(), "ui.move {params} queued nothing");
     }
 }
+
+/// Each queued input keeps its result until delivery, and a cancelled input never reports success.
+#[trial]
+fn input_results_wait_for_delivery_and_are_discarded_on_cancel() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+
+    let (_transport, requests) = std::sync::mpsc::channel();
+    let mut channel = ControlChannel::new(requests);
+    let (click, clicked) = ControlRequest::new("ui.click", json!({}));
+    let (key, keyed) = ControlRequest::new("ui.key", json!({}));
+    let point = json!({"x": 12.5, "y": 24.0});
+    channel.settle(click, Reply::AfterInputWith(point.clone()), None, 0.0);
+    channel.settle(key, Reply::AfterInput, None, 0.0);
+    assert!(clicked.try_recv().is_err() && keyed.try_recv().is_err());
+    channel.input_processed();
+    assert_eq!(clicked.try_recv().expect("the click was delivered"), json!({"ok": true, "result": point}));
+    assert_eq!(keyed.try_recv().expect("the key was delivered"), json!({"ok": true, "result": null}));
+    let (pending, reply) = ControlRequest::new("ui.move", json!({}));
+    channel.settle(pending, Reply::AfterInputWith(point), None, 0.0);
+    channel.input_cancelled("target changed");
+    let cancelled = reply.try_recv().expect("the move was cancelled");
+    assert_eq!(cancelled["ok"], false);
+    assert!(cancelled.get("result").is_none());
+    assert!(cancelled["error"].as_str().is_some_and(|error| error.contains("target changed")));
+}

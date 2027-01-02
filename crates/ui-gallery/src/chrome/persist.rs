@@ -72,6 +72,9 @@ mod store {
         if let Some(moved) = &report.broken_moved_to {
             notes.push(format!("A damaged settings file was moved aside to {}", moved.display()));
         }
+        if let Some(backup) = &report.restored_from {
+            notes.push(format!("The settings file could not be used, so its backup {} was read", backup.display()));
+        }
         if let Some(reason) = &report.read_only {
             notes.push(format!("Settings are read-only: {reason}"));
         }

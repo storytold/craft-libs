@@ -19,13 +19,13 @@
 //!
 //! [`edges`] decodes native shape-edge attributes into neutral points and line/quadratic
 //! segments for consumers to map into their own geometry models.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::cell::Cell;
 use std::collections::HashMap;
 
 /// Neutral views of the XFL document, timeline, layer and frame schema.
 pub mod document;
-/// XFL's edge-attribute grammar, independent of any consuming application's geometry types.
 pub mod edges;
 /// Borrowed views of native XFL filter records.
 pub mod filters;
