@@ -667,6 +667,7 @@ Framework docs:
   locally, CI coverage, the profiles, the job pool and what a new worktree's first build costs.
 - [Writing a component](docs/authoring.md), the [component index](docs/components-index.md), the
   [contract API](docs/contract-api.md) and the [glossary](docs/glossary.md).
+- [From CSS to craft-ui](docs/css-to-craft-ui.md): flexbox, grid, gap and padding, and what they are called here.
 - [Docking](docs/ui-docking.md): the dock model, `DockArea`, `SplitArea` and `PaneArea`.
 - [Dialogs](docs/ui-dialogs.md): `Dialog`, `DialogHost`, the dialog stack and the standard prompts.
 
