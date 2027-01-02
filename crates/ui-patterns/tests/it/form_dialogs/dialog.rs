@@ -809,6 +809,45 @@ fn a_settled_dialog_with_a_long_description_runs_one_pass_a_frame() {
     assert_eq!(passes, 1, "a settled dialog asks for no rerun");
 }
 
+/// The Comments row's name, its field and its text after `text` is pasted into it, or given when the dialog opens.
+fn commented(text: &str, paste: bool) -> (egui::Rect, egui::Rect, egui::Rect) {
+    let given = if paste { String::new() } else { text.to_owned() };
+    let fields = Rc::new(RefCell::new(DialogFields::from_pairs([("name", "Verse".to_owned()), ("comments", given)])));
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = vec![Param::new("name", "Name", ParamKind::text("")), Param::new("comments", "Comments", ParamKind::text("")).multiline(3)];
+        ParamDialog::new("location", "Memory Location", rows).values(Bind::bound(&mut *fields.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 900.0));
+    fixture.settle();
+    if paste {
+        let field = fixture.by_label("Comments").expect("the comments row has a field");
+        fixture.click(&field).settle();
+        fixture.frame(vec![egui::Event::Paste(text.to_owned())]).settle();
+    }
+    let rect = |name: &str| fixture.by_label(name).expect("the row has a field").rect;
+    let start = text.split(' ').next().unwrap_or_default();
+    let shown = fixture.texts().iter().find(|run| run.text.starts_with(start)).expect("the text shows").rect;
+    (rect("Name"), rect("Comments"), shown)
+}
+
+// A multi-line field that keeps its own width in a wider dialog is as tall as its text wrapped at that width: it holds
+// every line, and stands right under the row over it. Measured at the dialog's width it was too low, and a pasted
+// paragraph pushed it down with an empty band over it and its first lines out of view.
+#[trial]
+fn a_multi_line_row_at_its_own_width_holds_every_line_of_its_text() {
+    let words = "The band comes in a bit late here and the singer holds the last note ";
+    for paste in [false, true] {
+        let (name, field, _) = commented("Late.", paste);
+        let gap = field.top() - name.bottom();
+        for count in [3, 7, 11] {
+            let (name, field, text) = commented(&words.repeat(count), paste);
+            assert!(field.contains_rect(text), "{count} times, pasted {paste}: the text {text:?} is not whole in {field:?}");
+            assert!(field.height() - text.height() < 12.0, "{count} times, pasted {paste}: {field:?} is too tall for {text:?}");
+            assert!((field.top() - name.bottom() - gap).abs() <= 1.0, "{count} times, pasted {paste}: a band over {field:?}, under {name:?}");
+        }
+    }
+}
+
 /// The notes and whether the dialog answered OK after typing "a", Enter, "b" in a Notes row of `lines` lines.
 fn enter_in_notes(lines: Option<usize>) -> (String, bool) {
     let values = Rc::new(RefCell::new(DialogFields::new()));

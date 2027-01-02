@@ -1188,6 +1188,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `extend_open` of `pathtools` place their anchors on lines with it.
 - `unite_all` and `unite_all_with` leave the anchors of an input that they skip out of the result's refit.
 
+### craft-ui-widgets: a multi-line field in a wide form is as tall as its text
+
+- A multi-line `TextField` that keeps its own width in a wider room (a form's row in a dialog) measures its height with
+  the text wrapped at that width. Before, it wrapped at the room's width and came out too low for its text: a pasted
+  paragraph left an empty band over the field and its first lines out of view.
+- craft-ui-contract: `MeasureCx::kept_width` gives a component's measure the width its content keeps in a wider room.
+
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`

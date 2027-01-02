@@ -149,6 +149,17 @@ impl<C: Component> MeasureCx<'_, C> {
         Vec2::new(width, height(width))
     }
 
+    /// The content's width where the component keeps its style's ideal width in a wider room, its padding off: a text
+    /// that wraps in it is measured at that width, not at the room's. `None` where the width is another's: the
+    /// component fills, it is sized to its content, or a host proposes its width.
+    pub fn kept_width(&self) -> Option<f32> {
+        use crate::contract::Sizing;
+        let own = !matches!(self.resolved.sizing(), Some(Sizing::Fill | Sizing::FillWidth | Sizing::Content));
+        let padding = crate::contract::steps::padding(self.style.metrics().padding, self.resolved.pad);
+        (own && self.proposal == Proposal::Ideal && !self.scope.cell_fills.reaches(C::ROLE))
+            .then(|| (self.style.metrics().ideal_width - padding.start - padding.end).max(0.0))
+    }
+
     /// The label as given.
     pub fn label(&self) -> Label {
         self.resolved.label_value.clone()
