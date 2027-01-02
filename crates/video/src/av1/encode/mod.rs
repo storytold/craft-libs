@@ -142,20 +142,52 @@ const LEVELS: [(u8, u64, u32, u32, u64, u64); 14] = [
     (19, 35_651_584, 16384, 8704, 4_278_190_080, 160_000_000),
 ];
 
+/// What a level (Main tier) allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LevelLimits {
+    /// Luma samples in one picture.
+    pub max_picture: u64,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub max_samples_per_second: u64,
+    pub max_kbps: u64,
+}
+
+/// The limits of `seq_level_idx` (e.g. 8 = level 4.0); `None` for an index with none.
+pub fn level_limits(level_idx: u8) -> Option<LevelLimits> {
+    LEVELS.iter().find(|l| l.0 == level_idx).map(|&(_, max_picture, max_width, max_height, max_samples_per_second, max_bps)| LevelLimits {
+        max_picture,
+        max_width,
+        max_height,
+        max_samples_per_second,
+        max_kbps: max_bps / 1000,
+    })
+}
+
+/// The `seq_level_idx` an [`Encoder`] with no level set writes for these frames: the lowest whose
+/// limits fit the picture, its rate and (in bitrate mode) `kbps`. `None` when none does; the encoder then writes 31,
+/// which claims no limits.
+pub fn lowest_level(width: u32, height: u32, fps_num: u32, fps_den: u32, kbps: Option<u32>) -> Option<u8> {
+    let pic = width as u64 * height as u64;
+    // rounded up, and wide: the product of the largest sizes and rates does not fit 64 bits
+    let rate = (u128::from(pic) * u128::from(fps_num)).div_ceil(u128::from(fps_den.max(1)));
+    let bitrate = kbps.map_or(0, |k| k as u64 * 1000);
+    LEVELS
+        .iter()
+        .find(|&&(_, max_pic, max_h, max_v, max_rate, max_br)| {
+            pic <= max_pic && width <= max_h && height <= max_v && rate <= u128::from(max_rate) && bitrate <= max_br
+        })
+        .map(|l| l.0)
+}
+
 /// The lowest level whose limits fit the stream (31 = no level limits when none does).
 fn pick_level(cfg: &EncoderConfig) -> u8 {
-    let pic = cfg.width as u64 * cfg.height as u64;
-    let rate = pic * cfg.fps_num as u64 / cfg.fps_den.max(1) as u64;
-    let bitrate = match cfg.rate {
-        RateControl::Bitrate { kbps } => kbps as u64 * 1000,
-        RateControl::ConstantQ(_) => 0,
+    let kbps = match cfg.rate {
+        RateControl::Bitrate { kbps } => Some(kbps),
+        RateControl::ConstantQ(_) => None,
     };
-    for &(idx, max_pic, max_h, max_v, max_rate, max_br) in LEVELS.iter() {
-        if pic <= max_pic && cfg.width <= max_h && cfg.height <= max_v && rate <= max_rate && bitrate <= max_br {
-            return idx;
-        }
-    }
-    31
+    lowest_level(cfg.width, cfg.height, cfg.fps_num, cfg.fps_den, kbps).unwrap_or(31)
 }
 
 /// Frame-level rate control state for `RateControl::Bitrate`.
@@ -281,6 +313,24 @@ fn next_probe_q(bit_depth: u8, tried: &[(u8, f64)]) -> Option<u8> {
     Some(q_for_step(bit_depth, x(q) + (err / slope).clamp(-RC_PROBE_MAX_STEP, RC_PROBE_MAX_STEP)))
 }
 
+/// Why [`Encoder`] cannot take frames of this size: it writes a single tile, which holds at most
+/// 4096 samples a side and 2304 superblocks of 64×64.
+fn over_size(width: u32, height: u32) -> Option<String> {
+    if width == 0 || height == 0 {
+        return Some("empty frame".into());
+    }
+    if width > 4096 || height > 4096 {
+        return Some(format!("{width}x{height} exceeds the single-tile limit (4096 samples per side)"));
+    }
+    let geom = FrameGeom::new(width as usize, height as usize);
+    (geom.sb_cols * geom.sb_rows > 2304).then(|| format!("{width}x{height} exceeds the single-tile area limit (MAX_TILE_AREA)"))
+}
+
+/// Whether [`Encoder`] takes frames of this size.
+pub fn size_fits(width: u32, height: u32) -> bool {
+    over_size(width, height).is_none()
+}
+
 /// AV1 encoder. Frames come out in input order (no hidden/reordered frames).
 pub struct Encoder {
     cfg: EncoderConfig,
@@ -297,8 +347,8 @@ impl Encoder {
         if cfg.width == 0 || cfg.height == 0 {
             return Err(Error::InvalidConfig("empty frame".into()));
         }
-        if cfg.width > 4096 || cfg.height > 4096 {
-            return Err(Error::InvalidConfig(format!("{}x{} exceeds the single-tile limit (4096 samples per side)", cfg.width, cfg.height)));
+        if let Some(why) = over_size(cfg.width, cfg.height) {
+            return Err(Error::InvalidConfig(why));
         }
         if cfg.bit_depth != 8 && cfg.bit_depth != 10 {
             return Err(Error::InvalidConfig(format!("bit depth {} (8 or 10 supported)", cfg.bit_depth)));
@@ -307,9 +357,6 @@ impl Encoder {
             return Err(Error::InvalidConfig("frame rate".into()));
         }
         let geom = FrameGeom::new(cfg.width as usize, cfg.height as usize);
-        if geom.sb_cols * geom.sb_rows > 2304 {
-            return Err(Error::InvalidConfig(format!("{}x{} exceeds the single-tile area limit (MAX_TILE_AREA)", cfg.width, cfg.height)));
-        }
         if let RateControl::Bitrate { kbps } = cfg.rate
             && kbps == 0
         {
@@ -745,6 +792,48 @@ mod rate_tests {
             }
             assert!(inter >= 0.5 * rc.frame_bits);
             assert!((key + f64::from(k - 1) * inter - f64::from(k) * rc.frame_bits).abs() < 1e-6);
+        }
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    /// The public answer is the level the encoder itself writes, and no lower level holds the frames.
+    #[test]
+    fn the_lowest_level_is_the_one_the_encoder_writes() {
+        for (w, h, fps, kbps) in [(1920, 1080, 30, None), (1920, 1080, 60, None), (640, 360, 30, Some(14_000))] {
+            let lowest = lowest_level(w, h, fps, 1, kbps).unwrap();
+            let mut cfg = EncoderConfig::new(w, h, fps, 1);
+            cfg.rate = kbps.map_or(RateControl::ConstantQ(30), |kbps| RateControl::Bitrate { kbps });
+            assert_eq!(Encoder::new(cfg).unwrap().level, lowest);
+            let limits = level_limits(lowest).unwrap();
+            let picture = u64::from(w) * u64::from(h);
+            assert!(limits.max_picture >= picture && limits.max_samples_per_second >= picture * u64::from(fps));
+            assert!(limits.max_kbps >= u64::from(kbps.unwrap_or(0)));
+        }
+        assert_eq!(lowest_level(16_384, 16_384, 30, 1, None), None);
+    }
+
+    /// Sizes and rates at the ends of the numbers get an answer, and a rate a hair over a limit is over it.
+    #[test]
+    fn a_huge_picture_or_a_rate_just_over_a_limit_is_answered() {
+        assert_eq!(lowest_level(u32::MAX, u32::MAX, 30, 1, None), None);
+        assert_eq!(lowest_level(512, 288, 30, 1, None), Some(0));
+        assert_eq!(lowest_level(512, 288, 30_000_001, 1_000_000, None), Some(1));
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::{Encoder, EncoderConfig, size_fits};
+
+    /// What a caller is told fits is what the encoder takes.
+    #[test]
+    fn size_fits_says_what_the_encoder_takes() {
+        for (w, h) in [(0, 0), (0, 64), (16, 16), (4096, 2304), (4096, 2368), (4000, 3000), (4098, 64), (5120, 2880)] {
+            assert_eq!(size_fits(w, h), Encoder::new(EncoderConfig::new(w, h, 30, 1)).is_ok(), "{w}x{h}");
         }
     }
 }

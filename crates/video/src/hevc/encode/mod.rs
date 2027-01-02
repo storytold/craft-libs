@@ -151,6 +151,31 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// What a level (Main tier) allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LevelLimits {
+    /// Luma samples in one picture.
+    pub max_picture: u64,
+    /// The longest side, in luma samples.
+    pub max_width: u32,
+    pub max_height: u32,
+    pub max_samples_per_second: u64,
+    pub max_kbps: u64,
+}
+
+/// The limits of `level_idc` (30 x level); `None` for a number no level has.
+pub fn level_limits(level_idc: u8) -> Option<LevelLimits> {
+    params::level_limits(level_idc)
+}
+
+/// The `level_idc` an [`Encoder`] with no level set writes for these frames: the lowest whose
+/// limits fit the coded picture, its rate and (in bitrate mode) `kbps`. `None` when none does.
+pub fn lowest_level(width: u32, height: u32, fps_num: u32, fps_den: u32, kbps: Option<u32>) -> Option<u8> {
+    let min_cb = 1u32 << LOG2_MIN_CB;
+    params::choose_level(width.checked_next_multiple_of(min_cb)?, height.checked_next_multiple_of(min_cb)?, fps_num, fps_den, kbps)
+}
+
 /// Frame-level rate control for [`RateControl::Bitrate`]: a bits ≈ X / Qstep model per picture type
 /// and a buffer that spreads over- / undershoot over the following pictures.
 struct RateCtl {
@@ -295,7 +320,7 @@ impl Encoder {
         };
         let level_idc = match cfg.level_idc {
             Some(l) => l,
-            None => params::choose_level(coded_width, coded_height, cfg.fps_num, cfg.fps_den, kbps).ok_or_else(|| {
+            None => lowest_level(cfg.width, cfg.height, cfg.fps_num, cfg.fps_den, kbps).ok_or_else(|| {
                 Error::InvalidConfig(format!(
                     "{}x{} at {}/{} fps{} exceeds the limits of every HEVC level (6.2 is the highest); set `level_idc` to override",
                     cfg.width,
@@ -647,5 +672,28 @@ mod rate_tests {
                 assert!((rc.buffer - 2.0 * target * (frame + 1) as f64).abs() < 1e-6);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    /// The public answer is the level the encoder itself writes, and no lower level holds the frames.
+    #[test]
+    fn the_lowest_level_is_the_one_the_encoder_writes() {
+        for (w, h, fps, kbps) in [(1920, 1080, 30, None), (1920, 1080, 60, None), (640, 360, 30, Some(14_000))] {
+            let lowest = lowest_level(w, h, fps, 1, kbps).unwrap();
+            let mut cfg = EncoderConfig::new(w, h, fps, 1);
+            cfg.rate = kbps.map_or(RateControl::ConstantQp(30), |kbps| RateControl::Bitrate { kbps });
+            assert_eq!(Encoder::new(cfg).unwrap().level_idc(), lowest);
+            let limits = level_limits(lowest).unwrap();
+            let picture = u64::from(w) * u64::from(h);
+            assert!(limits.max_picture >= picture && limits.max_samples_per_second >= picture * u64::from(fps));
+            assert!(limits.max_kbps >= u64::from(kbps.unwrap_or(0)));
+        }
+        assert_eq!(lowest_level(16_384, 16_384, 30, 1, None), None);
+        // a size that cannot be rounded up to whole coding blocks has no level
+        assert_eq!(lowest_level(u32::MAX, 16, 30, 1, None), None);
     }
 }

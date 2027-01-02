@@ -86,3 +86,7 @@ arithmetic (intra reference substitution / filtering / prediction, fractional in
 deblocking) are mirrored from FilmCraft's first-party, spec-derived `filmcraft-hevc` decoder (same
 organisation, MIT OR Apache-2.0), so that encoder and decoder reconstruct identically. No
 third-party encoder or decoder source (x265, libde265, ffmpeg, HM, ...) was consulted.
+
+## Levels
+
+`lowest_level` gives the level an encoder with none set writes, and `level_limits` what a level allows.

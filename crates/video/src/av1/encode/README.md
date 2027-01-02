@@ -76,3 +76,9 @@ taps, smooth weights, block / transform size tables, ...) and the processes the 
 reproduce (inverse transforms, intra and inter prediction rounding, context derivations,
 motion vector prediction) are derived directly from the normative AV1 specification.
 No source of libaom, dav1d, rav1e, SVT-AV1, or ffmpeg was consulted.
+
+## Levels and sizes
+
+`lowest_level` gives the level an encoder with none set writes (`None` where no level fits: the encoder then writes 31,
+no limits), `level_limits` what a level allows, and `size_fits`
+whether the encoder takes a picture size.

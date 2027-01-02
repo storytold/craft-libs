@@ -67,13 +67,25 @@ const LEVELS: [(u8, u64, u64, u64); 13] = [
     (186, 35_651_584, 4_278_190_080, 240_000),
 ];
 
+/// The longest side a level with `max_ps` luma samples a picture allows: sqrt(8 * MaxLumaPs).
+fn max_side(max_ps: u64) -> u64 {
+    ((max_ps * 8) as f64).sqrt() as u64
+}
+
+pub(super) fn level_limits(level_idc: u8) -> Option<super::LevelLimits> {
+    LEVELS.iter().find(|l| l.0 == level_idc).map(|&(_, max_picture, max_samples_per_second, max_kbps)| {
+        let side = max_side(max_picture) as u32;
+        super::LevelLimits { max_picture, max_width: side, max_height: side, max_samples_per_second, max_kbps }
+    })
+}
+
 /// Lowest level whose picture size, sample rate and (when known) bitrate limits fit, or `None` when
 /// even level 6.2 is too small: the stream could not claim to conform to any level.
 pub fn choose_level(width: u32, height: u32, fps_num: u32, fps_den: u32, kbps: Option<u32>) -> Option<u8> {
     let ps = width as u64 * height as u64;
     let sr = (ps as f64 * fps_num as f64 / fps_den.max(1) as f64).ceil() as u64;
     for &(idc, max_ps, max_sr, max_br) in &LEVELS {
-        let max_dim = ((max_ps * 8) as f64).sqrt() as u64;
+        let max_dim = max_side(max_ps);
         if ps <= max_ps && (width as u64) <= max_dim && (height as u64) <= max_dim && sr <= max_sr && kbps.is_none_or(|k| k as u64 <= max_br) {
             return Some(idc);
         }
