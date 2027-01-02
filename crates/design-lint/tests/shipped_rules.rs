@@ -272,6 +272,7 @@ fn a_panic_of_a_decoder_that_nothing_catches_is_found() {
             "let mut d = JpegDecoder::new(file); d.decode_headers()?; d.decode_into(&mut out)?;",
             "let mut d = JpegDecoder::new(file); files.map(|file| d.decode())",
             "let mut d: JpegDecoder<_> = open(file); d.decode()",
+            "let mut d; if strict { d = JpegDecoder::new(file); } else { d = open(file); } d.decode()",
             "if let Some(mut d) = file.map(JpegDecoder::new) { d.decode(); }",
             "match file.map(JpegDecoder::new) { Some(mut d) => d.decode(), None => return }",
             "for mut d in files.map(JpegDecoder::new) { d.decode(); }",
@@ -308,6 +309,7 @@ fn a_panic_of_a_decoder_that_nothing_catches_is_found() {
             "guarded({ let read = || JpegDecoder::new(file).decode(); read })",
             "let mut d = JpegDecoder::new(file); d.decode_headers()?; d.info()",
             "let d = JpegDecoder::new(file); { let d = other; d.decode(); }",
+            "let d; { let d; d = JpegDecoder::new(file); d.info(); } d = other; d.decode()",
             "let d = other; while let Some(d) = files.next().map(JpegDecoder::new) { d.info(); } d.decode()",
             "#[cfg(test)] let shown = JpegDecoder::new(file).decode();",
             "match kind { #[cfg(test)] Kind::Test => JpegDecoder::new(file).decode(), Kind::Other => other }",
@@ -331,6 +333,7 @@ fn a_panic_of_a_decoder_in_a_vendored_copy_is_found() {
         ("vendor/jpeg/src/checks.rs", decode),
         ("vendor/jpeg/src/connect.rs", connect),
         ("vendor/jpeg/tests/it.rs", decode),
+        ("vendor/jpeg/tests/fixtures/broken.rs", "a file that is not Rust"),
         ("vendor/other/src/lib.rs", "a file that is not Rust"),
     ]);
     assert_eq!(found_in(&workspace), [(UNCAUGHT_PANIC, "vendor/jpeg/src/decode.rs".to_owned(), 2)]);

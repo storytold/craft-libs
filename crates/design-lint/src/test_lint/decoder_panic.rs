@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use syn::visit::{self, Visit};
 use syn::{
-    Block, Expr, ExprCall, ExprClosure, ExprForLoop, ExprIf, ExprLet, ExprMatch, ExprMethodCall, ExprPath, ExprWhile, FnArg, Ident, Item, Local,
-    Macro, Pat, Stmt,
+    Block, Expr, ExprAssign, ExprCall, ExprClosure, ExprForLoop, ExprIf, ExprLet, ExprMatch, ExprMethodCall, ExprPath, ExprWhile, FnArg, Ident, Item,
+    Local, Macro, Pat, Stmt,
 };
 
 use super::shipped::{Imports, bare, bodies, bound_names, full_path, imported_in};
@@ -22,8 +22,8 @@ pub(super) fn applies(src: &str) -> bool {
 }
 
 /// The Rust files of the copies in `<root>/vendor` with a file that can hold a finding, by their path from `root`. They
-/// are all files of such a copy, since the module declarations in one file tell which other files are test code. A file
-/// above the size limit is a finding in `report`.
+/// are all files of such a copy outside `fixtures` folders, since the module declarations in one file tell which other
+/// files are test code. A file above the size limit is a finding in `report`.
 pub(super) fn vendored_sources(root: &Path, report: &mut Report) -> Result<Vec<(PathBuf, String)>, Error> {
     let vendor = root.join("vendor");
     let mut files = Vec::new();
@@ -33,6 +33,9 @@ pub(super) fn vendored_sources(root: &Path, report: &mut Report) -> Result<Vec<(
     let mut copies: BTreeMap<PathBuf, Vec<(PathBuf, String)>> = BTreeMap::new();
     for file in files {
         let path = normalize(file.strip_prefix(root).unwrap_or(&file));
+        if path.components().any(|part| part.as_os_str() == "fixtures") {
+            continue;
+        }
         match read_source(&file, "Rust source").map_err(|source| Error::Io { path: file, source })? {
             Ok(src) => copies.entry(crate_of(&path)).or_default().push((path, src)),
             Err(finding) => report.findings.push(Finding { path, ..finding }),
@@ -186,6 +189,16 @@ impl<'ast> Visit<'ast> for Calls {
         match self.locals.get_mut(first) {
             Some(held) if closure => held.closure = found,
             _ => self.findings.append(&mut found),
+        }
+    }
+
+    fn visit_expr_assign(&mut self, e: &'ast ExprAssign) {
+        visit::visit_expr_assign(self, e);
+        if let Expr::Path(target) = bare(&e.left)
+            && let Some(local) = self.local(&target.path)
+            && self.names_decoder(|names| names.visit_expr(&e.right))
+        {
+            self.locals[local].decoder = true;
         }
     }
 
