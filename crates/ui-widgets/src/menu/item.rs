@@ -34,7 +34,7 @@ const SAMPLES: ColumnKey = ColumnKey::new("menu_samples");
 
 /// The seconds the pointer rests on a row it crossed on its way to another row's open submenu before the row takes
 /// over: opens its own submenu, or closes the open one. A row the pointer does not cross that way takes over at once.
-const AIM_REST: f64 = 0.3;
+pub(super) const AIM_REST: f64 = 0.3;
 
 /// Closes the menus out from the one a picked row runs in. Focus leaves them first, so a command the row fires after
 /// this reaches the stop focus returns to. Every row that runs on a pick (`MenuItem`, `MenuIconRow`) closes through

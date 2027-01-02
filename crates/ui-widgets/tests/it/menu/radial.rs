@@ -9,23 +9,23 @@ use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Pos2, Vec2, pos2, vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const MIDDLE: Pos2 = pos2(400.0, 300.0);
+pub(super) const MIDDLE: Pos2 = pos2(400.0, 300.0);
 
 #[derive(Default)]
-struct State {
-    open: Option<Pos2>,
-    items: Vec<RadialItem>,
+pub(super) struct State {
+    pub(super) open: Option<Pos2>,
+    pub(super) items: Vec<RadialItem>,
     picked: Vec<String>,
-    closed: usize,
-    last_closed: Option<CloseReason>,
-    held: Option<KeymapKey>,
+    pub(super) closed: usize,
+    pub(super) last_closed: Option<CloseReason>,
+    pub(super) held: Option<KeymapKey>,
     /// The app opens the ring where a secondary press goes down, in the press's own pass.
     open_on_press: bool,
-    read_only: bool,
+    pub(super) read_only: bool,
 }
 
 fn items() -> Vec<RadialItem> {
@@ -42,7 +42,12 @@ fn items() -> Vec<RadialItem> {
 }
 
 fn ring(direction: Direction) -> (Fixture, Rc<RefCell<State>>) {
-    let state = Rc::new(RefCell::new(State { items: items(), ..State::default() }));
+    ring_of(items(), direction)
+}
+
+/// A ring of `items`, open around the middle of the window.
+pub(super) fn ring_of(items: Vec<RadialItem>, direction: Direction) -> (Fixture, Rc<RefCell<State>>) {
+    let state = Rc::new(RefCell::new(State { items, ..State::default() }));
     let shared = state.clone();
     let mut fixture = Fixture::new(move |ui| {
         let mut state = shared.borrow_mut();
@@ -97,20 +102,20 @@ fn held_open() -> (Fixture, Rc<RefCell<State>>) {
     (fixture, state)
 }
 
-fn key(fixture: &mut Fixture, key: Key, modifiers: Modifiers) {
+pub(super) fn key(fixture: &mut Fixture, key: Key, modifiers: Modifiers) {
     fixture.key(key, modifiers);
     fixture.idle(2);
 }
 
-fn item_center(fixture: &Fixture, label: &str) -> Pos2 {
+pub(super) fn item_center(fixture: &Fixture, label: &str) -> Pos2 {
     fixture.by_label(label).unwrap_or_else(|| panic!("the item {label}")).center()
 }
 
-fn picked(state: &Rc<RefCell<State>>) -> Vec<String> {
+pub(super) fn picked(state: &Rc<RefCell<State>>) -> Vec<String> {
     state.borrow().picked.clone()
 }
 
-fn is_open(state: &Rc<RefCell<State>>) -> bool {
+pub(super) fn is_open(state: &Rc<RefCell<State>>) -> bool {
     state.borrow().open.is_some()
 }
 
@@ -1180,6 +1185,18 @@ fn two_arrows_held_together_give_a_diagonal() {
     assert_eq!(picked(&state)[1], "paste", "Up still held when Right went down gives the diagonal though it went up in that pass");
 }
 
+/// Where the caption that starts with `label` is drawn.
+fn caption(fixture: &mut Fixture, label: &str) -> Rect {
+    fixture
+        .frame_shapes()
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with(label) => Some(text.visual_bounding_rect()),
+            _ => None,
+        })
+        .expect("the caption names the highlighted item")
+}
+
 #[trial]
 fn a_long_caption_is_cut_to_the_ring() {
     let (mut fixture, state) = opened();
@@ -1187,15 +1204,17 @@ fn a_long_caption_is_cut_to_the_ring() {
     state.borrow_mut().items[0] = RadialItem::new("copy", long.trim_end());
     fixture.settle();
     let ring = fixture.by_role(Role::MENU).into_iter().next().expect("the ring").rect;
-    let shapes = fixture.frame_shapes();
-    let caption = shapes
-        .iter()
-        .find_map(|shape| match shape {
-            egui::Shape::Text(text) if text.galley.text().starts_with("Copy Copy") => Some(text.visual_bounding_rect().width()),
-            _ => None,
-        })
-        .expect("the caption names the highlighted item");
+    let caption = caption(&mut fixture, "Copy Copy").width();
     assert!(caption <= ring.width() + 1.0, "the caption fits the ring's width: {caption} > {}", ring.width());
+}
+
+#[trial]
+fn the_caption_is_centered_below_the_ring() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let (mut fixture, _) = ring(direction);
+        let caption = caption(&mut fixture, "Copy");
+        assert!((caption.center().x - MIDDLE.x).abs() < 2.0, "{direction:?}: {caption:?} is not centered on {MIDDLE:?}");
+    }
 }
 
 #[trial]
@@ -1496,15 +1515,7 @@ fn the_ring_is_sized_by_the_control_height_and_fits_large_text() {
         fixture.settle();
         let ring = fixture.by_role(Role::MENU).into_iter().next().expect("the ring").rect;
         let item = fixture.by_label("Copy").expect("the first item").rect;
-        let caption = fixture
-            .frame_shapes()
-            .iter()
-            .find_map(|shape| match shape {
-                egui::Shape::Text(text) if text.galley.text() == "Copy" => Some(text.visual_bounding_rect()),
-                _ => None,
-            })
-            .expect("the caption names the highlighted item");
-        (ring, item, caption)
+        (ring, item, caption(&mut fixture, "Copy"))
     };
     let (compact_ring, compact_item, _) = measure(Size::Compact, TextSize::Small);
     let (ring, item, _) = measure(Size::Comfortable, TextSize::Small);
