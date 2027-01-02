@@ -5,10 +5,11 @@ use super::combo_list::list_open;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, PartKey};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Show as _, ShowContainer as _, Tracked, bind_tracked};
+use craft_ui::contract::{Bind, CommandSet, Entry, MemoProps, MemoView, Show as _, ShowContainer as _, Tracked, bind_tracked};
+use craft_ui::layout_components::Stack;
 use craft_ui::pickers::ComboBox;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, FirePhase, Scope};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Commands as _, FirePhase, FireSource, Scope, fire};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusPolicy, FocusTarget, Initial, give_back_bar, request, resting, take_for_bar};
 use craft_ui::runtime::frame::take_output;
@@ -1004,6 +1005,52 @@ fn a_held_commands_chord_repeats_over_the_press() {
     }
     assert_eq!(phases, [FirePhase::Repeat, FirePhase::Repeat]);
     assert_eq!(scene.font(), "Arial");
+}
+
+/// The command of a view that an app shows twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "arrowView", scope = "arrowTrial.view")]
+#[non_exhaustive]
+pub enum ViewCommand {
+    #[command(label = "Flip")]
+    Flip,
+}
+
+/// A command picked from a menu with nothing focused goes to the view that last had the focus, which a view whose field
+/// had it only for its list did not.
+#[trial]
+fn a_menu_command_after_a_loan_goes_to_the_view_used_before() {
+    let mut font = "Arial".to_owned();
+    let flipped = Rc::new(RefCell::new(Vec::new()));
+    let taken = Rc::clone(&flipped);
+    let mut fixture = Fixture::new(move |ui| {
+        let options = FAMILIES.map(|family| Entry::new(family.to_owned(), family));
+        for view in ["First", "Second", "Third"] {
+            Stack::new().command_scope(ViewCommand::SCOPE).id_salt(view).show(ui, |ui, cx| {
+                while cx.take_command::<ViewCommand>().is_some() {
+                    taken.borrow_mut().push(view);
+                }
+                TextField::new(view, Bind::bound(&mut String::new())).show(ui);
+                if view == "Third" {
+                    ComboBox::new("Font", Bind::bound(&mut font), &options).show(ui);
+                }
+            });
+        }
+    });
+    fixture.settle();
+    for _ in 0..2 {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    fixture.click_at(EMPTY).settle();
+    assert_eq!(fixture.focused_stop(), None, "a click on empty space ends the focus");
+    let arrow = fixture.by_label("Options").expect("the arrow's node").center();
+    fixture.click_at(arrow).settle();
+    assert!(list_open(&mut fixture), "the arrow opens the list");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused_stop(), None, "the loan is over");
+    fire(fixture.ctx(), ViewCommand::Flip, FireSource::Menu);
+    fixture.settle();
+    assert_eq!(*flipped.borrow(), ["Second"]);
 }
 
 thread_local! {

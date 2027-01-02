@@ -1396,8 +1396,7 @@ pub(crate) fn input_hook(
             note_pressed(&mut stage.pressed, &arrived.event, &read);
             count_press(&mut stage.presses, &stage.down, &read);
             note_batch_down(&mut batch, &mut stage.down, &arrived.event, &read, repeat);
-            let pressed = if let KeyEvent::Press { input, .. } = &read { input.physical.or(input.typed) } else { None };
-            stage.loan_holds.retain(|held| stage.down.iter().any(|(key, _)| key == held) && (repeat || pressed != Some(*held)));
+            let repeats_loan_hold = follow_loan_holds(&mut stage.loan_holds, &stage.down, &read, repeat);
             note_fired_up(&mut stage.fired_down, &mut stage.hold_ends, batch.egui_events, &read);
             if batch.focus_lost {
                 // The releases of the keys held now go to another window.
@@ -1408,9 +1407,7 @@ pub(crate) fn input_hook(
                 Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
             let withheld = match &read {
-                KeyEvent::Press { key, input, .. } if repeat && pressed.is_some_and(|held| stage.loan_holds.contains(&held)) => {
-                    strip.withhold(&mut batch, &mut stage.alt, *key, input, arrival)
-                }
+                KeyEvent::Press { key, input, .. } if repeats_loan_hold => strip.withhold(&mut batch, &mut stage.alt, *key, input, arrival),
                 _ => None,
             };
             let kept = withheld.unwrap_or_else(|| strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival));
@@ -1649,6 +1646,14 @@ fn note_batch_down(batch: &mut Batch, down: &mut Vec<(Key, KeyInput)>, raw: &egu
         }
     }
     note_down(down, read);
+}
+
+/// Drops the keys of `holds` (`Stage::loan_holds`) that `read` released or pressed again, and returns whether `read` is a
+/// repeat of one that stays.
+fn follow_loan_holds(holds: &mut Vec<Key>, down: &[(Key, KeyInput)], read: &KeyEvent, repeat: bool) -> bool {
+    let pressed = if let KeyEvent::Press { input, .. } = read { input.physical.or(input.typed) } else { None };
+    holds.retain(|held| down.iter().any(|(key, _)| key == held) && (repeat || pressed != Some(*held)));
+    repeat && pressed.is_some_and(|key| holds.contains(&key))
 }
 
 /// Follows the window's focus: the release of an Alt held as the focus goes reaches another window, and an Alt held
