@@ -2629,16 +2629,20 @@ impl<'p> Pass<'p> {
             beside(ui, |ui| {
                 let shown = [Mixed::Same(point[0]), Mixed::Same(point[1])];
                 let picker = PointPicker::new(Bind::given(shown), PERCENT, PERCENT).label(line.name.clone()).id_salt("point").show(ui);
-                let mut next = match picker.value().cloned() {
+                let picked = match picker.value().cloned() {
                     Some([Mixed::Same(x), Mixed::Same(y)]) => [x, y],
                     _ => point,
                 };
+                let mut next = picked;
                 for (axis, name) in names.iter().enumerate() {
                     let field = number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent)).range(PERCENT).id_salt(axis);
                     let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
                     self.unparsed |= shown.edit.unparsed;
-                    if let Some(v) = shown.edit.events.landed_number() {
+                    // An edit that ends in the pass of a pick leaves the picked number.
+                    if let Some(v) = shown.edit.events.landed_number()
+                        && picked[axis] == point[axis]
+                    {
                         next[axis] = *v;
                     }
                 }
@@ -2760,7 +2764,12 @@ impl<'p> Pass<'p> {
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 if let Some(v) = shown.edit.events.landed_number() {
-                    self.work.set(line.key, FieldValue::Number(*v));
+                    // The edit also ends in the pass in which the check box removes the key. The key then stays removed.
+                    if self.work.number(line.key).is_some() {
+                        self.work.set(line.key, FieldValue::Number(*v));
+                    } else {
+                        self.memo.last.insert(line.key.to_owned(), *v);
+                    }
                 }
             });
         });

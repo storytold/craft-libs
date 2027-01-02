@@ -739,7 +739,8 @@ impl Component for Slider<'_> {
             }
             snapped.unwrap_or_else(|| scale.snap(scale.at_position(position)))
         };
-        let current = |cx: &Cx<'_, Self>| Self::number(cx).unwrap_or_else(|| self.first_from(&scale));
+        let from_empty = self.first_from(&scale);
+        let current = |cx: &Cx<'_, Self>| Self::number(cx).unwrap_or(from_empty);
         // With no number there is no thumb to grab, so every press follows the track policy.
         let press_at = |cx: &Cx<'_, Self>, point: Pos2| match Self::number(cx) {
             Some(value) => pick.press(&[along.at(scale.position(value))], along.coord(point)),

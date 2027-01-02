@@ -402,21 +402,22 @@ fn size_field(
         field = field.range(low.min(high)..=low.max(high));
     }
     let out = field.unit_tab_last(true).show(ui);
-    if let Some(kind) = out.unit.value().copied() {
-        *unit = kind;
-    }
-    let unit = *unit;
+    // The numbers of this pass are in the unit that the field showed. A unit picked in the same pass applies after them.
+    let typed_in = *unit;
     let set = |size: &mut (f64, f64), value: f64| {
-        if shown_places(value, unit) == shown_places(shown_size(document, axis, unit, *size), unit) {
+        if shown_places(value, typed_in) == shown_places(shown_size(document, axis, typed_in, *size), typed_in) {
             return;
         }
-        set_size(document, axis, unit, size, value);
+        set_size(document, axis, typed_in, size, value);
         let side = side_of(size, axis);
         if zero && *side > 0.0 && *side < *CreateShapeOptions::SIZE.start() {
             *side = *CreateShapeOptions::SIZE.start();
         }
     };
     edited.lift(&out.edit.events, out.empty_draft, size, |size| side_of(size, axis), set);
+    if let Some(kind) = out.unit.value().copied() {
+        *unit = kind;
+    }
     out.out_of_range.map(SizeAlert::Range).or(out.invalid_entry.map(SizeAlert::Invalid))
 }
 

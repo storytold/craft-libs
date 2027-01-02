@@ -399,13 +399,15 @@ impl TextColumnsDialog {
                         run.before = (self.edited.clone(), get(self));
                     }
                     match value {
-                        Some(number) if !is_emptied => self.write(&previous, *number, &set),
+                        Some(number) if !is_emptied => self.write(&previous, *number, &get, &set),
                         _ => self.put_back(&run, &get, &set),
                     }
                     run.left = (self.edited.clone(), get(self));
                     self.runs.push(run);
                 }
-                EditEvent::Commit { after: Some(number), .. } | EditEvent::Set { after: Some(number), .. } => self.write(&previous, *number, &set),
+                EditEvent::Commit { after: Some(number), .. } | EditEvent::Set { after: Some(number), .. } => {
+                    self.write(&previous, *number, &get, &set);
+                }
                 EditEvent::Commit { .. } | EditEvent::Cancel { .. } => {
                     if let Some(run) = running {
                         self.put_back(&run, &get, &set);
@@ -416,17 +418,18 @@ impl TextColumnsDialog {
         }
     }
 
-    /// Writes `number` with `set`, also into the columns that a cancel of each other running gesture gives back, so that
-    /// such a cancel keeps it. `previous` are the columns from before the event. A gesture that something else changed the
-    /// columns after is left alone.
-    fn write(&mut self, previous: &TextColumns, number: f64, set: &impl Fn(&mut Self, Option<f64>)) {
+    /// Writes `number` with `set`, which can limit it. The number that `get` then reads also goes into the columns that a
+    /// cancel of each other running gesture gives back, so that such a cancel keeps it. `previous` are the columns from
+    /// before the event. A gesture that something else changed the columns after is left alone.
+    fn write(&mut self, previous: &TextColumns, number: f64, get: &impl Fn(&Self) -> Option<f64>, set: &impl Fn(&mut Self, Option<f64>)) {
         set(self, Some(number));
+        let stored = get(self).unwrap_or(number);
         let mut runs = std::mem::take(&mut self.runs);
         for run in &mut runs {
             let left = TextColumns { line_between: previous.line_between, apply: previous.apply, ..run.left.0.clone() };
             if left == *previous {
                 let now = std::mem::replace(&mut self.edited, run.before.0.clone());
-                set(self, Some(number));
+                set(self, Some(stored));
                 run.before.0 = std::mem::replace(&mut self.edited, now);
                 run.left.0 = self.edited.clone();
             }

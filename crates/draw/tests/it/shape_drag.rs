@@ -14,6 +14,7 @@ use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult};
 use craft_ui::patterns::form_dialogs::GuideUnits;
 use craft_ui::runtime::env::UnitKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, ToolFixture, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
@@ -847,6 +848,31 @@ fn a_create_shape_field_left_empty_puts_the_exact_value_back() {
         fixture.key(Key::A, Modifiers::COMMAND);
         fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
         assert_eq!(now(), Some(start), "{name}: the exact value is back");
+    }
+}
+
+/// Assistive technology sets a size field of Create Shape and its unit in one frame. The number is in the unit that the
+/// field showed, and the new unit then shows the same size.
+#[trial]
+fn a_size_set_in_the_frame_of_a_unit_pick_is_in_the_unit_from_before() {
+    let start = CreateShapeOptions::initial(ShapeKind::Ellipse, Point::new(10.0, 20.0)).recalled();
+    for (at, name, key, want) in [(0, "Width", "widthUnit", (200.0, 100.0)), (1, "Height", "heightUnit", (100.0, 200.0))] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(egui::Vec2::new(1200.0, 900.0));
+        let id = host.borrow_mut().open(CreateShapeDialog::new(start));
+        fixture.settle();
+        assert_eq!(fields(&host.borrow(), id)[key], json!("pixels"), "{name}: the field shows pixels");
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some(name));
+        let field = field.expect("the size field");
+        // The unit of Width comes before the unit of Height, and inches is the entry after pixels.
+        let unit = fixture.by_role(Role::COMBO_BOX)[at];
+        let number = access_request_on(AccessActionKind::SetValue(200.0), &field);
+        fixture.frame(vec![number, access_request_on(AccessActionKind::SetValue(1.0), &unit)]).settle();
+        let size = host.borrow().get::<CreateShapeDialog>().map(|dialog| dialog.options().size);
+        assert_eq!(size, Some(want), "{name}: the number is in pixels");
+        assert_eq!(fields(&host.borrow(), id)[key], json!("inches"), "{name}: the field shows inches");
     }
 }
 

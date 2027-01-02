@@ -1246,7 +1246,7 @@ impl WebSize {
         WebSize { size: options.size, percent: options.percent, link: link.part(), linked: link.is_linked() }
     }
 
-    fn put(self, options: &mut SaveForWebOptions, link: &mut LinkedSize) {
+    fn write_to(self, options: &mut SaveForWebOptions, link: &mut LinkedSize) {
         options.size = self.size;
         options.percent = self.percent;
         link.put(self.link);
@@ -1300,12 +1300,12 @@ fn land_size(
     let (base, base_link) = (options.clone(), link.clone());
     let wrote = edited.land(events, empty, &mut now, |size, number| {
         let (mut options, mut link) = (base.clone(), base_link.clone());
-        size.clone().put(&mut options, &mut link);
+        size.clone().write_to(&mut options, &mut link);
         set(&mut options, &mut link, number);
         *size = WebSize::of(&options, &link);
     });
     if wrote {
-        now.put(options, link);
+        now.write_to(options, link);
     }
 }
 

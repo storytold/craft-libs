@@ -273,14 +273,13 @@ impl Rows<'_> {
     }
 
     /// A length in the dialog's unit over the setup's value, as two grid cells (its caption and its field), which an
-    /// edit changes (clamped to the range). A value that rounds to what the field showed changes nothing, so an
-    /// untouched length keeps its exact value. `false` while the field's text is not a number.
+    /// edit changes (clamped to the range). A value that rounds to the same number as the length it would replace changes
+    /// nothing, so an untouched length keeps its exact value. `false` while the field's text is not a number.
     fn length(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup, length: Length) -> bool {
         let Length { key, label, get, set, range } = length;
         let unit = self.unit;
         let places = *unit.decimals().end();
-        let exact = get(setup);
-        let shown = rounded(in_unit(unit, exact), places);
+        let shown = rounded(in_unit(unit, get(setup)), places);
         let codec = NumberCodec::new(self.units.reader(Some(unit)), places);
         self.caption(ui, &label, true);
         let field = NumberField::new(label.clone(), Bind::given(Some(shown)))
@@ -291,8 +290,9 @@ impl Rows<'_> {
             .unit(self.units.symbol(unit))
             .show(ui);
         apply(form, key, setup, &field, |next, value| {
-            let points = if rounded(value, places) == shown { exact } else { to_points(unit, value).clamp(*range.start(), *range.end()) };
-            set(next, points);
+            if rounded(value, places) != rounded(in_unit(unit, get(next)), places) {
+                set(next, to_points(unit, value).clamp(*range.start(), *range.end()));
+            }
         });
         !field.edit.unparsed
     }
@@ -396,7 +396,7 @@ impl Rows<'_> {
             .inner;
         let Some(field) = field else { return true };
         apply(form, "pages", setup, &field, |next, value| {
-            if value != shown {
+            if value != f64::from(next.pages.unwrap_or(1)) {
                 next.pages = Some(value.round() as u32);
             }
         });
