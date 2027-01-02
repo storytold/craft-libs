@@ -337,8 +337,11 @@ fn a_refused_preset_keeps_what_belongs_to_the_settings() {
             let target = fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown: {:?}", fixture.texts()));
             fixture.click(&target).settle();
         }
-        let named = fixture.texts().iter().filter(|run| run.text == "Other").count();
-        assert_eq!(named, usize::from(!taken), "{what}: how often the dialog names the preset from before");
+        // The list, which has both names, closes.
+        fixture.advance(1.0).settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        let named = texts.iter().filter(|text| *text == "Other").count();
+        assert_eq!(named, usize::from(!taken), "{what}: how often the dialog names the preset from before, in {texts:?}");
         if bound {
             let (_, chosen, switches, linked) = &*state.borrow();
             let expected = if taken { (Some("Mine"), false, Some(true)) } else { (Some("Other"), true, Some(false)) };
