@@ -606,7 +606,7 @@ struct DividerDrag {
 
 /// What a press on the divider's grab area in the header of the row beside it does to the divider: the events that the
 /// divider's own drag gives. `share` is the video side's share and `frames` the panes' rects, neither of which goes
-/// below the least height of a pane.
+/// below the least height of a pane. With no `frames` a pane went, and the divider with it: a drag ends in a cancel.
 fn divider_drag(
     ui: &Ui,
     phase: Option<PressPhase>,
@@ -624,6 +624,11 @@ fn divider_drag(
         if most > least { (drag.height + by).clamp(least, most) / room } else { drag.share }
     };
     let mut events = EditEvents::new();
+    if frames.is_empty() {
+        let removed = craft_behavior::CancelReason::Removed;
+        events.extend(drag.take().map(|drag| EditEvent::cancel(drag.id, removed, Some(Mixed::Same(drag.share)))));
+        return events;
+    }
     match phase {
         Some(PressPhase::DragStart { start, pos, .. }) => {
             let began = DividerDrag { id: next_gesture_id(ui.ctx()), share, height: video };
@@ -1464,9 +1469,9 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     }
                     show_pane(ui, *side, indices, false);
                 }
+                let mut frames = Vec::new();
                 if both {
                     // The rules read nothing that changes: their revision is fixed.
-                    let mut frames = Vec::new();
                     let split = SplitArea::pair(words.tracks.clone(), Axis::Y, (Side::Upper, Side::Lower), SplitSize::Ratio(share), rules, 0)
                         .divider_label(words.divider.clone())
                         .show(ui, |ui, body| {
@@ -1479,9 +1484,9 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     paint_pane_divider(ui, &frames);
                     let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
                     edits.extend(split.output.pair_size().map(to_share).into_iter().map(TimelineEdit::Divider));
-                    let grabbed = divider_drag(ui, reports.divider, share, &frames, words.divider.as_str(), &mut memory.divider_drag);
-                    edits.extend(grabbed.into_iter().map(TimelineEdit::Divider));
                 }
+                let grabbed = divider_drag(ui, reports.divider, share, &frames, words.divider.as_str(), &mut memory.divider_drag);
+                edits.extend(grabbed.into_iter().map(TimelineEdit::Divider));
                 let placed = placed_rows(&panes, &tracks, &reports.shown, &pane_rects);
                 let axis = time_axis(&Env::of(ui).view());
                 let lane_left = reports.shown.iter().find_map(lane_left_of);

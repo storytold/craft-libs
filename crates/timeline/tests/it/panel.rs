@@ -832,8 +832,10 @@ fn the_foot_of_a_v1_away_from_the_divider_resizes_v1() {
 fn on_a_short_row_the_divider_and_the_height_edge_both_fit_under_the_middle() {
     let mut panel = panel();
     video_editor(&mut panel);
-    panel.set(|sequence| sequence.height = Some(0.0));
+    let default = panel.row("V1").height();
+    panel.set(|sequence| sequence.height = Some(1.0));
     let v1 = panel.row("V1");
+    assert!(v1.height() < default - SLACK, "premise: the row is at its least height {v1:?}, under the default {default}");
     let edge = panel.in_row("Drag to change the height of V1", v1).rect;
     assert!(
         edge.top() > v1.center().y && edge.bottom() < v1.bottom() - 1.0,
@@ -869,6 +871,33 @@ fn the_dividers_drag_from_the_header_is_one_gesture_that_escape_takes_back() {
     panel.fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(matches!(shares(&panel).last(), Some(EditEvent::Cancel { .. })), "{:?}", shares(&panel));
     assert!((panel.row("V1").bottom() - v1.bottom()).abs() < SLACK, "the divider is back where it was");
+}
+
+/// A pane that goes while the divider is dragged from V1's header ends the drag with one cancel that puts the share
+/// back, and the next drag from the header is a gesture of its own that begins and commits.
+#[trial]
+fn the_dividers_drag_from_the_header_is_cancelled_when_a_pane_goes() {
+    let mut panel = panel();
+    video_editor(&mut panel);
+    let v1 = panel.row("V1");
+    let from = Pos2::new(v1.left() + 3.0, v1.bottom() - 5.0);
+    let tracks = panel.sequence.borrow().tracks.clone();
+    panel.fixture.drag_hold_at(from, Vec2::new(0.0, RESIZE_TRAVEL));
+    let first = shares(&panel).first().map(EditEvent::id);
+    let Some(EditEvent::Begin { before, .. }) = shares(&panel).into_iter().next() else { panic!("the drag began: {:?}", shares(&panel)) };
+    panel.set(|sequence| sequence.tracks.retain(|(_, kind, _)| *kind != TrackKind::Audio));
+    panel.fixture.release_at(from + Vec2::new(0.0, RESIZE_TRAVEL)).settle();
+    let ends: Vec<_> = shares(&panel).into_iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect();
+    assert!(matches!(ends.as_slice(), [EditEvent::Cancel { .. }]), "one cancel ends the drag: {ends:?}");
+    assert_eq!(ends.first().map(EditEvent::id), first, "the cancel ends the drag that began");
+    assert!(matches!(ends.first(), Some(EditEvent::Cancel { before: Some(back), .. }) if *back == before), "the share goes back: {ends:?}");
+
+    panel.set(|sequence| sequence.tracks = tracks);
+    panel.clear();
+    panel.fixture.drag_at(from, Vec2::new(0.0, RESIZE_TRAVEL)).settle();
+    let events = shares(&panel);
+    assert!(matches!(events.first(), Some(EditEvent::Begin { .. })) && matches!(events.last(), Some(EditEvent::Commit { .. })), "{events:?}");
+    assert!(events.iter().all(|event| event.id() == events[0].id()) && Some(events[0].id()) != first, "a gesture of its own: {events:?}");
 }
 
 /// The ruler and the lanes share one time origin: the ruler starts where the lanes do and spans the time area, so a clip
