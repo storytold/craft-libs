@@ -681,6 +681,55 @@ fn a_link_in_a_copy_counts_as_a_file_only_when_it_stays_in_the_copy() {
 }
 
 #[test]
+fn a_copy_of_a_package_without_a_record_is_found() {
+    let manifest = "[package]\nname = \"copy\"\nversion = \"0.0.0\"\n";
+    let record = format!(r#"{{ "files": [{{ "path": "src/a.rs", "sha256": "{ABC}" }}] }}"#);
+    let workspace = workspace_with(&[
+        ("vendor/README.md", "abc"),
+        ("vendor/assets/a.txt", "abc"),
+        ("vendor/nested/inner/Cargo.toml", manifest),
+        // The name of a record counts as it is stored, also where the file system ignores case.
+        ("vendor/other-case/Cargo.toml", manifest),
+        ("vendor/other-case/source.json", &record),
+        ("vendor/other-record/Cargo.toml", manifest),
+        ("vendor/other-record/README.craft.md", "# other-record\n"),
+        ("vendor/other-record/upstream-source.json", &record),
+        ("vendor/other-record/src/a.rs", "abc"),
+        ("vendor/recorded/Cargo.toml", manifest),
+        ("vendor/recorded/SOURCE.json", &record),
+        ("vendor/recorded/src/a.rs", "abc"),
+        ("vendor/unrecorded/Cargo.toml", manifest),
+    ]);
+    let found = all_findings(workspace.path());
+    let places: Vec<_> = found.iter().map(|(rule, path, line, _)| (*rule, path.as_str(), *line)).collect();
+    let expected = ["vendor/other-case/Cargo.toml", "vendor/other-record/Cargo.toml", "vendor/unrecorded/Cargo.toml"];
+    assert_eq!(places, expected.map(|path| (STALE_HASH, path, 1)));
+    for (_, path, _, message) in &found {
+        assert!(message.contains("no `SOURCE.json`"), "{path}: {message}");
+    }
+}
+
+/// A link to itself cannot be looked up, which is not the same as a file that is missing.
+#[cfg(unix)]
+#[test]
+fn a_record_or_a_copy_that_cannot_be_looked_up_is_an_error_of_the_run() {
+    use std::os::unix::fs::symlink;
+
+    for (link, target) in [("vendor/copy/SOURCE.json", "SOURCE.json"), ("vendor/loop", "loop")] {
+        let workspace = workspace_with(&[("vendor/copy/src/a.rs", "abc")]);
+        symlink(target, workspace.path().join(link)).unwrap();
+        let error = check_tests(workspace.path()).unwrap_err().to_string();
+        assert!(error.contains(link), "{error}");
+    }
+
+    // The README is only read for a copy that has a record.
+    let workspace = workspace_with(&[("vendor/copy/Cargo.toml", "")]);
+    symlink("README.craft.md", workspace.path().join("vendor/copy/README.craft.md")).unwrap();
+    let found = all_findings(workspace.path());
+    assert!(matches!(&found[..], [(STALE_HASH, path, 1, _)] if path == "vendor/copy/Cargo.toml"), "{found:?}");
+}
+
+#[test]
 fn a_record_of_a_copy_that_cannot_be_read_is_found() {
     for sources in ["", "{}", "[]", r#"{ "files": null }"#, r#"{ "files": {} }"#] {
         let lines: Vec<_> = stale_hashes(sources).into_iter().map(|(line, _)| line).collect();
