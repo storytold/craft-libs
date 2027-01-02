@@ -121,9 +121,54 @@ pub struct VectorContent {
     pub operations: Vec<ContentOp>,
 }
 
+/// How [`write_pages_with_options`] writes the fill and stroke colors of vector content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VectorColors {
+    /// As device colors, whatever the page's image is. [`write_pages_with_vector_content`]
+    /// writes these.
+    #[default]
+    Device,
+    /// In the ICC profile of the page's image, so that a color and an image sample with the same
+    /// components are the same color. This holds on a page whose image has a profile, for a color
+    /// with as many components as that profile: a [`DeviceColor::Rgb`] with an RGB profile. Every
+    /// other color stays a device color, and the page's marks, labels and plates are written as
+    /// without it.
+    ImageProfile,
+}
+
+/// What [`write_pages_with_options`] writes differently from [`write_pages_with_vector_content`].
+/// Nothing, until a method here turns it on.
+#[derive(Clone, Debug, Default)]
+pub struct WriteOptions {
+    vector_colors: VectorColors,
+}
+
+impl WriteOptions {
+    /// Options that change nothing.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How the fill and stroke colors of vector content are written.
+    #[must_use]
+    pub fn vector_colors(mut self, colors: VectorColors) -> Self {
+        self.vector_colors = colors;
+        self
+    }
+}
+
 /// Serialize typed vector content to a PDF content stream. `None` means a number or operator
 /// parameter was invalid; malformed commands are never written into the document.
 pub fn encode_vector_content(content: &VectorContent) -> Option<String> {
+    encode_content(content, None).map(|(content, _)| content)
+}
+
+/// [`encode_vector_content`] for a page whose image has an ICC profile of `profile` components:
+/// the colors with as many components are written in that profile's color space. The answer
+/// says whether any was, so that the page's resources name the space.
+fn encode_content(content: &VectorContent, profile: Option<usize>) -> Option<(String, bool)> {
+    let mut in_profile = false;
     let mut out = String::new();
     for operation in &content.operations {
         match operation {
@@ -133,7 +178,7 @@ pub fn encode_vector_content(content: &VectorContent) -> Option<String> {
                 finite(matrix)?;
                 writeln!(out, "{} {} {} {} {} {} cm", matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]).ok()?;
             }
-            ContentOp::Path(path) => write_content_path(&mut out, path)?,
+            ContentOp::Path(path) => write_content_path(&mut out, path, profile, &mut in_profile)?,
             ContentOp::BeginSelectionLine => out.push_str("BT\n3 Tr\n/FSelect 1 Tf\n"),
             ContentOp::SelectionText { actual_text, encoded, matrix } => {
                 finite(matrix)?;
@@ -144,7 +189,32 @@ pub fn encode_vector_content(content: &VectorContent) -> Option<String> {
             ContentOp::EndSelectionLine => out.push_str("ET\n"),
         }
     }
-    Some(out)
+    Some((out, in_profile))
+}
+
+/// [`write_pages_with_vector_content`] with `options`, which turn on what that function leaves
+/// out. Invalid vector commands return `None`.
+pub fn write_pages_with_options(
+    pages: &[Page],
+    vectors: &[VectorContent],
+    selection_font: &SelectionFont,
+    xmp: Option<&str>,
+    options: &WriteOptions,
+) -> Option<Vec<u8>> {
+    let profile = match options.vector_colors {
+        VectorColors::Device => None,
+        VectorColors::ImageProfile => document_profile(pages).map(|(_, components)| components),
+    };
+    let mut content = Vec::with_capacity(vectors.len());
+    let mut in_profile = Vec::with_capacity(vectors.len());
+    for (index, page_vectors) in vectors.iter().enumerate() {
+        // A page's image is in the profile when it has one, and in a device space when it has none.
+        let tagged = pages.get(index).and_then(|page| page.image.as_ref()).is_some_and(|image| image.icc.is_some());
+        let (encoded, used) = encode_content(page_vectors, profile.filter(|_| tagged))?;
+        content.push(encoded);
+        in_profile.push(used);
+    }
+    Some(write_pages_inner(pages, &content, &in_profile, selection_font, xmp))
 }
 
 /// Serialize pages with typed vector content. Invalid vector commands return `None`.
@@ -162,12 +232,12 @@ fn finite(values: &[f64]) -> Option<()> {
     values.iter().all(|value| value.is_finite()).then_some(())
 }
 
-fn write_content_path(out: &mut String, path: &ContentPath) -> Option<()> {
+fn write_content_path(out: &mut String, path: &ContentPath, profile: Option<usize>, in_profile: &mut bool) -> Option<()> {
     if let Some((color, _)) = path.fill {
-        write_device_color(out, color, false)?;
+        *in_profile |= write_color(out, color, false, profile)?;
     }
     if let Some(stroke) = &path.stroke {
-        write_device_color(out, stroke.color, true)?;
+        *in_profile |= write_color(out, stroke.color, true, profile)?;
         finite(&[stroke.width, stroke.miter_limit, stroke.dash_offset])?;
         finite(&stroke.dashes)?;
         writeln!(out, "{} w {} J {} j {} M", stroke.width, stroke.cap, stroke.join, stroke.miter_limit).ok()?;
@@ -205,6 +275,31 @@ fn write_content_path(out: &mut String, path: &ContentPath) -> Option<()> {
         (None, false) => return None,
     }
     Some(())
+}
+
+/// The name of the image's ICC color space among a page's `/ColorSpace` resources.
+const PROFILE_SPACE: &str = "/CS0";
+
+/// Write a fill or stroke color: in the ICC color space of the page's image when `profile`, the
+/// number of that profile's components, is the color's, else as a device color. The answer says
+/// whether it is in the ICC space. Such a color is set with `scn` (ISO 32000-1 Table 74), after
+/// the operator that selects the space.
+fn write_color(out: &mut String, color: DeviceColor, stroke: bool, profile: Option<usize>) -> Option<bool> {
+    let values: &[f64] = match &color {
+        DeviceColor::Gray(value) => std::slice::from_ref(value),
+        DeviceColor::Rgb(values) => values,
+        DeviceColor::Cmyk(values) => values,
+    };
+    if profile != Some(values.len()) {
+        return write_device_color(out, color, stroke).map(|()| false);
+    }
+    finite(values)?;
+    write!(out, "{PROFILE_SPACE} {} ", if stroke { "CS" } else { "cs" }).ok()?;
+    for value in values {
+        write!(out, "{value} ").ok()?;
+    }
+    writeln!(out, "{}", if stroke { "SCN" } else { "scn" }).ok()?;
+    Some(true)
 }
 
 fn write_device_color(out: &mut String, color: DeviceColor, stroke: bool) -> Option<()> {
@@ -501,6 +596,18 @@ fn image_object(width: u32, height: u32, colour_space: &str, data: &[u8]) -> Vec
 /// plate; then the shared font, ICC profile, overprint ExtGState and XMP metadata stream, each
 /// only when present, the selection font's three objects, and last the page-label tree.
 pub fn write_pages(pages: &[Page], vectors: &[String], selection_font: &SelectionFont, xmp: Option<&str>) -> Vec<u8> {
+    write_pages_inner(pages, vectors, &[], selection_font, xmp)
+}
+
+/// The profile every page's image shares, with its number of components: that of the first image
+/// that has one.
+fn document_profile(pages: &[Page]) -> Option<(&Vec<u8>, usize)> {
+    pages.iter().find_map(|p| p.image.as_ref().and_then(|i| i.icc.as_ref().map(|icc| (icc, i.channels))))
+}
+
+/// [`write_pages`] for pages of which `in_profile[i]` says that `vectors[i]` has colors in the
+/// ICC color space of the page's image (see [`write_color`]).
+fn write_pages_inner(pages: &[Page], vectors: &[String], in_profile: &[bool], selection_font: &SelectionFont, xmp: Option<&str>) -> Vec<u8> {
     if pages.is_empty() {
         return Vec::new();
     }
@@ -541,7 +648,7 @@ pub fn write_pages(pages: &[Page], vectors: &[String], selection_font: &Selectio
         .collect();
     let font_obj = take(true).unwrap_or_default();
     // The profile is the document's, shared by every page's image.
-    let icc = pages.iter().find_map(|p| p.image.as_ref().and_then(|i| i.icc.as_ref().map(|icc| (icc, i.channels))));
+    let icc = document_profile(pages);
     let icc_obj = take(icc.is_some());
     let gs_obj = take(pages.iter().any(|p| !p.plates.is_empty()));
     let xmp_obj = take(xmp.is_some());
@@ -568,10 +675,15 @@ pub fn write_pages(pages: &[Page], vectors: &[String], selection_font: &Selectio
             Some(o) if !page.plates.is_empty() => format!("/ExtGState << /GS0 {o} 0 R >> "),
             _ => String::new(),
         };
+        // The color space of the vector colors that are in the image's profile: that profile.
+        let color_space = match icc_obj {
+            Some(o) if in_profile.get(i).copied().unwrap_or(false) => format!("/ColorSpace << {PROFILE_SPACE} [/ICCBased {o} 0 R] >> "),
+            _ => String::new(),
+        };
         obj(
             &mut out,
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.2} {ph:.2}] /Resources << /XObject << {xobjects}>> {ext_gstate}/Font << /F1 {font_obj} 0 R /FSelect {selection_base} 0 R >> >> /Contents {} 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.2} {ph:.2}] /Resources << /XObject << {xobjects}>> {ext_gstate}{color_space}/Font << /F1 {font_obj} 0 R /FSelect {selection_base} 0 R >> >> /Contents {} 0 R >>",
                 objects.contents
             )
             .as_bytes(),
