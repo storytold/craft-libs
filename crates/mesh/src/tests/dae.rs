@@ -1,5 +1,201 @@
 use super::*;
-use crate::dae::{UpAxis, read, read_document, read_document_with_cameras};
+use crate::dae::{UpAxis, read, read_document, read_document_with_cameras, write};
+
+#[test]
+fn static_writer_preserves_polygons_material_slots_and_placed_geometry() {
+    use crate::{Corner, IDENTITY, Image, Material, Mesh, Part, TextureRef};
+
+    // Original synthetic polygon scene with separately named material slots and two UV sets.
+    let quad = Part { material: Some(0), face_sizes: vec![4], corners: (0..4).map(Corner::all).collect(), ..Part::default() };
+    let triangle = Part { material: Some(1), corners: [0, 2, 3].into_iter().map(Corner::all).collect(), ..Part::default() };
+    let uv = vec![[0.125, 0.25], [0.75, 0.25], [0.75, 0.75], [0.125, 0.75]];
+    let secondary = uv.iter().map(|&[u, v]| [u + 1.0, v]).collect();
+    let mesh = Mesh {
+        name: "Panel".into(),
+        positions: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        uv_sets: vec![uv.clone(), secondary],
+        parts: vec![quad, triangle],
+        ..Mesh::default()
+    };
+    let mut scene = Scene::from_meshes(
+        vec![mesh],
+        vec![
+            Material { base_color_texture: Some(TextureRef { uv_set: 1, ..TextureRef::default() }), ..Material::plain("Glaze", [1.0; 4]) },
+            Material::plain("Clay", [0.5, 0.25, 0.125, 1.0]),
+        ],
+    );
+    scene.images.push(Image { uri: Some("glaze.png".into()), ..Image::default() });
+    let mut placement = IDENTITY;
+    placement[12] = 2.5;
+    scene.nodes[0].transform = placement;
+
+    let bytes = write(&scene, &Limits::default()).unwrap();
+    let restored = read_document(&bytes, &Limits::default()).unwrap();
+    restored.scene.validate().unwrap();
+    assert_eq!((restored.meter, restored.up_axis), (1.0, UpAxis::YUp));
+    assert_eq!(restored.scene.instances(&Limits::default()).unwrap(), [(0, placement)]);
+    let mesh = &restored.scene.meshes[0];
+    assert_eq!(mesh.name, "Panel");
+    assert_eq!(mesh.parts[0].face_sizes, [4]);
+    assert_eq!(mesh.parts[1].triangle_count(), 1);
+    assert_eq!(restored.scene.materials.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Glaze", "Clay"]);
+    let corner_uvs: Vec<_> = mesh.parts[0].corners.iter().map(|c| mesh.uv_sets[0][c.uv as usize]).collect();
+    assert_eq!(corner_uvs, uv);
+    let xml = String::from_utf8(bytes).unwrap();
+    // The current reader consumes the first UV set. The writer still exposes the second set
+    // to other consumers and binds the material's texture to it rather than silently using set 0.
+    assert!(xml.contains("source=\"#geometry-0-uv-1\" offset=\"2\" set=\"1\""));
+    assert!(xml.contains("<init_from>glaze.png</init_from>") && xml.contains("input_set=\"1\""));
+}
+
+#[test]
+fn static_writer_rejects_unrepresentable_inputs_and_output_over_budget() {
+    let limits = Limits::default();
+    let mut scene = read(DAE.as_bytes(), &limits).unwrap();
+    let output = write(&scene, &limits).unwrap();
+    let small = Limits { max_data_bytes: output.len() - 1, ..limits.clone() };
+    assert!(matches!(write(&scene, &small), Err(crate::Error::TooLarge(_))));
+    scene.meshes[0].positions[0][0] = f64::INFINITY;
+    assert!(matches!(write(&scene, &limits), Err(crate::Error::Malformed(_))));
+}
+
+#[test]
+fn static_writer_rejects_partially_populated_face_inputs() {
+    use crate::{Corner, NONE};
+
+    let limits = Limits::default();
+    let mut scene = read(DAE.as_bytes(), &limits).unwrap();
+    let original = scene.meshes[0].parts[0].corners[2];
+    for partial in [Corner { normal: NONE, ..original }, Corner { uv: NONE, ..original }] {
+        scene.meshes[0].parts[0].corners[2] = partial;
+        scene.validate().unwrap();
+        assert!(matches!(write(&scene, &limits), Err(Error::Malformed(reason)) if reason.contains("partially populated")));
+    }
+}
+
+#[test]
+fn static_writer_preserves_sampler_modes_and_blended_texture_alpha() {
+    use crate::{AlphaMode, Image, Material, TextureRef, Wrap};
+
+    fn lambert(profile: &craft_xml::El) -> &craft_xml::El {
+        profile.child("technique").unwrap().child("lambert").unwrap()
+    }
+
+    // Original synthetic materials. The image URI is a reference with no fixture bytes.
+    let texture = TextureRef { wrap: [Wrap::Clamp, Wrap::Mirror], ..TextureRef::default() };
+    let scene = Scene {
+        materials: vec![
+            Material { base_color_texture: Some(texture), ..Material::plain("Opaque texture", [0.0; 4]) },
+            Material::plain("Opaque colour", [0.0; 4]),
+            Material { alpha_mode: AlphaMode::Blend, base_color_texture: Some(texture), ..Material::plain("Image alpha", [1.0; 4]) },
+            Material {
+                alpha_mode: AlphaMode::Blend,
+                base_color_texture: Some(TextureRef::default()),
+                ..Material::plain("Image and factor alpha", [0.5; 4])
+            },
+        ],
+        images: vec![Image { uri: Some("albedo.png".into()), ..Image::default() }],
+        ..Scene::default()
+    };
+    let bytes = write(&scene, &Limits::default()).unwrap();
+    let document = craft_xml::parse(&bytes).unwrap();
+    let library = document.child("library_effects").unwrap();
+    let profiles: Vec<_> = library.children("effect").map(|e| e.child("profile_COMMON").unwrap()).collect();
+    let [opaque_texture, opaque_colour, image_alpha, modulated_alpha] = profiles.as_slice() else { panic!("expected four effects") };
+
+    for profile in [opaque_texture, opaque_colour] {
+        assert!(lambert(profile).child("transparent").is_none());
+        assert!(lambert(profile).child("transparency").is_none());
+    }
+    let solid_colour = lambert(opaque_colour).child("diffuse").unwrap().child_text("color").unwrap();
+    assert_eq!(solid_colour.split_whitespace().last().unwrap().parse::<f32>().unwrap(), 1.0);
+
+    for (profile, [wrap_s, wrap_t], multiplier) in [(image_alpha, ["CLAMP", "MIRROR"], 1.0), (modulated_alpha, ["WRAP", "WRAP"], 0.5)] {
+        let sampler = profile.children("newparam").find_map(|p| p.child("sampler2D")).unwrap();
+        assert_eq!(sampler.child_text("wrap_s").as_deref(), Some(wrap_s));
+        assert_eq!(sampler.child_text("wrap_t").as_deref(), Some(wrap_t));
+        let effect = lambert(profile);
+        let colour = effect.child("diffuse").unwrap().child("texture").unwrap();
+        let transparent = effect.child("transparent").unwrap();
+        assert_eq!(transparent.attr("opaque"), Some("A_ONE"));
+        let alpha = transparent.child("texture").unwrap();
+        assert_eq!(alpha.attr("texture").unwrap(), colour.attr("texture").unwrap());
+        assert_eq!(alpha.attr("texcoord").unwrap(), colour.attr("texcoord").unwrap());
+        let transparency = effect.child("transparency").unwrap().child_text("float").unwrap();
+        assert_eq!(transparency.parse::<f32>().unwrap(), multiplier);
+    }
+}
+
+#[test]
+fn static_writer_preserves_mixed_face_inputs_and_counts_output_parts() {
+    use crate::{Corner, Material, Mesh, NONE, Part};
+
+    // Original synthetic quad and triangles sharing a material but not all inputs.
+    let positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let uv = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let corners: Vec<_> = [0, 1, 2, 3, 0, 1, 2]
+        .into_iter()
+        .map(Corner::all)
+        .chain([0, 2, 3].map(|i| Corner { uv: NONE, ..Corner::all(i) }))
+        .chain([1, 2, 3].map(|i| Corner { normal: NONE, ..Corner::all(i) }))
+        .collect();
+    let mesh = Mesh {
+        positions,
+        normals: vec![[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]],
+        uv_sets: vec![uv],
+        parts: vec![Part { material: Some(0), face_sizes: vec![4, 3, 3, 3], corners, ..Part::default() }],
+        ..Mesh::default()
+    };
+    let scene = Scene::from_meshes(vec![mesh], vec![Material::plain("Clay", [1.0; 4])]);
+    let limits = Limits::default();
+    let bytes = write(&scene, &limits).unwrap();
+    let restored = read(&bytes, &limits).unwrap();
+    let mesh = &restored.meshes[0];
+    assert_eq!(mesh.parts.len(), 3);
+    assert_eq!(mesh.parts[0].face_sizes, [4, 3]);
+    assert!(mesh.parts.iter().all(|part| part.material == Some(0)));
+    let values = |mesh: &Mesh, c: &Corner| {
+        (mesh.positions[c.position as usize], mesh.normals.get(c.normal as usize).copied(), mesh.uv_sets[0].get(c.uv as usize).copied())
+    };
+    let source = &scene.meshes[0];
+    let actual = mesh.parts.iter().flat_map(|part| &part.corners).map(|c| values(mesh, c));
+    let expected = source.parts[0].corners.iter().map(|c| values(source, c));
+    assert!(actual.eq(expected));
+
+    let tight = Limits { max_parts: 2, ..limits };
+    assert!(matches!(write(&scene, &tight), Err(Error::TooLarge(_))));
+}
+
+#[test]
+fn static_writer_accounts_for_extra_depth_of_textured_bindings() {
+    use crate::{Corner, Image, Material, Mesh, Node, Part, TextureRef};
+
+    // Original synthetic triangle at the end of a chain of scene nodes.
+    let mesh = Mesh {
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        uv_sets: vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]],
+        parts: vec![Part { material: Some(0), corners: (0..3).map(|uv| Corner { uv, ..Corner::at(uv) }).collect(), ..Part::default() }],
+        ..Mesh::default()
+    };
+    let mut scene = Scene::from_meshes(vec![mesh], vec![Material::plain("Clay", [1.0; 4])]);
+    let depth = 248;
+    scene.nodes = (1..=depth).map(|child| Node { children: vec![child], ..Node::default() }).collect();
+    scene.nodes.push(Node { mesh: Some(0), ..Node::default() });
+    let limits = Limits { max_depth: depth, ..Limits::default() };
+    let bytes = write(&scene, &limits).unwrap();
+    assert_eq!(read(&bytes, &limits).unwrap().nodes.len(), depth + 1);
+
+    scene.materials[0].base_color_texture = Some(TextureRef::default());
+    scene.images.push(Image { uri: Some("albedo.png".into()), ..Image::default() });
+    assert!(matches!(write(&scene, &limits), Err(Error::TooLarge(_))));
+
+    scene.nodes.pop();
+    scene.nodes[depth - 1].children.clear();
+    scene.nodes[depth - 1].mesh = Some(0);
+    let bytes = write(&scene, &limits).unwrap();
+    assert_eq!(read(&bytes, &limits).unwrap().nodes.len(), depth);
+}
 
 const DAE: &str = r##"<?xml version="1.0" encoding="utf-8"?>
 <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
