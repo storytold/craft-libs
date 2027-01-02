@@ -376,12 +376,14 @@ impl Default for SaveImagesOptions {
             intent: SaveIntent::Perceptual,
             resize: false,
             fit: SaveFit::WidthHeight,
-            width: 2000,
-            height: 2000,
+            // Measured in the reference application (photocraft#27695): Width & Height starts at 1000 by 1000, with
+            // Don't Enlarge off. Dimensions reads the same two sizes; the sizes of the other fits are not measured.
+            width: 1000,
+            height: 1000,
             side: 2000,
             megapixels: 12.0,
             percent: 100.0,
-            dont_enlarge: true,
+            dont_enlarge: false,
             resolution: 300,
             sharpen: false,
             sharpen_for: SharpenFor::Screen,

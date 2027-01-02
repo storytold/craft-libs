@@ -166,6 +166,10 @@ pub struct RawDevelopOpen {
     pub checkerboard: Option<Checker>,
     /// The formats Save Images may write; empty, there is no Save Images (a filter).
     pub save_formats: Vec<SaveFormat>,
+    /// Whether the app's writer finds the JPEG quality itself while Limit File Size is on (the highest quality whose
+    /// file fits): the Save Options window then disables Quality and its band list while the limit is ticked. Off,
+    /// they stay enabled, for a writer that reads the quality as where its search starts.
+    pub save_limit_finds_quality: bool,
     /// What the file names of Save Images read from each filmstrip raw (from the shown raw without a filmstrip): its
     /// file name, folder and date.
     pub save_inputs: Vec<NameInput>,
@@ -188,6 +192,7 @@ impl RawDevelopOpen {
             navigation: NavigationOptions::default(),
             checkerboard: None,
             save_formats: Vec::new(),
+            save_limit_finds_quality: false,
             save_inputs: Vec::new(),
         }
     }
@@ -198,6 +203,14 @@ impl RawDevelopOpen {
     pub fn save_images(mut self, formats: Vec<SaveFormat>, inputs: Vec<NameInput>) -> Self {
         self.save_formats = formats;
         self.save_inputs = inputs;
+        self
+    }
+
+    /// Says that the app's writer finds the JPEG quality itself while Limit File Size is on, so the Save Options
+    /// window disables Quality and its band list while the limit is ticked.
+    #[must_use]
+    pub fn save_limit_finds_quality(mut self) -> Self {
+        self.save_limit_finds_quality = true;
         self
     }
 
@@ -446,6 +459,8 @@ pub struct RawDevelopWorkspace {
     copied: Option<Copied>,
     /// The formats Save Images writes; empty, no Save Images.
     save_formats: Vec<SaveFormat>,
+    /// The app's writer finds the JPEG quality itself while Limit File Size is on: the window disables Quality then.
+    save_limit_finds_quality: bool,
     /// What the file names read from each raw, with empty slots for raws without a naming input.
     save_inputs: Vec<Option<NameInput>>,
     /// The open Save Options window.
@@ -516,6 +531,7 @@ impl RawDevelopWorkspace {
             previous: None,
             copied: None,
             save_formats: open.save_formats,
+            save_limit_finds_quality: open.save_limit_finds_quality,
             save_inputs: open.save_inputs.into_iter().map(Some).collect(),
             saving: None,
             save_progress: None,
@@ -1619,10 +1635,18 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
 
                 // The Save Options window, over the workspace.
-                let first = w.targets().first().and_then(|index| w.save_inputs.get(*index)?.as_ref()).cloned();
+                let first_raw = w.targets().first().copied();
+                let first = first_raw.and_then(|index| w.save_inputs.get(index)?.as_ref()).cloned();
+                let pixels = first_raw.and_then(|index| w.filmstrip.get(index)?.meta.pixels);
                 let formats = w.save_formats.clone();
                 if let Some(window) = w.saving.as_mut() {
-                    let view = save_images::SaveView { formats: &formats, first: first.as_ref(), running: w.save_progress.is_some() };
+                    let view = save_images::SaveView {
+                        formats: &formats,
+                        first: first.as_ref(),
+                        pixels,
+                        limit_finds_quality: w.save_limit_finds_quality,
+                        running: w.save_progress.is_some(),
+                    };
                     match save_images::show_window(ui, window, &view, &save_words, &common) {
                         Some(save_images::SaveOutcome::Save(options)) => {
                             actions.borrow_mut().push(Action::Saved(options));
@@ -2255,15 +2279,19 @@ impl RawDevelopWorkspace {
     }
 
     /// The `saveImages` reply: whether the window is open, the options it shows, the formats the app writes, the
-    /// Example line, the running save and whether a save can start.
+    /// Example line, the size Resize to Fit gives the first raw saved (`fittedSize`, its width and height), the running
+    /// save and whether a save can start.
     fn save_fields(&self) -> serde_json::Value {
         let options = self.saving.as_ref().map(|window| window.draft.clone());
-        let first = self.targets().first().and_then(|index| self.save_inputs.get(*index)?.as_ref()).cloned();
+        let first_raw = self.targets().first().copied();
+        let first = first_raw.and_then(|index| self.save_inputs.get(index)?.as_ref()).cloned();
+        let pixels = first_raw.and_then(|index| self.filmstrip.get(index)?.meta.pixels);
         let progress = self.save_progress.map_or(serde_json::Value::Null, |p| serde_json::json!({"done": p.done, "count": p.count}));
         serde_json::json!({
             "windowOpen": self.saving.is_some(),
             "options": options.as_ref().map_or(serde_json::Value::Null, |o| serde_json::to_value(o).unwrap_or(serde_json::Value::Null)),
             "example": options.as_ref().zip(first.as_ref()).map(|(o, first)| o.example(first)),
+            "fittedSize": options.as_ref().and_then(|o| save_images::fitted_pixels(o, pixels)).map(|(width, height)| [width, height]),
             "formats": self.save_formats.iter().map(|format| format.id()).collect::<Vec<_>>(),
             "progress": progress,
             "enabled": SAVE_COMMANDS.iter().any(|command| self.save_enabled(*command)),
