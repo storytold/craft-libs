@@ -200,7 +200,7 @@ fn escape_in_the_orientation_list_leaves_a_constraint_that_took_the_place() {
             fixture.settle();
         }
         fixture.key(Key::Escape, Modifiers::NONE).settle();
-        assert_eq!(session.borrow().constraints, [expected.clone()], "the app puts {replacement:?} in the place");
+        assert_eq!(session.borrow().constraints, std::slice::from_ref(expected), "the app puts {replacement:?} in the place");
     }
 }
 
