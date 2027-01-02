@@ -302,10 +302,13 @@ fn actual_text_keeps_a_combining_cluster_with_its_next_letter() {
             _ => {}
         }
     }
-    assert_eq!(replacements, [b"\xfe\xff\x00\xe3\x00o".as_slice(), b"\xfe\xff\x00\xe3"]);
-    assert_eq!(origins.len(), 2, "the following letter keeps its own drawing operation");
+    // The space between the two marked clusters belongs to the first replacement, so PDFium keeps it
+    // between the spans. The space before the single letter `o` stays outside, as ordinary text.
+    assert_eq!(replacements, [b"\xfe\xff\x00\xe3\x00o\x00\x20".as_slice(), b"\xfe\xff\x00\xe3"]);
+    assert_eq!(origins.len(), 3, "the following letter and the space after it keep their own drawing operations");
     assert!((origins[0] - 20.0).abs() < 0.01);
     assert!((origins[1] - 38.0).abs() < 0.01, "the original glyph advance positions the letter");
+    assert!((origins[2] - 56.0).abs() < 0.01, "the letter's advance positions the space");
 }
 
 fn fixture_fonts() -> [&'static [u8]; 3] {

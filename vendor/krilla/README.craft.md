@@ -522,8 +522,15 @@ space's own mapping. The rule is narrow:
   before such text keeps its regular Unicode mapping.
 - The glyphs are not split by an incompatible change (font, Type 3 font, y shift) at the space.
 
-The space keeps its own drawing operation. `GlyphSpan::Spanned` carries it as `trailing_glyph`,
-and `GlyphSpan::glyph_runs` yields the cluster glyphs and then the space as separate runs, which
+When patch 20 has extended the span over a standalone letter, the letter ends the span, so the
+space after the letter would fall between two spans. The same rule then applies to that space:
+it joins the span when it precedes another multi-glyph cluster, and it is mapped here as the
+glyph loop would map it. For `ão ã o` the first span reads `ão ` and the space before the lone
+`o` stays outside. An incompatible space stays outside the span.
+
+The space keeps its own drawing operation. `GlyphSpan::Spanned` carries the glyphs after the
+cluster as `trailing_glyph` (one letter, one space, or both), and `GlyphSpan::glyph_runs`
+yields the cluster glyphs and then each trailing glyph as a separate run, which
 `ContentBuilder` feeds to `GlyphGrouper` one at a time. Glyph positions, advances and the
 page's rendering do not change; only the text payload of the span differs. Output without a
 qualifying space is the same as upstream's.
@@ -531,8 +538,11 @@ qualifying space is the same as upstream's.
 Test: `crates/pdf/tests/unicode_writing.rs`
 (`actual_text_keeps_the_space_between_forward_multi_glyph_clusters`) serializes a synthetic
 glyph run and checks the `/ActualText` payloads: the first includes the space, and the space
-before ordinary text stays outside the second. It checks the serialized spans, not what PDFium
-returns. A PDFium copy and search check on the rebuilt output remains pending.
+before ordinary text stays outside the second. The letter case is checked by
+`actual_text_keeps_a_combining_cluster_with_its_next_letter`, which serializes `ão ã o`: its
+first span reads `ão ` and the space after the letter keeps its own drawing operation. Both tests
+check the serialized spans, not what PDFium returns. A PDFium copy and search check on the rebuilt
+output remains pending.
 
 Dropping the patch: remove it once a Krilla release keeps the space itself, or once the PDFium
 versions the apps ship extract a space between adjacent `/ActualText` spans. To check, export a
