@@ -335,6 +335,9 @@ pub struct ColorPickerDialog {
     pending_screen: Option<ScreenPickGesture>,
     /// Input the picker held to its range in the last pass, with the title and scope that word its alert.
     pending_alert: Option<(Label, HeldInput, Env)>,
+    /// A held input still suppresses the next Accept: the field commits it on the press, the pick
+    /// lands on the release a pass later (see `held_now` in `show`).
+    held_press: bool,
     focus_lab_lightness: bool,
     lab_values_as_shown: bool,
     requests: HostRequests,
@@ -550,6 +553,7 @@ impl ColorPickerDialog {
             tab: None,
             on_swatches: false,
             hex_notations: false,
+            held_press: false,
         }
     }
 
@@ -1235,7 +1239,14 @@ impl StackDialog for ColorPickerDialog {
         let web_only = memory.web_colors;
         // A field that held its input to the range in this pass raises the alert; the Enter that committed it then does
         // not confirm, so the dialog stays on the host's stack for the host to take the alert. The next Enter confirms.
-        let held_now = std::cell::Cell::new(false);
+        // A click on OK commits the value with its press and would confirm with its release, a later pass, so the
+        // guard stays up until that press is released (as in `PatternFillDialog`). The latch applies only to that
+        // caught press's own release pass - a fresh press afterwards is a new click, not the caught one - and only
+        // on the Full path below, the one whose held output the guard reads.
+        let (down, press_edge, released) = ui.input(|i| (i.pointer.any_down(), i.pointer.any_pressed(), i.pointer.any_released()));
+        let full_path = *layout == ColorPickerDialogLayout::Full && !memory.swatches;
+        let caught_press = self.held_press && !press_edge;
+        let held_now = std::cell::Cell::new(full_path && self.held_press && (caught_press && down || released));
         let mut clicked = None;
         let mut restored = false;
         let mut sample_processed = false;
@@ -1342,6 +1353,7 @@ impl StackDialog for ColorPickerDialog {
         }
 
         let (picked, closed) = (shown.output.picked, shown.output.closed);
+        self.held_press = full_path && held_now.get() && down;
         if picked.is_some() && picked == toggle_at {
             self.memory.swatches = !self.memory.swatches;
             return None;

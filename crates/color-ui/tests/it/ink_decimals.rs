@@ -14,7 +14,7 @@ use craft_color_ui::{CmykModel, GrayModel};
 use craft_host::{AppInfo, Host};
 use craft_theme::{ColorModel, HsbModel, LabModel, ModelValues, RgbModel};
 use craft_ui::contract::{Bind, Role};
-use craft_ui::dialog::DialogHost;
+use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::runtime::env::Scale;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, wheel, wheel_lines};
@@ -279,6 +279,69 @@ fn the_color_picker_dialog_takes_hundredths_of_an_ink() {
     assert_eq!(current(), Some([100.0, INKS[1], INKS[2], INKS[3]]), "a number past the range takes its end");
     let (_, message) = dialogs.borrow_mut().get_mut::<ColorPickerDialog>().and_then(ColorPickerDialog::take_alert_text).expect("the range alert");
     assert!(message.contains("between 0 and 100") && !message.contains("integer"), "{message}");
+}
+
+/// Clicking OK with the pointer (not Enter) on a just-typed out-of-range value: the press commits
+/// the field, the release carries the pick a pass later, and that pick must not confirm - the
+/// alert is delivered first, and the next OK does. Releasing off the button consumes nothing.
+#[trial]
+fn an_ok_click_that_commits_a_held_value_does_not_close_the_dialog() {
+    let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&dialogs);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.root_value(InkDecimals::Hundredths).room(vec2(900.0, 700.0));
+    let start = picked(&cmyk(), &INKS);
+    let open = |dialogs: &Rc<RefCell<DialogHost>>| dialogs.borrow().get::<ColorPickerDialog>().is_some();
+    dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", start.color).kept(start.model.expect("the inks")));
+    fixture.idle(6);
+    draft(&mut fixture, "Cyan", "100.5");
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.press(&ok);
+    assert!(open(&dialogs), "the press alone does not close");
+    fixture.idle(2);
+    fixture.release(&ok);
+    assert!(open(&dialogs), "the committing click is suppressed");
+    let (_, message) = dialogs.borrow_mut().get_mut::<ColorPickerDialog>().and_then(ColorPickerDialog::take_alert_text).expect("the range alert");
+    assert!(message.contains("between 0 and 100"), "{message}");
+    fixture.idle(2);
+    fixture.press(&ok).release(&ok);
+    assert!(!open(&dialogs), "the next OK confirms");
+    let result = dialogs.borrow_mut().take::<ColorPickerDialog>().and_then(DialogResult::ok).expect("an OK answer");
+    assert_eq!(result.picked.model.expect("the inks").values[0], 100.0);
+
+    // Releasing off the button after the committing press eats no confirmation.
+    dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", start.color).kept(start.model.expect("the inks")));
+    fixture.idle(6);
+    draft(&mut fixture, "Cyan", "100.5");
+    let ok = fixture.by_label("OK").expect("the OK button");
+    let away = egui::pos2(ok.rect.center().x, ok.rect.center().y - 120.0);
+    fixture.press(&ok).release_at(away);
+    assert!(open(&dialogs), "released away: still open");
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.press(&ok).release(&ok);
+    assert!(!open(&dialogs), "the next OK confirms first time");
+
+    // Enter right after a suppressed click confirms too (the latch gates pointer passes only).
+    dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", start.color).kept(start.model.expect("the inks")));
+    fixture.idle(6);
+    draft(&mut fixture, "Cyan", "100.5");
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.press(&ok).release(&ok);
+    assert!(open(&dialogs), "the committing click is suppressed");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!open(&dialogs), "the next Enter confirms");
+
+    // And after a suppressed click, the very next click confirms in one press+release - the
+    // latch belongs to the caught press only, not to whatever press comes after it.
+    dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", start.color).kept(start.model.expect("the inks")));
+    fixture.idle(6);
+    draft(&mut fixture, "Cyan", "100.5");
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.press(&ok).release(&ok);
+    assert!(open(&dialogs), "the committing click is suppressed");
+    let ok = fixture.by_label("OK").expect("the OK button");
+    fixture.press(&ok).release(&ok);
+    assert!(!open(&dialogs), "one more click confirms, not two");
 }
 
 /// A row the app builds itself takes the choice through `ChannelRule::in_scope`.

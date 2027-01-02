@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui: an OK click that commits a held value does not close the Color Picker
+
+- Typing a value past a channel's range and clicking OK in the Full layout now suppresses that click's confirmation - the press commits
+  the field, the release carries the pick a pass later, and the dialog stays open for the "Closest value inserted"
+  alert; the next OK confirms. Before, the dialog closed on that release and the alert was never available. Enter
+  was already suppressed this way; releasing off the button consumes nothing.
+
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
 - `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
