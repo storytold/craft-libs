@@ -31,6 +31,10 @@ fn preview(enabled: bool, initial: Rect) -> Preview {
 }
 
 fn preview_in(layout: PrintLayout, enabled: bool, initial: Rect) -> Preview {
+    preview_on_paper(layout, enabled, initial, vec2(612.0, 792.0))
+}
+
+fn preview_on_paper(layout: PrintLayout, enabled: bool, initial: Rect, paper: egui::Vec2) -> Preview {
     let image = Rc::new(Cell::new(initial));
     let enabled = Rc::new(Cell::new(enabled));
     let handles = enabled.clone();
@@ -43,7 +47,7 @@ fn preview_in(layout: PrintLayout, enabled: bool, initial: Rect) -> Preview {
     host.open(HostedPrint::new(State::default(), DialogFields::default(), vec![]).layout(layout));
     let mut fixture = Fixture::new(move |ui| {
         let texture = SizedTexture::new(egui::TextureId::default(), vec2(10.0, 10.0));
-        let sheet = PrintSheet::new(vec2(612.0, 792.0), shown.get(), texture, "Image size".into()).resize_handles(handles.get());
+        let sheet = PrintSheet::new(paper, shown.get(), texture, "Image size".into()).resize_handles(handles.get());
         if let Some(dialog) = host.get_mut::<HostedPrint>() {
             dialog.set_sheet(show_sheet.get().then_some(sheet));
         }
@@ -105,6 +109,47 @@ fn a_resize_keeps_its_initial_anchor_through_feedback_and_off_paper_release() {
     assert_eq!(final_proposal.image, IMAGE);
     assert!((final_proposal.delta - off_paper / scale).length() < 0.1);
     assert_eq!(p.moves.get(), 0, "a resize never also moves the whole image");
+}
+
+#[trial]
+fn nonfinite_resize_updates_can_recover_but_an_overflowing_release_cancels_once() {
+    // A synthetic host is allowed to supply any positive finite paper size. Keep the image
+    // wholly inside that paper, yet make an off-paper release overflow in paper coordinates.
+    let paper = vec2(f32::MAX / 2.0, f32::MAX / 2.0);
+    let image = Rect::from_min_size(egui::Pos2::ZERO + paper * 0.125, paper * 0.375);
+    let mut p = preview_on_paper(PrintLayout::Panes, true, image, paper);
+    let scale = p.fixture.by_label("Image box").unwrap().rect.width() / image.width();
+    let from = p.fixture.by_label("Resize from bottom right").unwrap().center();
+    let finite = vec2(30.0, 15.0);
+    let invalid = vec2((f32::MAX * scale) * 2.0, 0.0);
+    assert!(invalid.is_finite() && !(invalid / scale).is_finite(), "the synthetic screen delta overflows only in paper points");
+
+    p.fixture.drag_hold_at(from, finite);
+    assert!(!p.proposals.borrow().last().expect("the gesture began").finished);
+    let count = p.proposals.borrow().len();
+    p.fixture.frame(vec![pointer::moved(from + invalid)]);
+    assert_eq!(p.proposals.borrow().len(), count, "an invalid unfinished update emits no proposal");
+    p.fixture.frame(vec![pointer::moved(from + finite * 1.5)]);
+    let resumed = *p.proposals.borrow().last().expect("a valid update can resume the same gesture");
+    assert!(!resumed.finished && !resumed.cancelled && resumed.delta.is_finite());
+    assert!(p.proposals.borrow().len() > count);
+
+    p.fixture.frame(vec![pointer::moved(from + invalid)]);
+    p.fixture.release_at(from + invalid);
+    let cancelled = *p.proposals.borrow().last().expect("release must end the gesture");
+    assert!(cancelled.finished && cancelled.cancelled);
+    assert_eq!(cancelled.image, image);
+    assert_eq!(cancelled.corner, PrintCorner::BottomRight);
+    assert_eq!(cancelled.delta, egui::Vec2::ZERO);
+    p.fixture.settle();
+    assert_eq!(p.proposals.borrow().iter().filter(|proposal| proposal.finished).count(), 1);
+
+    // The next gesture has its own valid terminal proposal, not another cancellation
+    // belonging to the previous one.
+    p.fixture.drag_at(from, finite).settle();
+    let completed = *p.proposals.borrow().last().expect("the next gesture completes");
+    assert!(completed.finished && !completed.cancelled && completed.delta.is_finite());
+    assert_eq!(p.proposals.borrow().iter().filter(|proposal| proposal.finished).count(), 2);
 }
 
 #[trial]

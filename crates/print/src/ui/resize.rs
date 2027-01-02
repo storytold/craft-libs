@@ -119,16 +119,15 @@ pub(super) fn update(cx: &mut Cx<'_, PrintPreview<'_>>, state: &mut ResizeMemory
                 && start.button == PointerButton::Primary
             {
                 let finished = matches!(phase, PressPhase::Release { .. });
-                if finished {
-                    state.drag = None;
-                }
                 let delta = (pos - start.origin) / drag.place.scale;
-                if !delta.is_finite() || !finished && delta == drag.last {
+                if !delta.is_finite() {
+                    // An invalid update can recover, but a release must terminate the host's gesture.
+                    return if finished { state.cancel() } else { None };
+                }
+                if !finished && delta == drag.last {
                     return None;
                 }
-                if !finished {
-                    state.drag = Some(Drag { last: delta, ..drag });
-                }
+                state.drag = if finished { None } else { Some(Drag { last: delta, ..drag }) };
                 return Some(PrintResize { image: drag.image, corner, delta, finished, cancelled: false });
             }
         }
