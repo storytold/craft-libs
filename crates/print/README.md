@@ -161,9 +161,11 @@ content. A v3 transparency-flattening step must preserve the grayscale result.
 `Job::windows_route` set to `WindowsRoute::GdiRaster` sends a Windows job through winprint's
 `GdiPdfPrinter` instead of the XPS print API. Each page is drawn as a bitmap of at most 300 dpi on a
 GDI printer DC created with the ticket's DEVMODE, at its own size from the sheet's corner. The route
-is for a printer whose driver does not render XPS (`xps_driver(name)` is `Some(false)`) and refuses
-jobs on the XPS route. A job for a driver that renders XPS, or whose driver type can't be read, is
-refused before anything is sent. The route is chosen before submission: a job that fails on one route
+is for a printer whose driver does not render XPS (`xps_driver_for_job(name)` is `Some(false)`) and
+refuses jobs on the XPS route. A job for a driver that renders XPS, or whose driver type can't be
+read, is refused before anything is sent. `xps_driver(name)` reads the installed drivers only, and
+is `None` for a printer whose driver is not installed on this computer. Windows can install that
+driver during `xps_driver_for_job` and when the job is submitted. The route is chosen before submission: a job that fails on one route
 is never sent again on the other. The ticket goes through the same driver validation as on the XPS
 route, and the DEVMODE it converts to is converted back and checked for the same paper,
 orientation, scaling, copies, collation, sides and color. Each job is followed in the spooler:
