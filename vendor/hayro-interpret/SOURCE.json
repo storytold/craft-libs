@@ -233,6 +233,12 @@
       "sha256": "6e16219ac4fb4cffb4c4f17c4dde34678dd502d62e106c68e8ceaae3e7d819d1"
     },
     {
+      "path": "src/font/fallback_query_tests.rs",
+      "source_sha256": null,
+      "source_git_blob": null,
+      "sha256": "d6b618aa664df578165cad204af6051c5d9626424f37e4dad6c32a958a3c5f79"
+    },
+    {
       "path": "src/font/generated/glyph_names.rs",
       "source_sha256": "3ae9e18c10206ce893c50572c6a121db69c3f7f7c0f75ea9607b41b4c5d3dc4b",
       "source_git_blob": "b2dd9ab05ab2a185e4c9d130281d763ac866f25f",
