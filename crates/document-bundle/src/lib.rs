@@ -48,7 +48,8 @@ pub const PROXY_LIMIT: u64 = 1 << 20;
 /// Per-entry and total-expansion limits for an untrusted document bundle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadLimits {
-    /// Maximum expanded size of metadata and document JSON.
+    /// Maximum expanded size of metadata and document JSON. A larger value than the default
+    /// applies to the document only.
     pub json_bytes: u64,
     /// Maximum expanded size of one compressed asset. Stored assets are bounded by archive size.
     pub compressed_asset_bytes: u64,
@@ -386,7 +387,7 @@ fn read_zip<D>(
         return Err(Error::NotBundle("the archive has duplicate member names".into()));
     }
     let version = archive
-        .read(spec.metadata_entry, limits.json_bytes)
+        .read(spec.metadata_entry, limits.json_bytes.min(JSON_LIMIT))
         .map_err(|e| Error::Read(e.to_string()))?
         .and_then(|metadata| serde_json::from_slice::<Value>(&metadata).ok())
         .and_then(|metadata| metadata.get("version").and_then(Value::as_u64))

@@ -116,6 +116,24 @@ fn proxy_paths_must_be_exactly_proxies_id_ext() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+/// Documents were written indented, and a large one passed the reader's limit for its JSON
+/// although its data did not (storytold/designcraft#2591).
+#[test]
+fn an_indented_document_opens_when_its_data_fits_the_limit() -> Result<(), Box<dyn std::error::Error>> {
+    let document = json!({"assets": {}, "pages": vec![json!({"items": [1, 2, 3], "name": "a \"b\"  c\\"}); 50]});
+    let compact = serde_json::to_vec(&document)?;
+    let indented = serde_json::to_vec_pretty(&document)?;
+    let old = craft_document_bundle::write(&indented, VERSION, "t", None, &[], &[], BUNDLE)?;
+    let (max, room) = (compact.len() as u64, indented.len() as u64);
+
+    assert_eq!(load_within::<Value>(&old, max, room)?.document, document);
+    assert!(load_within::<Value>(&old, max - 1, room).is_err(), "the data itself is over the limit");
+    assert!(load_within::<Value>(&old, max, room - 1).is_err());
+    // A document saved now takes no more than its data.
+    assert_eq!(load_within::<Value>(&save(&document, "t", None, &[], &[])?, max, max)?.document, document);
+    Ok(())
+}
+
 #[test]
 fn write_to_stops_when_the_writer_fails() {
     struct Failing {

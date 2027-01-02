@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Seek, Write};
 
 pub use craft_document_bundle::Asset;
-use craft_document_bundle::Spec;
+use craft_document_bundle::{ReadLimits, Spec};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
@@ -19,6 +19,11 @@ pub const EXTENSION: &str = "designcraft";
 pub const PREVIEW: &str = "preview.png";
 pub const PROXIES_DIRECTORY: &str = "proxies";
 pub const MAX_PREVIEW_BYTES: u64 = 4 << 20;
+/// Most bytes of document JSON read, without the whitespace between its tokens.
+const MAX_JSON_BYTES: u64 = 256 << 20;
+/// Most bytes of document JSON read with that whitespace. Documents were written indented, at
+/// several times the size of their data, so a large one only fits this limit.
+const MAX_INDENTED_JSON_BYTES: u64 = 1 << 30;
 
 const BUNDLE: Spec<'static> = Spec {
     mimetype_entry: "mimetype",
@@ -104,17 +109,47 @@ pub fn write_to<T: Serialize, W: Write + Seek>(
     let embedded: Vec<Asset<'_>> = assets.iter().filter(|asset| !is_linked(&value, asset.id)).copied().collect();
     let assets = embedded.as_slice();
     let version = required_version(&value, assets);
-    let json = serde_json::to_vec_pretty(&value).map_err(|error| Error::Io(error.to_string()))?;
+    // Not indented: that takes several times the room, and readers limit the size of this member.
+    let json = serde_json::to_vec(&value).map_err(|error| Error::Io(error.to_string()))?;
     craft_document_bundle::write_to(out, &json, version, generator, preview, assets, proxies, BUNDLE).map_err(Into::into)
 }
 
 /// Read a `.designcraft` ZIP or legacy single-file JSON, applying all versioned schema migrations
 /// before deserializing the caller's model.
 pub fn load<T: DeserializeOwned>(bytes: &[u8]) -> Result<Loaded<T>, Error> {
-    let mut package = craft_document_bundle::read(bytes, VERSION, BUNDLE)?;
-    upgrade_legacy_json(&mut package.document, package.version);
-    let document = serde_json::from_value(package.document).map_err(|error| Error::NotOurs(error.to_string()))?;
+    load_within(bytes, MAX_JSON_BYTES, MAX_INDENTED_JSON_BYTES)
+}
+
+/// [`load`] with at most `max_indented` bytes of document JSON, of which at most `max` are not
+/// whitespace between tokens (so what parsing it takes stays bounded by `max`).
+fn load_within<T: DeserializeOwned>(bytes: &[u8], max: u64, max_indented: u64) -> Result<Loaded<T>, Error> {
+    let limits = ReadLimits { json_bytes: max_indented, ..ReadLimits::default() };
+    let package = craft_document_bundle::read_raw_with_limits(bytes, VERSION, BUNDLE, limits)?;
+    if u64::try_from(package.document.len()).unwrap_or(u64::MAX) > max && significant_bytes(&package.document) > max {
+        return Err(Error::Io(format!("{} is larger than the {max}-byte limit", BUNDLE.document_entry)));
+    }
+    let mut document: Value = serde_json::from_slice(&package.document).map_err(|error| Error::NotOurs(error.to_string()))?;
+    upgrade_legacy_json(&mut document, package.version);
+    let document = serde_json::from_value(document).map_err(|error| Error::NotOurs(error.to_string()))?;
     Ok(Loaded { document, assets: package.assets, proxies: package.proxies })
+}
+
+/// The length of valid `json` without the whitespace between its tokens.
+fn significant_bytes(json: &[u8]) -> u64 {
+    let (mut count, mut in_string, mut escaped) = (0u64, false, false);
+    for byte in json {
+        if in_string || !byte.is_ascii_whitespace() {
+            count += 1;
+        }
+        if escaped {
+            escaped = false;
+        } else if *byte == b'"' {
+            in_string = !in_string;
+        } else if *byte == b'\\' {
+            escaped = true;
+        }
+    }
+    count
 }
 
 /// Whether `bytes` are a native DesignCraft ZIP package.

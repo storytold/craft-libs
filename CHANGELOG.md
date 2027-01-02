@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-designcraft-format: large documents reopen after saving
+
+- The document JSON is written without indentation, which made it several times larger, so a large document no longer
+  passes the reader's size limit (storytold/designcraft#2591).
+- The reader's 256 MiB limit no longer counts the whitespace between tokens, up to 1 GiB in all, so documents already
+  saved with indentation open again.
+- craft-document-bundle: a `ReadLimits::json_bytes` above the default applies to the document, not to the metadata.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
