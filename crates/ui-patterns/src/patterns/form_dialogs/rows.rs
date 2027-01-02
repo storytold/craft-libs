@@ -1539,10 +1539,10 @@ impl<'p> Pass<'p> {
         noted
     }
 
-    /// Notes the events of the number field of the row `key` and writes the number that they give the row.
+    /// Notes the events of the number field of the row `key` and writes the number that the row has after them.
     fn note_number(&mut self, key: &str, events: &EditEvents<Option<f64>>, to: impl Fn(Option<f64>) -> Option<FieldValue>) {
         let noted = self.note(events, to);
-        if let Some(number) = given(&noted) {
+        if let Some(number) = noted.landed() {
             self.work.set(key, number.clone());
         }
     }
@@ -1878,7 +1878,7 @@ impl<'p> Pass<'p> {
                 let slid = shown.slid || shown.arrow_dragged;
                 let stored = |v: f64| if slid { line.param.slid_value_at(v, places) } else { line.param.range_value_at(v, places) };
                 let noted = self.note_range(shown.edit.events, places, shown.empty_draft, stored);
-                if let Some(value) = given(&noted) {
+                if let Some(value) = noted.landed() {
                     self.work.set(line.key, value.clone());
                 }
             });
@@ -1971,15 +1971,7 @@ impl<'p> Pass<'p> {
                 self.invalid_entry = Some(worded(alert));
             }
             self.unparsed |= shown.edit.unparsed;
-            let noted = self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
-            // A display-clamped field can restore a stored value outside the shown range on cancel, and a strict row
-            // cancels an edit over text that is no number: the row takes the value the cancel put back, which a number
-            // applied while it was typed would otherwise outlive.
-            let lands = option.clamp_display() || option.strict_whole();
-            let number = if lands { noted.landed() } else { given(&noted) };
-            if let Some(number) = number {
-                self.work.set(line.key, number.clone());
-            }
+            self.note_number(line.key, &shown.edit.events, |v| v.map(FieldValue::Number));
             if let (Some(key), Some(unit)) = (option.typed_unit_key(line.key), shown.typed_unit.and_then(unit_value)) {
                 self.work.set(key, unit);
             }
@@ -2565,7 +2557,7 @@ impl<'p> Pass<'p> {
                         .id_salt("opacity");
                     let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
-                    if let (Some([r, g, b, _]), Some(percent)) = (color, typed_number(shown.edit.events)) {
+                    if let (Some([r, g, b, _]), Some(percent)) = (color, shown.edit.events.landed_number()) {
                         self.work.set(line.key, FieldValue::Rgba([r, g, b, (percent / 100.0) as f32]));
                     }
                 }
@@ -2610,7 +2602,7 @@ impl<'p> Pass<'p> {
                             let cell = number_field(self.units, Label::from(name), Some(cells[at] as f64), WHOLE, None).id_salt(at);
                             let shown = number_after_undo(ui, cell).show(ui);
                             self.unparsed |= shown.edit.unparsed;
-                            if let Some(v) = typed_number(shown.edit.events) {
+                            if let Some(v) = shown.edit.events.landed_number() {
                                 next[at] = v.round() as i64;
                             }
                         }
@@ -2642,8 +2634,8 @@ impl<'p> Pass<'p> {
                     let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
                     self.unparsed |= shown.edit.unparsed;
-                    if let Some(v) = typed_number(shown.edit.events) {
-                        next[axis] = v;
+                    if let Some(v) = shown.edit.events.landed_number() {
+                        next[axis] = *v;
                     }
                 }
                 if next != point {
@@ -2763,8 +2755,8 @@ impl<'p> Pass<'p> {
                 let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                if let Some(v) = typed_number(shown.edit.events) {
-                    self.work.set(line.key, FieldValue::Number(v));
+                if let Some(v) = shown.edit.events.landed_number() {
+                    self.work.set(line.key, FieldValue::Number(*v));
                 }
             });
         });
@@ -3130,19 +3122,6 @@ fn bound_field(
         }
     });
     NumberField::new(name, value).codec(codec)
-}
-
-/// Returns the latest value the events give the row, including the value restored when an edit ends unchanged.
-fn given<T>(events: &EditEvents<T>) -> Option<&T> {
-    events.iter().rev().find_map(|event| match event {
-        EditEvent::Cancel { reason: CancelReason::Unchanged, .. } => event.landed(),
-        _ => event.value(),
-    })
-}
-
-/// Returns the number that the events of a number field give its row.
-fn typed_number(events: EditEvents<Option<f64>>) -> Option<f64> {
-    given(&events.filter_map_or_cancel(|number| number)).copied()
 }
 
 /// The number `value` holds, an int as a number.

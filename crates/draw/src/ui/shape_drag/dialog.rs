@@ -404,7 +404,7 @@ fn size_field(
     if let Some(kind) = out.unit.value().copied() {
         *unit = kind;
     }
-    if let Some(value) = out.edit.value().copied().flatten()
+    if let Some(&value) = out.edit.events.landed_number()
         && shown_places(value, *unit) != shown_places(shown, *unit)
     {
         set_size(document, axis, *unit, size, value);
@@ -493,9 +493,12 @@ fn body(
                     .captions(captions)
                     .range(0.0..=MAX_RADIUS)
                     .show(ui);
-                if let Some([Mixed::Same(Some(tl)), Mixed::Same(Some(bl)), Mixed::Same(Some(tr)), Mixed::Same(Some(br))]) = out.edit.value().copied()
-                {
-                    values.radii = [tl, tr, br, bl];
+                let radii = out.edit.events.filter_map_or_cancel(|parts| {
+                    let [Mixed::Same(Some(tl)), Mixed::Same(Some(bl)), Mixed::Same(Some(tr)), Mixed::Same(Some(br))] = parts else { return None };
+                    Some([tl, tr, br, bl])
+                });
+                if let Some(radii) = radii.landed() {
+                    values.radii = *radii;
                 }
             });
         }
@@ -506,7 +509,7 @@ fn body(
                     .range(RADIUS_RANGE)
                     .unit(numbers.symbol(UnitKind::Pixels))
                     .commit_decimals(2);
-                if let Some(value) = field.show(ui).value().copied().flatten()
+                if let Some(&value) = field.show(ui).events.landed_number()
                     && value != radius
                 {
                     values.radii = [value.clamp(*RADIUS_RANGE.start(), *RADIUS_RANGE.end()); 4];
@@ -519,7 +522,7 @@ fn body(
                     .range(f64::from(*SIDES.start())..=f64::from(*SIDES.end()))
                     .step(1.0)
                     .commit_decimals(0);
-                if let Some(value) = field.show(ui).value().copied().flatten() {
+                if let Some(value) = field.show(ui).events.landed_number() {
                     values.sides = value.round().clamp(f64::from(*SIDES.start()), f64::from(*SIDES.end())) as u32;
                 }
             });
@@ -529,7 +532,7 @@ fn body(
                     .range(1.0..=100.0)
                     .unit(numbers.symbol(UnitKind::Percent))
                     .commit_decimals(1);
-                if let Some(value) = field.show(ui).value().copied().flatten()
+                if let Some(&value) = field.show(ui).events.landed_number()
                     && (value - percent).abs() > f64::EPSILON
                 {
                     values.star_ratio = (value / 100.0).clamp(0.01, 1.0);

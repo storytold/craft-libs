@@ -527,6 +527,19 @@ impl<T> EditEvents<T> {
     }
 }
 
+impl<T> EditEvents<Option<T>> {
+    /// The number that the binding of a number field holds after the events, when a field left empty keeps its value:
+    /// the latest number, or the number from before an edit that was canceled or that ended without a number. `None`
+    /// when the events give no number. [`landed`](Self::landed) gives the same after
+    /// [`filter_map_or_cancel(|number| number)`](Self::filter_map_or_cancel).
+    pub fn landed_number(&self) -> Option<&T> {
+        self.0.iter().rev().find_map(|event| match event {
+            EditEvent::Commit { before: Mixed::Same(before), after: None, .. } => before.as_ref(),
+            _ => event.landed()?.as_ref(),
+        })
+    }
+}
+
 impl<T> From<EditEvent<T>> for EditEvents<T> {
     fn from(event: EditEvent<T>) -> Self {
         EditEvents(smallvec::smallvec![event])
@@ -790,5 +803,29 @@ mod tests {
         assert_eq!(numbers(vec![EditEvent::commit(ID, empty, Some(7))]), vec![EditEvent::commit(ID, Mixed::Mixed, 7)], "the number commits");
         let escaped = EditEvent::cancel(ID, CancelReason::Escape, Some(empty));
         assert_eq!(numbers(vec![escaped]), vec![EditEvent::cancel(ID, CancelReason::Escape, Some(Mixed::Mixed))], "and a cancel ends it");
+    }
+
+    #[test]
+    fn landed_number_is_the_number_that_an_emptied_field_keeps() {
+        let held = Mixed::Same(Some(4));
+        let typed = EditEvent::update(ID, Some(7));
+        let emptied = EditEvent::commit(ID, held, None);
+        let next = |before| EditEvent::begin(GestureId(2), before, "Gain".into(), None);
+        for (events, number, why) in [
+            (vec![typed.clone()], Some(7), "a typed number"),
+            (vec![typed.clone(), EditEvent::update(ID, Some(4))], Some(4), "a typed number that is deleted"),
+            (vec![typed.clone(), emptied.clone()], Some(4), "empty text that ends the edit"),
+            (vec![typed, EditEvent::cancel(ID, CancelReason::Escape, Some(held))], Some(4), "an edit that Escape ends"),
+            (vec![emptied.clone(), next(held)], Some(4), "an edit after it that has no number yet"),
+            (vec![emptied, next(held), EditEvent::update(GestureId(2), Some(9))], Some(9), "a number typed after it"),
+            (vec![EditEvent::set(held, None, "Gain".into(), None)], None, "empty text with no number typed before"),
+            (vec![EditEvent::commit(ID, Mixed::Mixed, None)], None, "empty text over values that differ"),
+            (vec![EditEvent::cancel(ID, CancelReason::HostChanged, None)], None, "a cancel that restores nothing"),
+            (vec![], None, "no event"),
+        ] {
+            let events: EditEvents<Option<i32>> = events.into_iter().collect();
+            assert_eq!(events.landed_number().copied(), number, "{why}");
+            assert_eq!(events.filter_map_or_cancel(|number| number).landed().copied(), number, "{why}, as the edit of a number");
+        }
     }
 }

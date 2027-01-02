@@ -460,7 +460,7 @@ impl Body<'_> {
                 let opacity = f64::from(style.opacity) * 100.0;
                 let (event, is_empty) =
                     number(ui, &words.opacity, "opacity", opacity, mixed.opacity, 0.0..=100.0, UnitKind::Percent, true, self.edit_target);
-                found.push_number(StrokeField::Opacity, is_empty, event.map(|v| StrokeStyle { opacity: v as f32 / 100.0, ..style.clone() }));
+                found.push_number(StrokeField::Opacity, is_empty, event.map(|v| StrokeStyle { opacity: (v / 100.0) as f32, ..style.clone() }));
             }
         });
     }
