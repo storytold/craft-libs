@@ -3861,18 +3861,20 @@ fn run_grid<R>(
         found(&ctx, true, sub(id, "rows"), room, Vec2::new(measured.rows.len() as f32, 0.0));
         found(&ctx, true, sub(id, "stacked"), room, Vec2::new(f32::from(u8::from(stacked)), 0.0));
     };
-    if !short && again.is_none() {
+    let reserve = |mut rect: Rect, measured: &GridMeasure, least: &[f32]| {
         // The first rows were placed before a later row widened a column, so the cells of this sweep reach less far
         // than the columns they are placed in: the grid takes its columns' widths, or its last column is cut. A fixed
         // column is as wide as the app made it (`rect` holds what runs past it), and any other no narrower than the
         // app's least for it.
-        let width = tracks_width(columns, &measured.columns, gap.x, |i| columns[i].least());
-        let mut rect = rect;
+        let width = tracks_width(columns, &measured.columns, gap.x, |i| least.get(i).copied().unwrap_or_else(|| columns[i].least()));
         match rtl {
             true => rect.min.x = rect.min.x.min(rect.max.x - width),
             false => rect.max.x = rect.max.x.max(rect.min.x + width),
         }
-        ui.advance_cursor_after_rect(rect);
+        rect
+    };
+    if !short && again.is_none() {
+        ui.advance_cursor_after_rect(reserve(rect, &measured, &[]));
         record(&measured, &[], false, ui.available_rect_before_wrap().size());
         return inner;
     }
@@ -3946,6 +3948,8 @@ fn run_grid<R>(
         (inner, rect) = (swept, reach);
         // The real run shares the room out from the widths that gave these heights.
         measured = GridMeasure::new(placed.columns, rows);
+    } else if !stacked {
+        rect = reserve(rect, &measured, &least);
     }
     ui.advance_cursor_after_rect(rect);
     record(&measured, &least, stacked, ui.available_rect_before_wrap().size());
