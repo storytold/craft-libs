@@ -184,6 +184,11 @@ struct TransformDraft<W> {
 }
 
 impl<W> TransformDraft<W> {
+    /// Builds the fields' row with the draft's stored reading and open box.
+    fn row(&self) -> TransformRow {
+        TransformRow { state: self.state, skew_v: self.skew_v, half_turn_scales: self.half_turn_scales, typed: self.typed_reading, flat: self.flat }
+    }
+
     fn reading(&self) -> Reading {
         Reading::new(self.skew_v, self.half_turn_scales).as_typed(self.typed_reading)
     }
@@ -285,7 +290,15 @@ impl KeptEdit {
     fn apply<W>(self, draft: &mut TransformDraft<W>, paired: bool) {
         match self {
             Self::Preset(preset) => draft.apply_preset(preset, paired),
-            Self::Pivot(anchor) => draft.state.pivot = draft.state.point_at(anchor),
+            Self::Pivot(anchor) => {
+                if draft.warp.is_none()
+                    && let Some(row) = draft.row().flat_at_reference(anchor, draft.frame)
+                {
+                    (draft.state, draft.flat) = (row.state, row.flat);
+                } else {
+                    draft.state.pivot = draft.state.point_at(anchor);
+                }
+            }
         }
     }
 }
@@ -433,10 +446,7 @@ impl<W: TransformWarp> TransformSession<W> {
 
     /// The row the bar's fields show and edit.
     pub(super) fn row(&self) -> TransformRow {
-        let mut row = TransformRow::new(self.draft.state, self.draft.skew_v);
-        (row.half_turn_scales, row.typed) = (self.shown_reading().half_turn, self.draft.typed_reading);
-        row.flat = self.draft.flat;
-        row
+        TransformRow { half_turn_scales: self.shown_reading().half_turn, ..self.draft.row() }
     }
 
     /// The mode the session opens in (Edit › Transform › Rotate opens in Rotate).
@@ -712,15 +722,16 @@ impl<W: TransformWarp> TransformSession<W> {
         });
     }
 
-    /// The point of the box that `event` moves the reference point to: a Set that leaves the corners where they are and
-    /// has another pivot. `None` for any other event.
+    /// Returns the anchor picked by a Set that leaves the corners in place and changes the reference anchor.
+    /// While a warp is open, the fields cannot pick a reference anchor.
     fn picked_reference(&self, event: &EditEvent<TransformRow>) -> Option<Anchor9> {
-        match event {
-            EditEvent::Set { after, .. } if after.state.quad == self.draft.state.quad && after.state.pivot != self.draft.state.pivot => {
-                after.state.anchor_of_pivot()
-            }
-            _ => None,
+        if self.draft.warp.is_none()
+            && let EditEvent::Set { after, .. } = event
+            && after.state.quad == self.draft.state.quad
+        {
+            return after.reference().filter(|&anchor| Some(anchor) != self.row().reference());
         }
+        None
     }
 
     /// Applies a rotate or flip preset as part of one undo step for consecutive calls, even across

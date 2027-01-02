@@ -203,11 +203,10 @@ impl Reader {
         (parse.at == chars.len() && value.is_finite()).then_some((value, parse.tag)).ok_or(NotAValue)
     }
 
-    /// `text` without its whitespace. One whitespace between a digit and exactly three more is a digit-group mark
-    /// (`1 234`, as fr, ru and pl write it with U+0020, U+00A0 or U+202F, whatever the reader's group mark), so the
-    /// number reads whole; any other whitespace between number characters (`1920 1080`, `1 .5`) refuses the text
-    /// rather than merging two numbers. With `either_decimal` both `.` and `,` are number characters, except the
-    /// reader's group mark before exactly three digits.
+    /// Removes whitespace from `text`. A single whitespace between a digit and exactly three more groups the digits
+    /// regardless of the reader's group mark. French, Russian, and Polish write groups such as `1 234` with U+0020,
+    /// U+00A0, or U+202F. Other whitespace between number characters refuses the text (`1920 1080`, `1 .5`).
+    /// The reader counts digits and decimal marks as described by [`Self::is_number_char`].
     fn squeeze(&self, text: &str, either_decimal: bool) -> Result<Vec<char>, NotAValue> {
         let raw: Vec<char> = text.chars().collect();
         let mut chars = Vec::with_capacity(raw.len());
@@ -222,20 +221,38 @@ impl Reader {
             while raw.get(at).is_some_and(|c| c.is_whitespace()) {
                 at += 1;
             }
-            // `mark` is the place whose next character starts the digits that a mark would group.
-            let number_char = |c: &char, mark: usize| {
-                let other_decimal = || either_decimal && matches!(c, '.' | ',') && !(Some(*c) == self.group && three_digits_after(&raw, mark));
-                digit(*c).is_some() || *c == self.decimal || other_decimal()
-            };
-            let before = start.checked_sub(1).and_then(|i| raw.get(i));
-            if before.is_some_and(|c| number_char(c, at - 1)) && raw.get(at).is_some_and(|c| number_char(c, at)) {
-                let group = at == start + 1 && before.is_some_and(|c| digit(*c).is_some()) && three_digits_after(&raw, start);
+            let before = start.checked_sub(1);
+            if before.is_some_and(|mark| self.is_number_char(&raw, mark, at - 1, either_decimal)) && self.is_number_char(&raw, at, at, either_decimal)
+            {
+                let group = at == start + 1 && digit(raw[start - 1]).is_some() && three_digits_after(&raw, start);
                 if !group {
                     return Err(NotAValue);
                 }
             }
         }
         Ok(chars)
+    }
+
+    /// Checks whether the character at `mark` is a digit or can act as a decimal mark at this whitespace boundary.
+    /// With `either_decimal`, dots and commas qualify unless the mark groups exactly three digits after a digit run
+    /// other than a single zero. In the reader's own decimal mode, a dot or comma group mark also qualifies after a
+    /// single zero.
+    /// The character after `group_at` starts the digits that the mark would group.
+    fn is_number_char(&self, chars: &[char], mark: usize, group_at: usize, either_decimal: bool) -> bool {
+        let Some(&c) = chars.get(mark) else { return false };
+        if digit(c).is_some() || c == self.decimal {
+            return true;
+        }
+        if !matches!(c, '.' | ',') {
+            return false;
+        }
+        if Some(c) != self.group {
+            return either_decimal;
+        }
+        let mut before = chars[..mark].iter().rev().skip_while(|c| c.is_whitespace()).map_while(|&c| digit(c));
+        let first = before.next();
+        let single_zero = first == Some(0) && before.next().is_none();
+        if either_decimal { first.is_none() || single_zero || !three_digits_after(chars, group_at) } else { single_zero }
     }
 
     /// Reads a quantity with the locale's decimal mark. In dot and comma locales, the other mark
@@ -872,6 +889,24 @@ mod tests {
         assert_eq!(comma.read("0.125", None), Ok(0.125));
         for text in ["0 .125", "0. 125", "1 .234"] {
             assert_eq!(comma.read(text, None), Err(NotAValue), "{text:?}");
+        }
+    }
+
+    /// A grouping dot that acts as a decimal mark refuses spaces next to it inside a fraction.
+    #[test]
+    fn a_group_mark_used_as_a_decimal_refuses_internal_spaces() {
+        let reader = Reader::new().decimal(',').group('.');
+        assert_eq!(reader.read(".125", None), Ok(0.125));
+        assert_eq!(reader.read(". 125", None), Err(NotAValue));
+        let own = reader.clone().own_decimal_only();
+        for reader in [&reader, &own] {
+            assert_eq!(reader.read("0.125", None), Ok(0.125));
+            for text in ["0. 125", "0 .125"] {
+                assert_eq!(reader.read(text, None), Err(NotAValue), "{text:?}");
+            }
+            for text in ["1 .234", "1. 234"] {
+                assert_eq!(reader.read(text, None), Ok(1234.0), "{text:?}");
+            }
         }
     }
 

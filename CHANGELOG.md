@@ -25,8 +25,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   edit of the cells that were selected before.
 - `LinkedFields` keeps what a field was left with when another of its fields changes in the same pass, unless the check of
   the binding refuses it.
-- In free transform, a preset and a reference point that are set during an edit stay when the edit goes on, and Escape
-  takes back only the edit. A warp that is set during an edit ends the edit and keeps the box.
+- In free transform, a preset and a reference point that are set during an edit, also a point picked in the transform
+  fields, stay when the edit goes on, and Escape takes back only the edit. A warp that is set during an edit ends the edit
+  and keeps the box. `TransformEdit::Pivot` on a box whose width or height is 0 sets the point that the box opens from.
 
 ### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-text, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: Escape in an open list puts back the value from before
 
