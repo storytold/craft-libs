@@ -1898,6 +1898,20 @@ Each is off, or as before, unless the app sets it.
   Before, building it panicked.
 - New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
 
+### craft-imaging: Photo Filter's preset select in a dialog
+
+- In a dialog (`AdjustContext::dialog`), `PhotoFilterEditor`'s preset select stays enabled while Color is selected, and
+  picking a preset selects Filter and sets the preset's colour. The Properties panel keeps the select disabled under
+  Color (storytold/photocraft#25856).
+- The arrow keys in the select's open list preview a preset as a running edit of the value, so Escape puts the colour
+  back; before, the previewed colour stayed. A preview does not select Filter, only a pick does. This holds in the
+  Properties panel too: under Filter, hosts get `Begin`, `Update` and `Commit` or `Cancel` where each previewed preset
+  was a `Set`.
+- The "Custom" entry stays in the open list while a preview runs from a custom colour, so Enter picks the preset that
+  was previewed; before, the entries moved up one and Enter picked the next preset.
+- The adjustment editors' `edit.shown` is the restored value in the pass that cancels a gesture, not the proposal the
+  cancel withdrew.
+
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
 - New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or
