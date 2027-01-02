@@ -878,6 +878,7 @@ fn add_missing_faces(faces: &mut Vec<Face>, new: Vec<Face>) {
     faces.retain(|face| !accepted.contains(&face.info.index));
     faces.extend(added);
     faces.sort_by_key(|face| face.info.index);
+    faces.truncate(scan::MAX_FILE_FACES);
 }
 
 /// Whether two reads of a file gave the same: its faces in the same order, with what they say and the names they answer

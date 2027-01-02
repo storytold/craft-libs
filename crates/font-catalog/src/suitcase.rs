@@ -164,12 +164,11 @@ pub(crate) fn read_fonts(path: &Path, confinement: Option<&Confinement>) -> io::
 
 /// [`read_fonts`], and the metadata of the opened resource fork: its size, and the times and number of the file it is in.
 pub(crate) fn scan_fonts(path: &Path, confinement: Option<&Confinement>) -> io::Result<(Vec<Vec<u8>>, Option<std::fs::Metadata>)> {
-    let (fork, opened) = read_fork(path, MAX_FORK, confinement)?;
+    let (fork, opened) = scan_fork(path, u64::MAX, confinement)?;
     Ok((sfnt_resources(&fork).into_iter().map(<[u8]>::to_vec).collect(), opened))
 }
 
-/// The bytes reading the file at `path` holds in memory at most: for a suitcase font its resource fork and the fonts
-/// copied out of it, at most [`MAX_FORK`] each; 0 for any other file, which is read in parts.
+/// The read budget includes space for owned copies of suitcase fonts. A scan borrows the fonts from the fork.
 pub(crate) fn read_cost(path: &Path) -> u64 {
     if is_suitcase(path) { fork_len(path).min(MAX_FORK).saturating_mul(2) } else { 0 }
 }
@@ -240,14 +239,23 @@ fn open_fork(path: &Path, confinement: Option<&Confinement>) -> io::Result<File>
     Ok(file)
 }
 
-/// The first `limit` bytes of the file's resource fork, and the opened fork's metadata after they were read.
+/// Read up to [`MAX_FORK`] bytes from the confined fork. Return no bytes if the fork exceeds `max_read`.
+/// The metadata comes from the open file after the read.
 #[cfg(any(target_os = "macos", test))]
-fn read_fork(path: &Path, limit: u64, confinement: Option<&Confinement>) -> io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
+pub(super) fn scan_fork(path: &Path, max_read: u64, confinement: Option<&Confinement>) -> io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
     let file = open_fork(path, confinement)?;
-    let fork = read_measured(&file, file.metadata()?.len(), limit)?;
+    let before = file.metadata()?;
+    if before.len() > max_read {
+        return Ok((Vec::new(), Some(before)));
+    }
+    let fork = read_measured(&file, before.len(), max_read.min(MAX_FORK))?;
     #[cfg(test)]
     tests::FORK_BYTES.set(tests::FORK_BYTES.get() + fork.len() as u64);
-    Ok((fork, file.metadata().ok()))
+    let opened = file.metadata().ok();
+    if opened.as_ref().is_some_and(|meta| meta.len() > max_read) {
+        return Ok((Vec::new(), opened));
+    }
+    Ok((fork, opened))
 }
 
 /// The first `limit` bytes of `fork`, which had `size` bytes when it was opened. An error when it ends before that, since
@@ -273,7 +281,7 @@ fn open_fork(_: &Path, _: Option<&Confinement>) -> io::Result<File> {
 }
 
 #[cfg(not(any(target_os = "macos", test)))]
-fn read_fork(_: &Path, _: u64, _: Option<&Confinement>) -> io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
+pub(super) fn scan_fork(_: &Path, _: u64, _: Option<&Confinement>) -> io::Result<(Vec<u8>, Option<std::fs::Metadata>)> {
     Ok((Vec::new(), None))
 }
 

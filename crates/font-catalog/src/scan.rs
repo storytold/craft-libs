@@ -311,6 +311,8 @@ const MAX_AXES: usize = 64;
 const MAX_INSTANCES: usize = 512;
 /// The most faces read from a (possibly damaged) collection.
 pub(crate) const MAX_FACES: u32 = 256;
+/// The maximum number of faces from one file in one scan. This limit includes named instances.
+pub(crate) const MAX_FILE_FACES: usize = 8192;
 /// The largest table the scan reads.
 const MAX_TABLE: u32 = 1 << 20;
 
@@ -548,6 +550,10 @@ fn decode_legacy(bytes: &[u8], platform: u16, encoding: &'static encoding_rs::En
 const MAX_NAME_RECORDS: usize = 512;
 /// Distinct strings, with their language, kept per name ID.
 const MAX_NAMES: usize = 128;
+/// Bound the aliases retained for each name ID without dropping a readable primary name.
+const MAX_NAME_TEXT_BYTES: usize = 16 * 1024;
+/// Most bytes of names retained in the named instances of one variable face.
+const MAX_INSTANCE_NAMES: usize = 2 << 20;
 /// Distinct legacy family and style pairs kept per face. The pairs are a product of two name
 /// lists, so they get a budget of their own. Pairs past the cap are dropped in record order, so a
 /// legacy family name that appears only in them gets no alias (intended: bounded work on hostile fonts).
@@ -557,8 +563,11 @@ const MAX_LEGACY_PAIRS: usize = 256;
 /// [`MAX_NAMES`], from the first [`MAX_NAME_RECORDS`] records).
 fn localized(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<(Option<String>, String)> {
     let mut out: Vec<(Option<String>, String)> = Vec::new();
+    let mut left = MAX_NAME_TEXT_BYTES;
     for entry in name_records(font, id).take(MAX_NAME_RECORDS) {
         if !entry.1.is_empty() && !out.contains(&entry) {
+            let Some(next) = left.checked_sub(entry.1.len() + entry.0.as_ref().map_or(0, String::len)) else { continue };
+            left = next;
             out.push(entry);
             if out.len() == MAX_NAMES {
                 break;
@@ -572,8 +581,11 @@ fn localized(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<(Option<String>, S
 /// first [`MAX_NAME_RECORDS`] records), so many language tags sharing one text cannot crowd out another.
 fn all_names(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut left = MAX_NAME_TEXT_BYTES;
     for (_, text) in name_records(font, id).take(MAX_NAME_RECORDS) {
         if !text.is_empty() && !out.contains(&text) {
+            let Some(next) = left.checked_sub(text.len()) else { continue };
+            left = next;
             out.push(text);
             if out.len() == MAX_NAMES {
                 break;
@@ -827,6 +839,14 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
     // Instances may share name IDs, so each ID is looked up once for the face.
     let mut named = std::collections::HashMap::new();
     let mut instance_name = |id: StringId| named.entry(id.to_u16()).or_insert_with(|| name(font, &[id])).clone();
+    let inherited = face.family.len()
+        + face.localized_families.iter().map(|n| n.name.len() + n.language.as_ref().map_or(0, String::len)).sum::<usize>()
+        + keys.families.iter().map(String::len).sum::<usize>();
+    // A rejected instance does not claim its style, so aliases can be needed again.
+    let mut aliases = std::collections::HashMap::new();
+    let mut normalized_names =
+        |id: StringId| aliases.entry(id.to_u16()).or_insert_with(|| all_names(font, id).iter().map(|s| norm(s)).collect::<Vec<_>>()).clone();
+    let mut remaining = MAX_INSTANCE_NAMES;
     for inst in font.named_instances().iter().take(MAX_INSTANCES) {
         let coords: Vec<f32> = inst.user_coords().take(MAX_AXES).collect();
         if coords.len() != tags.len() || coords.iter().any(|c| !c.is_finite()) {
@@ -838,8 +858,8 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
             continue;
         }
         let ps_default = format!("{prefix}-{}", style.replace(' ', ""));
-        taken.push(ns.clone());
         if coords.iter().zip(&defaults).all(|(c, d)| (c - d).abs() < 1e-3) {
+            taken.push(ns.clone());
             keys.styles.push(ns);
             keys.postscript.push(norm(&ps_default));
             continue;
@@ -849,19 +869,24 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
         let width = axis(b"wdth").map_or_else(|| style_width(&style), |w| w.clamp(25.0, 400.0));
         let italic = style_italic(&style) || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0);
         let own_ps = inst.postscript_name_id().and_then(&mut instance_name);
-        let mut styles: Vec<String> = std::iter::once(style.clone()).chain(all_names(font, inst.subfamily_name_id())).map(|s| norm(&s)).collect();
-        let mut postscript: Vec<String> =
-            inst.postscript_name_id().map(|id| all_names(font, id)).unwrap_or_default().iter().map(|n| norm(n)).collect();
+        let mut styles = normalized_names(inst.subfamily_name_id());
+        styles.push(ns.clone());
+        let mut postscript = inst.postscript_name_id().map(&mut normalized_names).unwrap_or_default();
         postscript.push(norm(&ps_default));
         postscript.extend(own_ps.as_deref().map(norm));
         sort_dedup(&mut styles);
         sort_dedup(&mut postscript);
+        let ps = own_ps.unwrap_or(ps_default);
+        let cost = inherited + style.len() + ps.len() + styles.iter().chain(&postscript).map(String::len).sum::<usize>();
+        let Some(next) = remaining.checked_sub(cost) else { continue };
+        remaining = next;
+        taken.push(ns);
         let info = FaceInfo {
             style,
             legacy_family: None,
             legacy_style: None,
             full_name: None,
-            postscript_name: Some(own_ps.unwrap_or(ps_default)),
+            postscript_name: Some(ps),
             weight,
             width,
             italic,
@@ -894,7 +919,11 @@ pub(crate) fn data_faces(data: &[u8], max_faces: u32, path: Option<&Path>, sourc
 pub(crate) fn data_faces_with_color_bitmaps(data: &[u8], max_faces: u32, path: Option<&Path>, source: Source, color_bitmaps: bool) -> Vec<Face> {
     use skrifa::bitmap::{BitmapFormat, BitmapStrikes};
 
+    // Keep the first collection index for each table directory.
+    let offsets = data.get(12..).filter(|_| data.starts_with(b"ttcf")).map(|table| table.as_chunks::<4>().0);
+    let mut seen = HashSet::new();
     (0..face_count(data).min(max_faces))
+        .filter(|&i| offsets.is_none_or(|table| table.get(i as usize).is_some_and(|offset| seen.insert(*offset))))
         .filter_map(|i| Some((i, skrifa::FontRef::from_index(data, i).ok()?)))
         .filter_map(|(i, f)| {
             let kind = Outlines::of(|t| f.table_data(skrifa::Tag::new(t)).is_some()).or_else(|| {
@@ -910,6 +939,7 @@ pub(crate) fn data_faces_with_color_bitmaps(data: &[u8], max_faces: u32, path: O
             Some((i, kind, f))
         })
         .flat_map(|(i, outlines, f)| font_faces(&f, outlines, i, path, source))
+        .take(MAX_FILE_FACES)
         .collect()
 }
 
@@ -992,13 +1022,17 @@ pub(crate) fn confined_faces(
         if size > max_read {
             return Ok(FileFaces::default());
         }
+        let (fork, opened) = crate::suitcase::scan_fork(path, max_read, confinement)?;
+        let size = opened.as_ref().map_or(size, std::fs::Metadata::len);
         let mut faces = Vec::new();
-        let (fonts, opened) = crate::suitcase::scan_fonts(path, confinement)?;
-        for (resource, font) in (0u32..).zip(fonts) {
-            for mut face in data_faces(&font, 1, Some(path), source) {
+        'resources: for (resource, font) in (0u32..).zip(crate::suitcase::sfnt_resources(&fork)) {
+            for mut face in data_faces(font, 1, Some(path), source) {
                 face.info.index = resource;
                 face.info.file_bytes = Some(size);
                 faces.push(face);
+                if faces.len() == MAX_FILE_FACES {
+                    break 'resources;
+                }
             }
         }
         let opened = opened.filter(|_| identify).map(|fork| Identity::of_suitcase(path, &fork));
@@ -1074,8 +1108,10 @@ pub(crate) fn reader_faces(
     } else {
         vec![0]
     };
+    let mut seen = HashSet::new();
     let faces: Vec<Face> = (0u32..)
         .zip(starts)
+        .filter(|(_, start)| seen.insert(*start))
         .filter_map(|(index, start)| {
             let dir = read_at(start.into(), 12)?;
             let tables = usize::from(u16::from_be_bytes(dir.get(4..6)?.try_into().ok()?));
@@ -1103,6 +1139,7 @@ pub(crate) fn reader_faces(
             font.faces(index, Some(path), source)
         })
         .flatten()
+        .take(MAX_FILE_FACES)
         .collect();
     (faces, failed)
 }

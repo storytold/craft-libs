@@ -3289,3 +3289,33 @@ fn a_read_larger_than_the_budget_goes_ahead_alone() {
     drop(small);
     assert_eq!(*budget.held.lock().unwrap(), 0);
 }
+
+/// A collection that lists one font's offset again and again gives that font once, from a file and
+/// from bytes: a small file cannot multiply one font's names into thousands of entries.
+#[test]
+fn a_collection_repeating_one_offset_gives_its_font_once() {
+    let one = font(&spec("Echo Sans", "Regular", 400));
+    let mut ttc = collection(&vec![one; 50]);
+    let first = ttc[12..16].to_vec();
+    for i in 1..50 {
+        ttc[12 + 4 * i..16 + 4 * i].copy_from_slice(&first);
+    }
+    assert_eq!(scan::data_faces(&ttc, scan::MAX_FACES, None, Source::Document).len(), 1);
+    let root = temp("repeated-offsets");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("Echo.ttc");
+    write(&file, ttc);
+    assert_eq!(read_faces(&file, Source::Document).len(), 1);
+}
+
+#[test]
+fn readable_family_names_are_not_limited_to_a_kibibyte() {
+    let family = "x".repeat(513);
+    let record = NameRecord::new(3, 1, 0x409, NameId::new(1), family.clone().into());
+    let mut builder = FontBuilder::new();
+    builder.add_table(&Name::new(vec![record])).unwrap();
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    let faces = crate::scan::data_faces(&builder.build(), 1, None, Source::User);
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].info.family, family);
+}
