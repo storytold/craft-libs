@@ -717,11 +717,22 @@ fn a_number_being_typed_stays_on_its_stop_when_the_fields_turn_to_another() {
                 found.unwrap_or_else(|| panic!("the number field {name}"))
             };
 
-            // The second stop has the typed number already.
-            let target = field(&fixture);
-            fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+            // The second stop has the same number already. A typed transparency waits for Enter, so a drag on its slider
+            // is the running edit there.
             let waits = name == "Transparency";
-            assert_eq!(stop(1) == Some(start.color[0]), waits, "{case}: only a typed transparency waits for Enter");
+            let mut held = None;
+            if waits {
+                let slider = fixture.by_role(Role::SLIDER).into_iter().find(|slider| access::name(fixture.tree(), slider.node) == Some(name));
+                let (from, by) = (slider.unwrap_or_else(|| panic!("the slider {name}")).center(), vec2(20.0, 0.0));
+                fixture.drag_hold_at(from, by);
+                held = Some(from + by);
+                let dragged = stop(1).expect("the first stop").color.a;
+                stops.borrow_mut().color[1].color.a = dragged;
+            } else {
+                let target = field(&fixture);
+                fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+            }
+            assert_ne!(stop(1), Some(start.color[0]), "{case}: the number applies");
             if removed {
                 // The selection keeps its index, which is the second stop's now.
                 let gone = stops.borrow_mut().color.remove(0);
@@ -733,6 +744,9 @@ fn a_number_being_typed_stays_on_its_stop_when_the_fields_turn_to_another() {
 
             let turned = stops.borrow().clone();
             fixture.key(Key::Escape, Modifiers::NONE).settle();
+            if let Some(at) = held {
+                fixture.release_at(at).settle();
+            }
             assert_eq!(*stops.borrow(), turned, "{case}: Escape changes no stop");
 
             let (first, second) = (stop(1), stop(2));
