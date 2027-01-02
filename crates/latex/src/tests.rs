@@ -331,6 +331,93 @@ fn equations_survive_a_round_trip() {
     assert!(md.contains("π r^2"), "{md}");
 }
 
+/// A one-row table of `cells`; `=` before a cell's text makes it a display equation.
+fn table_of(cells: &[&str]) -> Document {
+    use craft_wordmodel::para::InlineObject;
+    let mut t = craft_wordmodel::Table::new(1, cells.len(), 400.0);
+    for (cell, text) in t.rows[0].cells.iter_mut().zip(cells) {
+        let mut p = craft_wordmodel::Paragraph::new();
+        match text.strip_prefix('=') {
+            Some(linear) => {
+                let eq = InlineObject::Equation { linear: linear.into(), display: true, math: Default::default() };
+                p.insert_object(0, eq, &Default::default()).unwrap();
+            }
+            None => {
+                p.insert_text(0, text, &Default::default()).unwrap();
+            }
+        }
+        cell.blocks = vec![craft_wordmodel::para_block(p)];
+    }
+    let mut d = Document::new();
+    d.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Table(t)), craft_wordmodel::para_block(craft_wordmodel::Paragraph::new())];
+    d
+}
+
+/// storytold/wordcraft#6889: an equation set beside its number in a table is an `equation` with
+/// that number, which the text's references to it show, and comes back as a numbered equation.
+#[test]
+fn a_numbered_equation_is_not_a_table() {
+    let tex = export(&table_of(&["", "=a+b", "(1.2)"]));
+    assert!(tex.contains("\\begin{equation}\na+b \\tag{1.2}\n\\end{equation}") && !tex.contains("tabular"), "{tex}");
+    assert!(tex.contains("\\usepackage{amsmath}"), "{tex}");
+    let back = import(tex.as_bytes());
+    let numbered = |b: &craft_wordmodel::Block| match b {
+        craft_wordmodel::Block::Para(p) => {
+            p.objects.iter().any(|o| matches!(o, craft_wordmodel::para::InlineObject::Equation { linear, .. } if linear == "a+b #(1.2)"))
+        }
+        _ => false,
+    };
+    assert!(back.body.iter().any(|b| numbered(b)), "{:?}", back.body);
+    // The number now stands in the equation itself, and is written the same way again.
+    assert!(export(&back).contains("\\begin{equation}\na+b \\tag{1.2}\n\\end{equation}"), "{}", export(&back));
+}
+
+/// A bookmark on the equation or its number stays a link target; a picture beside the number and
+/// a rule in the empty cell keep the table.
+#[test]
+fn a_numbered_equation_keeps_what_its_cells_hold() {
+    use craft_wordmodel::para::InlineObject;
+    let edit = |cell: usize, f: &dyn Fn(&mut craft_wordmodel::Paragraph)| {
+        let mut d = table_of(&["", "=a+b", "(1)"]);
+        let craft_wordmodel::Block::Table(t) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!() };
+        let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut t.rows[0].cells[cell].blocks[0]) else { panic!() };
+        f(p);
+        export(&d)
+    };
+    for cell in [1, 2] {
+        let tex = edit(cell, &|p| {
+            p.insert_object(p.len(), InlineObject::BookmarkEnd { name: "eq".into() }, &Default::default()).unwrap();
+            p.insert_object(0, InlineObject::BookmarkStart { name: "eq".into() }, &Default::default()).unwrap();
+        });
+        assert!(tex.contains("\\hypertarget{eq}{}\n\\begin{equation}\na+b \\tag{1}"), "{tex}");
+    }
+    let ruled = edit(0, &|p| {
+        let line = craft_wordmodel::props::Border::single(1.0);
+        p.props.borders = Some(craft_wordmodel::props::Borders { bottom: Some(line), ..Default::default() });
+    });
+    assert!(ruled.contains("tabular"), "{ruled}");
+    // "(" and "1)" with a bold space between them: no number.
+    let spaced = edit(2, &|p| {
+        p.insert_text(1, " ", &craft_wordmodel::CharProps { bold: Some(true), ..Default::default() }).unwrap();
+    });
+    assert!(spaced.contains("tabular"), "{spaced}");
+    let noted = edit(2, &|p| {
+        let eq = InlineObject::Equation { linear: "x".into(), display: false, math: Default::default() };
+        p.insert_object(p.len(), eq, &Default::default()).unwrap();
+    });
+    assert!(noted.contains("tabular"), "{noted}");
+}
+
+/// Any other table stays one: with something in the first cell, no number, words in parentheses,
+/// or an equation that has a number of its own.
+#[test]
+fn other_tables_with_an_equation_stay_tables() {
+    for cells in [["x", "=a+b", "(1)"], ["", "=a+b", "1"], ["", "=a+b", "(see text)"], ["", "=a+b#(3)", "(1)"], ["", "a+b", "(1)"]] {
+        let tex = export(&table_of(&cells));
+        assert!(tex.contains("tabular") && !tex.contains("begin{equation}"), "{cells:?}: {tex}");
+    }
+}
+
 #[test]
 fn leading_brackets_stay_text() {
     // `\item [x]` and `\\ [1]` would read the bracket as an optional argument.

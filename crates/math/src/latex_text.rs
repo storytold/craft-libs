@@ -504,6 +504,54 @@ fn wrap_part(s: &str) -> String {
     if s.chars().count() == 1 || (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit())) { s.to_string() } else { format!("({s})") }
 }
 
+/// Do the tokens from `pos` on typeset nothing: spaces and `\label`s?
+fn shows_nothing(t: &[MTok], mut pos: usize) -> bool {
+    while let Some(tok) = t.get(pos) {
+        match tok {
+            MTok::Char(c) if c.is_whitespace() => pos += 1,
+            MTok::Cmd(name) if name == "label" => {
+                pos += 1;
+                while matches!(t.get(pos), Some(MTok::Char(c)) if c.is_whitespace()) {
+                    pos += 1;
+                }
+                // Its name, up to the brace closing it (a label holds no group), or one character.
+                if t.get(pos) == Some(&MTok::Open) {
+                    while t.get(pos).is_some_and(|x| *x != MTok::Close) {
+                        pos += 1;
+                    }
+                }
+                pos += 1;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Has the equation several rows (`\\` outside an inner environment, as in an `align`)?
+fn has_rows(t: &[MTok]) -> bool {
+    let mut inner = 0usize;
+    t.iter().any(|tok| {
+        match tok {
+            MTok::Cmd(name) if name == "begin" => inner = inner.saturating_add(1),
+            MTok::Cmd(name) if name == "end" => inner = inner.saturating_sub(1),
+            // A group may break its own lines (`\substack{i\\j}`).
+            MTok::Open => inner = inner.saturating_add(1),
+            MTok::Close => inner = inner.saturating_sub(1),
+            MTok::Cmd(name) => return inner == 0 && matches!(name.as_str(), "\\" | "cr"),
+            _ => {}
+        }
+        false
+    })
+}
+
+/// The `2` or `1.2` of an equation number `(2)` or `(1.2)`; `None` for other text.
+pub fn equation_number(text: &str) -> Option<&str> {
+    let number = text.trim().strip_prefix('(')?.strip_suffix(')')?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '\u{2013}' | '\u{2014}');
+    (!number.is_empty() && number.len() <= 40 && number.chars().all(plain)).then_some(number)
+}
+
 fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
     let mut o = String::new();
     while let Some(tok) = t.get(*pos) {
@@ -598,8 +646,21 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                     "!" | "limits" | "nolimits" | "nonumber" | "notag" => {}
                     "\\" | "cr" => o.push(' '),
                     "{" | "}" | "%" | "#" | "&" | "$" | "_" => o.push_str(name),
-                    "label" | "tag" => {
+                    "label" => {
                         let _ = math_arg(t, pos, depth);
+                    }
+                    // The number of the whole equation, at its end: the linear format's `#(1)`.
+                    // A row's own number among several rows has no place there and is left out,
+                    // as is one that isn't shown as a number in parentheses.
+                    "tag" => {
+                        let starred = t.get(*pos) == Some(&MTok::Char('*'));
+                        *pos += usize::from(starred);
+                        let number = math_arg(t, pos, depth);
+                        let shown = if starred { number.trim().to_string() } else { format!("({})", number.trim()) };
+                        if depth == 0 && equation_number(&shown).is_some() && shows_nothing(t, *pos) && !has_rows(t) {
+                            o.push('#');
+                            o.push_str(&shown);
+                        }
                     }
                     n if MATH_FUNCTIONS.contains(&n) => {
                         o.push_str(n);
@@ -631,6 +692,16 @@ mod tests {
     fn math_conversions() {
         for (tex, linear) in [
             (r"\frac{1}{2}", "1/2"),
+            (r"a+b \tag{1.2}", "a+b #(1.2)"),
+            (r"a+b \tag*{(A)}", "a+b #(A)"),
+            (r"a \tag{1} \\ b", "a b"),
+            (r"a&=b \tag{1}\\c&=d \tag{2}", "a =b c =d"),
+            (r"x=1 \tag{2}\label{eq:x} ", "x=1 #(2)"),
+            (r"x=1 \tag{2}\label {eq:x}", "x=1 #(2)"),
+            (r"x=1 \tag{2}\label x + y", "x=1 + y"),
+            (r"x \tag*{A}", "x"),
+            (r"\sum_{\substack{i\\j}} x \tag{4}", r"∑_(\substack i j) x #(4)"),
+            (r"\begin{matrix}a\\b\end{matrix} \tag{3}", "a b #(3)"),
             (r"x_{i}^{2}", "x_i^2"),
             (r"x^{10}", "x^10"),
             (r"e^{i\pi}", "e^(iπ)"),
