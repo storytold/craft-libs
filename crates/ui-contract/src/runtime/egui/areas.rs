@@ -673,6 +673,13 @@ pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
         let viewport = input.viewport();
         (viewport.monitor_size, viewport.inner_rect, craft_window::desktop::WindowState::of(viewport))
     });
+    #[cfg(target_os = "macos")]
+    if state != craft_window::desktop::WindowState::FullScreen
+        && let Some(window) = inner
+        && let Some(visible) = craft_window::desktop::visible_part_on_appkit_screens(content, window, ctx.zoom_factor())
+    {
+        return visible;
+    }
     if state != craft_window::desktop::WindowState::FullScreen
         && let Some(window) = inner
         && let Some(visible) = craft_window::desktop::visible_part_on_monitors(
