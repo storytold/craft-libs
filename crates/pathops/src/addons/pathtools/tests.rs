@@ -336,6 +336,20 @@ fn an_end_goes_back_to_a_point_that_its_arc_also_meets() {
     assert!(len < 0.0, "{len}");
     let left = extend_open(&path, false, len, ExtendMode::Arc).unwrap();
     assert!(length(&left) < 1.0, "{}", length(&left));
+
+    // The same point inside a curve, where the distance measured to the path is a rounding error. The curve ends where the
+    // quarter starts, and its first point is the one that puts the parameter `t` at `far`.
+    let (t, out, back, joint) = (0.37, pt(1000.0, -250.0), pt(1080.0, -260.0), path.anchors[1].p);
+    let rest = far - CubicBez::new(Point::ZERO, out, back, joint).eval(t);
+    let first = (rest / (1.0 - t).powi(3)).to_point();
+    path.anchors[0] = Anchor::with_handles(first, first, out);
+    path.anchors[1].h_in = back;
+    let len = extend_length_to(&path, false, far, ExtendMode::Arc).unwrap();
+    assert!(len < 0.0, "{len}");
+    let left = extend_open(&path, false, len, ExtendMode::Arc).unwrap();
+    let end = left.anchors.last().unwrap().p;
+    assert!(end.distance(far) < 1e-4, "{end:?}");
+    assert_eq!(extend_length_to(&left, false, far, ExtendMode::Arc), Some(0.0));
 }
 
 #[test]

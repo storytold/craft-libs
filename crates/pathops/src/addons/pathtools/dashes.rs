@@ -152,7 +152,8 @@ fn spans(len: f64, DashSpec { dash, gap, fit }: DashSpec, whole_loop: bool, room
     } else {
         SAME_LENGTH
     };
-    let end = len - (len * 1e-9).max(shortest).min(dash.min(len) / 2.0);
+    // A rest shorter than `TINY` is never cut, so it counts as no piece.
+    let end = len - (len * 1e-9).max(shortest).min(dash.min(len) / 2.0).max(TINY);
     let most = (end / (dash + gap)).ceil() * if gap > 0.0 { 2.0 } else { 1.0 };
     if !(most.is_finite() && most <= room as f64) {
         return None;
@@ -290,7 +291,8 @@ mod tests {
     }
 
     /// A rest shorter than a ten-thousandth of a point is a part of the last dash, and a longer one is a piece. A run or
-    /// a dash that is that short itself still makes pieces, and the last one ends where the run does.
+    /// a dash that is that short itself still makes pieces, and the last one ends where the run does. The run is divided
+    /// when exactly as many pieces as it makes are allowed.
     #[test]
     fn a_rest_shorter_than_a_ten_thousandth_of_a_point_belongs_to_the_last_dash() {
         for (len, dash, count) in [
@@ -302,8 +304,9 @@ mod tests {
             (4e-5, 1e-5, 4),
             (4.4e-5, 1e-5, 4),
             (4.6e-5, 1e-5, 5),
+            (2.4e-9, 1.5e-9, 1),
         ] {
-            let pieces = divide_dashes(&line(len), None, DashSpec { dash, ..EXACT }, 100).unwrap();
+            let pieces = divide_dashes(&line(len), None, DashSpec { dash, ..EXACT }, count).unwrap();
             assert_eq!(pieces.len(), count, "{len} by {dash}");
             assert_eq!(pieces[count - 1].0.anchors.last().unwrap().p, Point::new(len, 0.0), "{len} by {dash}");
         }

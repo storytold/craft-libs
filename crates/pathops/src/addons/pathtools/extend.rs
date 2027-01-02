@@ -94,7 +94,8 @@ fn extend_end(s: SubPath, length: f64, mode: ExtendMode) -> Option<SubPath> {
 
 /// The length (pt) [`extend_open`] takes to bring the end of `sp` nearest `to`: positive along the
 /// way `mode` carries the end on, negative back along the path (never all of it). When a place on
-/// the path is as near as the nearest one on the extension, the end goes back to it. The length is
+/// the path is as near as the nearest one on the extension, or `to` lies on the path within a
+/// ten-thousandth of a point, the end goes back to it. The length is
 /// 0 when the end is less than a ten-thousandth of a point away from its place. `None` when there is
 /// no such end.
 pub fn extend_length_to(sp: &SubPath, at_start: bool, to: Point, mode: ExtendMode) -> Option<f64> {
@@ -117,7 +118,8 @@ pub fn extend_length_to(sp: &SubPath, at_start: bool, to: Point, mode: ExtendMod
     let ext = if arc.is_some() { s } else { extend_end(s, probe, mode)? };
     let (seg, t, off) = nearest_on(&ext, to)?;
     let change = match arc {
-        Some((len, left)) if left < off => len,
+        // The path itself is the place of a point on it, although the distance measured there is not exactly 0.
+        Some((len, left)) if left < off && off > SAME_LENGTH => len,
         _ => {
             let before: f64 = (0..seg).map(|k| ext.segment(k).arclen(ACCURACY)).sum();
             let along = before + ext.segment(seg).subsegment(0.0..t).arclen(ACCURACY);
