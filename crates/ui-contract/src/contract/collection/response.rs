@@ -3,7 +3,7 @@
 use super::drops::DropAt;
 use super::events::{CollectionEvent, ContextMenuRequest, ReorderMove};
 use super::props::{CollectionProps, SelectMode};
-use craft_behavior::ColumnKey;
+use craft_behavior::{ColumnKey, PressStart};
 use egui::Response;
 use std::ops::Range;
 
@@ -28,6 +28,15 @@ pub struct CollectionResponse<K, E> {
     /// The click count of the press behind this pass's `Activate`: 2 for the second click of a double click, 0 when a
     /// key or no pointer activated.
     pub activation_clicks: u8,
+    /// The row a primary press went down on, and the press. `None` for a press on a part of a row, on a toggle cell and
+    /// for a Cmd press where the collection takes `command_click`. A press whose input shares a pass with the release of
+    /// the one before is reported in the next pass, and not at all when it is released in that pass too with another
+    /// press after it.
+    pub pressed: Option<(K, PressStart)>,
+    /// The press whose release picked its row this pass: a plain press on a row picks it when it ends as a click, so a
+    /// drag can carry the row. `None` for every other pick: by a key, by the wheel, by a press as it goes down, and by a
+    /// release that narrows a multiple selection to its row or clicks a section or a row's thumbnail.
+    pub picked_by: Option<PressStart>,
     /// While a drag is over the collection, the drop its release would make; `None` when the collection would take
     /// none. An app previews it (a layer move on the canvas); the drop itself comes as its event.
     pub pending_drop: Option<PendingDrop<K>>,
@@ -55,7 +64,7 @@ pub enum PendingDrop<K> {
 impl<K, E> CollectionResponse<K, E> {
     pub(crate) fn new(
         response: Response,
-        ItemsOut { events, shown, activation_clicks, pending_drop, hovered, menu, auto_scrolling }: ItemsOut<K, E>,
+        ItemsOut { events, shown, activation_clicks, pressed, picked_by, pending_drop, hovered, menu, auto_scrolling }: ItemsOut<K, E>,
         visible: Range<usize>,
         gestures: Gestures,
     ) -> Self {
@@ -68,6 +77,8 @@ impl<K, E> CollectionResponse<K, E> {
             rename: gestures.rename,
             reorder: gestures.reorder,
             activation_clicks,
+            pressed,
+            picked_by,
             pending_drop,
             hovered,
             menu,
@@ -93,6 +104,8 @@ impl<K, E> CollectionResponse<K, E> {
             rename: self.rename,
             reorder: self.reorder,
             activation_clicks: self.activation_clicks,
+            pressed: self.pressed,
+            picked_by: self.picked_by,
             pending_drop: self.pending_drop,
             hovered: self.hovered,
             menu: self.menu,
@@ -112,6 +125,8 @@ pub(crate) struct ItemsOut<K, E> {
     pub(crate) events: Vec<CollectionEvent<K, E>>,
     pub(crate) shown: Vec<ShownRow<K>>,
     pub(crate) activation_clicks: u8,
+    pub(crate) pressed: Option<(K, PressStart)>,
+    pub(crate) picked_by: Option<PressStart>,
     pub(crate) pending_drop: Option<PendingDrop<K>>,
     pub(crate) hovered: Option<K>,
     pub(crate) menu: Option<ContextMenuRequest<K>>,
@@ -120,7 +135,17 @@ pub(crate) struct ItemsOut<K, E> {
 
 impl<K, E> Default for ItemsOut<K, E> {
     fn default() -> Self {
-        ItemsOut { events: Vec::new(), shown: Vec::new(), activation_clicks: 0, pending_drop: None, hovered: None, menu: None, auto_scrolling: false }
+        ItemsOut {
+            events: Vec::new(),
+            shown: Vec::new(),
+            activation_clicks: 0,
+            pressed: None,
+            picked_by: None,
+            pending_drop: None,
+            hovered: None,
+            menu: None,
+            auto_scrolling: false,
+        }
     }
 }
 

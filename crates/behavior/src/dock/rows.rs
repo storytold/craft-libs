@@ -2,7 +2,8 @@
 //!
 //! A split holds shares or lengths of its own room, so what a row is high follows from the area's height and the
 //! panels' limits. Only the renderer knows both: it notes the heights it drew on the workspace
-//! ([`Workspace::note_row_heights`](super::Workspace::note_row_heights)). An edit before the next drawing moves the note
+//! ([`Workspace::note_row_heights`](super::Workspace::note_row_heights)), a minimized row at the height it opens at
+//! rather than its strip's. An edit before the next drawing moves the note
 //! along by the new splits. Without a note a close or reopen changes no
 //! split, and the neighbour in the split takes or gives the room.
 

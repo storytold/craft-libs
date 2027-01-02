@@ -109,6 +109,47 @@ fn the_hit_reach_is_one_read_in_a_scope_and_from_the_context() {
 }
 
 #[trial]
+fn resize_invalidates_window_bounds_but_keeps_independent_focus_and_frame_readers() {
+    use craft_host::target::{Os, WindowChrome};
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::layer_room;
+    use craft_ui::runtime::windows::WindowHost;
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs};
+    use craft_window::policy::Frame;
+    use egui::{Event, Rect, pos2, vec2};
+
+    let mut fixture = Fixture::new(|ui| {
+        let host = WindowHost::of(ui.ctx());
+        let focused = host.focused(host.current());
+        let native = host.frame() == Frame::Native;
+        let width = layer_room(ui.ctx()).width();
+        in_region(ui, Rect::from_min_size(pos2(20.0, 20.0), vec2(160.0, 100.0)), |ui| {
+            let window = MemoView::new("window", (), |_, ui| {
+                let _ = ui.allocate_space(vec2(50.0, 24.0));
+                let host = WindowHost::of(ui.ctx());
+                (host.focused(host.current()), host.frame() == Frame::Native)
+            })
+            .show(ui);
+            let room = MemoView::new("room", (), |_, ui| {
+                let _ = ui.allocate_space(vec2(50.0, 24.0));
+                layer_room(ui.ctx()).width()
+            })
+            .show(ui);
+            assert_eq!(window, Some((focused, native)), "a focus or frame change reaches its reader");
+            assert_eq!(room, Some(width), "a popup always sees its current placement bounds");
+        });
+    });
+    fixture.os(Os::Windows).chrome(WindowChrome::Native).window(vec2(640.0, 400.0)).settle();
+    fixture.window(vec2(520.0, 400.0)).frame(vec![]);
+    let runs: Vec<_> = last_frame_memo_runs(fixture.ctx()).into_iter().map(|(_, _, run)| run).collect();
+    assert_eq!(runs, [MemoRun::Replayed, MemoRun::Ran], "only the reader of the available width runs");
+
+    fixture.frame(vec![Event::WindowFocused(false)]).frame(vec![Event::WindowFocused(true)]);
+    fixture.chrome(WindowChrome::Integrated).frame(vec![]);
+}
+
+#[trial]
 fn resize_geometry_runs_only_memo_views_that_read_it() {
     use craft_ui::contract::overlay::PopupRegion;
     use craft_ui::contract::{MemoProps, MemoView};

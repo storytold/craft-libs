@@ -144,6 +144,41 @@ pub struct PassPointer {
     pub gesture: bool,
 }
 
+/// The presses of any button the windows of one context took, those an open layer absorbed included.
+#[derive(Default)]
+pub(crate) struct PressCount {
+    count: u64,
+    /// The last presses, the newest first: a press can reach its target a pass or two after the pointer read it, with
+    /// later presses read since. Each belongs to the viewport that read it: two windows can take presses at the same
+    /// place, time and click count.
+    recent: std::collections::VecDeque<(ViewportId, PressStart, TakenPress)>,
+}
+
+/// How many presses [`taken_press`] knows.
+const TAKEN_PRESSES: usize = 8;
+
+/// A press as the pointer read it: a component hears of a press in a later pass than the pointer when the release of
+/// the one before came in the same pass, and the pass's own facts are another's by then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TakenPress {
+    /// The press's number among the presses of any button the windows of the egui context took. Two presses came one
+    /// right after the other when their numbers differ by one.
+    pub number: u64,
+    /// The modifiers held at the press, latched ones included.
+    pub mods: Mods,
+}
+
+/// What the pointer read with the press `press` in the viewport whose pass runs; `None` for one several presses ago,
+/// or one another viewport took.
+pub fn taken_press(ctx: &Context, press: &PressStart) -> Option<TakenPress> {
+    let viewport = pass::current_viewport(ctx);
+    let is = |held: &PressStart| (held.origin, held.button, held.time, held.clicks) == (press.origin, press.button, press.time, press.clicks);
+    crate::runtime::pass_state::with::<PressCount, _>(ctx, |presses| {
+        presses.recent.iter().find(|(own, held, _)| *own == viewport && is(held)).map(|(_, _, taken)| *taken)
+    })
+}
+
 /// Ends the open press an owner holds in a viewport with a reason, and returns whether the owner holds one there.
 type PressCanceller = fn(&Context, ViewportId, Id, PressCancel) -> bool;
 
@@ -566,6 +601,17 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     // input::pointer_read emits Moved for Event::PointerMoved, including entry into the window. Its event
     // list is empty on a rerun; a button or modifier at a held position cannot become movement.
     let move_event = read.events.iter().any(|event| matches!(event, PointerEvent::Moved { .. }));
+    // A second pass of a frame brings no press event, so no press counts twice.
+    let absorbed = crate::runtime::overlay::absorbed_press_raw(ctx).is_some();
+    if press.is_some() || absorbed {
+        crate::runtime::pass_state::with::<PressCount, _>(ctx, |presses| {
+            presses.count += 1;
+            if let Some(press) = press {
+                presses.recent.truncate(TAKEN_PRESSES - 1);
+                presses.recent.push_front((viewport, press, TakenPress { number: presses.count, mods: press_mods.unwrap_or(mods) }));
+            }
+        });
+    }
     let pass_pointer = PassPointer {
         frame: Some(frame),
         events,
@@ -601,7 +647,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         // Track held buttons as part of the press state. A press, release or recorded outside press bumps it;
         // of the outside presses the layer stack records, only a primary press is taken before egui sees it.
         inputs::observe(ctx, Input::Press, frame.buttons);
-        if frame.press.is_some() || frame.release.is_some() || crate::runtime::overlay::absorbed_press_raw(ctx).is_some() {
+        if frame.press.is_some() || frame.release.is_some() || absorbed {
             inputs::bump(ctx, Input::Press);
         }
     }
@@ -1294,47 +1340,62 @@ fn layer_at_in(ctx: &Context, viewport: ViewportId, at: Pos2) -> Option<Layer> {
 /// part under the pointer changes, so the frame would look the same; the move stays in egui's input for the next pass.
 pub fn move_needs_pass(ctx: &Context, viewport: ViewportId, from: Option<Pos2>, to: Pos2) -> bool {
     let Some(from) = from else { return true };
-    if drag::runs_elsewhere(ctx, viewport) || drag::running(ctx) {
+
+    // Borrow the parked state once for all checks between passes
+    crate::runtime::pass_state::in_tree(ctx, || {
+        if drag::running(ctx) {
+            return true;
+        }
+
+        let follows =
+            PerViewport::<Shapes>::with(ctx, viewport, |record| record.this_follows.iter().any(|rect| rect.contains(from) || rect.contains(to)));
+        if follows || from == to {
+            return follows;
+        }
+
+        ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to) || shapes_changed(ctx, viewport, from, to)
+    })
+}
+
+/// Check both points against each root together. A single changed hit is enough, even if that shape
+/// wins neither hover nor press: a component can read all the parts under the pointer.
+fn shapes_changed(ctx: &Context, viewport: ViewportId, from: Pos2, to: Pos2) -> bool {
+    let layer = layer_at_in(ctx, viewport, from);
+    if layer != layer_at_in(ctx, viewport, to) {
         return true;
     }
-    let follows =
-        PerViewport::<Shapes>::with(ctx, viewport, |record| record.this_follows.iter().any(|rect| rect.contains(from) || rect.contains(to)));
-    follows || ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to) || shapes_under(ctx, viewport, from) != shapes_under(ctx, viewport, to)
-}
 
-/// The layer under `at` and, for each root with component shapes there that hit it as the last finished pass of
-/// `viewport` recorded them, the root, the indices of those shapes in the root's record and the ones that win its hover
-/// and its press: overlapping shapes can hit both points while the nearest centre picks another winner.
-fn shapes_under(ctx: &Context, viewport: ViewportId, at: Pos2) -> (Option<Layer>, Vec<UnderRoot>) {
-    let Some(layer) = layer_at_in(ctx, viewport, at) else { return (None, Vec::new()) };
-    let point = areas::layer_map(ctx, layer).map_or(at, |map| map.to_layer(at));
-    let hit = PerViewport::<Shapes>::with(ctx, viewport, |record| {
-        record.this.get(&layer).map_or_else(Vec::new, |roots| {
-            let mut hit: Vec<UnderRoot> = roots
-                .iter()
-                .filter_map(|(root, entry)| {
-                    let indices: Vec<usize> = (0..entry.shapes.len().min(entry.placed.len()))
-                        .filter(|&index| entry.placed[index].clip.contains(point) && entry.shapes[index].hits(point))
-                        .collect();
-                    if indices.is_empty() {
-                        return None;
+    let Some(layer) = layer else { return false };
+    let (from, to) = areas::layer_map(ctx, layer).map_or((from, to), |map| (map.to_layer(from), map.to_layer(to)));
+    PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        let Some(roots) = record.this.get(&layer) else { return false };
+        let mut hits = SmallVec::<[Shape<Id>; 3]>::new();
+        for entry in roots.values() {
+            hits.clear();
+            for (shape, placed) in entry.shapes.iter().zip(&entry.placed) {
+                let hit = |point| placed.clip.contains(point) && shape.hits(point);
+                let before = hit(from);
+                if before != hit(to) {
+                    return true;
+                }
+
+                if before {
+                    hits.push(shape.clone());
+                }
+            }
+
+            // A nearer centre can change the winner among the same overlapping shapes
+            if hits.len() > 1 {
+                for kind in [ResolveFor::Hover, ResolveFor::Press] {
+                    if resolve(&hits, from, kind) != resolve(&hits, to, kind) {
+                        return true;
                     }
-                    let shapes: Vec<Shape<Id>> = indices.iter().map(|&index| entry.shapes[index].clone()).collect();
-                    let winner = |kind| resolve(&shapes, point, kind).and_then(|winner| indices.get(winner.index).copied());
-                    let (hover, press) = (winner(ResolveFor::Hover), winner(ResolveFor::Press));
-                    Some((*root, indices, hover, press))
-                })
-                .collect();
-            hit.sort_unstable_by_key(|(root, ..)| root.value());
-            hit
-        })
-    });
-    (Some(layer), hit)
+                }
+            }
+        }
+        false
+    })
 }
-
-/// A root with shapes under a point ([`shapes_under`]): the root, the indices of its shapes that hit the point, and
-/// the indices of the ones that win its hover and its press there.
-type UnderRoot = (Id, Vec<usize>, Option<usize>, Option<usize>);
 
 /// Records that `layer` shows the transformed body of the root `root`, which is itself shown on `parent`: a press on
 /// the body layer reaches the root's own shapes beneath the body's.
