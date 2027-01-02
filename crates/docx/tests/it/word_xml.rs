@@ -255,6 +255,25 @@ fn flat_opc_binary_data_reads_the_same_in_cdata_and_character_references() {
     assert!(media(&format!("&amp;{png}")).is_err());
 }
 
+/// storytold/wordcraft#7357: Word leaves bits set after a picture's last byte.
+#[test]
+fn a_picture_with_bits_after_its_last_byte_is_read() {
+    let engine = base64::engine::general_purpose::STANDARD;
+    let mut png = engine.decode(tiny_png_b64().split_whitespace().collect::<String>()).unwrap();
+    for extra in 0..3 {
+        png.push(extra); // Every length, so with and without padding.
+        let clean = engine.encode(&png);
+        let data = clean.trim_end_matches('=');
+        let (head, last) = data.split_at(data.len() - 1);
+        let unused = if data.len() == clean.len() { 0 } else { 1 };
+        let set = format!("{head}{}{}", char::from(last.as_bytes()[0] + unused), &clean[data.len()..]);
+        for xml in [picture_package(&set, ""), wordml_2003_sample().replace(tiny_png_b64().as_str(), &set)] {
+            let doc = read_xml(xml.as_bytes()).unwrap();
+            assert!(doc.media.values().any(|m| **m == png), "{set}");
+        }
+    }
+}
+
 /// Work anywhere in a Flat OPC file is bounded, not only in the parts that are kept: nesting
 /// and elements no part reader looks at, and repeated part names, count too (#1353).
 #[test]

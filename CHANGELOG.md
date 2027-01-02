@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: pictures in some Word 2003 XML files are no longer left out
+
+- `read_xml` accepts base64 data whose last character has unused bits set, as Word can write it. Before, such a picture in a
+  Word 2003 XML file was left out, and a Word XML Document (Flat OPC) with such a part didn't open.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
