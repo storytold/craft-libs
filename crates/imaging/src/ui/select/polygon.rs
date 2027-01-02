@@ -33,6 +33,10 @@ use super::{Place, Report, SelectEvent, SelectPhase, SelectToolPass, SelectionPr
 /// (module docs). While an outline is open every press goes to the outline. A Cmd press outside the selection is
 /// `ToolAction::Ignored`.
 ///
+/// With [`double_click_closes`](Self::double_click_closes) off, a double-click and a click at the last vertex add
+/// vertices like any other click, so fast clicks close together never close the outline; the click near the first
+/// vertex, Enter and the Cmd-click still do.
+///
 /// While a New outline is open the selection it will replace is hidden: [`replaces_selection`](Self::replaces_selection)
 /// is for the selection overlay's `visible`.
 #[derive(Clone, Debug)]
@@ -47,6 +51,8 @@ pub struct PolygonLassoTool {
     report: Report,
     /// What a dragged selection snaps to.
     snap: SelectSnap,
+    /// A double-click, and a click at the last vertex, close the outline.
+    double_click_closes: bool,
 }
 
 impl Default for PolygonLassoTool {
@@ -68,7 +74,17 @@ impl PolygonLassoTool {
             alt_start: false,
             report: Report::default(),
             snap: SelectSnap::ALL,
+            double_click_closes: true,
         }
+    }
+
+    /// Whether a double-click closes the outline, and with it a click at the last vertex (the second click of a
+    /// double-click lands there); on by default. Off, both add vertices as any other click does, however fast and
+    /// close together, and the outline closes on a click near its first vertex, on Enter and on a Cmd-click. An app
+    /// sets it from a preference, in every pass or when the preference changes.
+    pub fn double_click_closes(&mut self, closes: bool) -> &mut Self {
+        self.double_click_closes = closes;
+        self
     }
 
     /// The options bar's operation for outlines begun from now on.
@@ -116,7 +132,7 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
     /// while an outline is open.
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         let (tool, probe) = (&mut *self.tool, self.probe);
-        tool.draft.set_reach(reach(cx).square());
+        tool.draft.set_reach(reach(cx, tool.double_click_closes).square());
         if tool.draft.for_document(probe.document()).is_some() {
             tool.inside = None;
         }
@@ -195,7 +211,7 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
                 tool.report.push(SelectEvent::Deselect);
             }
             tool.draft.cancel()
-        } else if open && pointer.clicks >= 2 {
+        } else if open && tool.double_click_closes && pointer.clicks >= 2 {
             tool.draft.close()
         } else if open && pointer.mods.cmd {
             tool.draft.close_at(sample(pointer, &place))

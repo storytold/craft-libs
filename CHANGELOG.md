@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: the lassos can be told that a double-click does not close the outline
+
+- `PolygonLassoTool::double_click_closes`, `LassoTool::double_click_closes` and
+  `MagneticLassoTool::double_click_closes` take `false` to keep an outline open through a double-click
+  (storytold/photocraft#36331). The clicks then add points as any other click does, however fast and close together.
+  The Polygonal Lasso and the Lasso's straight segments also stop closing on a click at the last point, which is where
+  the second click of a double-click lands.
+- A click on the first point, Enter, the Polygonal Lasso's Cmd-click and releasing Alt on the Lasso close as before.
+- The default is `true`, so a host that does not call it sees no change.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

@@ -294,6 +294,35 @@ where
     up(rig, point, mods);
 }
 
+/// A click of the hand at `point` with no time since the click before it, so near that one it is the next of its run
+/// (a double-click's second).
+fn fast_click<T: Reports + 'static>(rig: &mut Rig<T>, point: (f64, f64))
+where
+    for<'a> SelectToolPass<'a, T>: CanvasTool,
+{
+    let here = at(point);
+    rig.fixture().frame(vec![pointer::moved(here)]).frame(vec![pointer::press(here)]).frame(vec![pointer::release(here)]).frame(Vec::new());
+}
+
+/// The number of points of the open outline.
+fn outline_points<T: Reports + 'static>(rig: &Rig<T>) -> usize
+where
+    for<'a> SelectToolPass<'a, T>: CanvasTool,
+{
+    match rig.tool().phase() {
+        SelectPhase::Outline { points } => points,
+        phase => panic!("an open outline: {phase:?}"),
+    }
+}
+
+/// The number of points of the one polygon `events` commit.
+fn committed_points(events: &[SelectEvent]) -> usize {
+    match events {
+        [SelectEvent::Commit { shape: SelectionShape::Polygon(points), .. }] => points.len(),
+        _ => panic!("one polygon commit: {events:?}"),
+    }
+}
+
 /// A press, a drag and a release; the events.
 fn stroke(rig: &mut Rig<MarqueeTool>, from: (f64, f64), to: (f64, f64), at_press: Mods, later: Mods) -> Vec<SelectEvent> {
     down(rig, from, at_press);
@@ -831,6 +860,41 @@ fn lasso_alt_clicks_make_straight_segments_that_retract_and_close() {
     assert!(rig.tool_mut().events().is_empty(), "nothing is left to close");
 }
 
+// photocraft#36331: between the Lasso's straight segments a double-click closes the outline. Told that it does not, the
+// Lasso takes the fast clicks of a hand as points: the double-click leaves the outline open, and a click right beside
+// the last point is the next point. Enter and a click on the start still close, with every point.
+#[trial]
+fn a_lasso_told_not_to_close_on_a_double_click_keeps_fast_clicks_as_points() {
+    let double_clicked = |closes: bool| {
+        let mut rig = rig("Lasso", LassoTool::new(), Fake::empty());
+        rig.tool_mut().tool().double_click_closes(closes);
+        focus(&mut rig);
+        hold(&mut rig, Modifiers::ALT);
+        for point in [(100.0, 100.0), (200.0, 100.0), (200.0, 200.0)] {
+            rig.press_at(at(point)).release_at(at(point));
+        }
+        rig.double_press_at(at((120.0, 200.0)));
+        rig
+    };
+    let closing = double_clicked(true);
+    assert_eq!(committed_points(&closing.tool_mut().events()), 4, "by default the double-click closes");
+
+    let mut rig = double_clicked(false);
+    assert!(rig.tool_mut().events().is_empty(), "the double-click leaves the outline open");
+    let doubled = outline_points(&rig);
+    assert!(doubled > 3, "its point is in the outline: {doubled}");
+    fast_click(&mut rig, (122.0, 201.0));
+    let beside = outline_points(&rig);
+    assert!(beside > doubled, "a click beside the last point is the next point: {beside}");
+    press_key(&mut rig, Key::Enter, Modifiers::ALT);
+    assert_eq!(committed_points(&rig.tool_mut().events()), beside, "Enter closes");
+
+    for point in [(100.0, 100.0), (200.0, 100.0), (200.0, 200.0), (100.0, 100.0)] {
+        rig.press_at(at(point)).release_at(at(point));
+    }
+    assert_eq!(committed_points(&rig.tool_mut().events()), 3, "a click on the start closes");
+}
+
 // A plain press inside the selection drags the outline instead of drawing.
 
 // A click outside the selection deselects only when its operation is New: a Shift, Alt or Shift+Alt click, or a plain
@@ -964,6 +1028,33 @@ fn a_polygonal_lasso_closes_by_double_click_or_its_start_and_retracts_by_backspa
     }
     let events = rig.tool_mut().events();
     assert_eq!(events, [polygon(&[(100.0, 100.0), (200.0, 100.0), (200.0, 200.0)], SelectionOperation::New)], "a click on the start closes");
+}
+
+// photocraft#36331: told that a double-click does not close, the Polygonal Lasso takes the fast clicks of a hand as
+// vertices: a double-click leaves the outline open, and a click right beside the last vertex is the next vertex. Enter
+// and a click on the start still close, with every vertex.
+#[trial]
+fn a_polygonal_lasso_told_not_to_close_on_a_double_click_keeps_fast_clicks_as_vertices() {
+    let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
+    rig.tool_mut().tool().double_click_closes(false);
+    focus(&mut rig);
+    for point in [(100.0, 100.0), (200.0, 100.0), (200.0, 200.0)] {
+        click(&mut rig, point, NONE);
+    }
+    rig.double_press_at(at((120.0, 200.0)));
+    assert!(rig.tool_mut().events().is_empty(), "the double-click leaves the outline open");
+    let doubled = outline_points(&rig);
+    assert!(doubled > 3, "its point is a vertex: {doubled}");
+    fast_click(&mut rig, (122.0, 201.0));
+    let beside = outline_points(&rig);
+    assert!(beside > doubled, "a click beside the last vertex is the next vertex: {beside}");
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    assert_eq!(committed_points(&rig.tool_mut().events()), beside, "Enter closes");
+
+    for point in [(100.0, 100.0), (200.0, 100.0), (200.0, 200.0), (100.0, 100.0)] {
+        click(&mut rig, point, NONE);
+    }
+    assert_eq!(committed_points(&rig.tool_mut().events()), 3, "a click on the start closes");
 }
 
 // A Cmd-click on an open outline of two or more vertices adds its point as the last vertex and closes.
@@ -1224,6 +1315,39 @@ fn a_third_press_after_a_closing_double_click_starts_an_outline() {
     assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the second press only closes");
     rig.fixture().frame(vec![pointer::press(here)]);
     assert_eq!(rig.tool().phase(), SelectPhase::Outline { points: 1 }, "the third press starts an outline");
+}
+
+// photocraft#36331: told that a double-click does not close, the Magnetic Lasso keeps its outline open through one, and
+// Enter closes it. A click on the start still closes, also as a later press of a fast run, and the press after it is
+// still no click inside the new selection.
+#[trial]
+fn a_magnetic_lasso_told_not_to_close_on_a_double_click_closes_on_enter_or_its_start() {
+    let (mut rig, _) = magnetic();
+    rig.tool_mut().tool().double_click_closes(false);
+    click(&mut rig, pt(on(0.0)), NONE);
+    glide_along(&mut rig, 0.0, 1.5);
+    rig.double_press_at(at(pt(on(1.5))));
+    assert!(rig.tool_mut().events().is_empty(), "the double-click leaves the outline open");
+    assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }));
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    assert!(committed_points(&rig.tool_mut().events()) >= 3, "Enter closes");
+
+    let (mut rig, _) = magnetic();
+    rig.tool_mut().tool().double_click_closes(false);
+    click(&mut rig, pt(on(0.0)), NONE);
+    // Round the circle to just outside the start's closing square. The next click, inside the square, is near enough
+    // to be the second of the run.
+    let (outside, inside) = (std::f64::consts::TAU - 0.045, std::f64::consts::TAU - 0.0125);
+    glide_along(&mut rig, 0.0, outside);
+    rig.fixture().advance(1.0);
+    rig.tool_mut().probe = Fake::selected(Rect::new(0.0, 0.0, 400.0, 300.0));
+    fast_click(&mut rig, pt(on(outside)));
+    assert!(rig.tool_mut().events().is_empty(), "a click outside the square fastens a point");
+    fast_click(&mut rig, pt(on(inside)));
+    fast_click(&mut rig, pt(on(inside)));
+    let events = rig.tool_mut().events();
+    assert!(matches!(events.as_slice(), [SelectEvent::Commit { .. }]), "the run's click on the start only closes: {events:?}");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle);
 }
 
 /// A hover to `point`.
