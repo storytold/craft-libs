@@ -9499,6 +9499,16 @@ Breaking (migrate as shown):
   Affected app: SoundCraft (the literal in `window_view`, `crates/ui-egui/src/panels/plugins.rs`). There is no additive
   form: the file is this struct's serde form.
 
+### craft-scraft-format: the S-Curve Equal Power fade shape
+
+- `FadeShape::SCurvePower`: an S-curve with equal power, so a fade-in and the fade-out that mirrors it keep
+  in² + out² = 1. `FadeShape::from_id` finds it by its label and by its variant name.
+- A session with a clip, in any playlist, that fades with it declares `format_version` 7, so readers up to v6 refuse it
+  with `SessionError::Version`. Other sessions declare the version they did before.
+- Breaking: `FadeShape` gains a variant, so exhaustive matches on it need an arm, and `FadeShape::ALL` changes type from
+  `[FadeShape; 5]` to `[FadeShape; 6]`. No app needs a
+  change: SoundCraft only iterates over `ALL`.
+
 ### craft-behavior, craft-ui-canvas, craft-draw: a guide drawn across one board pulls only there
 
 - `SnapTarget::pulls_within` limits where along its line a target pulls, also with `SnapTargets::reach_past_spans`. A
