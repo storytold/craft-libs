@@ -89,12 +89,7 @@ pub fn transition(w: &mut Writer, x: &mut Exp, o: &mut Out, t: &Transition) {
         _ => "p14",
     };
     w.tag("mc:Choice").list(ch.a("Requires", req)).open();
-    w.tag("p:transition")
-        .attr("spd", spd)
-        .attr_opt("p14:dur", (!is_none).then_some(dur))
-        .attr_opt("advClick", adv_click)
-        .attr_opt("advTm", adv_tm)
-        .open();
+    w.tag("p:transition").attr("spd", spd).attr("p14:dur", dur).attr_opt("advClick", adv_click).attr_opt("advTm", adv_tm).open();
     if !is_none {
         w.raw(effect.as_str());
     }
