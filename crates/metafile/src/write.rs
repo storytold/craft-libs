@@ -144,7 +144,8 @@ pub struct Wmf {
     pub turned_images: bool,
     /// Clips were not applied: what they cover was written whole.
     pub clips_ignored: bool,
-    /// Images with a side over 32,767 pixels were left out.
+    /// Images were left out for missing pixels, a side over 32,767 pixels, more than 1 GiB of RGBA
+    /// data per image, or exceeding the file's 2 GiB bitmap budget.
     pub oversized_images: bool,
     /// Inverted paths were left out: one record holds 65,535 polygons of at most 65,535 points each
     /// and 2,000,000 points in all, and a second record would invert back what it shares with the

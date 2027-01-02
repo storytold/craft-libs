@@ -4,6 +4,46 @@ use super::Image;
 
 const BI_RGB: u32 = 0;
 
+/// Most pixel bytes one image may have to be written: a record's size is 32 bits.
+const MAX_IMAGE_BYTES: u64 = 1 << 30;
+
+/// The pixel bytes of all the images one file holds. The DIB of an image is a copy of it, so a file of many images
+/// would otherwise take as much again as the images, and its size field (32 bits) would wrap.
+const MAX_FILE_IMAGE_BYTES: u64 = 2 << 30;
+
+/// What is left of [`MAX_FILE_IMAGE_BYTES`] for the images of the file being written.
+pub(crate) struct ImageBudget(u64);
+
+impl Default for ImageBudget {
+    fn default() -> Self {
+        Self(MAX_FILE_IMAGE_BYTES)
+    }
+}
+
+impl ImageBudget {
+    /// Takes `img` out of the budget, and whether it may be written: it holds every pixel its size says (a DIB is
+    /// sized from `width` and `height`, so a short `rgba` would make a bitmap larger than the image it came from),
+    /// and neither it nor the file's images pass their limits. An image that does not is left out.
+    pub(crate) fn take(&mut self, img: &Image) -> bool {
+        let need = u128::from(img.width) * u128::from(img.height) * 4;
+        if need > img.rgba.len() as u128 || need > u128::from(MAX_IMAGE_BYTES) {
+            return false;
+        }
+        match self.0.checked_sub(need as u64) {
+            Some(left) => {
+                self.0 = left;
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(bytes: u64) -> Self {
+        Self(bytes)
+    }
+}
+
 /// A BITMAPINFOHEADER of a bottom-up, uncompressed `width` × `height` bitmap of `bits` per pixel.
 fn header(width: u32, height: u32, bits: u16, size: usize) -> Vec<u8> {
     let mut h = super::Out::default();

@@ -342,6 +342,7 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Placed coordinates (`Picture::place`) | ±1,000,000 | The item is left out. |
 | Placed pen width (`Picture::place`) | Twice the diagonal of the frame and the path together | The width is held there. |
 | Writers: dashes cut from one stroke | 100,000 | The stroke is written solid. |
+| Writers: RGBA bitmap bytes | 1 GiB per image, 2 GiB per file | The image is left out. WMF reports `oversized_images`; EMF omits it silently. |
 | Writers: segments from one curve | about 4,096 | The tolerance is raised. |
 
 A limit that stops the parse sets `Picture::truncated`, and a bitmap, metafile image or pattern

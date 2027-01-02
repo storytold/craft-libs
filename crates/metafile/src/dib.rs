@@ -791,6 +791,46 @@ mod tests {
         assert!(decode_compressed(&cut_palette_png(1, 1).unwrap()).is_none());
     }
 
+    /// A 1 x 1 PNG file with a chunk `iCCP` (a profile that is not one) after its header.
+    fn png_with_profile() -> (Vec<u8>, usize) {
+        let mut plain = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(1, 1, image::Rgba([9, 8, 7, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut plain), image::ImageFormat::Png)
+            .unwrap();
+        let profile: Vec<u8> = [b"icc\0\0".as_slice(), &[0x78, 0x9c, 3, 0, 0, 0, 0, 1]].concat();
+        let mut chunk = (profile.len() as u32).to_be_bytes().to_vec();
+        chunk.extend_from_slice(b"iCCP");
+        chunk.extend_from_slice(&profile);
+        chunk.extend_from_slice(&[0; 4]);
+        let at = 8 + 25;
+        let mut with = plain[..at].to_vec();
+        with.extend_from_slice(&chunk);
+        with.extend_from_slice(&plain[at..]);
+        (with, plain.len())
+    }
+
+    /// A PNG's embedded profile is not read: the file the decoders get has no `iCCP` chunk and still decodes.
+    #[test]
+    fn a_png_profile_is_left_out_before_the_decoders_read_it() {
+        let (with, plain_len) = png_with_profile();
+        let cut = without_profile(&with);
+        assert_eq!(cut.len(), plain_len);
+        let mut indexed = with.clone();
+        let palette = b"\x00\x00\x00\x03PLTEabc0000";
+        indexed.splice(33..33, palette.iter().copied());
+        let filtered = without_profile(&indexed);
+        assert_eq!(filtered.len(), plain_len + palette.len());
+        assert_eq!(&filtered[33..33 + palette.len()], palette);
+        assert!(!filtered.windows(4).any(|w| w == b"iCCP"));
+        assert!(!cut.windows(4).any(|w| w == b"iCCP"));
+        assert_eq!(compressed_size(&with), Some((1, 1)));
+        let img = decode_compressed(&with).unwrap();
+        assert_eq!((img.w, img.h, &img.px[..]), (1, 1, &[9, 8, 7, 255][..]));
+        // Non-image data is rejected. A PNG without a profile is borrowed.
+        assert!(image_file(b"not a png").is_none());
+        assert!(matches!(without_profile(&with[..8 + 25]), std::borrow::Cow::Borrowed(_)));
+    }
+
     /// The pipeline before `decode_clip`: decode the whole bitmap, then copy the clipped part out.
     fn decode_whole(info: Bytes, bits: Bytes, keep_alpha: bool) -> Option<Rgba> {
         let hd = Header::read(info)?;

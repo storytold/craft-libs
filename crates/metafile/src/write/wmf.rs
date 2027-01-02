@@ -123,6 +123,7 @@ struct Writer {
     sel_pen: u16,
     sel_brush: u16,
     fill_mode: Option<u16>,
+    images: dib::ImageBudget,
 }
 
 /// Write `ops` (curves flattened, no clips) as a placeable WMF of `region`.
@@ -142,6 +143,7 @@ pub(crate) fn write(ops: &[Op], region: Rect) -> Wmf {
         sel_pen: NULL_PEN,
         sel_brush: NULL_BRUSH,
         fill_mode: None,
+        images: dib::ImageBudget::default(),
     };
     // MM_ANISOTROPIC, a window the size of the picture, transparent background.
     wr.record(SETMAPMODE, |o| o.u16(8));
@@ -180,13 +182,21 @@ pub(crate) fn write(ops: &[Op], region: Rect) -> Wmf {
             Op::Invert { path, even_odd } => lost.oversized_inversions |= !wr.invert(path, *even_odd),
             Op::Stroke { path, pen } => wr.stroke(path, pen),
             Op::Image { image, xf, opacity } => {
+                let m = wr.to_dev * *xf;
+                if image.width == 0 || image.height == 0 || *opacity <= 0.0 || !m.as_coeffs().iter().all(|v| v.is_finite()) {
+                    continue;
+                }
                 // The record's sizes are 16-bit.
                 if image.width > MAX_POINTS as u32 || image.height > MAX_POINTS as u32 {
                     lost.oversized_images = true;
                     continue;
                 }
+                if !wr.images.take(image) {
+                    lost.oversized_images = true;
+                    continue;
+                }
                 lost.translucent_images |= !image.opaque() || *opacity < 0.998;
-                lost.turned_images |= !wr.image(image, *xf, *opacity);
+                lost.turned_images |= !wr.image(image, m, *opacity);
             }
             // WMF has no clip paths: what a clip covers is written whole.
             Op::Clip { .. } => lost.clips_ignored = true,
@@ -427,16 +437,8 @@ impl Writer {
         }
     }
 
-    /// An image placed by `xf`, upright: false when `xf` rotates or skews it (then it fills its
-    /// bounds).
-    fn image(&mut self, img: &Image, xf: Affine, opacity: f32) -> bool {
-        if img.width == 0 || img.height == 0 || opacity <= 0.0 {
-            return true;
-        }
-        let m = self.to_dev * xf;
-        if !m.as_coeffs().iter().all(|v| v.is_finite()) {
-            return true;
-        }
+    /// An image placed by device transform `m`, upright: false when rotated or skewed.
+    fn image(&mut self, img: &Image, m: Affine, opacity: f32) -> bool {
         let [a, b, c, d, e, f] = m.as_coeffs();
         let (w, h) = (f64::from(img.width), f64::from(img.height));
         let upright = b.abs() < 1e-9 && c.abs() < 1e-9;

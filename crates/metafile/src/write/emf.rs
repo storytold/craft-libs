@@ -122,6 +122,7 @@ struct Writer {
     pen: Option<PenKey>,
     fill_mode: Option<u32>,
     miter: Option<u32>,
+    images: dib::ImageBudget,
 }
 
 /// Write `ops` as an EMF of `region`; the header's description names `app` and `title`.
@@ -138,6 +139,7 @@ pub(crate) fn write(ops: &[Op], region: Rect, app: &str, title: &str) -> Vec<u8>
         pen: None,
         fill_mode: None,
         miter: None,
+        images: dib::ImageBudget::default(),
     };
     w.header(app, title);
     // Dash gaps and hatches show what is below.
@@ -457,6 +459,10 @@ impl Writer {
         }
         let m = self.to_dev * xf;
         if !m.as_coeffs().iter().all(|v| v.is_finite()) || m.determinant().abs() < 1e-12 {
+            return;
+        }
+        // An image that is not all there, or past the limits on one image or on the file's images, is left out.
+        if !self.images.take(img) {
             return;
         }
         let (w, h) = (f64::from(img.width), f64::from(img.height));
