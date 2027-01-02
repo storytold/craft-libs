@@ -1784,6 +1784,40 @@ pub(crate) struct RawState {
     alt_code_ended: bool,
     /// The host took digits typed in the Alt hold under way out of the input (`alt_code_digits_taken`).
     host_alt_code: bool,
+    /// Touch contacts currently down in this viewport, so a same-frame multi-touch start strips its aborted primary
+    /// press before the one-press rule holds the second touch back for a later frame.
+    active_touches: Vec<(egui::TouchDeviceId, egui::TouchId)>,
+}
+
+/// Updates `active_touches` from `events` and strips any touch-emulated primary press when two or more touches are
+/// simultaneously active in the frame (and its matching primary release when primary was not already held down before
+/// the frame), so the one-press rule (H0) does not hold the second touch back for a later frame.
+fn strip_multitouch_primary(events: &mut Vec<Event>, active_touches: &mut Vec<(egui::TouchDeviceId, egui::TouchId)>, primary_was_down: bool) {
+    let mut max_touches = active_touches.len();
+    for event in events.iter() {
+        match event {
+            Event::Touch { device_id, id, phase: TouchPhase::Start | TouchPhase::Move, .. } => {
+                let key = (*device_id, *id);
+                if !active_touches.contains(&key) {
+                    active_touches.push(key);
+                }
+                max_touches = max_touches.max(active_touches.len());
+            }
+            Event::Touch { device_id, id, phase: TouchPhase::End | TouchPhase::Cancel, .. } => {
+                let key = (*device_id, *id);
+                active_touches.retain(|held| *held != key);
+            }
+            Event::WindowFocused(false) => active_touches.clear(),
+            _ => {}
+        }
+    }
+    if max_touches >= 2 {
+        events.retain(|event| match event {
+            Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. } => false,
+            Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } if !primary_was_down => false,
+            _ => true,
+        });
+    }
 }
 
 /// The input hook's raw-input step for every viewport, after the injected step joined the input and before the key
@@ -1794,6 +1828,10 @@ pub(crate) struct RawState {
 /// A frame's raw events reach only its first pass; a second pass's input holds none, so each wheel event is read
 /// once, each wheel delta scaled once and each digit folded once, with nothing to replay between passes.
 pub(crate) fn prepare(ctx: &Context, input: &mut RawInput) {
+    let primary_was_down = ctx.input_for(input.viewport_id, |state| state.pointer.primary_down());
+    PerViewport::<RawState>::with(ctx, input.viewport_id, |state| {
+        strip_multitouch_primary(&mut input.events, &mut state.active_touches, primary_was_down);
+    });
     keep_gesture_modifiers(ctx, input);
     // This frame's `RootEnv`, which `set_input` stored before egui ran the input hook.
     let root = crate::runtime::frame::root_input(ctx);

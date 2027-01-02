@@ -2981,3 +2981,38 @@ fn middle_content_pan_belongs_to_the_innermost_canvas_and_respects_slop() {
     assert_eq!(outer.get().center, outer_start.center, "a nested content pan must not also move the outer canvas");
     middle(&mut fixture, at + Vec2::new(48.0, 0.0), false);
 }
+
+#[trial]
+fn a_stationary_thumb_pinch_on_the_canvas_keeps_both_fingers_on_their_document_points() {
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(given).show(ui, |_, _| {});
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+
+    let before = view.get();
+    let thumb = before.rect.center() - Vec2::new(80.0, 50.0);
+    let index_start = thumb + Vec2::new(100.0, 60.0);
+    let index_end = thumb + Vec2::new(200.0, 120.0);
+    let (thumb_doc, index_doc) = (before.to_doc(thumb), before.to_doc(index_start));
+    let touch = |id: u64, phase: egui::TouchPhase, pos: Pos2| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(id),
+        phase,
+        pos,
+        force: None,
+    };
+
+    fixture.frame(vec![pointer::moved(thumb)]);
+    fixture.frame(vec![touch(0, egui::TouchPhase::Start, thumb), touch(1, egui::TouchPhase::Start, index_start)]);
+    fixture.frame(vec![touch(0, egui::TouchPhase::Move, thumb), touch(1, egui::TouchPhase::Move, index_end)]);
+
+    let after = view.get();
+    assert!((after.zoom / before.zoom - 2.0).abs() < 1e-3, "zoom doubled: {} -> {}", before.zoom, after.zoom);
+    assert!(after.to_screen(thumb_doc).distance(thumb) < 1.0, "stationary thumb stayed on its document point: {:?}", after.to_screen(thumb_doc));
+    assert!(after.to_screen(index_doc).distance(index_end) < 1.0, "moving index finger tracked its document point: {:?}", after.to_screen(index_doc));
+}

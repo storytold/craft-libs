@@ -1378,3 +1378,51 @@ fn an_insert_gap_at_rest_is_muted() {
     let hovered = strokes(&fixture.frame_shapes());
     assert!(hovered.iter().any(|color| !rest.contains(color)), "the gap under the pointer is drawn in another colour: {rest:?} / {hovered:?}");
 }
+
+#[craft_ui::testing::trial]
+fn a_two_finger_pinch_zooms_a_bound_tile_grid_and_pans_its_rows() {
+    let zoom = Rc::new(Cell::new(TileZoom::Ladder.default_value()));
+    let shown = Shown::shared();
+    let (held_zoom, held) = (zoom.clone(), shown.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let keys: Vec<usize> = (0..TILES).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let mut value = held_zoom.get();
+        held.borrow_mut().tiles.clear();
+        let grid = TileGrid::new("Library").zoom(GridZoom::Bound(Bind::bound(&mut value), TileZoom::Ladder));
+        let out = grid.show_items(ui, &source, &mut |key, icx| {
+            held.borrow_mut().tiles.insert(*key, icx.rect);
+            Tile::new(format!("Tile {key}"))
+        });
+        held_zoom.set(value);
+        held.borrow_mut().view = out.response.response.rect;
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let center = shown.borrow().view.center();
+    let touch = |id: u64, phase: egui::TouchPhase, pos: Pos2| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(id),
+        phase,
+        pos,
+        force: None,
+    };
+    let start_zoom = zoom.get();
+    fixture.frame(vec![pointer::moved(center)]);
+    fixture.frame(vec![
+        touch(0, egui::TouchPhase::Start, center - Vec2::new(50.0, 0.0)),
+        touch(1, egui::TouchPhase::Start, center + Vec2::new(50.0, 0.0)),
+    ]);
+    fixture
+        .frame(vec![touch(0, egui::TouchPhase::Move, center - Vec2::new(80.0, 0.0)), touch(1, egui::TouchPhase::Move, center + Vec2::new(80.0, 0.0))])
+        .settle();
+    assert!(zoom.get() > start_zoom * 1.4, "two-finger spread zoomed the bound TileGrid: {start_zoom} -> {}", zoom.get());
+
+    let (key, before) = shown.borrow().nearest(center);
+    fixture
+        .frame(vec![
+            touch(0, egui::TouchPhase::Move, center + Vec2::new(-80.0, -40.0)),
+            touch(1, egui::TouchPhase::Move, center + Vec2::new(80.0, -40.0)),
+        ])
+        .settle();
+    assert!(shown.borrow().tile(key).top() < before.top() - 20.0, "two-finger upward pan scrolled the zoomable TileGrid rows");
+}

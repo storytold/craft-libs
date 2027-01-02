@@ -846,9 +846,9 @@ impl<'a> Canvas<'a> {
             cx.stop_wheel_ease();
         }
         motion.wheel_zoom.stop_if(stop_zoom_ease);
-        // A view that moves during a wheel gesture marks it moved, so a body that turns pages at the edge does not turn
-        // one after a pan or a go-to.
-        if target != at_start {
+        // A view that moves or zooms during a wheel gesture marks it moved, so a body that turns pages at the edge does
+        // not turn one during a pinch, after a pan or after a go-to.
+        if target != at_start || halt {
             cx.mark_wheel_moved();
         }
         let mut progress = cx.anim("zoom", motion.animation.target(), motion.animation.spec());
@@ -960,28 +960,29 @@ impl<'a> Canvas<'a> {
                             action
                         }
                     };
+                    // When a touch-screen pinch also moves its contact centre from C_{t-1} to C_t = C_{t-1} + touch_pan,
+                    // translate the view by `touch_pan` first so the document point that was under C_{t-1} stands under
+                    // C_t before zooming about C_t.
+                    let pinch_pan = if matches!(action, WheelAction::Zoom(_))
+                        && self.navigation.touch_gestures
+                        && wheel.touch_pan != Vec2::ZERO
+                        && wheel.touch_pan.is_finite()
+                    {
+                        pan(view, wheel.touch_pan);
+                        read.jumped = true;
+                        wheel.touch_pan
+                    } else {
+                        Vec2::ZERO
+                    };
                     // The pointer the wheel came at: the canvas's own widget is not hovered where an app widget in
-                    // its body covers it.
-                    let at = wheel.at.unwrap_or_else(|| view.rect.center());
+                    // its body covers it. A touch pinch anchors at the fingers' midpoint (`touch_center`).
+                    let at = wheel.touch_center.filter(|_| self.navigation.touch_gestures).or(wheel.at).unwrap_or_else(|| view.rect.center());
                     let (anchor, zoom) = (WheelNavigation::zoom_anchor_in(view, action, at, document, &self.navigation), view.zoom);
                     let scheme = cx.env.get::<ZoomScheme>();
                     read.jumped |= WheelNavigation::apply_in(view, action, at, document, pixels_per_point, &scheme, &self.navigation);
                     if view.zoom != zoom {
-                        read.zoom_anchor = anchor.map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
+                        read.zoom_anchor = anchor.map(|at| ZoomAnchor { at, pinch_pan });
                     }
-                }
-            }
-            // The classifier picks zoom when a touch-screen pinch also moves its contact centre.
-            // Apply the translation after the zoom. A pure touch pan already moved the view above.
-            if matches!(action, WheelAction::Zoom(_))
-                && self.navigation.touch_gestures
-                && wheel.touch_pan != Vec2::ZERO
-                && wheel.touch_pan.is_finite()
-            {
-                pan(view, wheel.touch_pan);
-                read.jumped = true;
-                if let Some(anchor) = &mut read.zoom_anchor {
-                    anchor.pinch_pan = wheel.touch_pan;
                 }
             }
         }

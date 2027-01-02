@@ -1145,11 +1145,11 @@ fn run_pass(
                 rect.center() + Vec2::new(fixed.x as f32, fixed.y as f32)
             }
         };
-        geo = zoom_about(build, &mut state, &geo, rect, pointer, target.zoom / given.zoom);
-        // The anchor rebuilds the zoomed layout. Moving its content with the fingers reduces
-        // the scroll offset, in the same screen units, before the new layout's bounds take effect.
+        // Moving the content with the fingers from C_{t-1} to C_t = C_{t-1} + pan reduces the scroll offset first so the
+        // page point under C_{t-1} stands under C_t before `zoom_about` anchors the zoomed layout at `pointer` (C_t).
         let pan = space.pinch_pan();
         state.offset = (state.offset.0 - f64::from(pan.x), state.offset.1 - f64::from(pan.y));
+        geo = zoom_about(build, &mut state, &geo, rect, pointer, target.zoom / given.zoom);
         let (xs, ys) = (offset_range(geo.doc.x0, geo.doc.x1, vw), geo.y_range(vh));
         state.offset = (state.offset.0.clamp(xs.0, xs.1), state.offset.1.clamp(ys.0, ys.1));
         want = state.offset;
@@ -1194,7 +1194,7 @@ fn run_pass(
     // Not continuous, the wheel turns the page at the row's edge. The edge is read at the offset the pass started
     // with, not at `want.1`: the share that pans a long page to its edge has not been marked moved yet, and must not
     // also turn.
-    let wheel_turned = wheel.filter(|_| !state.continuous).and_then(|wheel| {
+    let wheel_turned = wheel.filter(|w| !state.continuous && !zooming && w.zoom == 1.0 && w.touch_zoom == 1.0).and_then(|wheel| {
         let forward = wheel.scroll.y < 0.0;
         let edge = edge_ahead(&geo, state.offset.1, vh, forward);
         // Fitted rows cannot pan vertically. A row change can still move the canvas as it clamps its new

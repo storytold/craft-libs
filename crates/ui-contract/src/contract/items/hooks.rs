@@ -1922,15 +1922,19 @@ fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scroll
         wheel::take(&ctx, id)
     };
     if let Some(share) = taken {
-        read.offset.y -= f64::from(share.scroll.y);
-        read.offset.x -= f64::from(share.scroll.x);
-        if moves && !quiet && share.scroll != Vec2::ZERO {
+        let pan = if share.scroll != Vec2::ZERO { share.scroll } else { share.touch_pan };
+        read.offset.y -= f64::from(pan.y);
+        read.offset.x -= f64::from(pan.x);
+        if moves && !quiet && pan != Vec2::ZERO {
             focus::note_body_scroll(&ctx, id);
         }
-        if share.zoom != 1.0
-            && let Some(about) = share.at
+        let factor = share.zoom * share.touch_zoom;
+        if factor.is_finite()
+            && factor > 0.0
+            && (factor - 1.0).abs() > 1e-6
+            && let Some(about) = share.touch_center.or(share.at)
         {
-            read.zoom = Some((share.zoom, about));
+            read.zoom = Some((factor, about));
         }
     }
     read
