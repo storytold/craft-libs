@@ -315,6 +315,37 @@ impl<'a> LazyPackage<'a> {
         }
     }
 
+    /// Visit a part from the existing indexed archive, without inflating a full buffer.
+    /// `maximum` is this read's explicit per-part ceiling. It may exceed the buffered
+    /// `max_part`, but the reader still charges the same aggregate package budget.
+    /// A successful return verifies the whole entry, including any remainder the visitor
+    /// left unread. ZIP failure consumes the remaining package allowance, as for `read`.
+    pub fn with_part_reader<T>(&mut self, part: &str, maximum: u64, read: impl FnOnce(&mut dyn std::io::BufRead) -> T) -> Result<Option<T>, Error> {
+        let Some(&(index, _)) = self.names.get(&normalize(part)) else { return Ok(None) };
+        let size = self.zip.virtual_entry_size(index).ok().flatten().unwrap_or(0);
+        if size > maximum {
+            return Err(Error::PartTooLarge { part: part.to_string(), limit: maximum });
+        }
+        let limit = self.limits.max_total.min(self.limits.max_work);
+        let remaining = limit.saturating_sub(self.total);
+        if size > remaining {
+            self.total = self.limits.max_total;
+            return Err(Error::PackageTooLarge { limit });
+        }
+        match self.zip.with_virtual_index_reader(index, maximum.min(remaining), read) {
+            Ok(Some(value)) => {
+                // The archive only succeeds at a verified end with exactly the declared length.
+                self.total += size;
+                Ok(Some(value))
+            }
+            Ok(None) => Ok(None),
+            Err(error) => {
+                self.total = self.limits.max_total;
+                Err(Error::Zip(format!("{part}: {error}")))
+            }
+        }
+    }
+
     /// Part `name` as XML, read with `options`. `Ok(None)` when there is no such part.
     pub fn read_xml(&mut self, part: &str, options: &Options) -> Result<Option<El>, Error> {
         match self.read(part)? {
