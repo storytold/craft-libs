@@ -13,7 +13,7 @@ use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, TypeRole};
 use egui::Vec2;
 
-use super::{LineStyle, StrokeEditor, StrokePreview, StrokeSections, StrokeStyle, StrokeWords};
+use super::{LineStyle, StrokeEditor, StrokeField, StrokePreview, StrokeSections, StrokeStyle, StrokeWords};
 
 /// The face under the whole field.
 const FACE: PartKey = PartKey::new("face");
@@ -142,7 +142,7 @@ impl<'a> StrokeButton<'a> {
     }
 
     /// Cancels the running edit, which gives the whole value from before it back. `left` is the editor's style without
-    /// the canceled number: what the editor's other controls changed in it during the edit is set again.
+    /// the canceled number: what the editor's other controls changed in it during the edit is set after the cancel.
     fn cancel_number(cx: &mut Cx<'_, Self>, reason: CancelReason, left: Option<StrokeStyle>) {
         let before = cx.gesture_before();
         cx.cancel(reason);
@@ -233,9 +233,19 @@ impl Component for StrokeButton<'_> {
             StrokeEditor::new(words.title.clone(), Bind::given(style.clone())).sections(sections).closed(closed).corners(corners).show(ui)
         });
         let Some(out) = out else { return };
-        for (event, field) in out.events.into_iter().zip(out.event_fields) {
+        let is_mixed = matches!(cx.gesture_before(), Some(Mixed::Mixed));
+        let gives_back = |(event, field): (&EditEvent<StrokeStyle>, &StrokeField)| match event {
+            EditEvent::Cancel { before: Some(Mixed::Same(left)), .. } => left.validate().is_ok(),
+            EditEvent::Update { .. } => is_mixed && out.empty_draft == Some(*field),
+            _ => false,
+        };
+        let canceled = cx.gesture_before().and_then(|_| out.events.iter().zip(&out.event_fields).position(gives_back));
+        for (at, (event, field)) in out.events.into_iter().zip(out.event_fields).enumerate() {
             let emptied = out.empty_draft == Some(field);
             match event {
+                // A setting made before the cancel of the running number is set after it, without the number. It is then
+                // one step, and the cancel still finds its gesture.
+                EditEvent::Set { .. } if canceled.is_some_and(|canceled| at < canceled) => {}
                 EditEvent::Set { after, .. } => cx.set(after),
                 EditEvent::Begin { .. } => cx.begin(),
                 // Items that differ have no one style to go back to, so the edit ends and each has its own style again.

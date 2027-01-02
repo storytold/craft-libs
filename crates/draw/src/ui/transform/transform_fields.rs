@@ -392,10 +392,14 @@ impl Base {
     /// app changed the row since the gesture's latest value, it is `now` with the value of `field` from before the gesture,
     /// and the value of the linked side that followed it. A value that the app itself changed stays.
     fn restored(&self, conversion: &Conversion, field: TransformField, now: &OpenRow) -> OpenRow {
-        let left = [Some(self.sent.0), self.stored];
-        if left.iter().flatten().any(|row| now.is(&row.row())) {
+        let sent = self.sent.0;
+        // The app's first row after a value can also have a change of its own. One that only rounds keeps every corner close.
+        let corners = |row: &OpenRow| row.held.quad.into_iter().chain([row.held.pivot]);
+        let rounded = self.stored.filter(|stored| corners(stored).zip(corners(&sent)).all(|(a, b)| a.distance(b) <= ROUNDED_CORNER));
+        if [Some(sent), rounded].iter().flatten().any(|row| now.is(&row.row())) {
             return self.began;
         }
+        let left = [Some(sent), self.stored];
         // Each side goes back to its own value.
         let apart = Conversion { linked: false, ..conversion.clone() };
         let shown = |row: &OpenRow, field| conversion.shown_open(row, field);
@@ -420,7 +424,7 @@ impl Base {
                 }
             }
         }
-        row.open.typed = newer_or_start(&self.began.open.typed, &self.sent.0.open.typed, &now.open.typed);
+        row.open.typed = newer_or_start(&self.began.open.typed, &sent.open.typed, &now.open.typed);
         row
     }
 }
@@ -475,6 +479,18 @@ impl Bases {
         if let Some(base) = self.running[field as usize].as_mut().filter(|base| base.id == id) {
             (base.sent, base.stored) = ((row, pass), None);
         }
+    }
+
+    /// The row while the text of `field` is deleted in its gesture `id` and the app holds `now`: the one that a cancel
+    /// leaves. The gesture goes on from there, so a change of the app stays. `None` when the gesture has no record.
+    fn emptied(&mut self, conversion: &Conversion, field: TransformField, id: GestureId, now: &OpenRow) -> Option<OpenRow> {
+        let base = self.of(field, id)?;
+        let row = base.restored(conversion, field, now);
+        if !row.is(&base.began.row()) {
+            self.running[field as usize] = Some(Base { began: row, from: row, ..base });
+        }
+        self.sent(field, id, row);
+        Some(row)
     }
 
     /// Keeps `row` when it has a flat side, in place of an earlier one that gave the app the same box.
@@ -1069,6 +1085,7 @@ impl Cells<'_> {
         let own_units = self.length_units.filter(|_| field.is_size() || matches!(field, TransformField::X | TransformField::Y));
         let menu = own_units.or(self.size_units.filter(|_| field.is_size()));
         let mut events = EditEvents::new();
+        let mut is_empty = false;
         let mut picked = None;
         let mut submit = None;
         let mut link_pressed = false;
@@ -1096,6 +1113,7 @@ impl Cells<'_> {
             let shown = number.show(ui);
             // A field left empty keeps its value.
             events = shown.edit.events.clone().filter_map_or_cancel(|number| number);
+            is_empty = shown.empty_draft;
             submit = shown.edit.submitted.then_some(shown.edit.submit_mods);
             link_pressed = shown.link;
             stepped = shown.stepped;
@@ -1138,7 +1156,14 @@ impl Cells<'_> {
                 EditEvent::Commit { after: value, .. } | EditEvent::Cancel { before: Some(Mixed::Same(value)), .. } => held = value,
                 _ => {}
             }
-            let Some((lifted, left)) = lift(&mut pass.bases, &row, &pass.open, &given, conversion, field, event) else { continue };
+            let emptied = match &event {
+                EditEvent::Update { id, .. } if is_empty => {
+                    pass.bases.emptied(conversion, field, *id, &row).map(|left| (EditEvent::update(*id, left.row()), Some(left)))
+                }
+                _ => None,
+            };
+            let lifted = emptied.or_else(|| lift(&mut pass.bases, &row, &pass.open, &given, conversion, field, event));
+            let Some((lifted, left)) = lifted else { continue };
             if let Some(left) = left {
                 let settled = !matches!(lifted, EditEvent::Update { .. });
                 pass.bases.keep(left, settled);
@@ -1413,6 +1438,9 @@ const STEP_NOISE: f64 = 1e-6;
 
 /// How far two readings of one value can differ by rounding, as a share of the value and at least of 1.
 const SAME_VALUE: f64 = 1e-9;
+
+/// How far an app that stores whole document units can put a corner from where a field left it.
+const ROUNDED_CORNER: f64 = 1.0;
 
 /// A field's event as an event of the row, and the row it leaves when it changes the row. `before` is the row the event
 /// starts from, `from` the one its box is made from and `given` the one whose value the field was given this pass. Every
