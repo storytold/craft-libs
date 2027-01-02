@@ -110,6 +110,12 @@ pub enum Warning {
     /// Charts embedded in a worksheet are not read.
     #[error("charts were not read")]
     Charts,
+    /// Shapes, lines, text boxes and form controls in a worksheet are not read.
+    #[error("shapes, text boxes and form controls were not read")]
+    Shapes,
+    /// Objects of other programs embedded in the file (OLE objects) are not read.
+    #[error("embedded OLE objects were not read")]
+    EmbeddedObjects,
     /// Pictures in a format that is not read (PICT, TIFF), damaged ones, ones past the limits,
     /// and shapes that name a missing picture.
     #[error("some pictures were damaged, in a format that is not read (PICT, TIFF), or past the limits, and were skipped")]
