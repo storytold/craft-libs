@@ -555,6 +555,20 @@ resource that is a device space reports the default substituted for it too
 (`named_color_space_and_default` in hayro-interpret `interpret/mod.rs`). Tests:
 `crates/pdf/tests/image_default_spaces.rs`.
 
+The same label marks the default under a special space (craft-libs #10850). ISO 32000-2 §8.6.5.6
+also puts the default in place of the device space that is a Pattern space's underlying space, an
+Indexed space's base, or a Separation or DeviceN space's alternate. `DeviceFamily::under_special`
+finds that device space (there is at most one, since each special space is built on one other),
+`DefaultColorSpaces::under_special` its default, and `ColorSpace::underlying` puts it in place, for
+color operators, images and shadings. The spaces, decoded images and shadings read with a default
+are cached with its key, at most 256 named spaces at once. A default space is itself read without
+defaults, so one built on the device space it replaces does not recurse. As above, no default
+applies on a plate, nor to a soft mask group's `/CS`. `SpotAlternate` still gives the CMYK of an ink
+whose alternate is DeviceCMYK. `InterpreterSettings::keep_device_inks`, which craft-prepress sets to
+flatten a page, ignores `/DefaultGray` and `/DefaultCMYK` outside soft masks: black-only ink stays
+black only.
+Tests: `crates/pdf/tests/image_default_spaces.rs`, and `flatten_pdf.rs` in craft-prepress.
+
 Alpha is shape, marked `Craft patch (alpha is shape)` in hayro-interpret `types.rs`,
 `x_object.rs`, `context.rs`, `pattern.rs` and `interpret/state.rs`: `RasterImage::alpha_is_shape`
 returns the alpha source parameter (`AIS` of a graphics state parameter dictionary, ISO 32000-2

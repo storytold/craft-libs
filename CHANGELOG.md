@@ -7162,6 +7162,17 @@ default, and without them everything is drawn as before.
   nothing. `decode_stages_within` is unchanged.
 - What those methods return has a capacity of at most twice its length.
 
+### craft-pdf: a default color space also applies to Separation, DeviceN, Indexed and Pattern colors
+
+On a page that sets `/DefaultCMYK`, `/DefaultRGB` or `/DefaultGray`, an ink drawn in one of these
+spaces over the device space now has the same color as the ink drawn in the device space itself, in
+fills, strokes, images and shadings. Plates and pages without a default space are unchanged.
+
+- `RasterImage::default_color_space` is still `None` for an image in one of these spaces.
+- craft-prepress: `flatten::pdf::read_page` ignores `/DefaultCMYK` and `/DefaultGray`, so black-only ink stays black only.
+  It moved DeviceCMYK and DeviceGray ink to other inks before.
+- `craft_pdf::interpret::InterpreterSettings` has a new field, `keep_device_inks`, off by default.
+
 ### craft-metafile: the writers can invert what is below a shape
 
 - `write::Op::Invert` inverts what is below a path's interior in an EMF or a WMF, as a white fill under the `R2_NOT`

@@ -168,7 +168,14 @@ impl Shading {
             DeviceFamily::of_object(&color_space_obj).and_then(|family| defaults.get(family));
         let (color_space, cache_key) = match default {
             Some((space, key)) => (space, hash128(&(dict.cache_key(), key))),
-            None => (ColorSpace::new(color_space_obj, cache)?, dict.cache_key()),
+            // Craft patch (default spaces): so is the device space under a special space.
+            None => match defaults.under_special(&color_space_obj) {
+                Some((space, key)) => (
+                    ColorSpace::read_with_default(color_space_obj, cache, Some(&space)).ok()?,
+                    hash128(&(dict.cache_key(), key)),
+                ),
+                None => (ColorSpace::new(color_space_obj, cache)?, dict.cache_key()),
+            },
         };
 
         let shading_type = match shading_num {

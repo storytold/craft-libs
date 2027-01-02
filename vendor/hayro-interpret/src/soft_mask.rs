@@ -211,6 +211,7 @@ impl<'a> SoftMask<'a> {
             // from the page's plate, and the inks it uses are never printed.
             settings: InterpreterSettings {
                 plate: None,
+                keep_device_inks: false,
                 ink_sink: None,
                 ..context.settings.clone()
             },
