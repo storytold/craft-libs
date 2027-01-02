@@ -509,6 +509,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             cx.core.intents.push(craft_behavior::Intent::Move(mv, mods));
         }
         self.navigate(comp, cx, &layout, view, header_held);
+        // A page key without a lead turned the page of a window.
+        let placed = self.layout.clone().filter(|_| self.window.is_some() && self.offset != offset.y);
+        let (layout, offset) = placed.map_or((layout, offset), |placed| (placed, ScrollPos { y: self.offset, ..offset }));
+        let at = Placement { offset, ..at };
         self.switch_page(comp, cx, &props, &layout);
         let lead_at = self.lead.key.as_ref().and_then(|key| self.index_of(key)).or(lead_at);
         if matches!(props.select, crate::contract::SelectMode::Multi | crate::contract::SelectMode::Cells)
@@ -1117,18 +1121,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         if (focused || lead_child.is_some())
             && let Some(at) = lead.as_ref().and_then(|key| self.index_of(key))
         {
-            let key = self.source.key(at);
-            if self.source.section_stop(at) {
-                access::set_focus(&ctx, crate::runtime::access::sub_node_id(id, section_part(&key)));
-            } else {
-                if lead_is_member {
-                    access::set_focus(&ctx, super::members::shown_item_node(&ctx, id, &key));
-                } else {
-                    let item_id = super::members::item_id(&ctx, id, &key);
-                    let cell = (sheet && self.selection.lead_column().is_some()).then_some(self.lead.column);
-                    access::set_focus(&ctx, crate::runtime::access::items::focus_node(item_id, lead_child, cell));
-                }
-            }
+            // A row of a window has no node while it waits for a font: the list has the focus until it is there.
+            let waits = self.window.is_some() && layout.rect(at, offset).height() <= 0.0;
+            let node = if waits { id } else { self.lead_node((&ctx, id), at, lead_is_member, (lead_child, sheet)) };
+            access::set_focus(&ctx, node);
         }
         if self.source.is_empty() {
             let mut open = true;
@@ -2158,6 +2154,20 @@ pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: 
 }
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
+    /// The node that has the focus while the lead row `at` has it: the row's, or its section stop's, its cell's or that of the
+    /// control `child` in it. `is_member` tells that the row has no component of its own, `sheet` that cells are selected.
+    fn lead_node(&self, (ctx, id): (&egui::Context, Id), at: usize, is_member: bool, (child, sheet): (Option<focus::StopKey>, bool)) -> Id {
+        let key = self.source.key(at);
+        if self.source.section_stop(at) {
+            return access::sub_node_id(id, section_part(&key));
+        }
+        if is_member {
+            return super::members::shown_item_node(ctx, id, &key);
+        }
+        let cell = (sheet && self.selection.lead_column().is_some()).then_some(self.lead.column);
+        access::items::focus_node(super::members::item_id(ctx, id, &key), child, cell)
+    }
+
     /// The scroll bars and edge marks.
     #[expect(clippy::expect_used, reason = "step 2 takes the looks before any step that measures or draws")]
     fn scroll_look(&self) -> Arc<ScrollStyle> {

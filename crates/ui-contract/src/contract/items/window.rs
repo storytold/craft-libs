@@ -35,6 +35,8 @@ use std::sync::Arc;
 /// Past both ends of every list. Where an end is, is a guess until the rows on the way are measured, so a move to it goes as
 /// far as it can.
 const TO_THE_END: f64 = 1e15;
+/// A row is whole in view where it is cut off by no more than this.
+const SLIP: f64 = 0.5;
 /// The band at an edge of the view where a drag scrolls, as a share of the view, and its least and greatest height.
 const EDGE_SHARE: f32 = 0.12;
 const EDGE_BAND: (f32, f32) = (20.0, 72.0);
@@ -370,6 +372,41 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         is_down
     }
 
+    /// The row that the first move `mv` comes to where no row is the lead, so that it goes on from what is in view and not from an
+    /// end of the list: an arrow lands on the first or last row that is whole in view, and a page key turns the page as it does
+    /// on a control in a row and lands on the row at the edge it goes to. In a list that follows its end both stay there.
+    /// `None` for Home and End, and without a window.
+    pub(super) fn begin_in_window(&mut self, core: &CxCore<'_>, mv: NavMove, goes_to_end: bool) -> Option<usize> {
+        let (is_down, is_page) = match mv {
+            NavMove::Down | NavMove::Forward => (true, false),
+            NavMove::Up | NavMove::Back => (false, false),
+            NavMove::PageDown => (true, true),
+            NavMove::PageUp => (false, true),
+            _ => return None,
+        };
+        let window = self.window.as_mut().filter(|window| window.arranged.is_some())?;
+        let (least, most) = window.range(window.view);
+        let view = f64::from(window.view);
+        let page = craft_behavior::scroll::jump(&ScrollSpan::new(least..most + view, self.offset..self.offset + view), mv);
+        if let Some(page) = page.filter(|page| !goes_to_end && (page.start - self.offset).abs() > SLIP) {
+            window.rows.list_mut().scroll_by(page.start - self.offset);
+            if !core.memory.is_peek() && !crate::runtime::measure::active(&core.ctx) {
+                focus::note_body_scroll(&core.ctx, core.id);
+            }
+        }
+        self.arrange_window(&core.ctx);
+        let list = self.window.as_ref()?.rows.list();
+        let is_last = if is_page { is_down } else { !is_down || list.follows_end() };
+        let at = whole_in_view(list, is_last)?;
+        let layout = self.layout.clone()?;
+        Some(self.off_section(&layout, at, !is_last))
+    }
+
+    /// Whether the rows in view may come to lie elsewhere, as some are not measured.
+    pub(super) fn waits_to_show(&self) -> bool {
+        self.window_waits() && self.window.as_ref().is_some_and(|window| !window.rows.list().follows_end())
+    }
+
     /// Shows row `at` in the view, by the least move or in its middle.
     pub(super) fn reveal_in_window(&mut self, ctx: &Context, at: usize, center: bool) {
         let Some(window) = &mut self.window else { return };
@@ -496,6 +533,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             *window = placed.rows;
         }
     }
+}
+
+/// The first or the last row of `list` that is whole in view, or that is in view at all if none is.
+fn whole_in_view<K: Clone + Eq + Hash>(list: &ListWindow<K>, is_last: bool) -> Option<usize> {
+    let extents = list.extents();
+    let (start, end) = (list.offset().max(0.0), (list.offset() + list.view()).min(extents.total()));
+    let bottom = |at: usize| extents.start(at) + f64::from(extents.extent(at));
+    let is_whole = |at: &usize| extents.start(*at) >= start - SLIP && bottom(*at) <= end + SLIP;
+    let at = |place: f64| extents.at(place.max(0.0)).map(|(at, _)| at);
+    let edge = at(if is_last { end - SLIP } else { start + SLIP })?;
+    let next = if is_last { at(extents.start(edge) - SLIP) } else { at(bottom(edge) + SLIP) };
+    Some(next.filter(|next| !is_whole(&edge) && is_whole(next)).unwrap_or(edge))
 }
 
 /// The way to the end that the key `mv` names.

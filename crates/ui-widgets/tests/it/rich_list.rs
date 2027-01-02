@@ -21,6 +21,7 @@ use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::{AccessActionKind, access_request, key_release};
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, input, pointer, trial};
+use craft_ui::text::TextField;
 use craft_ui_test_kit::body::Slab;
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Shape, TouchPhase, Ui, Vec2, vec2};
 use std::cell::{Cell, RefCell};
@@ -213,6 +214,8 @@ struct Rig {
 struct Buttons {
     at: RefCell<HashMap<u64, (Rect, Id)>>,
     opened: Cell<Option<u64>>,
+    /// Fields of one line in place of them.
+    are_fields: bool,
 }
 
 /// A box in each message that scrolls what is in it: where the box is and how far it is scrolled.
@@ -268,7 +271,11 @@ impl Rig {
                                 Block::new(vec2(100.0, slot.rect.height() * 3.0)).show(ui);
                             });
                         }
-                        if let Some(buttons) = &buttons {
+                        if let Some(fields) = buttons.as_ref().filter(|buttons| buttons.are_fields) {
+                            let rect = Rect::from_min_size(slot.rect.min, vec2(120.0, 24.0));
+                            let shown = ui.child("name", rect, TextField::new("Name", Bind::given(String::new())));
+                            fields.at.borrow_mut().insert(key, (rect, shown.response.id));
+                        } else if let Some(buttons) = &buttons {
                             let rect = Rect::from_min_size(slot.rect.min, vec2(60.0, 24.0));
                             let shown = ui.child("open", rect, Button::new("Open"));
                             buttons.at.borrow_mut().insert(key, (rect, shown.id));
@@ -732,7 +739,7 @@ fn a_message_that_is_opened_stays_where_it_is() {
 /// for it. The list follows its end no more until the person goes there.
 #[trial]
 fn a_message_that_is_opened_at_the_end_stays_where_it_is() {
-    for what in ["rows after it", "the message, in steps", "a very long row after it"] {
+    for what in ["rows after it", "the message, in steps", "the last message, in steps", "a very long row after it"] {
         let jobs = jobs();
         let mut rows = Messages { is_plain: true, line: 32.0, ..Messages::new(0) };
         rows.insert(0, 0..300);
@@ -742,7 +749,9 @@ fn a_message_that_is_opened_at_the_end_stays_where_it_is() {
         rig.finish(&jobs);
         rig.frame(Vec::new());
         assert!(rig.state.follows_end() && rig.below_view().abs() < 0.1);
-        let (key, top, height) = *rig.seen.iter().find(|row| row.1 > 0.0).expect("one is whole in view");
+        let is_last = what.starts_with("the last");
+        let in_steps = what.ends_with("in steps");
+        let (key, top, height) = *rig.seen.iter().find(|row| row.1 > 0.0 && (!is_last || row.0 == 299)).expect("one is whole in view");
         let at = buttons.at.borrow()[&key].0.center();
         rig.frame(vec![pointer::moved(at), pointer::press(at)]);
         rig.frame(vec![pointer::release(at)]);
@@ -753,7 +762,7 @@ fn a_message_that_is_opened_at_the_end_stays_where_it_is() {
             match what {
                 "rows after it" if frame == 0 => rig.rows.insert(place + 1, 1_000..1_003),
                 // With more frames between two steps than an animation has.
-                "the message, in steps" if frame % 20 == 0 && frame / 20 < steps => rig.rows.write(key, 1 + frame as u32 / 20),
+                _ if in_steps && frame % 20 == 0 && frame / 20 < steps => rig.rows.write(key, 1 + frame as u32 / 20),
                 "a very long row after it" if frame == 0 => {
                     rig.rows.insert(place + 1, 1_000..1_001);
                     let text = |text: String| PlanBlock::Text(TextSpec::new(text));
@@ -773,7 +782,7 @@ fn a_message_that_is_opened_at_the_end_stays_where_it_is() {
         }
         assert!(!rig.state.is_waiting() && !rig.state.follows_end(), "{what}");
         assert!(rig.below_view() > 20.0, "{what}: nothing was opened");
-        assert_eq!(rig.height_of(key).is_some_and(|now| now > height + 20.0), what == "the message, in steps");
+        assert_eq!(rig.height_of(key).is_some_and(|now| now > height + 20.0), in_steps);
         rig.wheel(-1e6);
         rig.settle(|| {
             jobs.run_all();
@@ -867,6 +876,105 @@ fn going_on_toward_the_end_follows_it_again() {
         let place = (rig.seen.last().map(|row| row.0), rig.below_view());
         assert!(place.0 == Some(301) && place.1.abs() < 0.1, "{way}: {place:?}, follows {}", rig.state.follows_end());
     }
+}
+
+/// The first key in a list that has the focus and no current message goes on from what is in view: an arrow comes to a message
+/// that shows, and a page key turns one page. At the end that the list follows, the keys toward it leave it there.
+#[trial]
+fn the_first_key_goes_on_from_what_is_in_view() {
+    let view = f64::from(VIEW.y);
+    for place in [None, Some(150)] {
+        for key in [Key::PageDown, Key::ArrowDown, Key::PageUp, Key::ArrowUp] {
+            let context = format!("{key:?} at {place:?}");
+            let jobs = jobs();
+            let mut rig = Rig::new(Messages::plain(300), RichListState::at_end(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+            rig.selection = Some(Selection::default());
+            if let Some(key) = place {
+                rig.state.reveal(key, RevealAlign::Start);
+            }
+            rig.finish(&jobs);
+            rig.frame(Vec::new());
+            rig.frame(vec![input::key_press(Key::Tab, Modifiers::NONE)]);
+            rig.frame(Vec::new());
+            let before = rig.state.list().offset();
+            let was_seen: Vec<u64> = rig.seen.iter().map(|row| row.0).collect();
+            rig.frame(vec![input::key_press(key, Modifiers::NONE)]);
+            rig.frame(Vec::new());
+            rig.settle(|| ());
+            let by = rig.state.list().offset() - before;
+            let now = focused(&mut rig).unwrap_or_else(|| panic!("{context}: no message has the focus"));
+            let shown = *rig.seen.iter().find(|row| row.0 == now).unwrap_or_else(|| panic!("{context}: {now} is not in view"));
+            assert!(shown.1 > -0.6 && shown.1 + f64::from(shown.2) < view + 0.6, "{context}: {shown:?} is whole in view");
+            let turns = match key {
+                Key::PageDown if place.is_some() => view * 0.5..view * 1.01,
+                Key::PageUp => -view * 1.01..-view * 0.5,
+                _ => -0.1..0.1,
+            };
+            assert!(turns.contains(&by), "{context}: by {by}");
+            assert!(matches!(key, Key::PageDown | Key::PageUp) || was_seen.contains(&now), "{context}: {now} of {was_seen:?}");
+            let stays = place.is_none() && key != Key::PageUp;
+            assert_eq!(rig.state.follows_end(), stays, "{context}");
+            assert!(!stays || now == 299, "{context}: {now}");
+        }
+    }
+}
+
+/// Page keys that start on a control in a message turn a page with each press, also when the control is out of view by then.
+#[trial]
+fn page_keys_go_on_from_a_control_that_leaves_the_view() {
+    for are_fields in [false, true] {
+        for goes_down in [true, false] {
+            let context = format!("fields: {are_fields}, down: {goes_down}");
+            let jobs = jobs();
+            let mut rows = Messages { is_plain: true, line: 32.0, ..Messages::new(0) };
+            rows.insert(0, 0..300);
+            let mut rig = Rig::new(rows, RichListState::new(), Arc::clone(&jobs) as Arc<dyn Jobs>);
+            let buttons = Rc::new(Buttons { are_fields, ..Buttons::default() });
+            rig.buttons = Some(Rc::clone(&buttons));
+            rig.state.reveal(150, RevealAlign::Start);
+            rig.finish(&jobs);
+            let (_, control) = buttons.at.borrow()[&150];
+            request(&rig.frames.ctx, FocusTarget::Id(control));
+            (0..3).for_each(|_| rig.frame(Vec::new()));
+            let view = f64::from(VIEW.y);
+            for press in 0..4 {
+                let before = rig.state.list().offset();
+                rig.frame(vec![input::key_press(if goes_down { Key::PageDown } else { Key::PageUp }, Modifiers::NONE)]);
+                (0..3).for_each(|_| rig.frame(Vec::new()));
+                rig.settle(|| ());
+                let by = (rig.state.list().offset() - before) * if goes_down { 1.0 } else { -1.0 };
+                assert!((view * 0.2..view * 1.01).contains(&by), "{context}, press {press}: by {by}");
+            }
+        }
+    }
+}
+
+/// End comes to a message that waits for its font and has no room yet: assistive technology has the focus somewhere in the
+/// list until then, and at the message as soon as it is there.
+#[trial]
+fn end_at_a_message_that_waits_keeps_the_focus_in_the_list() {
+    let (mut rig, jobs) = read_list(RichListState::at_end(), 300);
+    rig.selection = Some(Selection::default());
+    rig.frame(Vec::new());
+    rig.frame(vec![input::key_press(Key::Tab, Modifiers::NONE)]);
+    rig.rows.insert(300, ARABIC..ARABIC + 1);
+    rig.frame(vec![input::key_press(Key::End, Modifiers::NONE)]);
+    for frame in 0..20 {
+        if frame == 10 {
+            jobs.run_all();
+        }
+        let tree = rig.frames.tree();
+        let update = tree.update();
+        let node = update.nodes.iter().find(|(id, _)| *id == update.focus).map(|(_, node)| (node.role(), node.label()));
+        let is_at_list = update.focus == rig.list.expect("it was shown").accesskit_id();
+        let is_at_row = tree.name_of(tree.focused_key()).is_some_and(|name| name.starts_with("from "));
+        assert!(node.is_some() && (is_at_list || is_at_row), "frame {frame}: the focus is at {node:?}");
+        if frame < 10 {
+            assert_eq!(rig.height_of(ARABIC), None, "frame {frame}: it waits");
+        }
+        rig.frame(Vec::new());
+    }
+    assert_eq!(focused(&mut rig), Some(ARABIC));
 }
 
 /// Two fingers, assistive technology and the page keys on a control in a message scroll the list both ways. At the end, going

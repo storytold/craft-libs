@@ -193,9 +193,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
     }
 
     /// A list that shows its last rows, and new ones as they come until the person scrolls up or opens a row: presses in it, so
-    /// that it changes or rows come directly after it, while there are rows after these. It does so again once the person
-    /// scrolls toward the end and comes to it or is at it. The last row may grow and others may come after it, whatever the
-    /// person does with it: a conversation. Rows that are put before the first one move nothing in view.
+    /// that it changes or rows come directly after it within a second. It does so again once the person scrolls toward the end
+    /// and comes to it or is at it. A row that is being written goes on and others come after the last one, whatever the
+    /// person presses: a conversation ([`RowWindow::act_on`]). Rows that are put before the first one move nothing in view.
     pub fn at_end() -> Self {
         Self::of(ListWindow::new(0.0, Overscan::new(OVERSCAN, OVERSCAN)).end_anchored())
     }
@@ -230,9 +230,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> RichListState<K> {
     /// Keeps the top of the row of `key` where it is on screen while the person opens or closes it, or a group of rows after it
     /// ([`ListWindow::hold`]); false if there is no such row. The list does this by itself for the row that is pressed, or has
     /// the focus while a key is pressed, also where a control in it is, if it changes or rows come directly after it within
-    /// about a second ([`RowWindow::act_on`]). So this is for a change that comes from elsewhere, as from a menu or a command,
-    /// for rows that come later, as from a server, and for the last row ("Show more" on the newest message), which otherwise
-    /// counts as one that is being written: call it before the change.
+    /// a second ([`RowWindow::act_on`]), the last row ("Show more" on the newest message) too. So this is for a change that
+    /// comes from elsewhere, as from a menu or a command, for rows that come later, as from a server, and for a row that is
+    /// opened while it is being written: call it before the change.
     ///
     /// A list that follows its end stops that with it, if the row is in view, until the person scrolls to the end or the app
     /// calls [`follow_end`](Self::follow_end).
@@ -563,6 +563,11 @@ pub struct RichListStyle {
 /// that of this look, and not the one its plan has with the fonts of now. [`RowWindow`] has the rules in full.
 ///
 /// The app keeps a [`RichListState`] for each list, and gives it an [`ExtentStore`] where the heights shall outlive the app.
+///
+/// # Dialogs over it
+///
+/// The wheel and fingers scroll the list under a raw `egui::Modal`, which this library does not know of. Its own modal
+/// overlays ([`Overlay::modal`](crate::contract::Overlay::modal)) keep them from it.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(collection, probe(RichList<'static, usize>))]
 pub struct RichList<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {

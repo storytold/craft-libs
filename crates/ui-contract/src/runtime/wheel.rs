@@ -1,6 +1,9 @@
 //! The wheel service (8.6): takers register their view rects, the begin hook splits the pass's wheel input
 //! among them from last pass's registrations, and each taker reads its share once. The device reports lines and
 //! pages; the service converts them to points with the notch each taker registered.
+//!
+//! An overlay of this library that is modal keeps the wheel and fingers from the takers under it. A raw `egui::Modal` does not:
+//! the service does not know of it.
 
 use crate::runtime::Clip;
 use crate::runtime::egui::input::{self, HeldSpan, WheelSide};

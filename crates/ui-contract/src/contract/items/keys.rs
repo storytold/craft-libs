@@ -44,9 +44,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             state.lead = start.map(|(at, _)| at);
             state.anchor = lead.map(|at| self.anchor_at(at)).filter(|_| mods.extend);
             let follows = self.follow_again(mv);
+            let begun = if lead.is_none() { self.begin_in_window(cx.core, mv, follows) } else { None };
             // Built per move: it borrows the source the hooks own, and the moves above take the hooks mutably.
             let outline = Outline::new(&*self.source).columns(layout.column_count()).layout(layout);
-            let step = match nav::step(layout.nav(), &outline, &mut state, mv, mods) {
+            let step = match begun.map_or_else(|| nav::step(layout.nav(), &outline, &mut state, mv, mods), NavStep::Moved) {
                 // The ends of the outline, and the first move into it, land on an item, not on a section stop.
                 NavStep::Moved(to)
                     if self.source.section_stop(to)
@@ -84,8 +85,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     } else if !mods.lead && !mods.extend && comp.items().arrows_select {
                         self.pick_by(comp, to, false, false, PickBy::Keys);
                     }
-                    self.reveal_with(layout, to);
-                    self.window_to_end(if follows { NavMove::End } else { mv });
+                    // A row that is in view already stays where it is, however high it is.
+                    if begun.is_none() || self.waits_to_show() {
+                        self.reveal_with(layout, to);
+                        self.window_to_end(if follows { NavMove::End } else { mv });
+                    } else {
+                        // What is around the list shows it.
+                        self.reveal_around = Some((to, self.input_at));
+                    }
                 }
                 NavStep::Expand(at) => self.events.push(CollectionEvent::Open(OpenChange::new(self.source.key(at), true))),
                 NavStep::Collapse(at) => self.events.push(CollectionEvent::Open(OpenChange::new(self.source.key(at), false))),
@@ -119,7 +126,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// The nearest row from `at` in the direction that is an item the lead can take, `at` when there is none.
-    fn off_section(&self, layout: &C::ItemLayout, at: usize, forward: bool) -> usize {
+    pub(super) fn off_section(&self, layout: &C::ItemLayout, at: usize, forward: bool) -> usize {
         let item = |row: &usize| self.source.enabled(*row) && !self.source.is_section(*row) && layout.shown(*row);
         let found = if forward { (at..self.source.len()).find(item) } else { (0..=at).rev().find(item) };
         found.unwrap_or(at)

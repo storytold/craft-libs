@@ -119,8 +119,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `RowWindow::shows_earlier`, `ItemCx::shows_earlier`).
 - A list goes on following its end when the person presses something in a row, as a button that copies it. It stops where that
   row then changes or rows come right after it, within a second, so that what the person opens stays under the pointer
-  (`RowWindow::act_on`). The wheel, End, Page Down and the thumb toward the end start the following again, also where the end
-  is in view.
+  (`RowWindow::act_on`), also for the last row, if that gets higher. An answer that was being written before the press, what
+  comes after it, and a last row that goes away or gets its lasting key do not stop it. The wheel, End, Page Down and the
+  thumb toward the end start the following again, also where the end is in view.
 - `PlanRow::marks` shows the hits of a search, `backdrop` washes a row or gives it a bar, `tips` explains words,
   `press_selects_row` gives a press on a text to the row, and `fades_cuts` fades a cut text out. Cards have a tone and can be
   without an outline. None of these changes a height or the `content_hash` of a plan.
@@ -128,6 +129,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A list says to assistive technology that it scrolls, and scrolls by a page or to an offset when it is asked to.
 - Page Up and Page Down on a control in a row of a list with rows of any height (`RichList`) scroll by a page, and the focus
   stays on the control. Before, the focus went to the list and mostly nothing moved.
+- The first arrow or page key in such a list goes on from the rows in view, and not from the start or the end of the list. Home
+  and End go there as before, and so does every other collection. While the current row waits for a font the list has the
+  focus for assistive technology.
 - `CardPaint::outline` gives a card a wider outline, inside its frame, so that its row keeps its height. A `RowBackdrop` can
   stay off the gap under the row (`inset`), have round corners (`rounded`) and fade in and out (`eased`).
 - New blocks of a `RowPlan`: `Lead` puts something beside wrapped text, and `Code` shows lines that do not wrap, which
