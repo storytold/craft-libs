@@ -14,6 +14,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+// File transfers have their own framing and are separate from image detection.
+pub mod binhex;
+
 mod allocation;
 pub mod apng;
 pub mod bmp_probe;
