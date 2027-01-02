@@ -3,7 +3,7 @@
 
 use craft_drawingml::xmlx;
 use craft_opc::{ContentTypes, Limits, Oversized, Rels};
-use craft_xml::El;
+use craft_xml::{El, Local, Node, value};
 
 use crate::Error;
 
@@ -39,6 +39,29 @@ impl Doc {
 /// Parses a part with [`xmlx::parse`] (names as written, depth and node limits).
 pub(crate) fn parse(bytes: &[u8]) -> Result<Doc, Error> {
     xmlx::parse(bytes).map(|root| Doc { root }).map_err(|e| Error::Xml(e.to_string()))
+}
+
+/// Rewrites the numeric attribute named exactly `attr` on `el` and its descendants (only on
+/// elements whose local name is `elem`, when given) through `f`. False, with the tree partly
+/// rewritten, when one is not a number or `f` has no value for it.
+pub(crate) fn map_attr(el: &mut El, elem: Option<&str>, attr: &str, f: &mut dyn FnMut(u32) -> Option<u32>) -> bool {
+    // Document order, without recursion: the last pushed is the next visited.
+    let mut open = vec![el];
+    while let Some(e) = open.pop() {
+        if elem.is_none_or(|n| e.is(Local(n)))
+            && let Some(slot) = e.attrs.iter_mut().find(|(k, _)| k == attr)
+        {
+            match value::to_u32(&slot.1).and_then(&mut *f) {
+                Some(v) => slot.1 = v.to_string(),
+                None => return false,
+            }
+        }
+        open.extend(e.children.iter_mut().rev().filter_map(|n| match n {
+            Node::El(c) => Some(c),
+            _ => None,
+        }));
+    }
+    true
 }
 
 pub(crate) struct Package {
