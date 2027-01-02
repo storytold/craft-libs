@@ -1,6 +1,6 @@
 [package]
 name = "craft-appkit"
-description = "The macOS menu-tracking observers, Save panel calls, Core Graphics display calls, pen tablet event monitor, accessibility settings, drag source, font change observer, kernel values and process memory call that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
+description = "The macOS menu-tracking observers, Save panel calls, Core Graphics display calls, pen tablet event monitor, accessibility settings, drag source, font change observer, kernel values, process memory call and open-documents and quit Apple event handlers that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,16 +13,17 @@ repository.workspace = true
 # fields of mouse and tablet events (`tablet`). A dragging session, its pasteboard items and its source (`drag_out`),
 # started from the view of a `raw-window-handle` window, and Core Graphics' count of button releases. `libc`: looking up an accessibility setting by name
 # (`accessibility`), the kernel's values (`sysctl`), and the memory of a process (`process`). CoreText's font list and
-# its change notice (`fonts`).
+# its change notice (`fonts`). `NSAppleEventManager` and `NSAppleEventDescriptor`, for the open-documents and quit
+# handlers of `apple_events`, and `NSApplication` for the modal window a quit ends.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 libc = "0.2"
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSButton", "NSControl", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSGraphicsContext", "NSImage", "NSMenu", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSButton", "NSControl", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSGraphicsContext", "NSImage", "NSMenu", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFString", "CFURL"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGDirectDisplay", "CGError", "CGEventSource", "CGEventTypes", "CGImage"] }
 objc2-core-text = { version = "0.3.2", default-features = false, features = ["std", "CTFontManager"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSProcessInfo", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSProcessInfo", "NSString", "NSURL"] }
 raw-window-handle = "0.6"
 
 # A test image made from known bytes, real tablet `NSEvent`s built from Quartz events, a pasteboard's types listed, and

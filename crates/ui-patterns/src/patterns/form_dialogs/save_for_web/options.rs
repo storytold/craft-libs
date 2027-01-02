@@ -4,7 +4,8 @@
 use super::{
     ColorTable, ColorTableEdit, ColorTableEvent, Dither, Editing, LEAST_PERCENT, Live, MATTE_COLOR_KEY, MAX_PERCENT, OptimizeRequest, OptimizeScope,
     OptimizeStart, PALETTE_COLOR_KEY, RESAMPLE_METHODS, SaveForWebOptions, SaveForWebWords, SizingWords, TableMarks, TableOrder, WebAntiAlias,
-    WebDocument, WebFormat, WebMatte, WebMetadata, WebPreset, WebPresetEvent, WebSlices, WebView, hex, percent_of, shown_percent, web_size_at,
+    WebDocument, WebFormat, WebMatte, WebMetadata, WebPreset, WebPresetEvent, WebPreviewColor, WebSlices, WebView, hex, percent_of, shown_percent,
+    web_size_at,
 };
 use crate::runtime::requests::ColorRequest;
 
@@ -44,6 +45,19 @@ craft_ui::words! {
     struct TableFileWords {
         save_table: "saveForWeb.saveTable" = "Save Color Table…";
         load_table: "saveForWeb.loadTable" = "Load Color Table…";
+    }
+}
+
+// The preview colour list's words, apart for the same reason.
+craft_ui::words! {
+    /// The preview colour list below Convert to sRGB.
+    struct PreviewColorWords {
+        preview_color: "saveForWeb.previewColor" = "Preview Color";
+        preview_color_tip: "saveForWeb.previewColorTip" = "Choose how to simulate the image display colors in the preview";
+        monitor_color: "saveForWeb.monitorColor" = "Monitor Color";
+        legacy_macintosh: "saveForWeb.legacyMacintosh" = "Legacy Macintosh (No Color Management)";
+        internet_standard_rgb: "saveForWeb.internetStandardRgb" = "Internet Standard RGB (No Color Management)";
+        document_profile: "saveForWeb.documentProfile" = "Use Document Profile";
     }
 }
 
@@ -250,6 +264,8 @@ pub(super) struct Kit<'k> {
     pub(super) optimize: bool,
     /// The table menu has Save Color Table… and Load Color Table….
     pub(super) table_files: bool,
+    /// The preview colour list shows.
+    pub(super) preview_color: bool,
     /// Embed Color Profile is greyed: the document has no profile the host writes.
     pub(super) profile_unavailable: bool,
     /// "Output Settings…" shows.
@@ -320,6 +336,9 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
             if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
                 options.convert_srgb = on;
             }
+            if kit.preview_color {
+                preview_color_row(ui, options);
+            }
             metadata_row(ui, words, options);
             if vector {
                 output_row(ui, words, options);
@@ -337,9 +356,10 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
 }
 
 /// Sets `options` to what `preset` sets, keeping what belongs to the document: the size and its link, the resample
-/// method, the slices and the artboard.
+/// method, the slices and the artboard; and the preview colour, which is how the previews look, not a setting.
 pub(super) fn apply_preset(options: &mut SaveForWebOptions, preset: &WebPreset) {
     *options = SaveForWebOptions {
+        preview_color: options.preview_color,
         percent: options.percent,
         size: options.size,
         constrain_proportions: options.constrain_proportions,
@@ -410,7 +430,10 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
                 }
             }
             NamedPresetEvent::Create { name, .. } => {
-                asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, options.without_document_fields())));
+                // The preview colour is not a preset setting: a preset stores the default, as `apply_preset` and
+                // `is_set_in` ignore it.
+                let stored = SaveForWebOptions { preview_color: WebPreviewColor::default(), ..options.without_document_fields() };
+                asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, stored)));
             }
             NamedPresetEvent::Rename { key, text, .. } => {
                 if live.picked_preset.as_ref() == Some(&key) {
@@ -501,7 +524,9 @@ fn save_settings_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, l
         cancel |= clicked(&Button::new(menu_words.cancel.clone()).id_salt("settings-cancel").show(ui));
     });
     if save {
-        asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, options.without_document_fields())));
+        // The preview colour is not a preset setting: a preset stores the default, as the Preset row's Create does.
+        let stored = SaveForWebOptions { preview_color: WebPreviewColor::default(), ..options.without_document_fields() };
+        asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, stored)));
         live.save_settings = None;
     } else if cancel {
         live.save_settings = None;
@@ -520,7 +545,9 @@ fn optimize_rows(ui: &mut Ui, kit: &Kit<'_>, options: &SaveForWebOptions, live: 
             live.optimize.open();
             asked.optimize_open = true;
         }
-        if let Some(answer) = live.optimize.answer.as_ref().filter(|answer| answer.options.as_ref().is_none_or(|found| found == options)) {
+        // The preview colour is how the panes look, not what the search found: a pick keeps the line.
+        let found_here = |found: &SaveForWebOptions| *found == SaveForWebOptions { preview_color: found.preview_color, ..options.clone() };
+        if let Some(answer) = live.optimize.answer.as_ref().filter(|answer| answer.options.as_ref().is_none_or(found_here)) {
             let word = if answer.achieved { &words.optimize_reached } else { &words.optimize_missed };
             let line = word.fill(&[("size", units.file_size(answer.bytes).as_str()), ("target", units.file_size(answer.target_bytes).as_str())]);
             Text::new(Label::from(line)).role(TypeRole::Caption).shade(Shade::Faint).id_salt("optimize-result").show(ui);
@@ -1165,6 +1192,27 @@ fn matte_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, ask: &
             }
         });
     });
+}
+
+/// The preview colour list (photocraft#26492): how the panes simulate display colours. A change asks for new previews,
+/// as any change of the settings does; the app leaves it out of what it writes.
+fn preview_color_row(ui: &mut Ui, options: &mut SaveForWebOptions) {
+    let words = Env::of(ui).words::<PreviewColorWords>();
+    let entries = WebPreviewColor::ALL.map(|color| {
+        let word = match color {
+            WebPreviewColor::MonitorColor => &words.monitor_color,
+            WebPreviewColor::LegacyMacintosh => &words.legacy_macintosh,
+            WebPreviewColor::InternetStandardRgb => &words.internet_standard_rgb,
+            WebPreviewColor::DocumentProfile => &words.document_profile,
+        };
+        Entry::new(color, word.clone())
+    });
+    let select = Select::new(words.preview_color.clone(), Bind::given(options.preview_color), &entries)
+        .tooltip(words.preview_color_tip.clone())
+        .id_salt("preview-color");
+    if let Some(color) = select.show(ui).value().cloned() {
+        options.preview_color = color;
+    }
 }
 
 fn metadata_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions) {
