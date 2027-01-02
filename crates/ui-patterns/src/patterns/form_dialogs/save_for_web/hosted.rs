@@ -4,12 +4,12 @@
 use super::MATTE_COLOR_KEY;
 use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant,
+    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant, reduction_drops_edits,
 };
 use super::options::{apply_preset, held_blur, switch_format};
 use super::{
-    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, LEAST_PERCENT, MAX_PERCENT, OPENING_SPEED, SaveForWebDialog, WEB_SPEEDS,
-    WebInput, WebPictures, WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request, shown_percent, web_link,
+    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, EYEDROPPER_KEY, FinishAction, LEAST_PERCENT, MAX_PERCENT, OPENING_SPEED, SaveForWebDialog,
+    WEB_SPEEDS, WebInput, WebPane, WebPictures, WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request, shown_percent, web_link,
 };
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field, whole_number};
@@ -19,8 +19,8 @@ use crate::runtime::memory::SaveKey;
 use crate::runtime::requests::{ColorRequest, PathRequest};
 use craft_behavior::PixelSize;
 use craft_theme::Srgba;
-use egui::Ui;
 use egui::load::SizedTexture;
+use egui::{Pos2, Ui};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -75,6 +75,7 @@ pub struct HostedSaveForWeb {
     browser: BrowserPreview,
     optimize: bool,
     table_files: bool,
+    preview_color: bool,
     profile_unavailable: bool,
     output_settings: bool,
     blur: bool,
@@ -102,6 +103,17 @@ pub struct HostedSaveForWeb {
     zoom: Option<f32>,
     selection: Vec<[u8; 3]>,
     optimize_state: Option<(f64, OptimizeStart, OptimizeScope)>,
+    /// The pane and picture point of the last Eyedropper click, until the host takes it.
+    sample: Option<(WebPane, Pos2)>,
+    /// The colour the eyedropper last took.
+    eyedropper_color: [u8; 3],
+    /// The tool strip's active tool, as the dialog last reported it.
+    tool: super::panes::WebTool,
+    /// Whether Toggle Slices Visibility hid the slices, as the dialog last reported it.
+    slices_hidden: bool,
+    /// The settings the last Remember stored, until the host takes them.
+    remembered: Option<SaveForWebResult>,
+    remember_button: bool,
 }
 
 impl HostedSaveForWeb {
@@ -154,11 +166,31 @@ impl HostedSaveForWeb {
         self
     }
 
+    /// Holding Alt turns Done into Remember, which keeps the dialog open and hands the settings to
+    /// [`take_remembered`](HostedSaveForWeb::take_remembered); automation's `remember` field does the same. For a host
+    /// that stores those settings. Without it Done stays Done whatever the Alt state.
+    #[must_use]
+    pub fn remember_button(mut self) -> Self {
+        self.remember_button = true;
+        self
+    }
+
     /// Shows Save Color Table… and Load Color Table… in the table menu; each comes back from `take_table_events` as a
     /// [`ColorTableEdit::Save`] or [`ColorTableEdit::Load`] event, and the host asks for the file.
     #[must_use]
     pub fn table_files(mut self) -> Self {
         self.table_files = true;
+        self
+    }
+
+    /// Shows the preview colour list below Convert to sRGB. Opt in only when the app applies
+    /// [`SaveForWebOptions::preview_color`] to the panes, or says which entry it does not simulate. A pick asks for
+    /// new encoded previews through [`wanted_variants`](Self::wanted_variants); the Original pane is the app's own
+    /// picture and gets no request, so the app reads [`current`](Self::current) each pass and gives the simulated
+    /// picture with [`set_original`](Self::set_original).
+    #[must_use]
+    pub fn preview_color(mut self) -> Self {
+        self.preview_color = true;
         self
     }
 
@@ -193,6 +225,24 @@ impl HostedSaveForWeb {
     pub fn ok_label(mut self, label: impl Into<Label>) -> Self {
         self.ok_label = Some(label.into());
         self
+    }
+
+    /// The pane and the point of its picture, in the picture's pixels, of the last Eyedropper click, once. The host
+    /// reads that pixel of the picture it gave the pane and answers its colour with
+    /// [`answer_eyedropper`](Self::answer_eyedropper).
+    pub fn take_eyedropper_sample(&mut self) -> Option<(WebPane, Pos2)> {
+        self.sample.take()
+    }
+
+    /// The colour of the pixel the last Eyedropper click landed on: the tool strip's eyedropper colour from the next
+    /// pass on.
+    pub fn answer_eyedropper(&mut self, color: Srgba) {
+        self.requests.answer_eyedropper(EYEDROPPER_KEY, color);
+    }
+
+    /// The colour the eyedropper last took; black until it takes one.
+    pub fn eyedropper_color(&self) -> [u8; 3] {
+        self.eyedropper_color
     }
 
     /// The host's foreground and background colours: the Matte list's Foreground Color and Background Color stand for
@@ -269,6 +319,13 @@ impl HostedSaveForWeb {
         self.optimize_forget = true;
     }
 
+    /// The settings Remember (Done while Alt is held, in a dialog with
+    /// [`remember_button`](HostedSaveForWeb::remember_button)) stored since the last call, with no path, once: the dialog stays
+    /// open, and the host remembers them as it does Done's result, writing no file.
+    pub fn take_remembered(&mut self) -> Option<SaveForWebResult> {
+        self.remembered.take()
+    }
+
     /// The options as the user left them.
     pub fn current(&self) -> &SaveForWebOptions {
         &self.options
@@ -308,6 +365,7 @@ impl HostedSaveForWeb {
             browser: BrowserPreview::default(),
             optimize: false,
             table_files: false,
+            preview_color: false,
             profile_unavailable: false,
             output_settings: false,
             blur: false,
@@ -329,6 +387,12 @@ impl HostedSaveForWeb {
             zoom: None,
             selection: Vec::new(),
             optimize_state: None,
+            sample: None,
+            eyedropper_color: [0, 0, 0],
+            tool: super::panes::WebTool::default(),
+            slices_hidden: false,
+            remembered: None,
+            remember_button: false,
         }
     }
 
@@ -412,9 +476,11 @@ impl HostedSaveForWeb {
         self.requests.cancel();
     }
 
-    /// Drops the edits of the generated table when the field changes the palette's reduction.
+    /// Drops the edits of the generated table when the field changes the palette's reduction and clears the preset pick.
+    /// The dialog's next pass also needs to see the move, since a second change can undo it in the settings.
     fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16, bool)) {
-        if self.options.reduction() != before {
+        if reduction_drops_edits(before, self.options.reduction()) {
+            self.inputs.push(WebInput::ReductionMoved);
             self.inputs.push(WebInput::Preset(None));
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
         }
@@ -515,6 +581,9 @@ impl StackDialog for HostedSaveForWeb {
         map.insert("zoom".to_owned(), self.zoom.map_or_else(|| Value::from("fit"), Value::from));
         map.insert("choice".to_owned(), Value::from(if self.done { "done" } else { "save" }));
         map.insert("colorSelection".to_owned(), self.selection.iter().map(|color| Value::String(hex(*color))).collect());
+        map.insert("eyedropperColor".to_owned(), Value::String(hex(self.eyedropper_color)));
+        map.insert("tool".to_owned(), serde_json::to_value(self.tool).ok()?);
+        map.insert("slicesVisible".to_owned(), Value::from(!self.slices.is_empty() && !self.slices_hidden));
         if let Some((k, start, scope)) = self.optimize_state {
             map.insert("optimizeK".to_owned(), Value::from(k));
             map.insert("optimizeStart".to_owned(), serde_json::to_value(start).ok()?);
@@ -547,6 +616,18 @@ impl StackDialog for HostedSaveForWeb {
                 let kbps = value.as_f64().filter(|kbps| WEB_SPEEDS.contains(kbps)).ok_or_else(rejected)?;
                 self.speed = kbps;
                 self.inputs.push(WebInput::Speed(kbps));
+                Ok(())
+            }
+            "tool" => {
+                self.tool = parsed(field, &value)?;
+                self.inputs.push(WebInput::Tool(self.tool));
+                Ok(())
+            }
+            // As the strip's toggle, which is disabled while the document has no slices.
+            "slicesVisible" => {
+                let visible = value.as_bool().filter(|_| !self.slices.is_empty()).ok_or_else(rejected)?;
+                self.slices_hidden = !visible;
+                self.inputs.push(WebInput::SlicesVisible(visible));
                 Ok(())
             }
             "zoom" => {
@@ -600,6 +681,14 @@ impl StackDialog for HostedSaveForWeb {
                 self.inputs.push(WebInput::QualitySet);
                 self.inputs.push(WebInput::Preset(Some(name.to_owned())));
                 self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name.to_owned()), colors: Vec::new() });
+                Ok(())
+            }
+            // Remember, as Done while Alt is held: the dialog stays open and the host takes the settings.
+            "remember" if self.remember_button => {
+                if value != Value::Bool(true) {
+                    return Err(rejected());
+                }
+                self.inputs.push(WebInput::Remember);
                 Ok(())
             }
             "outputSettingsOpen" if self.output_settings => {
@@ -697,6 +786,10 @@ impl StackDialog for HostedSaveForWeb {
                 Ok(())
             }
             _ => {
+                // A table the host does not list is not one its list can show or its encoder was offered.
+                if field == "colorTable" && !self.color_tables.contains(&parsed::<ColorTable>(field, &value)?) {
+                    return Err(rejected());
+                }
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
                 self.restore_if_reduced(before);
@@ -723,7 +816,7 @@ impl StackDialog for HostedSaveForWeb {
     fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
         let options = self.options.clone();
         let path = self.path.clone();
-        let shown = (self.view, self.frame, self.speed, self.zoom, self.done);
+        let shown = (self.view, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden);
         let queued = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
         let mut ordered: Vec<&(String, Value)> = fields.iter().collect();
         if fields.iter().any(|(field, _)| field == "matte") {
@@ -741,7 +834,7 @@ impl StackDialog for HostedSaveForWeb {
             if let Err(refusal) = set {
                 self.options = options;
                 self.path = path;
-                (self.view, self.frame, self.speed, self.zoom, self.done) = shown;
+                (self.view, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden) = shown;
                 self.inputs.truncate(queued.0);
                 self.table_events.truncate(queued.1);
                 self.output_settings_pressed = queued.2;
@@ -785,6 +878,7 @@ impl StackDialog for HostedSaveForWeb {
                 marks: Some(&self.marks),
                 optimize: self.optimize,
                 table_files: self.table_files,
+                preview_color: self.preview_color,
                 profile_unavailable: self.profile_unavailable,
                 output_settings: self.output_settings,
                 blur: self.blur,
@@ -793,6 +887,7 @@ impl StackDialog for HostedSaveForWeb {
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },
                 optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
                 ok_label: self.ok_label.clone(),
+                remember_button: self.remember_button,
                 foreground: self.foreground,
                 background: self.background,
                 inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
@@ -822,7 +917,16 @@ impl StackDialog for HostedSaveForWeb {
         self.speed = shown.speed;
         self.zoom = shown.zoom;
         self.selection = shown.selection;
+        self.eyedropper_color = shown.eyedropper_color;
+        self.tool = shown.tool;
+        self.slices_hidden = shown.slices_hidden;
+        if shown.eyedropper.is_some() {
+            self.sample = shown.eyedropper;
+        }
         self.optimize_state = shown.optimize_state;
+        if let Some(remembered) = shown.remembered.take() {
+            self.remembered = Some(remembered);
+        }
         if !measuring
             && !self.variant_pending
             && shown.closed.is_none()

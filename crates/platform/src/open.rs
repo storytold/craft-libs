@@ -31,6 +31,9 @@ pub use craft_docpath::names::natural_cmp;
 
 #[cfg(all(target_os = "macos", feature = "apple-events"))]
 pub mod apple_events;
+// Which paths an open-documents event opens: plain Rust, so it is tested on every platform.
+#[cfg(any(test, all(target_os = "macos", feature = "apple-events")))]
+pub(crate) mod documents;
 
 use crate::PlatformText;
 
@@ -43,6 +46,10 @@ pub struct OsRequests {
 /// Starts the sources of OS open requests that need no setup by the caller, feeding `sender`: on macOS with feature
 /// `apple-events`, the open-documents and quit Apple events (call on the main thread before the event loop starts);
 /// elsewhere none, and the launch's file arguments are the caller's to send with [`IntakeSender::open`].
+/// The macOS listener handles open-documents and quit only: it does not register for GetURL, so an app with its own URL
+/// schemes can register its own GetURL handler. A bookmark opens only when it resolves to the file it recorded, and is
+/// otherwise refused without a reply error. A second call in one process returns a listener that hears nothing, with no
+/// error, and dropping the first listener removes the two handlers even if another handler has since replaced them.
 pub fn listen(sender: IntakeSender) -> OsRequests {
     #[cfg(all(target_os = "macos", feature = "apple-events"))]
     return OsRequests { _events: apple_events::install(sender) };
