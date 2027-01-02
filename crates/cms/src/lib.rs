@@ -32,6 +32,7 @@ pub mod gamut;
 mod gpu_matrix_shaper;
 pub mod lab_f32;
 pub mod lut3d;
+pub mod lut_export;
 pub mod lutfile;
 pub mod math;
 pub mod measured;

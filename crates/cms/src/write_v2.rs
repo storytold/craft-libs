@@ -1,7 +1,11 @@
-//! Bounded ICC v2.1 matrix/TRC display-profile writer, extracted from TextureCraft.
+//! Bounded ICC v2.1 matrix/TRC display and RGB DeviceLink writers.
+//! The matrix/TRC writer was extracted from TextureCraft.
 //! Colour-space selection and transfer-curve sampling remain caller policy.
 
 const D50_XYZ: [f64; 3] = [0.9642, 1.0, 0.8249];
+
+mod device_link;
+pub use device_link::{RgbDeviceLink, rgb_device_link};
 
 /// One common red/green/blue transfer curve.
 #[derive(Clone, Copy)]
