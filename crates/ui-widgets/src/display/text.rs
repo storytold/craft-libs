@@ -5,7 +5,7 @@ use crate::primitives::{DocRun, DocText, Span, TextLayout, TextRun, Wrap};
 use crate::runtime::access::{Access, Numeric};
 use crate::runtime::env::Label;
 
-use crate::style::{ComponentStyle, StyleColor, StyleCx, TextLook, TypeRole};
+use crate::style::{ComponentStyle, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Metrics, Proposal, Sense};
 use craft_theme::{Rgba, Stateful, States, variant::Tone};
 use egui::{Response, Vec2};
@@ -72,6 +72,10 @@ impl Elide {
         }
     }
 }
+
+/// How far past its measured rect a text paints, in points. A line is measured by the advances of its glyphs, and
+/// glyphs are drawn on whole pixels: the last one of a line can end in the pixel after the one its advances end in.
+const GLYPH_REACH: f32 = 1.0;
 
 /// The style of static text.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -276,6 +280,10 @@ impl Component for Text {
         let color = key.shade.color(key.tone, cx);
         let off = States::new(color, color, color, cx.color(cx.tokens.color.text.disabled));
         TextStyle { metrics: Metrics::new(), text: TextLook::new(key.role, Stateful::new(color).off(off)) }
+    }
+
+    fn paint_outset(_: &UiTokens) -> f32 {
+        GLYPH_REACH
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
