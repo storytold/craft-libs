@@ -92,6 +92,7 @@ pub use container::{
 pub use container_style::ContainerStyle;
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
+pub(crate) use cx::KeptMeasures;
 pub use cx::{
     Accessible, Activation, BodyCx, Cx, CxCore, DragEnd, Edit, Focus, ItemCx, ItemOpener, MeasureCx, PartBuilder, PartsCx, Pointer, Styled, WordSetCx,
 };
@@ -118,7 +119,7 @@ pub use label::colon_of;
 pub use label::{
     AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLabelRole, FieldLayout, FormControls, FormLabelColumn,
     GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LabelStyle,
-    LinkLabelInk, LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
+    LinkLabelInk, LinkLabelLook, LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
 };
 pub use lazy::Lazy;
 #[doc(hidden)]

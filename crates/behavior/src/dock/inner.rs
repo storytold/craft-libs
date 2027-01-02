@@ -10,7 +10,7 @@ use crate::flow::Axis;
 use super::{
     DockSide,
     action::{Action, DockPlacement, Location},
-    edit::{node_at, split_frame, split_frame_sized},
+    edit::{node_at, open_beside, split_frame, split_frame_sized},
     groups::{Column, DockEdge, Group, GroupLocation, Moving, PanelPlace, Target, Unit},
     layout::Layout,
     limits::{MAX_DEPTH, MAX_PANELS, valid_active, valid_height, valid_offset, valid_rect, valid_size, valid_width},
@@ -179,8 +179,15 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                     group.minimized = minimized;
                     return Ok(());
                 }
-                let entry = self.stack_entry_mut(&panel).ok_or(DockError::InvalidPlacement)?;
-                entry.open = !minimized;
+                if let Some(entry) = self.stack_entry_mut(&panel) {
+                    entry.open = !minimized;
+                    return Ok(());
+                }
+                if !self.minimizes_at(&place, &|p: &P| policy(p).is_protected()) {
+                    return Err(DockError::InvalidPlacement);
+                }
+                let Some(Node::Tabs { minimized: held, .. }) = self.node_of_mut(&place) else { return Err(DockError::InvalidPlacement) };
+                *held = minimized;
                 Ok(())
             }
             Action::SetTabsHidden { panel, hidden } => {
@@ -522,11 +529,11 @@ pub(super) fn remove_tab<P: Clone + Eq>(panels: &mut Vec<P>, active: &mut usize,
 
 pub(super) fn remove_node<P: Clone + Eq>(node: Node<P>, panel: &P, removed: &mut Option<StackEntry<P>>) -> Option<Node<P>> {
     match node {
-        Node::Tabs { mut panels, mut active, tabs_hidden } => {
+        Node::Tabs { mut panels, mut active, minimized, tabs_hidden } => {
             if let Some(panel) = remove_tab(&mut panels, &mut active, panel) {
                 *removed = Some(StackEntry { panel, open: true, height: None });
             }
-            (!panels.is_empty()).then_some(Node::Tabs { panels, active, tabs_hidden })
+            (!panels.is_empty()).then_some(Node::Tabs { panels, active, minimized, tabs_hidden })
         }
         Node::Stack { mut entries } => {
             if let Some(i) = entries.iter().position(|e| &e.panel == panel) {
@@ -580,9 +587,10 @@ pub(super) fn resize_split<P>(mut node: &mut Node<P>, path: &[bool], size: Split
 
 pub(super) fn activate<P: Eq>(node: &mut Node<P>, panel: &P) -> bool {
     match node {
-        Node::Tabs { panels, active, .. } => {
+        Node::Tabs { panels, active, minimized, .. } => {
             if let Some(i) = panels.iter().position(|p| p == panel) {
                 *active = i;
+                *minimized = false;
                 true
             } else {
                 false
@@ -763,14 +771,11 @@ pub(super) fn restore_around_subtree<P: Clone + Eq + Hash>(
     node_members(node, &mut actual);
     if actual.len() == members.len() && actual.iter().all(|p| members.contains(p)) {
         let new = Node::tabs(vec![panel.clone()], 0);
-        let old = std::mem::replace(node, Node::tabs(Vec::new(), 0));
+        let mut old = std::mem::replace(node, Node::tabs(Vec::new(), 0));
+        let axis = if matches!(zone, DockSide::Top | DockSide::Bottom) { Axis::Y } else { Axis::X };
+        open_beside(&mut old, axis);
         let (first, second) = if matches!(zone, DockSide::Start | DockSide::Top) { (new, old) } else { (old, new) };
-        *node = Node::Split {
-            axis: if matches!(zone, DockSide::Top | DockSide::Bottom) { Axis::Y } else { Axis::X },
-            size,
-            first: Box::new(first),
-            second: Box::new(second),
-        };
+        *node = Node::Split { axis, size, first: Box::new(first), second: Box::new(second) };
         true
     } else if let Node::Split { first, second, .. } = node {
         restore_around_subtree(first, panel, members, zone, size) || restore_around_subtree(second, panel, members, zone, size)

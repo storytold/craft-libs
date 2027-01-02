@@ -357,9 +357,7 @@ impl Component for AngleCells<'_> {
         // Activation and pointer releases belong to this pass; a second pass has no repeated input.
         self.pressed = (0..self.count()).find_map(|i| {
             let part = CELL.at(i as u64);
-            // The cells sense a secondary click for their secondary activation; only a primary click presses.
-            let secondary = matches!(cx.part(part).press.phase, craft_behavior::PressPhase::Release { start, .. } if start.button == craft_behavior::PointerButton::Secondary);
-            cx.part_activated(part).filter(|source| !(secondary && *source == FireSource::Pointer)).map(|source| {
+            cx.part_activated(part).map(|source| {
                 let mods = match source {
                     FireSource::Pointer => cx.part(part).press.mods,
                     FireSource::Key => cx.activation().map_or(craft_keymap::Mods::NONE, |a| a.mods),

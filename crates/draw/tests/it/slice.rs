@@ -3,21 +3,23 @@
 
 use craft_behavior::geometry::{Constraint, SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect};
-use craft_behavior::{Axis, CanvasView, EditEvent};
+use craft_behavior::{Axis, CanvasView, EditEvent, PixelSize};
 use craft_draw::ui::slice::{
-    DivideBy, DivideSlices, DivideSlicesDialog, SliceBar, SliceCommand, SliceCommandContext, SliceEvent, SliceItem, SliceMode, SliceOptions,
-    SliceOptionsDialog, SliceOrigin, SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
+    DivideBy, DivideSlices, DivideSlicesDialog, SliceBar, SliceCommand, SliceCommandContext, SliceDimensions, SliceEvent, SliceItem, SliceMode,
+    SliceOptions, SliceOptionsDialog, SliceOrigin, SliceOverlay, SliceRefusal, SliceTool, SliceToolSettings,
 };
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::canvas::Snap;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{CommandSet, Role, Show as _, ShowContainer as _};
-use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, HoldsOk};
+use craft_ui::contract::{CommandSet, Entry, Role, Show as _, ShowContainer as _};
+use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, HoldsOk, StackDialog as _};
 use craft_ui::runtime::commands::CommandRef;
+use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::frame::take_output;
-use craft_ui::testing::{Fixture, ToolFixture, access, trial};
+use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::testing::{Fixture, Target, ToolFixture, access, trial};
 use egui::{Key, Modifiers, Pos2, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -41,16 +43,16 @@ fn drawn(events: &[SliceEvent]) -> Option<Rect> {
 }
 
 /// A new slice is rounded by its style: Fixed Ratio is the ratio's largest rectangle inside the drag on whole pixels
-/// (a flat drag, which holds none, is sized by its length) and a click makes none; Fixed Size
-/// is exactly its pixels on the press's pixel, drawn up and left too, and a click makes it; a Normal drag no wider
-/// and no taller than two pixels is a click that selects.
+/// (a flat drag, which holds none, is sized by its length) and a click makes none; Fixed Size is its whole pixels (a
+/// fraction dropped), on the press's pixel by a click or drawn up and left, on the pointer's pixel when dragged right
+/// and down; a Normal drag no wider and no taller than two pixels is a click that selects.
 /// A style case: its name, constraint, drag start, drag delta and the slice it draws.
 type StyleCase = (&'static str, Constraint, (f64, f64), (f32, f32), Option<Rect>);
 
 #[trial]
 fn a_slice_is_drawn_by_its_style() {
     // Starts have a fractional part so that float noise in the pointer's position cannot move a pixel edge.
-    let cases: [StyleCase; 9] = [
+    let cases: [StyleCase; 13] = [
         (
             "Fixed Ratio 3:1 inside a tall drag",
             Constraint::Ratio(3.0, 1.0),
@@ -76,6 +78,12 @@ fn a_slice_is_drawn_by_its_style() {
         ("Fixed Ratio click", Constraint::Ratio(2.0, 1.0), (50.5, 50.5), (0.0, 0.0), None),
         ("Fixed Size drawn up and left", Constraint::Size(20.0, 10.0), (60.4, 60.6), (-5.0, -5.0), Some(Rect::new(41.0, 51.0, 61.0, 61.0))),
         ("Fixed Size by a click", Constraint::Size(20.0, 10.0), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 70.0, 60.0))),
+        ("Fixed Size dragged right and down", Constraint::Size(64.0, 64.0), (50.4, 20.6), (32.0, 40.0), Some(Rect::new(82.0, 60.0, 146.0, 124.0))),
+        ("Fixed Size 2.5 by 3.9 by a click", Constraint::Size(2.5, 3.9), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 52.0, 53.0))),
+        // 0.29 in at 100 ppi converts to 28.999999999999996 px, which is 29 px.
+        ("Fixed Size a hair under 29 px", Constraint::Size(0.29 * 100.0, 10.0), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 79.0, 60.0))),
+        // A typed fraction is dropped however close to the next pixel it is.
+        ("Fixed Size just under 300 px", Constraint::Size(299.9999999, 10.0), (50.4, 50.6), (0.0, 0.0), Some(Rect::new(50.0, 50.0, 349.0, 60.0))),
         ("Normal drag of two pixels", Constraint::Free, (50.1, 50.1), (1.8, 1.8), None),
         ("Normal drag of three pixels", Constraint::Free, (50.1, 50.1), (3.0, 3.0), Some(Rect::new(50.0, 50.0, 54.0, 54.0))),
     ];
@@ -101,6 +109,141 @@ fn a_slice_is_drawn_by_its_style() {
             assert!(events.iter().any(|event| matches!(event, SliceEvent::Select { .. })), "{name}: a click selects: {events:?}");
         }
     }
+}
+
+/// A Fixed Size slice moves with the pointer while it is dragged right and down, and the rectangle the drag last
+/// proposed (the preview) is the slice the release makes (photocraft#26600).
+#[trial]
+fn a_fixed_size_drag_previews_the_slice_it_makes() {
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Slice).settings(SliceToolSettings::new(Constraint::Size(64.0, 64.0)));
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, |_, _| {});
+    let (from, to) = (at(&mut fixture, 50.4, 20.6), at(&mut fixture, 82.4, 60.6));
+    let proposed = |events: &[SliceEvent]| {
+        events.iter().rev().find_map(|event| match event {
+            SliceEvent::Draw(EditEvent::Update { value, .. }) => Some(*value),
+            _ => None,
+        })
+    };
+    fixture.press_at(from);
+    let pressed = proposed(&fixture.tool_mut().take_events()).expect("the press previews the slice");
+    fixture.move_to(to);
+    let dragged = proposed(&fixture.tool_mut().take_events()).expect("the drag moves the preview");
+    assert_eq!(dragged.size(), pressed.size(), "the size is fixed");
+    assert!(dragged.x0 > pressed.x0 && dragged.y0 > pressed.y0, "the box follows the pointer: {pressed:?} to {dragged:?}");
+    assert!(dragged.contains(Point::new(82.4, 60.6)) && !dragged.contains(Point::new(50.4, 20.6)), "its top left is under the pointer: {dragged:?}");
+    fixture.release_at(to);
+    assert_eq!(drawn(&fixture.tool_mut().take_events()), Some(dragged), "the release makes the previewed slice");
+}
+
+/// The options bar's Slice members over `start`, with Fixed Size in `units` at their resolution when given, the unit
+/// following a pick as a host's does: the fixture, the settings the bar writes, and how many passes reported
+/// `settings_changed`.
+fn slice_bar(start: Constraint, units: Option<(UnitKind, f64)>) -> (Fixture, Rc<RefCell<SliceToolSettings>>, Rc<Cell<usize>>) {
+    let settings = Rc::new(RefCell::new(SliceToolSettings::new(start)));
+    let changes = Rc::new(Cell::new(0));
+    let (held, counted) = (settings.clone(), changes.clone());
+    let mut units = units;
+    let mut fixture = Fixture::new(move |ui| {
+        let list = [Entry::new(UnitKind::Pixels, "Pixels"), Entry::new(UnitKind::Inches, "Inches"), Entry::new(UnitKind::Percent, "Percent")];
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let mut settings = held.borrow_mut();
+            let bar = SliceBar::new(SliceMode::Slice, &mut settings);
+            let bar =
+                if let Some((unit, pixels_per_inch)) = units { bar.size_units(unit, &list, pixels_per_inch, PixelSize::new(1000, 500)) } else { bar };
+            let shown = bar.show(ui);
+            if shown.settings_changed {
+                counted.set(counted.get() + 1);
+            }
+            if let (Some((unit, _)), Some(picked)) = (&mut units, shown.unit_picked) {
+                *unit = picked;
+            }
+        });
+    });
+    fixture.room(Vec2::new(900.0, 80.0)).settle();
+    (fixture, settings, changes)
+}
+
+/// The Fixed Size Width field.
+fn width_field(fixture: &Fixture) -> Target {
+    let mut spins = fixture.by_role(Role::SPIN_BUTTON);
+    spins.sort_by(|a, b| a.rect.min.x.total_cmp(&b.rect.min.x));
+    spins[0]
+}
+
+/// Types `keys` into the Width field one key a pass, as a keyboard does, and commits with Enter.
+fn type_width(fixture: &mut Fixture, keys: &str) {
+    let width = width_field(fixture);
+    fixture.click(&width);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    for key in keys.chars() {
+        fixture.type_text(key.encode_utf8(&mut [0; 4])).idle(1);
+    }
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+}
+
+/// The Fixed Size fields in pixels hold whole pixels: a typed fraction is dropped, in the settings and in what the
+/// field shows, also when it is typed key by key (photocraft#26600).
+#[trial]
+fn fixed_size_fields_hold_whole_pixels() {
+    let (mut fixture, settings, _) = slice_bar(Constraint::Size(64.0, 64.0), None);
+    for (typed, whole) in [("2.5", 2.0), ("7.6", 7.0), ("2.75", 2.0)] {
+        type_width(&mut fixture, typed);
+        assert_eq!(settings.borrow().style, Constraint::Size(whole, 64.0), "typing {typed} holds {whole}");
+        let width = width_field(&fixture);
+        assert_eq!(fixture.tree().numeric_of(width.node).and_then(|numeric| numeric.value), Some(whole), "typing {typed} shows {whole}");
+    }
+}
+
+/// Settings that already hold a fraction of a pixel show and hold whole pixels, and losing only
+/// the fraction is not reported as a change.
+#[trial]
+fn fixed_size_settings_with_a_fraction_are_whole_pixels_and_no_change() {
+    let (fixture, settings, changes) = slice_bar(Constraint::Size(7.6, 3.9), None);
+    assert_eq!(settings.borrow().style, Constraint::Size(7.0, 3.0));
+    assert_eq!(changes.get(), 0, "losing a fraction is no change of the settings");
+    let width = width_field(&fixture);
+    assert_eq!(fixture.tree().numeric_of(width.node).and_then(|numeric| numeric.value), Some(7.0));
+}
+
+/// Fixed Size shown in another unit keeps the length typed in that unit, so the pixel grid does not replace the text
+/// while it is typed: `0.25` typed key by key in inches is a quarter inch.
+#[trial]
+fn fixed_size_in_another_unit_follows_typing() {
+    let (mut fixture, settings, _) = slice_bar(Constraint::Size(64.0, 64.0), Some((UnitKind::Inches, 72.0)));
+    type_width(&mut fixture, "0.25");
+    assert_eq!(settings.borrow().style, Constraint::Size(18.0, 64.0), "a quarter inch at 72 ppi");
+}
+
+/// Text that names another unit of the menu in a pixel field is a length in that unit: the bar keeps its fraction of
+/// a pixel for the unit the field switches to.
+#[trial]
+fn fixed_size_typed_in_another_unit_keeps_its_length() {
+    let (mut fixture, settings, _) = slice_bar(Constraint::Size(64.0, 64.0), Some((UnitKind::Pixels, 72.0)));
+    type_width(&mut fixture, "0.1 in");
+    let Constraint::Size(width, _) = settings.borrow().style else { panic!("Fixed Size stays: {:?}", settings.borrow().style) };
+    assert!((width - 7.2).abs() < 1e-9, "a tenth of an inch at 72 ppi is 7.2 px: {width}");
+}
+
+/// A scrub of the Width caption with Fixed Size in another unit keeps following the pointer: the bar gives the
+/// field back the length it proposed, not one cut to the pixel grid that would end the scrub.
+#[trial]
+fn fixed_size_in_another_unit_follows_a_scrub() {
+    let (mut fixture, settings, _) = slice_bar(Constraint::Size(64.0, 64.0), Some((UnitKind::Inches, 300.0)));
+    let width_of = |settings: &RefCell<SliceToolSettings>| match settings.borrow().style {
+        Constraint::Size(width, _) => width,
+        other => panic!("Fixed Size stays: {other:?}"),
+    };
+    let caption = fixture.texts().iter().find(|text| text.text.starts_with("Width")).expect("the Width caption").rect.center();
+    fixture.frame(vec![moved(caption)]).frame(vec![press(caption)]);
+    let mut seen = vec![width_of(&settings)];
+    for step in 1..=6_u8 {
+        fixture.frame(vec![moved(caption + Vec2::new(f32::from(step) * 10.0, 0.0))]);
+        seen.push(width_of(&settings));
+    }
+    fixture.frame(vec![release(caption + Vec2::new(60.0, 0.0))]).settle();
+    assert!(seen.windows(2).skip(1).all(|pair| pair[1] > pair[0]), "each move widens the slice: {seen:?}");
 }
 
 /// A long Fixed Ratio drag draws its slice even when the slice is no larger than a click's slop: the slop is
@@ -795,6 +938,275 @@ fn divide_slices_can_retry_a_held_answer_and_cancel_it_while_waiting() {
     host.borrow_mut().open(DivideSlicesDialog::new(draft));
     assert!(host.borrow_mut().confirm::<DivideSlicesDialog>(fixture.ctx()), "ordinary callers close immediately");
     assert_eq!(host.borrow_mut().take::<DivideSlicesDialog>().and_then(DialogResult::ok), Some(draft));
+}
+
+/// With several slices selected, every selected user slice has its own handles: a drag on a corner of a slice selected
+/// beside the `selected_slice` resizes that slice instead of moving it.
+#[trial]
+fn each_selected_user_slice_has_handles_that_resize_it() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&events);
+    let mut slices = items();
+    slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Select).items(&slices).selected(Some(1));
+    let also = [4, 2];
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, move |ui, body| {
+        let overlay = SliceOverlay::new("Slices", &slices).pick(true).selected_slice(1).also_selected(&also);
+        seen.borrow_mut().extend(overlay.show_at(ui, body.rect).events);
+    });
+    fixture.fixture().settle();
+    for (name, number, (x, y), expected) in [
+        ("the selected slice's corner", 1, (140.0, 120.0), Rect::new(40.0, 40.0, 150.0, 126.0)),
+        ("the other selected slice's corner", 4, (240.0, 200.0), Rect::new(160.0, 130.0, 250.0, 206.0)),
+    ] {
+        events.borrow_mut().clear();
+        let from = at(&mut fixture, x, y);
+        fixture.drag_from(from, Vec2::new(10.0, 6.0));
+        let seen = events.borrow().clone();
+        let edits: Vec<(usize, bool, Rect)> = seen
+            .iter()
+            .filter_map(|event| match event {
+                SliceEvent::Move { number, event: EditEvent::Commit { after, .. }, .. } => Some((*number, false, *after)),
+                SliceEvent::Resize { number, event: EditEvent::Commit { after, .. } } => Some((*number, true, *after)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edits, [(number, true, expected)], "{name}: {seen:?}");
+    }
+}
+
+/// The overlay over `slices` with a selection the test can change between frames, and the events it has pushed.
+type Selection = Rc<RefCell<(usize, Vec<usize>)>>;
+
+fn multi_board(slices: Vec<SliceItem>, selected: usize, also: &[usize]) -> (Board, Selection) {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let selection: Selection = Rc::new(RefCell::new((selected, also.to_vec())));
+    let (seen, shown) = (Rc::clone(&events), Rc::clone(&selection));
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Select).items(&slices).selected(Some(selected));
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, move |ui, body| {
+        let (selected, also) = shown.borrow().clone();
+        let overlay = SliceOverlay::new("Slices", &slices).pick(true).selected_slice(selected).also_selected(&also);
+        seen.borrow_mut().extend(overlay.show_at(ui, body.rect).events);
+    });
+    fixture.fixture().settle();
+    (Board { fixture, events }, selection)
+}
+
+/// The slices whose resize was committed, in order.
+fn resized(events: &[SliceEvent]) -> Vec<usize> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            SliceEvent::Resize { number, event: EditEvent::Commit { .. } } => Some(*number),
+            _ => None,
+        })
+        .collect()
+}
+
+/// With several slices selected, Tab into the slices lands on the `selected_slice` and selects it again, whatever
+/// the order of the other selected slices.
+#[trial]
+fn tab_into_several_selected_slices_lands_on_the_selected_slice() {
+    let mut slices = items();
+    slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+    let (mut board, _) = multi_board(slices, 1, &[4, 3]);
+    board.events.borrow_mut().clear();
+    // The canvas is the first Tab stop, the slices the next.
+    board.fixture.fixture().key(Key::Tab, Modifiers::NONE).settle();
+    board.fixture.fixture().key(Key::Tab, Modifiers::NONE).settle();
+    let seen = board.events.borrow().clone();
+    let selects: Vec<Option<usize>> = seen
+        .iter()
+        .filter_map(|event| match event {
+            SliceEvent::Select { number, .. } => Some(*number),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(selects, [Some(1)], "{seen:?}");
+}
+
+/// Two selected user slices that meet in a corner both have a handle there: the press goes to the `selected_slice`'s.
+#[trial]
+fn a_handle_two_selected_slices_share_resizes_the_selected_slice() {
+    for (selected, also) in [(1, 5), (5, 1)] {
+        let mut slices = items();
+        slices.push(SliceItem::new(5, Some(5), Rect::new(140.0, 120.0, 220.0, 190.0), SliceOrigin::User));
+        let (mut board, _) = multi_board(slices, selected, &[also]);
+        board.events.borrow_mut().clear();
+        let from = at(&mut board.fixture, 140.0, 120.0);
+        board.fixture.drag_from(from, Vec2::new(10.0, 6.0));
+        let seen = board.events.borrow().clone();
+        assert_eq!(resized(&seen), [selected], "{seen:?}");
+    }
+}
+
+/// A resize of a slice selected beside the `selected_slice` still commits when the app makes that slice the
+/// `selected_slice` while its handle is held.
+#[trial]
+fn a_held_handle_commits_after_its_slice_becomes_the_selected_slice() {
+    let mut slices = items();
+    slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+    let (mut board, selection) = multi_board(slices, 1, &[4]);
+    board.events.borrow_mut().clear();
+    let from = at(&mut board.fixture, 240.0, 200.0);
+    board.fixture.press_at(from).move_to(from + Vec2::new(6.0, 4.0));
+    *selection.borrow_mut() = (4, vec![1]);
+    board.fixture.move_to(from + Vec2::new(10.0, 6.0)).release_at(from + Vec2::new(10.0, 6.0));
+    let seen = board.events.borrow().clone();
+    assert_eq!(resized(&seen), [4], "{seen:?}");
+}
+
+/// A resize still commits when the app takes its slice out of the selection while the handle is held.
+#[trial]
+fn a_held_handle_commits_after_its_slice_leaves_the_selection() {
+    let mut slices = items();
+    slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+    let (mut board, selection) = multi_board(slices, 1, &[4]);
+    board.events.borrow_mut().clear();
+    let from = at(&mut board.fixture, 240.0, 200.0);
+    board.fixture.press_at(from).move_to(from + Vec2::new(6.0, 4.0));
+    *selection.borrow_mut() = (1, Vec::new());
+    board.fixture.move_to(from + Vec2::new(10.0, 6.0)).release_at(from + Vec2::new(10.0, 6.0));
+    let seen = board.events.borrow().clone();
+    assert_eq!(resized(&seen), [4], "{seen:?}");
+}
+
+/// A move or resize that has begun ends in a `Cancel` when the app locks the slices or leaves Select mode while the
+/// pointer is held, so the app's preview or undo step for its `Begin` is closed.
+#[trial]
+fn a_held_gesture_is_cancelled_when_the_overlay_stops_taking_the_pointer() {
+    // A corner of slice 4 resizes it; the middle of slice 1 moves it. `stop` is the (`pick`, `locked`) the app passes
+    // once the gesture has begun.
+    for (name, (x, y), stop) in [
+        ("a resize, locked", (240.0, 200.0), (true, true)),
+        ("a resize, not picking", (240.0, 200.0), (false, false)),
+        ("a move, locked", (90.0, 80.0), (true, true)),
+        ("a move, not picking", (90.0, 80.0), (false, false)),
+    ] {
+        let mut slices = items();
+        slices.push(SliceItem::new(4, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let state = Rc::new(RefCell::new((true, false)));
+        let (seen, shown) = (Rc::clone(&events), Rc::clone(&state));
+        let mut tool = SliceTool::new();
+        tool.mode(SliceMode::Select).items(&slices).selected(Some(1));
+        let mut fixture = ToolFixture::with_view("Slices", tool, view, move |ui, body| {
+            let (pick, locked) = *shown.borrow();
+            let overlay = SliceOverlay::new("Slices", &slices).pick(pick).locked(locked).selected_slice(1).also_selected(&[4]);
+            seen.borrow_mut().extend(overlay.show_at(ui, body.rect).events);
+        });
+        fixture.fixture().settle();
+        let from = at(&mut fixture, x, y);
+        fixture.press_at(from).move_to(from + Vec2::new(6.0, 4.0));
+        assert!(
+            events.borrow().iter().any(|event| matches!(
+                event,
+                SliceEvent::Move { event: EditEvent::Begin { .. }, .. } | SliceEvent::Resize { event: EditEvent::Begin { .. }, .. }
+            )),
+            "{name}: the gesture began"
+        );
+        *state.borrow_mut() = stop;
+        fixture.move_to(from + Vec2::new(10.0, 6.0)).release_at(from + Vec2::new(10.0, 6.0));
+        let seen = events.borrow().clone();
+        let ends: Vec<&EditEvent<Rect>> = seen
+            .iter()
+            .filter_map(|event| match event {
+                SliceEvent::Move { event, .. } | SliceEvent::Resize { event, .. } => Some(event),
+                _ => None,
+            })
+            .filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }))
+            .collect();
+        assert!(matches!(ends.as_slice(), [EditEvent::Cancel { .. }]), "{name}: one Cancel and no Commit: {seen:?}");
+    }
+}
+
+/// Slice Options for several slices: the Dimensions rows show the values they share and stay empty for the others,
+/// and OK answers an empty row as `None` and a typed one as its value. Options without dimensions show no rows.
+#[trial]
+fn slice_options_dimensions_can_stay_empty() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(900.0, 900.0));
+    host.borrow_mut().open(SliceOptionsDialog::new(SliceOptions::default()));
+    fixture.idle(10);
+    assert!(fixture.by_role(Role::SPIN_BUTTON).is_empty(), "no dimensions, no rows");
+    assert!(host.borrow_mut().confirm::<SliceOptionsDialog>(fixture.ctx()));
+    assert!(host.borrow_mut().take::<SliceOptionsDialog>().and_then(DialogResult::ok).is_some_and(|options| options.dimensions.is_none()));
+
+    let options = SliceOptions { dimensions: Some(SliceDimensions::new(None, None, Some(150.0), Some(100.0))), ..SliceOptions::default() };
+    let id = host.borrow_mut().open(SliceOptionsDialog::new(options));
+    fixture.idle(10);
+    let tree = fixture.tree();
+    let names: Vec<String> =
+        fixture.by_role(Role::SPIN_BUTTON).iter().map(|target| access::name(tree, target.node).unwrap_or_default().to_owned()).collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    for (name, label) in names.iter().zip(["X", "Y", "W", "H"]) {
+        assert!(name.starts_with(label), "{name:?} starts with its visible label {label:?}");
+    }
+    let fields = host.borrow().get::<SliceOptionsDialog>().and_then(|dialog| dialog.json_fields()).unwrap();
+    assert!(fields["x"].is_null() && fields["y"].is_null(), "{fields}");
+    assert_eq!(fields["width"], serde_json::json!(150.0));
+    // A JSON number is a whole pixel as a typed one is, and no width or height empties the slice.
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "x", serde_json::json!(30.2)).unwrap();
+    for (field, value) in [("width", 0.0), ("height", -20.0), ("width", 0.4)] {
+        let refused = host.borrow_mut().set_json_field(fixture.ctx(), id, field, serde_json::json!(value));
+        assert!(refused.is_err(), "{field} {value}: {refused:?}");
+    }
+    fixture.idle(4);
+    let height = fixture
+        .by_role(Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| access::name(fixture.tree(), target.node).is_some_and(|name| name.starts_with('H')));
+    fixture.click(&height.expect("the H field shows"));
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("0");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(4);
+    let typed = host.borrow().get::<SliceOptionsDialog>().and_then(|dialog| dialog.json_fields()).unwrap();
+    assert!(typed["height"].as_f64().is_none_or(|height| height >= 1.0), "a typed height never empties the slice: {typed}");
+    host.borrow_mut().set_json_field(fixture.ctx(), id, "height", serde_json::json!(100)).unwrap();
+    fixture.idle(4);
+    assert!(host.borrow_mut().confirm::<SliceOptionsDialog>(fixture.ctx()));
+    let answer = host.borrow_mut().take::<SliceOptionsDialog>().and_then(DialogResult::ok).and_then(|options| options.dimensions);
+    assert_eq!(answer, Some(SliceDimensions::new(Some(30.0), None, Some(150.0), Some(100.0))));
+}
+
+/// A slice's number is the app's own and may be any `usize`: the largest one still has handles that resize it, and
+/// they are not another selected slice's.
+#[trial]
+fn a_slice_with_the_largest_number_has_its_own_handles() {
+    let mut slices = items();
+    let (far, wrapped) = (usize::MAX, usize::MAX / 8 + 2);
+    slices.push(SliceItem::new(far, Some(4), Rect::new(160.0, 130.0, 240.0, 200.0), SliceOrigin::User));
+    slices.push(SliceItem::new(wrapped, Some(5), Rect::new(250.0, 10.0, 290.0, 30.0), SliceOrigin::User));
+    let (mut board, _) = multi_board(slices, 1, &[far, wrapped]);
+    for (number, (x, y)) in [(far, (240.0, 200.0)), (wrapped, (290.0, 30.0)), (1, (140.0, 120.0))] {
+        board.events.borrow_mut().clear();
+        let from = at(&mut board.fixture, x, y);
+        board.fixture.drag_from(from, Vec2::new(4.0, 3.0));
+        let seen = board.events.borrow().clone();
+        assert_eq!(resized(&seen), [number], "{seen:?}");
+    }
+}
+
+/// A refused batch of fields leaves Slice Options as it was, a dimension between two pixels included.
+#[trial]
+fn a_refused_batch_leaves_slice_options_as_it_was() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(900.0, 900.0));
+    let options = SliceOptions { dimensions: Some(SliceDimensions::new(Some(12.5), None, Some(150.0), Some(100.0))), ..SliceOptions::default() };
+    let id = host.borrow_mut().open(SliceOptionsDialog::new(options));
+    fixture.idle(10);
+    let before = host.borrow().get::<SliceOptionsDialog>().and_then(|dialog| dialog.json_fields()).unwrap();
+    let batch = [("name".to_owned(), serde_json::json!("Header")), ("width".to_owned(), serde_json::json!(-5))];
+    assert!(host.borrow_mut().set_json_fields(fixture.ctx(), id, &batch).is_err());
+    let after = host.borrow().get::<SliceOptionsDialog>().and_then(|dialog| dialog.json_fields()).unwrap();
+    assert_eq!(after, before);
 }
 
 /// PhotoCraft #26609: Slices From Guides needs guides, and the lock still turns it off.

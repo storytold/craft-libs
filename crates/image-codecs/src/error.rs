@@ -1,7 +1,9 @@
 use crate::format::Format;
 
-/// Errors produced by this crate. Decoders never panic on malformed input;
-/// they return [`CodecError::Malformed`] instead.
+/// Errors produced by this crate. Where panics unwind, decoders never panic on
+/// malformed input: a file they cannot read gives an error such as
+/// [`CodecError::Malformed`]. Where a panic aborts, as on wasm32, one inside an
+/// external decoder ends the program.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum CodecError {
     #[error("unrecognized image format")]

@@ -62,6 +62,10 @@ pub struct AdjustField {
     invalid: Option<f64>,
     /// A range hint for a row that displays a signed, unitless number.
     signed_unitless_range_tip: Option<WordTemplate>,
+    /// The unit written after the number field instead of inside it ([`AdjustField::unit_beside`]).
+    unit_beside: Option<Label>,
+    /// The name of the row's edits, when the caption is not it ([`AdjustField::edit_label`]).
+    edit_label: Option<Label>,
     /// Typed text that starts with a number commits as that number ([`Self::reads_leading_number`]).
     leading_number: bool,
     /// The field's keys step from the value as it is ([`Self::steps_from_value`]).
@@ -70,6 +74,8 @@ pub struct AdjustField {
     plus_is_sign: bool,
     /// The field takes whole numbers only and reports a typed fraction ([`Self::whole_only`]).
     whole_only: bool,
+    /// Typed letters never reach the field's text ([`Self::refuses_typed_letters`]).
+    refuses_typed_letters: bool,
     /// The value an emptied field commits ([`Self::empty_as`]).
     empty: Option<f64>,
 }
@@ -89,10 +95,13 @@ impl AdjustField {
             refuse_letters: false,
             invalid: None,
             signed_unitless_range_tip: None,
+            unit_beside: None,
+            edit_label: None,
             leading_number: false,
             steps_from_value: false,
             plus_is_sign: false,
             whole_only: false,
+            refuses_typed_letters: false,
             empty: None,
         }
     }
@@ -101,6 +110,23 @@ impl AdjustField {
     #[must_use]
     pub fn unit_kind(mut self, kind: UnitKind) -> Self {
         self.unit_kind = Some(kind);
+        self
+    }
+
+    /// The row writes `unit` after its number field, outside the field's box, instead of the unit inside it
+    /// (`SliderField::unit_beside`): a Properties row such as Photo Filter's `Density: [25] %`. Typed text still reads
+    /// the [`unit_kind`](Self::unit_kind)'s spellings.
+    #[must_use]
+    pub fn unit_beside(mut self, unit: impl Into<Label>) -> Self {
+        self.unit_beside = Some(unit.into());
+        self
+    }
+
+    /// The row's edits are named `label`, not the caption: a Properties caption with a colon ("Density:") still
+    /// reports its edit under the word every context shares ("Density").
+    #[must_use]
+    pub(super) fn edit_label(mut self, label: impl Into<Label>) -> Self {
+        self.edit_label = Some(label.into());
         self
     }
 
@@ -169,11 +195,20 @@ impl AdjustField {
     }
 
     /// The field takes whole numbers only: a typed fraction commits rounded to the nearest whole number, held in the
-    /// range, and is reported like a value typed past the range, so a host that asks for the report shows its range
-    /// alert.
+    /// range, and is reported like a value typed past the range ([`AdjustSliders::show_reporting`]), so the host shows
+    /// its range alert.
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.whole_only = true;
+        self
+    }
+
+    /// Typing takes no letters: a typed letter, the product signs `x` and `X` included, never reaches the field's text.
+    /// Digits, signs, the operators `+ - * /` and both of "." and "," still type, so a fraction typed with the
+    /// separator the locale does not write is read as before, and so is pasted text.
+    #[must_use]
+    pub fn refuses_typed_letters(mut self) -> Self {
+        self.refuses_typed_letters = true;
         self
     }
 
@@ -201,7 +236,7 @@ impl AdjustField {
     }
 
     /// `x` held in the row's range.
-    fn clamp(&self, x: f64) -> f64 {
+    pub(super) fn clamp(&self, x: f64) -> f64 {
         x.max(*self.range.start()).min(*self.range.end())
     }
 
@@ -218,11 +253,17 @@ impl AdjustField {
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }
+        if let Some(unit) = &self.unit_beside {
+            slider = slider.unit_beside(unit.clone());
+        }
         if self.steps_from_value {
             slider = slider.step_keeps_decimals();
         }
         if self.whole_only {
             slider = slider.whole_only();
+        }
+        if self.refuses_typed_letters {
+            slider = slider.refuse_every_typed_letter();
         }
         if self.unreadable.is_some() || self.leading_number || self.plus_is_sign || self.empty.is_some() || self.refuse_letters {
             // The locale's reader, as the field's own codec has it, with words that are not numbers read as `unreadable`,
@@ -243,7 +284,8 @@ impl AdjustField {
                 None => codec,
             };
             let codec = if self.refuse_letters { codec.refuse_letters_but_marks() } else { codec };
-            slider = slider.number_codec(codec);
+            // The codec changes only how typed text is read: a percent row keeps its number against its sign.
+            slider = slider.number_codec(codec).percent_layout();
         }
         if self.invalid.is_some() {
             // The field reports text it cannot read when Tab, Enter or focus loss ends it; the row then commits `invalid`.
@@ -302,6 +344,13 @@ impl AdjustField {
     /// Posterize's row: Levels 2..255, default 4; key `levels`.
     pub fn posterize(words: &AdjustWords) -> Vec<AdjustField> {
         vec![AdjustField::new("levels", words.levels.clone(), 2.0..=255.0, 4.0)]
+    }
+
+    /// Posterize's row for a Posterize layer's Properties: [`Self::posterize`]'s, whose field also reads a leading
+    /// number ([`Self::reads_leading_number`]) and steps from the value as it is ([`Self::steps_from_value`]). The
+    /// host shows the range alert [`AdjustSliders::show_reporting`] reports.
+    pub fn posterize_properties(words: &AdjustWords) -> Vec<AdjustField> {
+        Self::posterize(words).into_iter().map(|field| field.reads_leading_number().steps_from_value()).collect()
     }
 
     /// Posterize's row as its dialog shows it: [`Self::posterize`], with letters refused as typed and text the field
@@ -382,6 +431,8 @@ struct Memory {
 /// - A reset of a row (double-click on the slider, the caption's reset) sets the field's default, one `Set`.
 /// - Every value a commit or set of the table reports is rounded with [`AdjustField::round`], and the edit carries
 ///   every value of the table, so the host stores it as it is.
+/// - A value typed into a row's field outside the row's range is held to it; [`show_reporting`](Self::show_reporting)
+///   reports it, for the host's range alert.
 /// - Keyboard and AccessKit: each row as `SliderField` has them.
 #[must_use = "show the table with `show`"]
 #[derive(Pattern)]
@@ -406,8 +457,14 @@ impl<'a> AdjustSliders<'a> {
 
     /// Shows the rows and returns this pass's edit of the table.
     pub fn show(self, ui: &mut Ui) -> EditResponse<Vec<f64>> {
+        self.show_reporting(ui).edit
+    }
+
+    /// Shows the rows and returns this pass's edit of the table with the range alert of a value typed out of range.
+    pub fn show_reporting(self, ui: &mut Ui) -> AdjustSlidersOutput {
         let AdjustSliders { label, fields, mut values, context } = self;
         let mut edit = None;
+        let mut out_of_range = None;
         let shown = editor_group(ui, label, context, |ui, cx| {
             let held = read(&mut values, cx).unwrap_or_default();
             let now: Vec<f64> = fields.iter().enumerate().map(|(i, f)| f.clamp(held.get(i).copied().unwrap_or(f.default))).collect();
@@ -420,10 +477,22 @@ impl<'a> AdjustSliders<'a> {
                 });
             }
             cx.memory::<Memory>().began = run.began();
+            out_of_range = run.take_out_of_range();
             edit = Some(run.finish());
         });
-        lifted(edit, shown.output)
+        AdjustSlidersOutput { edit: lifted(edit, shown.output), out_of_range }
     }
+}
+
+/// What [`AdjustSliders::show_reporting`] returns.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct AdjustSlidersOutput {
+    /// The pass's edit of the table, as [`AdjustSliders::show`] returns it.
+    pub edit: EditResponse<Vec<f64>>,
+    /// A value typed into a row's field outside the row's range and held to it, in the pass it committed; never for a
+    /// slider drag or a step. The host shows the range alert.
+    pub out_of_range: Option<RangeAlert>,
 }
 
 /// The editor's `FieldGroup` around `body`. In a dialog its sliders take the wheel without focus
@@ -464,6 +533,8 @@ pub(super) struct Run<'b, 'a, V: Value> {
     bind: &'b mut Bind<'a, V>,
     context: AdjustContext,
     now: V,
+    /// The value the binding holds, when the editor works from another one ([`Run::stored`]).
+    stored: Option<V>,
     began: Option<V>,
     events: EditEvents<V>,
     scaffold: Option<EditResponse<V>>,
@@ -481,6 +552,7 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
             bind,
             context,
             now,
+            stored: None,
             began,
             events: EditEvents::new(),
             scaffold: None,
@@ -489,6 +561,20 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
             unparsed: false,
             out_of_range: None,
         }
+    }
+
+    /// For an editor that works from a value other than the one its binding holds (a number held to its row's range):
+    /// `stored` is the binding's. An edit names it as the value before, and a cancelled gesture goes back to it, so
+    /// only a finished edit changes what is stored. A one-step edit's value is built from the pass's value; a gesture's
+    /// from the value it began with, so a gesture's part has to be the one the editor's value differs in.
+    pub(super) fn stored(mut self, stored: V) -> Self {
+        self.stored = Some(stored);
+        self
+    }
+
+    /// The value an edit that starts in this pass names as the one before it.
+    fn before(&self) -> V {
+        self.stored.as_ref().unwrap_or(&self.now).clone()
     }
 
     /// The value a gesture that runs on began with, for the editor's memory.
@@ -528,10 +614,10 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     /// A one-step change the editor makes itself (a Default button): `after` as one `Set` named `label`, from the
     /// value earlier writes in the pass left.
     pub(super) fn set(&mut self, cx: &mut BodyCx<'_>, label: &Label, after: V) {
-        let before = self.landed();
-        if after == before {
+        if after == self.landed() {
             return;
         }
+        let before = self.events.landed().cloned().unwrap_or_else(|| self.before());
         let event = EditEvent::set(Mixed::Same(before), after, Arc::from(label.as_str()), None);
         let _ = self.bind.reborrow().write(cx, &event);
         self.events.push(event);
@@ -540,21 +626,22 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
     fn lift<T>(&mut self, event: &EditEvent<T>, make: &impl Fn(&V, &T) -> V) -> Option<EditEvent<V>> {
         match event {
             EditEvent::Begin { id, label, doc_key, .. } => {
-                self.began = Some(self.now.clone());
-                Some(EditEvent::begin(*id, Mixed::Same(self.now.clone()), label.clone(), *doc_key))
+                let before = self.before();
+                self.began = Some(before.clone());
+                Some(EditEvent::begin(*id, Mixed::Same(before), label.clone(), *doc_key))
             }
             EditEvent::Update { id, value, .. } => {
                 let base = self.began.as_ref().unwrap_or(&self.now);
                 Some(EditEvent::update(*id, make(base, value)))
             }
             EditEvent::Commit { id, after, .. } => {
-                let base = self.began.take().unwrap_or_else(|| self.now.clone());
+                let base = self.began.take().unwrap_or_else(|| self.before());
                 let after = make(&base, after);
                 Some(EditEvent::commit(*id, Mixed::Same(base), after))
             }
             EditEvent::Cancel { id, reason, .. } => Some(EditEvent::cancel(*id, *reason, self.began.take().map(Mixed::Same))),
             EditEvent::Set { after, label, doc_key, .. } => {
-                Some(EditEvent::set(Mixed::Same(self.now.clone()), make(&self.now, after), label.clone(), *doc_key))
+                Some(EditEvent::set(Mixed::Same(self.before()), make(&self.now, after), label.clone(), *doc_key))
             }
             _ => None,
         }
@@ -589,6 +676,12 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
         // the running gesture carries them as they are; the value that ends the edit is rounded to the field's places.
         edit.events = std::mem::take(&mut edit.events)
             .into_iter()
+            .map(|mut event| {
+                if let (Some(name), EditEvent::Begin { label, .. } | EditEvent::Set { label, .. }) = (&field.edit_label, &mut event) {
+                    *label = Arc::from(name.as_str());
+                }
+                event
+            })
             .map(|event| match event {
                 EditEvent::Commit { .. } | EditEvent::Set { .. } => event.map(|x| field.round(x)),
                 running => running,

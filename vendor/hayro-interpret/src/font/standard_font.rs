@@ -12,7 +12,6 @@ use hayro_syntax::object::dict::keys::{BASE_FONT, FONT_DESC, FONT_WEIGHT, ITALIC
 use kurbo::{Affine, BezPath, Shape};
 use skrifa::GlyphId;
 use skrifa::raw::TableProvider;
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// The 14 standard fonts of PDF.
@@ -390,7 +389,6 @@ pub(crate) struct StandardKind {
     widths: Vec<Width>,
     missing_width: f32,
     fallback: bool,
-    glyph_to_code: RefCell<HashMap<GlyphId, u8>>,
     encodings: HashMap<u8, String>,
 }
 
@@ -426,7 +424,6 @@ impl StandardKind {
             widths,
             missing_width,
             encodings: encoding_map,
-            glyph_to_code: RefCell::new(HashMap::new()),
             fallback,
             encoding,
         })
@@ -445,8 +442,7 @@ impl StandardKind {
     }
 
     pub(crate) fn map_code(&self, code: u8) -> GlyphId {
-        let result = self
-            .code_to_ps_name(code)
+        self.code_to_ps_name(code)
             .and_then(|c| {
                 self.base_font_blob
                     .name_to_glyph(c)
@@ -461,10 +457,7 @@ impl StandardKind {
                     // parts (see `ACCENTED_LETTERS`).
                     .or_else(|| self.composite_glyph(code, c))
             })
-            .unwrap_or(GlyphId::NOTDEF);
-        self.glyph_to_code.borrow_mut().insert(result, code);
-
-        result
+            .unwrap_or(GlyphId::NOTDEF)
     }
 
     /// PdfCraft patch: the glyph id standing for the letter `name` built from its base letter and
@@ -488,7 +481,8 @@ impl StandardKind {
         })
     }
 
-    pub(crate) fn outline_glyph(&self, glyph: GlyphId) -> BezPath {
+    /// The outline of `glyph`, which [`Self::map_code`] gives `code`.
+    pub(crate) fn outline_glyph(&self, glyph: GlyphId, code: u8) -> BezPath {
         let composite = self.composite_outline(glyph);
         let is_composite = composite.is_some();
         let path = composite.unwrap_or_else(|| self.base_font_blob.outline_glyph(glyph));
@@ -503,32 +497,9 @@ impl StandardKind {
         } else {
             self.base_font_blob.advance_width(glyph)
         };
-        if let Some(code) = self.glyph_to_code.borrow().get(&glyph).copied()
-            && let Some(actual_width) = blob_width.or_else(|| {
-                self.code_to_ps_name(code)
-                    .and_then(|name| self.base_font.get_width(name))
-            })
+        if let Some(should_width) = self.outline_width(code)
+            && let Some(actual_width) = blob_width.or_else(|| self.standard_width(code))
         {
-            // From my experiments: Most PDF viewers, if they detect a font is a
-            // standard font, they completely ignore the widths array, even if
-            // different widths are indicated there. So only if it's an unknown
-            // font do we check the widths array. Otherwise, we always use the
-            // base font metrics.
-            let should_width = if self.fallback {
-                if let Some(Width::Value(w)) = self.widths.get(code as usize).copied() {
-                    w
-                } else {
-                    return path;
-                }
-            } else if let Some(w) = self
-                .code_to_ps_name(code)
-                .and_then(|name| self.base_font.get_width(name))
-            {
-                w
-            } else {
-                return path;
-            };
-
             // PdfCraft patch (57): a stand-in for a font the document names is narrowed to a
             // narrower /Widths advance, so neighbours don't overlap, but never widened: the
             // advance already places the next glyph, and widening drew `i` and `l` of a 600-unit
@@ -544,13 +515,36 @@ impl StandardKind {
         path
     }
 
+    /// Craft patch (outline widths): the width given for `code`. The glyph of a standard font is
+    /// stretched to it, and the one of another font is only narrowed to it. `None` where the PDF
+    /// gives no width for a code of such a font.
+    pub(crate) fn outline_width(&self, code: u8) -> Option<f32> {
+        // From my experiments: Most PDF viewers, if they detect a font is a
+        // standard font, they completely ignore the widths array, even if
+        // different widths are indicated there. So only if it's an unknown
+        // font do we check the widths array. Otherwise, we always use the
+        // base font metrics.
+        if !self.fallback {
+            return self.standard_width(code);
+        }
+
+        match self.widths.get(code as usize).copied() {
+            Some(Width::Value(w)) => Some(w),
+            Some(Width::Missing) | None => None,
+        }
+    }
+
+    /// The width of the glyph of `code` in the metrics of the standard font.
+    fn standard_width(&self, code: u8) -> Option<f32> {
+        self.code_to_ps_name(code)
+            .and_then(|name| self.base_font.get_width(name))
+    }
+
     pub(crate) fn glyph_width(&self, code: u8) -> Option<f32> {
         match self.widths.get(code as usize).copied() {
             Some(Width::Value(w)) => Some(w),
             Some(Width::Missing) => Some(self.missing_width),
-            None => self
-                .code_to_ps_name(code)
-                .and_then(|c| self.base_font.get_width(c)),
+            None => self.standard_width(code),
         }
     }
 
