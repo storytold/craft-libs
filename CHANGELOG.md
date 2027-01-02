@@ -120,6 +120,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   baseline. The names count as they are stored, so a `source.json` is not the record on any system. A record that cannot be
   looked up is now an error of the run.
 
+### craft-pdf: `optional-content` reads and edits layers
+
+- The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`
+  reads one's name, default state, lock and print and export states; `set_properties`, `set_properties_all` and
+  `add_layer` change them in the object layer. A batch opens each list once, so thousands of layers change in one
+  call. What a call loads, keeps and copies is limited by size, so a small file made of huge objects is refused, and a
+  failed edit leaves the document as it was. An object that cannot be read counts toward the same limit and reads as
+  null. Before, an app that edited layers wrote this itself.
+- The module docs list what it reads the same way the renderer does (the default configuration's lists and the View
+  usage state) and what differs; a test draws each case and compares. The two are separate code, not one
+  implementation.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
