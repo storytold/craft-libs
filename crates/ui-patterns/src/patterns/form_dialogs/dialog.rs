@@ -1416,7 +1416,10 @@ pub(crate) fn apply_answers(params: &[Param], values: &mut DialogFields, answers
 /// What the footer of an installed Reset footer reads from the body.
 #[derive(Clone, Copy, Default)]
 struct Footing {
+    /// Whether the values differ from the opening ones.
     changed: bool,
+    /// Whether the Alt replacement for Cancel would change something.
+    resets: bool,
     ok: Option<bool>,
 }
 
@@ -1720,7 +1723,7 @@ impl ResetFooter {
             .buttons(self.buttons(accept, false).into_iter().chain(extra).chain(reset))
             .settle_buttons(move |cx, buttons| {
                 let footing = *cx.memory::<Footing>();
-                settle.settle(buttons, footing.changed);
+                settle.settle(buttons, footing.resets);
                 if let (Some(ok), Some(accept)) = (footing.ok, buttons.first_mut()) {
                     accept.set_enabled(ok);
                 }
@@ -1767,7 +1770,13 @@ impl ResetFooter {
     /// Reports the body's edit state and OK availability to the [installed](ResetFooter::install) footer in the
     /// same pass. The `changed` flag enables the Alt replacement for Cancel. The explicit Reset stays enabled.
     pub fn report(cx: &mut BodyCx<'_>, changed: bool, ok: bool) {
-        *cx.memory::<Footing>() = Footing { changed, ok: Some(ok) };
+        Self::report_reset(cx, changed, changed, ok);
+    }
+
+    /// [`report`](ResetFooter::report) for a Reset that does not set the opening values: `resets`, whether it would
+    /// change something, enables the Alt replacement for Cancel, and `changed` compares with the opening values.
+    pub(super) fn report_reset(cx: &mut BodyCx<'_>, changed: bool, resets: bool, ok: bool) {
+        *cx.memory::<Footing>() = Footing { changed, resets, ok: Some(ok) };
         Dialog::report_changed(cx, changed);
     }
 
@@ -2585,11 +2594,13 @@ impl HostedParamDialog {
         self.requests.take_help_link()
     }
 
-    /// What the Reset footer restores: the opening values with the dialog's `reset_to` over them.
-    fn reset_goal(&self) -> DialogFields {
+    /// What the Reset footer restores: the opening values with the dialog's `reset_to` over them. `None` in a dialog whose
+    /// footer never shows Reset: a read-only one, or one with neither `alt_resets` nor a Reset button.
+    fn reset_goal(&self) -> Option<DialogFields> {
         let mut fields = self.fields.clone();
-        let reset_to = (self.build)(&mut fields).reset_to;
-        reset_target(&self.opening, reset_to.as_ref())
+        let ParamDialog { read_only, alt_resets, reset_button, reset_to, .. } = (self.build)(&mut fields);
+        let resets = !read_only && (alt_resets || reset_button);
+        resets.then(|| reset_target(&self.opening, reset_to.as_ref()))
     }
 
     /// Reconciles model invalidations with the registered drafts before acceptance can read them.
@@ -3055,18 +3066,18 @@ impl StackDialog for HostedParamDialog {
         Ok(())
     }
 
-    /// Whether the Reset footer's restore would change the values.
+    /// Whether the dialog has a Reset that would change the values.
     fn can_reset(&self) -> bool {
-        self.fields != self.reset_goal()
+        self.reset_goal().is_some_and(|goal| self.fields != goal)
     }
 
-    /// Runs the restore the Reset footer runs: the opening values with `reset_to` over them.
+    /// Runs the restore the Reset footer runs: the opening values with `reset_to` over them. `true` also when the dialog
+    /// has these values already; `false`, with the dialog as it was, when its footer never shows Reset.
     fn reset(&mut self, ctx: &Context) -> bool {
+        let Some(goal) = self.reset_goal() else { return false };
         self.retire_drafts(ctx);
-        let target = self.reset_goal();
-        let changed = self.fields != target;
-        self.fields = target;
-        changed
+        self.fields = goal;
+        true
     }
 
     /// Answers OK as the button does: none while OK is disabled. The result keeps what a remembering dialog saves. A

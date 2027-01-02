@@ -530,7 +530,8 @@ impl<T> EachName for PresetGroup<T> {
     }
 }
 
-pub(super) fn same_name(a: &str, b: &str) -> bool {
+/// Whether two names of presets or folders are the same in any letter case, accented letters included.
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
