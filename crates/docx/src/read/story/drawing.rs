@@ -696,6 +696,7 @@ impl Reader<'_> {
 }
 
 /// An `a:srcRect` edge (ECMA-376 Part 1, `ST_Percentage`): `12.5%` and `12500` crop the same fraction.
+/// A negative edge (compatibility-mode files) pads the picture instead of cutting it, down to -100.
 fn crop_fraction(value: &str) -> Option<f32> {
     let value = value.trim();
     if value.len() > 40 {
@@ -705,7 +706,7 @@ fn crop_fraction(value: &str) -> Option<f32> {
         Some(percent) => craft_xml::value::to_f64(percent)? / 100.0,
         None => int(value)? as f64 / 100_000.0,
     };
-    Some(fraction.clamp(0.0, 1.0) as f32)
+    Some(fraction.clamp(-100.0, 1.0) as f32)
 }
 
 /// The frame of a `w:drawing`: its `wp:inline` or `wp:anchor` element, the size in points,
