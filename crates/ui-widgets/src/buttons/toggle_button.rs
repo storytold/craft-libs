@@ -99,7 +99,8 @@ pub struct ToggleButton<'a> {
     active_look: Option<super::ActiveLook>,
     /// Where the icons and the label sit in a button wider than they are: centred unless set. A full-width toggle
     /// that is a row of a list (a sort order, a version) names its item at the reading start, as the plain rows
-    /// beside it do; its trailing icon then stays at the reading end.
+    /// beside it do; its trailing icon then stays at the reading end. A stacked toggle (`Arrangement::Stacked`) keeps
+    /// its icon and label centred whatever this says.
     #[prop]
     align: crate::primitives::HAlign,
 }
