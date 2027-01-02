@@ -145,7 +145,7 @@ impl ValueDrag {
 
     /// The value doubles for each 100 points the pointer travels to the right and upwards, and halves the other way, in
     /// whole numbers: a zoom in percent. Modifiers change nothing. It stops at the ends of the range as
-    /// [`steps`](Self::steps) does, and where no end is above 0 it stops at 1, or at a start below 1. A value that is not
+    /// [`steps`](Self::steps) does, and where the low end is not above 0 it stops at 1, or at a start below 1. A value that is not
     /// positive once it is in the range stays as it is.
     pub fn doubles(range: RangeInclusive<f64>) -> Self {
         ValueDrag { change: Change::Doubles, ..ValueDrag::relative(1.0, range) }.both_axes(true).modifiers(DragModifiers::new(None, None))
@@ -280,11 +280,11 @@ impl ValueDrag {
                 // The exact value tells the end: one just past it can round back to it.
                 if end != exact {
                     (end, true)
-                // Travel too short to reach the next whole number leaves a fraction alone.
-                } else if exact.round() == base.round() {
-                    (base, false)
                 } else {
-                    (exact.round().max(least), false)
+                    let next = exact.round();
+                    // Travel that reaches no whole number leaves a fraction alone.
+                    let reached = (base.min(exact)..=base.max(exact)).contains(&next);
+                    (if next == base.round() && !reached { base } else { next.max(least) }, false)
                 }
             }
             _ => (base, false),
@@ -616,6 +616,12 @@ mod tests {
                 ValueDrag::doubles(0.25..=100.0),
                 2.0,
                 &[(-250.0, plain, 1.0), (-400.0, plain, 0.25), (-200.0, plain, 1.0)],
+            ),
+            (
+                "a whole number past an end that rounds to it is not skipped",
+                ValueDrag::doubles(0.5..=100.0),
+                2.0,
+                &[(-300.0, plain, 0.5), (-250.0, plain, 0.5), (-200.0, plain, 1.0), (-100.0, plain, 2.0)],
             ),
             ("nothing to double", ValueDrag::doubles(0.0..=100.0), 0.0, &[(200.0, plain, 0.0)]),
         ];

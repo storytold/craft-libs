@@ -179,7 +179,8 @@ pub enum NumberFace {
     ToolbarSplitFraction,
     /// A display you drag: one run of the display text, centred by default, in a sunken well with no step arrows. A press focuses
     /// without text edit, a body drag scrubs and Up and Down step; typing, click and double click never enter edit. Where the
-    /// root's [`ScrubDrags`] leaves body drags out, only its side label ([`scrub_by_label`](NumberField::scrub_by_label)) drags it.
+    /// root's [`ScrubDrags`] leaves body drags out, it is dragged by what that setting names, such as its side label
+    /// ([`scrub_by_label`](NumberField::scrub_by_label)).
     /// Unlike a typed face it is a member of a roving group around it.
     Readout,
 }

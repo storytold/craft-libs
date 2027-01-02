@@ -668,8 +668,8 @@ impl<C: Component> Cx<'_, C> {
     /// Lets the running gesture go on from what the host makes of its updates: where the host stores another value than an
     /// update proposed (a rounded one), that value is the gesture's from then on, so the next proposal counts from it and
     /// the commit carries it. Without this such a value ends the gesture as a change from outside. Only the value of the
-    /// first pass after an update is the host's answer to it; a later change is from outside and ends the gesture. A host
-    /// that leaves its value as it was gives no answer: it may apply only commits.
+    /// first pass after an update is the host's answer to it; a later change is from outside and ends the gesture. Under a
+    /// given binding a host that leaves its value as it was gives no answer: it may apply only commits.
     pub fn follow_host(&mut self) {
         let gesture = self.gesture_slot();
         gesture.follows_host = gesture.is_running();
