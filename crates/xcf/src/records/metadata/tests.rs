@@ -855,3 +855,74 @@ fn guide_and_sample_evidence_identifies_each_wire_record_not_its_property() {
     assert_eq!(output.issues.len(), 2);
     assert!(output.issues.iter().all(|issue| issue.offset == raw.records[1].offset));
 }
+
+/// A stop in the parasite list is the list's alone: the unit and the sample points after it are still read
+/// (storytold/craft-libs#11998).
+#[test]
+fn a_parasite_tail_that_is_not_read_keeps_the_properties_after_it() {
+    let profile = parasite(b"icc-profile", b"profile");
+    let small = parasite(b"n", b"");
+    // A length field over the limit, in a property that is within it.
+    let oversized = [2u32.to_be_bytes().as_slice(), b"n\0", &[0; 4], &1000u32.to_be_bytes()].concat();
+    let records = RecordLimits::default();
+    for (read, tail, records, reason) in [
+        (vec![profile.clone()], vec![0, 0, 0], records, StopReason::Malformed),
+        (vec![profile.clone()], parasite(&[b'n'; 40], b""), RecordLimits { string_bytes: 32, ..records }, StopReason::StringLimit),
+        (vec![profile.clone()], oversized, RecordLimits { payload_bytes: 64, ..records }, StopReason::PayloadLimit),
+        ([vec![profile.clone()], vec![small.clone(); 7]].concat(), small, RecordLimits { records: 8, ..records }, StopReason::RecordLimit),
+    ] {
+        let payload = [read.concat(), tail].concat();
+        let bytes = [
+            property(21, &payload),
+            property(22, &3u32.to_be_bytes()),
+            property(24, &[2f32.to_be_bytes(), 3u32.to_be_bytes(), [0; 4], [0; 4], [0; 4]].concat()),
+            property(27, &[5i32.to_be_bytes(), 6i32.to_be_bytes()].concat()),
+            property(39, &[7i32.to_be_bytes(), 8i32.to_be_bytes(), [0; 4], [0; 4], [0; 4]].concat()),
+            property(0, &[]),
+        ]
+        .concat();
+        let limits = Limits { records, ..Limits::default() };
+        let result = image(&properties(&bytes), limits, &mut Budget::default(), &|| true).unwrap();
+        assert!(!result.complete(), "{reason:?}");
+        assert_eq!(result.stopped, Some(Diagnostic { offset: 0, ordinal: 0, reason }));
+        assert_eq!(result.parasite_stopped, Some(Diagnostic { offset: 8 + read.concat().len(), ordinal: read.len(), reason }));
+        assert_eq!(result.profile.unwrap().value, b"profile", "{reason:?}");
+        assert_eq!(result.unit.map(|unit| unit.value), Some(3), "{reason:?}");
+        assert_eq!(result.user_unit.map(|unit| unit.value.factor), Some(2.), "{reason:?}");
+        assert_eq!(result.legacy_sample_points.iter().map(|point| point.value.x).collect::<Vec<_>>(), [5], "{reason:?}");
+        assert_eq!(result.sample_points.iter().map(|point| point.value.x).collect::<Vec<_>>(), [7], "{reason:?}");
+    }
+}
+
+#[test]
+fn a_later_property_does_not_hide_the_parasite_tail_that_was_not_read() {
+    let first = property(21, &[parasite(b"icc-profile", b"old"), vec![0, 0, 0]].concat());
+    let second = property(21, &parasite(b"icc-profile", b"new"));
+    let guide = property(18, &[0, 0, 0, 1, 1]);
+    let bytes = [first.clone(), second.clone(), guide, property(0, &[])].concat();
+    let raw = properties(&bytes);
+    let tail = Some(Diagnostic { offset: 8 + parasite(b"icc-profile", b"old").len(), ordinal: 1, reason: StopReason::Malformed });
+
+    let result = image(&raw, Limits::default(), &mut Budget::default(), &|| true).unwrap();
+    assert_eq!(result.profile.unwrap().value, b"new");
+    assert_eq!(result.guides.len(), 1);
+    assert_eq!(result.parasite_stopped, tail);
+    assert_eq!(result.stopped, Some(Diagnostic { offset: 0, ordinal: 0, reason: StopReason::Malformed }));
+
+    // A stop that ends the read is the one `stopped` names; the tail keeps its own diagnostic.
+    let result = image(&raw, Limits { guides: 0, ..Limits::default() }, &mut Budget::default(), &|| true).unwrap();
+    assert_eq!(result.parasite_stopped, tail);
+    assert_eq!(result.stopped, Some(Diagnostic { offset: first.len() + second.len(), ordinal: 2, reason: StopReason::RecordLimit }));
+}
+
+#[test]
+fn a_parasite_scan_that_spends_the_shared_budget_still_ends_the_read() {
+    let bytes = [property(21, &parasite(b"n", &[0; 100])), property(22, &3u32.to_be_bytes()), property(0, &[])].concat();
+    let raw = properties(&bytes);
+    // Enough for the parasite's fields and for the unit, not for the parasite's payload.
+    let mut budget = Budget::new(80, crate::MAX_METADATA_BYTES);
+    let result = image(&raw, Limits::default(), &mut budget, &|| true).unwrap();
+    assert_eq!(result.stopped, Some(Diagnostic { offset: 0, ordinal: 0, reason: StopReason::WorkLimit }));
+    assert!(budget.work_remaining() >= 12);
+    assert_eq!(result.unit, None);
+}
