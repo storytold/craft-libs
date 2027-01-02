@@ -216,8 +216,7 @@ pub struct GuideLayoutOptions {
     pub margin_enabled: bool,
     /// Top, left, bottom, right.
     pub margin: [GuideLength; 4],
-    /// With a fixed column width, centre the columns (and with a fixed row height the rows) between the margins
-    /// instead of packing them from the start.
+    /// With a fixed column width, centre the columns between the margins. Rows still start at the top margin.
     pub center_columns: bool,
     /// Replaces the existing guides instead of adding to them.
     pub clear_existing: bool,
@@ -352,8 +351,8 @@ impl GuideLayoutOptions {
                 add(&mut across_y, y1)?;
             }
             // A disabled group's size and gutter are not read, so stale values can't fail it.
-            for (group, number, extent, from, to, out) in
-                [(&self.columns, columns, across, x0, x1, &mut across_x), (&self.rows, rows, down, y0, y1, &mut across_y)]
+            for (group, number, extent, from, to, center, out) in
+                [(&self.columns, columns, across, x0, x1, self.center_columns, &mut across_x), (&self.rows, rows, down, y0, y1, false, &mut across_y)]
             {
                 if number == 0 {
                     continue;
@@ -363,7 +362,7 @@ impl GuideLayoutOptions {
                     None => 0.0,
                 };
                 let gap = pixels_of(group.gutter, units, extent).ok_or(GuideLayoutError::DoesNotFit)?;
-                axis_edges(from, to, number, size, gap, self.center_columns, out)?;
+                axis_edges(from, to, number, size, gap, center, out)?;
             }
         }
         if across_x.is_empty() && across_y.is_empty() {
