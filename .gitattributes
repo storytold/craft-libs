@@ -35,6 +35,9 @@ crates/dxf/tests/data/drawing_*.dxf -text
 # components_index): a Windows checkout must not convert its line endings.
 docs/components-index.md text eol=lf
 
+# The generator of the contract API page writes LF: a Windows checkout has the same line endings as its output.
+docs/contract-api.md text eol=lf
+
 # The built-in size files are compared byte for byte with the writer's LF output (craft-theme sizes_tests), and the
 # token dumps with the dump writer's (craft-theme dumps test): a Windows checkout must not convert their line endings.
 crates/theme/sizes/*.json text eol=lf

@@ -2,15 +2,24 @@
 //! style, primitives, contract, layout and test kit of craft-ui-contract, and the layout components of
 //! craft-ui-widgets), with its path, its signature line and the first sentence of its doc comment.
 //!
-//! `cl cargo run -p craft-ui-gallery --bin contract-api` rewrites the file. The sources are parsed with `syn`,
-//! following `mod`, `pub mod` and `pub use` from each crate root, so a re-export is listed under the path it is public
-//! at. Items are listed under their `craft_ui::…` path: the craft-ui facade re-exports each module of the crates it is
-//! built from under the same name, so `craft_ui::runtime` is `craft_ui_contract::runtime`. Setters that
-//! `#[derive(Props)]` writes and impls written by other derives have no source to parse; the item's own docs and
-//! `Props` list them.
+//! `cl cargo run -p craft-ui-gallery --bin contract-api` rewrites the file; with `--print` it writes the page to the
+//! standard output and leaves the file alone. The `contract_api` trials of craft-ui-gallery compare the items of the
+//! file with the items of the printed page. When a source is missing or cannot be read or parsed, the program names it,
+//! writes no page and fails. It does the same for an impl with public members whose type it does not find.
+//!
+//! The sources are those of the workspace whose package `CARGO_MANIFEST_DIR` names while the program runs, as Cargo and
+//! nextest set it. Without that variable they are those of the workspace that the program was built in.
+//!
+//! The sources are parsed with `syn`, following `mod`, `pub mod` and `pub use` from each crate root, so a re-export is
+//! listed under the path it is public at. Items are listed under their `craft_ui::…` path: the craft-ui facade
+//! re-exports each module of the crates it is built from under the same name, so `craft_ui::runtime` is
+//! `craft_ui_contract::runtime`. Setters that `#[derive(Props)]` writes and impls written by other derives have no
+//! source to parse; the item's own docs and `Props` list them. Types that a macro call or an included file declares,
+//! such as `craft_ui::layout_components::Stack`, have none either, so neither they nor their methods are listed.
 
 use quote::ToTokens;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -46,6 +55,8 @@ struct Def {
     signature: String,
     doc: String,
     public: bool,
+    /// Declared without a visibility, so only its module and the modules below it see it.
+    private: bool,
     /// `#[doc(hidden)]`: kept so a re-export of it resolves, never listed.
     hidden: bool,
     members: Vec<Member>,
@@ -63,17 +74,35 @@ struct Reexport {
     hidden: bool,
 }
 
+/// One name, or one glob, of a `use` declaration, public or not: followed to find the type of an impl.
+struct Import {
+    alias: String,
+    /// The path as written.
+    path: Vec<String>,
+    glob: bool,
+    /// Declared without a visibility, so only its module and the modules below it see it.
+    private: bool,
+}
+
 struct Module {
     doc: String,
     /// Declared `pub mod` all the way from the crate root.
     reachable: bool,
     defs: Vec<Def>,
     reexports: Vec<Reexport>,
+    imports: Vec<Import>,
+    /// Each module declared here, also one marked `#[doc(hidden)]`, which is not read, and whether it is private.
+    submodules: BTreeMap<String, bool>,
+    /// The names in the macro calls of the module, which may declare types that the parser does not see.
+    called: BTreeSet<String>,
+    /// The module includes another file, which may declare any type.
+    includes: bool,
     children: Vec<String>,
 }
 
 struct Impl {
-    type_name: String,
+    /// The path of the type as the impl writes it.
+    type_path: Vec<String>,
     module: String,
     members: Vec<Member>,
 }
@@ -84,10 +113,15 @@ struct Tree {
     impls: Vec<Impl>,
     /// Exported macros, by crate root.
     macros: Vec<(String, Def)>,
+    /// A message for each source that is missing or that cannot be read or parsed, and for each impl with public members
+    /// whose type is not found.
+    unread: Vec<String>,
 }
 
+/// The folder two levels above the package folder, which `CARGO_MANIFEST_DIR` names.
 fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    let package = std::env::var_os("CARGO_MANIFEST_DIR").filter(|folder| !folder.is_empty());
+    package.map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from).join("../..")
 }
 
 /// The text of the doc comment's lines, trimmed.
@@ -184,11 +218,18 @@ fn drop_rustdoc_links(summary: &str) -> String {
     out
 }
 
+/// Whether the item is marked `#[doc(hidden)]`, also beside other entries of the list, or `#[cfg(test)]`. The text of a
+/// doc comment or of an alias does not count.
 fn is_hidden(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        let text = attr.to_token_stream().to_string();
-        (attr.path().is_ident("doc") && text.contains("hidden")) || (attr.path().is_ident("cfg") && text.replace(' ', "") == "#[cfg(test)]")
-    })
+    let names_hidden = |token: proc_macro2::TokenTree| matches!(token, proc_macro2::TokenTree::Ident(word) if word == "hidden");
+    let marked =
+        |attr: &Attribute| matches!(&attr.meta, Meta::List(list) if list.path.is_ident("doc") && list.tokens.clone().into_iter().any(names_hidden));
+    attrs.iter().any(marked) || is_test_only(attrs)
+}
+
+/// Whether the item is marked `#[cfg(test)]`.
+fn is_test_only(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| matches!(&attr.meta, Meta::List(list) if list.path.is_ident("cfg") && list.tokens.to_string() == "test"))
 }
 
 fn is_public(vis: &Visibility) -> bool {
@@ -319,7 +360,8 @@ fn def_of(item: &Item) -> Option<Def> {
         _ => return None,
     };
     let hidden = is_hidden(attrs_of(item));
-    Some(Def { name, signature, doc, public: is_public(vis) && !hidden, hidden, members, is_type })
+    let private = matches!(vis, Visibility::Inherited);
+    Some(Def { name, signature, doc, public: is_public(vis) && !hidden, private, hidden, members, is_type })
 }
 
 /// The flag types a `bitflags!` invocation declares: `pub struct Name: Bits { .. }` with its first doc line.
@@ -356,6 +398,7 @@ fn bitflags_defs(tokens: &proc_macro2::TokenStream) -> Vec<Def> {
                         signature: format!("pub struct {name}{bits} (flag set)"),
                         doc: std::mem::take(&mut doc),
                         public,
+                        private: !public,
                         hidden: false,
                         members: Vec::new(),
                         is_type: true,
@@ -368,6 +411,19 @@ fn bitflags_defs(tokens: &proc_macro2::TokenStream) -> Vec<Def> {
         previous = Some(token);
     }
     defs
+}
+
+/// Adds each name in `tokens` to `names`, also those inside brackets.
+fn names_in(tokens: proc_macro2::TokenStream, names: &mut BTreeSet<String>) {
+    for token in tokens {
+        match token {
+            proc_macro2::TokenTree::Ident(name) => {
+                names.insert(name.to_string());
+            }
+            proc_macro2::TokenTree::Group(group) => names_in(group.stream(), names),
+            _ => {}
+        }
+    }
 }
 
 fn attrs_of(item: &Item) -> &[Attribute] {
@@ -386,6 +442,14 @@ fn attrs_of(item: &Item) -> &[Attribute] {
     }
 }
 
+/// The name that the page lists the crate `name` under, or `None` for a crate that is not parsed.
+fn listed_crate(name: &str) -> Option<&str> {
+    if UI_CRATES.contains(&name) {
+        return Some("craft_ui");
+    }
+    CRATES.iter().any(|(listed, _)| *listed == name).then_some(name)
+}
+
 /// Where `use` paths that start with `crate`, `self`, `super` or a sibling name start from.
 fn absolute(path: &[String], here: &str, known: &dyn Fn(&str) -> bool) -> Option<Vec<String>> {
     let here_parts: Vec<String> = here.split("::").map(str::to_owned).collect();
@@ -394,8 +458,7 @@ fn absolute(path: &[String], here: &str, known: &dyn Fn(&str) -> bool) -> Option
         "crate" => here_parts.first().cloned().into_iter().collect(),
         "self" => here_parts,
         "super" => here_parts.get(..here_parts.len().saturating_sub(1))?.to_vec(),
-        other if CRATES.iter().any(|(name, _)| *name == other) => vec![other.to_owned()],
-        other if UI_CRATES.contains(&other) => vec!["craft_ui".to_owned()],
+        other if let Some(listed) = listed_crate(other) => vec![listed.to_owned()],
         _ => {
             let mut relative = here_parts.clone();
             relative.extend(path.iter().cloned());
@@ -445,28 +508,71 @@ fn collect_use(tree: &UseTree, prefix: &mut Vec<String>, found: &mut Vec<(Vec<St
     }
 }
 
-/// A child module to walk: its name, its directory, whether it is public from the root and its inline content with doc.
-type PendingModule = (String, PathBuf, bool, Option<(String, Vec<Item>)>);
+/// A child module to walk: its name, the path that its `path` attribute names, whether it is public from the root and its
+/// inline content with doc.
+type PendingModule = (String, Option<PathBuf>, bool, Option<(String, Vec<Item>)>);
+
+/// The value of a `#[path = "..."]` attribute.
+fn declared_path(attrs: &[Attribute]) -> Option<String> {
+    attrs.iter().filter(|attr| attr.path().is_ident("path")).find_map(|attr| match &attr.meta {
+        Meta::NameValue(pair) => match &pair.value {
+            Expr::Lit(value) => match &value.lit {
+                Lit::Str(text) => Some(text.value()),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// The folder that holds the file at `path`.
+fn folder_of(path: &Path) -> &Path {
+    path.parent().unwrap_or(path)
+}
 
 struct Walker<'a> {
     tree: &'a mut Tree,
 }
 
 impl Walker<'_> {
-    fn file(&mut self, path: &Path, module: &str, reachable: bool) {
-        let Ok(source) = fs::read_to_string(path) else { return };
-        let Ok(file) = syn::parse_file(&source) else { return };
-        let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
-        let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let dir = if matches!(stem, "lib" | "mod" | "main") { parent } else { parent.join(stem) };
+    /// Walks the source at `path`. The sources of its modules are in the folder `dir`.
+    fn file(&mut self, path: &Path, dir: &Path, module: &str, reachable: bool) {
+        let parsed = fs::read_to_string(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))
+            .and_then(|source| syn::parse_file(&source).map_err(|error| format!("cannot parse {}: {error}", path.display())));
+        let file = match parsed {
+            Ok(file) => file,
+            Err(message) => {
+                self.tree.unread.push(message);
+                return;
+            }
+        };
         let doc = doc_summary(&file.attrs);
-        self.items(&file.items, module, &dir, reachable, doc);
+        self.items(&file.items, module, (dir, folder_of(path)), reachable, doc);
     }
 
-    fn items(&mut self, items: &[Item], module: &str, dir: &Path, reachable: bool, doc: String) {
-        let mut entry = Module { doc, reachable, defs: Vec::new(), reexports: Vec::new(), children: Vec::new() };
+    /// Walks the items of a module. Of the two folders, the first holds the sources of its modules, and the `path`
+    /// attributes of its modules are relative to the second.
+    fn items(&mut self, items: &[Item], module: &str, (dir, beside): (&Path, &Path), reachable: bool, doc: String) {
+        let mut entry = Module {
+            doc,
+            reachable,
+            defs: Vec::new(),
+            reexports: Vec::new(),
+            imports: Vec::new(),
+            submodules: BTreeMap::new(),
+            called: BTreeSet::new(),
+            includes: false,
+            children: Vec::new(),
+        };
         let mut pending: Vec<PendingModule> = Vec::new();
         for item in items {
+            if let Item::Mod(declared) = item
+                && !is_test_only(&declared.attrs)
+            {
+                entry.submodules.insert(declared.ident.to_string(), matches!(declared.vis, Visibility::Inherited));
+            }
             if is_hidden(attrs_of(item))
                 && !matches!(
                     item,
@@ -481,13 +587,12 @@ impl Walker<'_> {
                     let public = is_public(&declared.vis);
                     entry.children.push(name.clone());
                     let inline = declared.content.as_ref().map(|(_, content)| content.clone());
-                    pending.push((name, dir.to_path_buf(), reachable && public, inline.map(|content| (doc_summary(&declared.attrs), content))));
+                    let explicit = declared_path(&declared.attrs).map(|path| beside.join(path));
+                    pending.push((name, explicit, reachable && public, inline.map(|content| (doc_summary(&declared.attrs), content))));
                 }
-                Item::Use(import) => Self::uses(import, &mut entry, is_hidden(&import.attrs)),
+                Item::Use(import) => Self::uses(import, &mut entry),
                 Item::Impl(imp) if imp.trait_.is_none() => {
-                    if let syn::Type::Path(path) = &*imp.self_ty
-                        && let Some(last) = path.path.segments.last()
-                    {
+                    if let syn::Type::Path(path) = &*imp.self_ty {
                         let members = imp
                             .items
                             .iter()
@@ -495,14 +600,15 @@ impl Walker<'_> {
                                 ImplItem::Fn(function) if is_public(&function.vis) && !is_hidden(&function.attrs) => {
                                     Some(Member { signature: fn_line(&function.vis, &function.sig), doc: doc_summary(&function.attrs) })
                                 }
-                                ImplItem::Const(constant) if is_public(&constant.vis) => Some(Member {
+                                ImplItem::Const(constant) if is_public(&constant.vis) && !is_hidden(&constant.attrs) => Some(Member {
                                     signature: format!("pub const {}: {}", constant.ident, tidy(&constant.ty)),
                                     doc: doc_summary(&constant.attrs),
                                 }),
                                 _ => None,
                             })
                             .collect();
-                        self.tree.impls.push(Impl { type_name: last.ident.to_string(), module: module.to_owned(), members });
+                        let type_path = path.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+                        self.tree.impls.push(Impl { type_path, module: module.to_owned(), members });
                     }
                 }
                 Item::Macro(mac) if mac.mac.path.segments.last().is_some_and(|segment| segment.ident == "bitflags") => {
@@ -516,6 +622,7 @@ impl Walker<'_> {
                             signature: format!("macro_rules! {name}"),
                             doc: doc_summary(&mac.attrs),
                             public: true,
+                            private: false,
                             hidden: false,
                             members: Vec::new(),
                             is_type: false,
@@ -523,6 +630,8 @@ impl Walker<'_> {
                         self.tree.macros.push((root, def));
                     }
                 }
+                Item::Macro(mac) if mac.mac.path.is_ident("include") => entry.includes = true,
+                Item::Macro(mac) if !mac.mac.path.is_ident("macro_rules") => names_in(mac.mac.tokens.clone(), &mut entry.called),
                 other => {
                     if let Some(def) = def_of(other) {
                         entry.defs.push(def);
@@ -531,33 +640,59 @@ impl Walker<'_> {
             }
         }
         self.tree.modules.insert(module.to_owned(), entry);
-        for (name, dir, reachable, inline) in pending {
+        for (name, explicit, reachable, inline) in pending {
             let child = format!("{module}::{name}");
+            let below = dir.join(&name);
             if let Some((doc, content)) = inline {
-                self.items(&content, &child, &dir.join(&name), reachable, doc);
+                let below = explicit.unwrap_or(below);
+                self.items(&content, &child, (&below, &below), reachable, doc);
+                continue;
+            }
+            if let Some(path) = explicit {
+                self.file(&path, folder_of(&path), &child, reachable);
                 continue;
             }
             let flat = dir.join(format!("{name}.rs"));
-            let nested = dir.join(&name).join("mod.rs");
+            let nested = below.join("mod.rs");
             if flat.exists() {
-                self.file(&flat, &child, reachable);
+                self.file(&flat, &below, &child, reachable);
             } else if nested.exists() {
-                self.file(&nested, &child, reachable);
+                self.file(&nested, &below, &child, reachable);
+            } else {
+                self.tree.unread.push(format!("the module {child} has no source at {} or {}", flat.display(), nested.display()));
             }
         }
     }
 
-    fn uses(import: &ItemUse, entry: &mut Module, hidden: bool) {
-        if !is_public(&import.vis) {
-            return;
-        }
+    fn uses(import: &ItemUse, entry: &mut Module) {
+        let hidden = is_hidden(&import.attrs);
+        let private = matches!(import.vis, Visibility::Inherited);
+        // A path that starts with `::` names another crate.
+        let followed = import.leading_colon.is_none() && !is_test_only(&import.attrs);
         let mut found = Vec::new();
         collect_use(&import.tree, &mut Vec::new(), &mut found);
         for (path, alias, glob) in found {
-            let written = path.join("::");
-            // The target resolves once every module is parsed.
-            entry.reexports.push(Reexport { alias, target: Some(path), written, glob, hidden });
+            if followed {
+                entry.imports.push(Import { alias: alias.clone(), path: path.clone(), glob, private });
+            }
+            if is_public(&import.vis) {
+                let written = path.join("::");
+                // The target resolves once every module is parsed.
+                entry.reexports.push(Reexport { alias, target: Some(path), written, glob, hidden });
+            }
         }
+    }
+}
+
+/// The steps of a search for a name: the module that looks, the module it looks in and the name.
+type Tried = BTreeSet<[String; 3]>;
+
+impl Module {
+    /// Whether the module declares a type or a module called `name`, a private one only when the code that looks is
+    /// `inside` the module.
+    fn declares(&self, name: &str, inside: bool) -> bool {
+        self.defs.iter().any(|def| def.is_type && def.name == name && (inside || !def.private))
+            || self.submodules.get(name).is_some_and(|private| inside || !private)
     }
 }
 
@@ -575,29 +710,92 @@ impl Tree {
         }
     }
 
+    /// Gives each type the members of its impls, which any module of the crate may hold. Adds a message for each impl with
+    /// public members whose type is not found. A type without a parsed declaration takes none: one that a macro call or
+    /// an included file may declare, or one in a module marked `#[doc(hidden)]`.
     fn attach_impls(&mut self) {
         let impls = std::mem::take(&mut self.impls);
-        for imp in impls {
-            let same =
-                self.modules.get_mut(&imp.module).and_then(|module| module.defs.iter_mut().find(|def| def.is_type && def.name == imp.type_name));
-            if let Some(def) = same {
-                def.members.extend(imp.members);
+        for imp in impls.into_iter().filter(|imp| !imp.members.is_empty()) {
+            let Some((module, name)) = self.resolve(&imp.module, &imp.type_path, &mut BTreeSet::new()) else {
+                self.unread.push(format!("the type {} of an impl in {} is not found", imp.type_path.join("::"), imp.module));
                 continue;
-            }
-            // An impl written in a child module of the type's module.
-            let mut parent = imp.module.as_str();
-            let mut members = Some(imp.members);
-            while let Some((up, _)) = parent.rsplit_once("::") {
-                parent = up;
-                if let Some(def) =
-                    self.modules.get_mut(parent).and_then(|module| module.defs.iter_mut().find(|def| def.is_type && def.name == imp.type_name))
-                    && let Some(members) = members.take()
-                {
-                    def.members.extend(members);
-                    break;
-                }
+            };
+            if let Some(def) = self.modules.get_mut(&module).and_then(|module| module.defs.iter_mut().find(|def| def.is_type && def.name == name)) {
+                def.members.extend(imp.members);
             }
         }
+    }
+
+    /// The module that declares the type or module that `path` names in the module `from`, and its name there.
+    fn resolve(&self, from: &str, path: &[String], tried: &mut Tried) -> Option<(String, String)> {
+        let (name, parents) = path.split_last()?;
+        let module = self.module_at(from, parents, tried)?;
+        self.home(from, &module, name, tried)
+    }
+
+    /// The module that `path` names in the module `from`, which is `from` itself for an empty path.
+    fn module_at(&self, from: &str, path: &[String], tried: &mut Tried) -> Option<String> {
+        let rooted = path.first().is_some_and(|first| matches!(first.as_str(), "crate" | "self" | "super") || listed_crate(first).is_some());
+        let start = if rooted { 1 + path.iter().skip(1).take_while(|segment| *segment == "super").count() } else { 0 };
+        let mut module = if rooted { absolute(&path[..start], from, &|_| false)?.join("::") } else { from.to_owned() };
+        for segment in &path[start..] {
+            // What lies below a module that is not read is not known.
+            if !self.modules.contains_key(&module) {
+                break;
+            }
+            let (parent, name) = self.home(from, &module, segment, tried)?;
+            if !self.modules.get(&parent)?.submodules.contains_key(&name) {
+                return None;
+            }
+            module = format!("{parent}::{name}");
+        }
+        Some(module)
+    }
+
+    /// The module that declares the type or module that code in the module `here` finds as `name` in `module`, and the
+    /// name it has there. `tried` ends a circle of `use` declarations.
+    fn home(&self, here: &str, module: &str, name: &str, tried: &mut Tried) -> Option<(String, String)> {
+        let step = [here, module, name].map(str::to_owned);
+        if !tried.insert(step.clone()) {
+            return None;
+        }
+        let found = self.search(here, module, name, tried);
+        if found.is_some() {
+            tried.remove(&step);
+        }
+        found
+    }
+
+    /// The search of [`Self::home`]: the declarations of `module`, then the names it imports one by one, then its macro
+    /// calls and included files, which may declare `name`, and last its globs.
+    fn search(&self, here: &str, module: &str, name: &str, tried: &mut Tried) -> Option<(String, String)> {
+        let place = (module.to_owned(), name.to_owned());
+        let Some(entry) = self.modules.get(module) else { return Some(place) };
+        let inside = here.strip_prefix(module).is_some_and(|below| below.is_empty() || below.starts_with("::"));
+        if entry.declares(name, inside) {
+            return Some(place);
+        }
+        let uses = || entry.imports.iter().filter(move |import| inside || !import.private);
+        let mut imported = false;
+        for import in uses().filter(|import| !import.glob && import.alias == name) {
+            imported = true;
+            if let Some(found) = self.resolve(module, &import.path, tried) {
+                return Some(found);
+            }
+        }
+        if !imported && (entry.includes || entry.called.contains(name)) {
+            return Some(place);
+        }
+        let mut unparsed = None;
+        for import in uses().filter(|import| import.glob) {
+            let Some(from) = self.module_at(module, &import.path, tried) else { continue };
+            let Some(found) = self.home(module, &from, name, tried) else { continue };
+            if self.modules.get(&found.0).is_some_and(|entry| entry.declares(&found.1, true)) {
+                return Some(found);
+            }
+            unparsed.get_or_insert(found);
+        }
+        unparsed
     }
 
     fn def(&self, module: &str, name: &str, depth: usize) -> Option<(String, &Def)> {
@@ -753,19 +951,29 @@ fn write_module(tree: &Tree, path: &str, out: &mut String) {
     }
 }
 
-fn listing(root: &Path) -> String {
+/// The text of the page from the sources below `root`, or a message for each source that could not be used or, when each
+/// one could, for each impl with public members whose type is not found.
+fn listing(root: &Path) -> Result<String, Vec<String>> {
     let mut tree = Tree::default();
     for (name, file) in CRATES {
-        let mut walker = Walker { tree: &mut tree };
-        walker.file(&root.join(file), name, true);
+        let path = root.join(file);
+        Walker { tree: &mut tree }.file(&path, folder_of(&path), name, true);
     }
     let (child, file) = LAYOUT_COMPONENTS;
     if let Some(ui) = tree.modules.get_mut("craft_ui") {
         ui.children.push(child.to_owned());
+        ui.submodules.insert(child.to_owned(), false);
     }
-    Walker { tree: &mut tree }.file(&root.join(file), &format!("craft_ui::{child}"), true);
+    let path = root.join(file);
+    Walker { tree: &mut tree }.file(&path, folder_of(&path), &format!("craft_ui::{child}"), true);
+    if !tree.unread.is_empty() {
+        return Err(tree.unread);
+    }
     tree.resolve_targets();
     tree.attach_impls();
+    if !tree.unread.is_empty() {
+        return Err(tree.unread);
+    }
     let mut out = String::new();
     out.push_str(
         "# Contract API\n\nGenerated by `cl cargo run -p craft-ui-gallery --bin contract-api`; do not edit. Every public item of\n\
@@ -781,16 +989,37 @@ fn listing(root: &Path) -> String {
     for (name, _) in CRATES {
         write_module(&tree, name, &mut out);
     }
-    out
+    Ok(out)
 }
 
 fn main() -> ExitCode {
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let print = match arguments.as_slice() {
+        [] => false,
+        [only] if only == "--print" => true,
+        _ => {
+            let _ = writeln!(std::io::stderr(), "contract-api takes no argument, or --print alone; it was given {arguments:?}");
+            return ExitCode::FAILURE;
+        }
+    };
     let root = workspace_root();
-    let text = listing(&root);
-    match fs::write(root.join(OUTPUT), text) {
+    let text = match listing(&root) {
+        Ok(text) => text,
+        Err(messages) => {
+            let _ = writeln!(std::io::stderr(), "no page is written:\n{}", messages.join("\n"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let (target, written) = if print {
+        let mut stdout = std::io::stdout().lock();
+        ("the standard output", stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()))
+    } else {
+        (OUTPUT, fs::write(root.join(OUTPUT), text))
+    };
+    match written {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(std::io::stderr(), "cannot write {OUTPUT}: {error}");
+            let _ = writeln!(std::io::stderr(), "cannot write {target}: {error}");
             ExitCode::FAILURE
         }
     }
