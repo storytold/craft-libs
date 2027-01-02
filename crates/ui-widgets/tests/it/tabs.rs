@@ -3604,7 +3604,7 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
     assert_eq!(menus.take(), [], "a release past the tab that peeks out asks for no menu of it");
 
     let start = peek_node(&fixture, hidden).left_center();
-    let (before, inside) = (start - egui::vec2(1.5, 0.0), start + egui::vec2(1.5, 0.0));
+    let (before, inside) = (start - egui::vec2(1.0, 0.0), start + egui::vec2(1.0, 0.0));
     fixture.advance(1.0).frame(vec![moved(before)]).frame(vec![secondary(before, true)]);
     fixture.frame(vec![secondary(inside, false)]).settle();
     assert_eq!(menus.take(), [(hidden, false, Some(inside))], "a press beside the tab that is released on it asks for its menu");
