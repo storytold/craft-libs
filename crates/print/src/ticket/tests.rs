@@ -599,7 +599,7 @@ fn a_driver_that_keeps_color_can_only_print_grayscale_when_the_pages_are_gray() 
         // Without the rewrites nothing is refused for the dropped request: the job prints in the
         // colour the driver kept and says nothing was made grey.
         assert!(!verify_chosen_grey(xml, &offers_grey, &unprepared, false).unwrap());
-        assert!(grey_note(xml, &offers_grey, &unprepared, false).is_ok());
+        grey_note(xml, &offers_grey, &unprepared, false).unwrap();
         assert!(grey_note(xml, &offers_grey, &unprepared, true).is_err(), "with the rewrites it is refused");
     }
 }
@@ -615,15 +615,15 @@ fn without_the_rewrites_a_grayscale_job_is_never_refused_for_its_colour() {
     let dropped = without(&ticket_xml(&gray, false), "PageOutputColor");
     // Saved settings that keep colour, the request for grey dropped: noted, not refused.
     assert_eq!(grey_note(&color, &offers_grey, &gray, false).unwrap(), GreyNote::ColorPages);
-    assert!(verify_job_options_for(&color, &gray, 1, Offered::default(), false).is_ok());
+    verify_job_options_for(&color, &gray, 1, Offered::default(), false).unwrap();
     // A driver ticket that names no colour is not refused and makes no colour claim.
     assert_eq!(grey_note(&dropped, &offers_grey, &gray, false).unwrap(), GreyNote::Quiet);
-    assert!(verify_job_options_for(&dropped, &gray, 1, offered(&offers_grey), false).is_ok());
+    verify_job_options_for(&dropped, &gray, 1, offered(&offers_grey), false).unwrap();
     // No grey request (saved settings only): nothing is refused and nothing is noted.
     let plain = Job::default();
     assert_eq!(grey_note(&color, &offers_grey, &plain, false).unwrap(), GreyNote::Quiet);
-    assert!(verify_job_options_for(&color, &plain, 1, Offered::default(), false).is_ok());
-    assert!(verify_job_options_for(&color, &plain, 1, Offered::default(), true).is_ok());
+    verify_job_options_for(&color, &plain, 1, Offered::default(), false).unwrap();
+    verify_job_options_for(&color, &plain, 1, Offered::default(), true).unwrap();
 }
 
 

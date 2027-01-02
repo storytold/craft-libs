@@ -557,13 +557,13 @@ fn a_dropped_grayscale_request_is_refused_only_with_the_rewrites() {
     let colour = settings(0x800, &[(92, 2)]);
     let mono = settings(0x800, &[(92, 1)]);
     // Without the `pdf-rewrite` feature the colour the driver keeps prints and the receipt says so.
-    assert!(keeps(&gray, &colour, false).is_ok(), "no rewrites: the job is not refused for its colour");
+    assert_eq!(keeps(&gray, &colour, false), Ok(()), "no rewrites: the job is not refused for its colour");
     assert!(keeps(&gray, &colour, true).is_err(), "with the rewrites a colour that stays is refused");
-    assert!(keeps(&gray, &mono, true).is_ok(), "a driver that keeps grey");
+    assert_eq!(keeps(&gray, &mono, true), Ok(()), "a driver that keeps grey");
     // Grey pages are grey already, and a job with no grey request is not refused for colour either.
     let grey_pages = Job { grey_pages: true, ..gray.clone() };
-    assert!(keeps(&grey_pages, &colour, true).is_ok(), "grey pages");
-    assert!(keeps(&Job::default(), &colour, true).is_ok(), "no grey request");
+    assert_eq!(keeps(&grey_pages, &colour, true), Ok(()), "grey pages");
+    assert_eq!(keeps(&Job::default(), &colour, true), Ok(()), "no grey request");
 }
 
 #[trial]
