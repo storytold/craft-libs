@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use craft_docx::{XmlKind, read_xml, sniff_xml, write_wordml2003};
+use craft_wordmodel::math::{Math, parse_linear};
 use craft_wordmodel::numbering::ListKind;
 use craft_wordmodel::para::NoteKind;
 use craft_wordmodel::props::{Align, CharProps, NumRef, ParaProps, PropChange, Rgb, RowProps, TableProps, TextColor};
@@ -413,4 +414,22 @@ fn formatting_revisions_round_trip_through_wordml2003() {
     assert_eq!(back.revisions[sc.rev as usize].author, "Carol");
     assert_eq!(back.revisions[sc.rev as usize].date, "2026-10-03T00:00:00Z");
     assert!(!sc.old.landscape);
+}
+
+/// The 2003 format has no equations: each is saved as its linear-format text, in its place.
+#[test]
+fn equations_keep_their_text() {
+    let eq = |linear: &str, display| {
+        let math = Math { nodes: parse_linear(linear), ..Default::default() };
+        InlineObject::Equation { linear: linear.into(), display, math }
+    };
+    let mut inline = Paragraph::with_text("so  holds", CharProps::default());
+    inline.insert_object(3, eq("a/b", false), &CharProps::default()).unwrap();
+    let mut display = Paragraph::with_text("", CharProps::default());
+    display.insert_object(0, eq("x^2=1<2", true), &CharProps::default()).unwrap();
+    let mut d = Document::new();
+    d.body = vec![para_block(inline), para_block(display)];
+    let back = read_xml(&write_wordml2003(&d).expect("write")).expect("read");
+    let text: Vec<&str> = paras(&back).iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(text, ["so a/b holds", "x^2=1<2"]);
 }

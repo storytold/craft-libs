@@ -12,8 +12,8 @@
 //!
 //! What the 2003 format cannot carry is dropped or degraded, never an error: drawings other than
 //! pictures (shapes, text boxes, groups, charts, SmartArt, ink), picture crop, rotation and
-//! floating position (pictures become inline), content controls (their content stays), math,
-//! theme colours and fonts, custom XML, macros, embedded objects and `docDefaults` other than fonts (folded into the Normal style). Elements outside the 2003
+//! floating position (pictures become inline), content controls (their content stays), equations
+//! (they become their linear-format text, `a/b`), theme colours and fonts, custom XML, macros, embedded objects and `docDefaults` other than fonts (folded into the Normal style). Elements outside the 2003
 //! vocabulary are not written, so Word has nothing to reject. Bounded: nesting is capped by the
 //! parser's depth limit, pictures and stories are capped in number.
 
@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use base64::Engine as _;
 use craft_wordmodel::Document;
+use craft_wordmodel::math::MathJc;
 
 use crate::flat::W2003_NS;
 use crate::package::{Package, Rels, rt};
@@ -102,6 +103,15 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
 
 fn plain(name: &str, kids: Vec<Node>) -> El {
     El { name: name.into(), attrs: Vec::new(), kids }
+}
+
+/// An `m:oMath` as a run of its linear-format text: the 2003 format has no equations.
+fn equation(e: &El) -> Vec<Node> {
+    let text = craft_math::math::to_linear(&crate::read::math::read_omath(e, MathJc::default()).nodes);
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    vec![Node::El(plain("w:r", vec![Node::El(plain("w:t", vec![Node::Text(text)]))]))]
 }
 
 fn attr_el(name: &str, attrs: &[(&str, &str)]) -> El {
@@ -251,6 +261,8 @@ impl<'a> Conv<'a> {
             // A VML fallback is kept for what the modern drawing could not be.
             "mc:AlternateContent" => return e.child("mc:Fallback").map(|c| self.kids(c, rels, parent, depth)).unwrap_or_default(),
             "w:object" | "w:txbxContent" => return Vec::new(),
+            "m:oMathPara" => return self.equation_group(e, rels, depth),
+            "m:oMath" => return equation(e),
             "w:footnoteReference" | "w:endnoteReference" => return self.note(e, depth),
             "w:commentReference" => return self.comment(e, depth),
             "w:commentRangeStart" | "w:commentRangeEnd" | "w:bookmarkStart" | "w:bookmarkEnd" => return self.range_marker(e),
@@ -292,6 +304,18 @@ impl<'a> Conv<'a> {
         }
         el.kids = self.kids(e, rels, name, depth);
         vec![Node::El(el)]
+    }
+
+    /// The equations of an `m:oMathPara`, each on its own line.
+    fn equation_group(&mut self, e: &El, rels: &Rels, depth: usize) -> Vec<Node> {
+        let mut out = Vec::new();
+        for n in self.kids(e, rels, "m:oMathPara", depth) {
+            if !out.is_empty() {
+                out.push(Node::El(plain("w:r", vec![Node::El(plain("w:br", Vec::new()))])));
+            }
+            out.push(n);
+        }
+        out
     }
 
     /// A `wordml://` name for the picture at package path `target`, queueing its `w:binData` the
