@@ -1986,6 +1986,13 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-psd: a new Clipping Path Name resource ends in `00 01`
+
+- `path::clipping_path_resource` writes the two bytes `00 01` after the flatness, so its result is two bytes longer.
+  Resources with and without them are read as before.
+- Converting image resources between TIFF byte orders reorders only the flatness of this resource. Before, a long
+  enough one was converted as path records, which scrambled the name.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
