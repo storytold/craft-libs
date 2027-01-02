@@ -87,6 +87,8 @@ pub use craft_csv as csv;
 pub use craft_cutout as cutout;
 #[cfg(feature = "dav")]
 pub use craft_dav as dav;
+#[cfg(feature = "dcl")]
+pub use craft_dcl as dcl;
 #[cfg(feature = "dds")]
 pub use craft_dds as dds;
 #[cfg(feature = "deckcraft-format")]

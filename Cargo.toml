@@ -26,6 +26,7 @@ craft-publish = { path = "crates/publish" }
 craft-score = { path = "crates/score" }
 craft-sqlite = { path = "crates/sqlite" }
 craft-shx = { path = "crates/shx" }
+craft-dcl = { path = "crates/dcl" }
 craft-http-log = { path = "crates/http-log" }
 craft-http-url = { path = "crates/http-url" }
 craft-http-server = { path = "crates/http-server" }
