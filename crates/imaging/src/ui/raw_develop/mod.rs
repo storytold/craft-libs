@@ -19,6 +19,7 @@ pub(crate) mod controls;
 pub(crate) mod filmstrip;
 mod grid;
 mod mixer;
+mod photo_info;
 mod preview;
 mod save_images;
 pub(crate) mod scopes;
@@ -398,6 +399,10 @@ enum Action {
 /// changes what it changed on each selected raw too, in the same history step, and reports their settings
 /// ([`RawDevelopEvent::Item`]); Open's result names the selected raws. The title reads "name (2 of 4)", or "name (3/4
 /// Selected)" with several selected, and a change of the count is announced.
+///
+/// Under the histogram stand the camera, ISO speed, lens, aperture and shutter speed of the raw shown, from its tile's
+/// [`RawFilmMeta`]: a value the raw has none of is left out, and a filter shows none. The automation field `photoInfo`
+/// holds the same values as numbers.
 ///
 /// The settings menu (the "…" button over the panel; the filmstrip's right-click menu has its copy and sync rows) acts
 /// on the selected raws, each as one history step: Reset to Open (the settings each had when the window opened), Reset
@@ -1288,6 +1293,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         });
                         actions.borrow_mut().extend(strip.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
                     }
+                    photo_info::row(ui, w.target, w.filmstrip.get(w.current));
                     // Scroll only the controls so the docked histogram stays in view. The wheel and a trackpad scroll
                     // them and never move a value, focused or not (photocraft#23834).
                     let controls = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
@@ -1700,6 +1706,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             let read = |at: [f64; 2]| preview::readout_json(source, at, self.shows_before(), lab);
             map.insert("pointerReadout".to_owned(), self.hover.map_or(serde_json::Value::Null, read));
             map.insert("samplerReadouts".to_owned(), self.samplers.points().iter().copied().map(read).collect());
+            map.extend(photo_info::field(self.target, self.filmstrip.get(self.current)));
             if self.target == RawTarget::OpenRaw {
                 let selected = self.selected();
                 let photos = self.filmstrip.iter().enumerate().map(|(i, item)| {
@@ -1907,6 +1914,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
                 Ok(())
             }
+            // The photo info comes from the shown raw's tile: nothing sets it.
+            "photoInfo" => Err(FieldRefusal::ReadOnly.message(field)),
             _ => {
                 let mut next = self.settings.clone();
                 set_serde_field(&mut next, field, value)?;
