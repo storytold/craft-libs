@@ -974,7 +974,9 @@ fn header(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     if let Some(kind) = picked_kind.filter(|k| *k != state.connection.kind) {
         state.set_connection(Connection::new(kind, ""));
     } else if let Some(model) = picked_model.filter(|m| *m != state.connection.model) {
-        state.set_connection(Connection::new(state.connection.kind, model));
+        let mut connection = state.connection.clone();
+        connection.model = model;
+        state.set_connection(connection);
     }
     if let Some(ask) = toggled.filter(|a| *a != (state.permission == Permission::Ask)) {
         state.set_permission(if ask { Permission::Ask } else { Permission::Auto });
@@ -2410,6 +2412,33 @@ mod tests {
         assert_eq!(rx.try_recv().ok(), Some(false), "Deny refused the call");
         assert_eq!(shared.borrow().waiting_approvals(), 0);
         assert!(fixture.by_label("Allow").is_none(), "the answered card is gone");
+    }
+
+    #[test]
+    fn picking_another_model_keeps_reasoning_and_switching_program_resets_it() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let mut s = state();
+        s.statuses = CliKind::ALL.iter().map(|k| (*k, Status::Ready(PathBuf::from(k.program())))).collect();
+        s.set_connection(Connection::new(CliKind::ClaudeCode, "sonnet").with_reasoning("high"));
+        let shared = Rc::new(RefCell::new(s));
+        let panel = shared.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let _ = AgentPanel::new(&mut panel.borrow_mut()).show(ui, &mut NoTools);
+        });
+        fixture.room(egui::vec2(420.0, 900.0)).settle();
+
+        let model_picker = fixture.by_label("Model").expect("Model picker");
+        fixture.click(&model_picker).settle();
+        let opus = fixture.by_label("opus").expect("opus option");
+        fixture.click(&opus).settle();
+        assert_eq!(shared.borrow().connection(), &Connection::new(CliKind::ClaudeCode, "opus").with_reasoning("high"));
+
+        let program_picker = fixture.by_label("Agent program").expect("Agent program picker");
+        fixture.click(&program_picker).settle();
+        let codex = fixture.by_label("Codex").expect("Codex option");
+        fixture.click(&codex).settle();
+        assert_eq!(shared.borrow().connection(), &Connection::new(CliKind::Codex, ""));
     }
 
     #[test]

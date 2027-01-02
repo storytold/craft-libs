@@ -279,6 +279,7 @@ impl Agent {
             kind,
             program: &program,
             model: &self.connection.model,
+            reasoning: self.connection.reasoning.as_deref(),
             session: session.as_deref(),
             prompt: &prompt,
             system: &system,

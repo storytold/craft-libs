@@ -120,18 +120,30 @@ impl CliKind {
     }
 }
 
-/// The program a conversation runs, and the model it asks for (empty: the program's default).
+/// The program a conversation runs, the model it asks for (empty: the program's default), and the
+/// reasoning or thinking effort it asks for (`None`: the program's default).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Connection {
     pub kind: CliKind,
     #[serde(default)]
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
 }
 
 impl Connection {
     pub fn new(kind: CliKind, model: impl Into<String>) -> Self {
-        Self { kind, model: model.into() }
+        Self { kind, model: model.into(), reasoning: None }
+    }
+
+    /// Ask the program for a reasoning or thinking effort level; empty or whitespace-only keeps the
+    /// program's default.
+    pub fn with_reasoning(mut self, level: impl Into<String>) -> Self {
+        let level = level.into();
+        let trimmed = level.trim();
+        self.reasoning = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        self
     }
 }
 
@@ -719,6 +731,26 @@ pub(crate) fn present(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_reasoning_round_trips_and_omits_when_unset() {
+        let default = Connection::new(CliKind::ClaudeCode, "sonnet");
+        let default_json = serde_json::to_string(&default).expect("json");
+        assert!(!default_json.contains("reasoning"), "{default_json}");
+        let legacy: Connection = serde_json::from_str(r#"{"kind":"claudeCode","model":"sonnet"}"#).expect("legacy json");
+        assert_eq!(legacy.reasoning, None);
+        assert_eq!(legacy, default);
+
+        let cleared = Connection::new(CliKind::Codex, "").with_reasoning("   ");
+        assert_eq!(cleared.reasoning, None);
+
+        let with_effort = Connection::new(CliKind::OpenCode, "provider/model").with_reasoning("  high  ");
+        assert_eq!(with_effort.reasoning.as_deref(), Some("high"));
+        let json = serde_json::to_string(&with_effort).expect("json");
+        assert!(json.contains(r#""reasoning":"high""#), "{json}");
+        let back: Connection = serde_json::from_str(&json).expect("round-trip");
+        assert_eq!(back, with_effort);
+    }
 
     #[test]
     fn read_file_refuses_an_oversized_file() {
