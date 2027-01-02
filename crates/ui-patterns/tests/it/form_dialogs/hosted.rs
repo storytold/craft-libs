@@ -535,6 +535,30 @@ fn a_refused_list_leaves_the_canvas_size_its_unit_and_its_relative_box() {
     assert_eq!(listed(&host, id), before);
 }
 
+/// Escape in the open Preset list of New Guide Layout puts back the preset and the rows of the user's own, which the
+/// preset alone does not set.
+#[trial]
+fn escape_in_the_guide_layout_preset_list_puts_the_whole_layout_back() {
+    let mut values = GuideLayoutValues::default();
+    GuideLayoutPreset::EightColumns.apply(&mut values.options);
+    values.options.preset = GuideLayoutPreset::EightColumns;
+    values.options.rows = GuideGroup::new(true, 4, None, GuideLength::pixels(10.0));
+    let dialog =
+        HostedGuideLayoutDialog::new(values, |values| GuideLayoutDialog::new(guide_units(), GuideRect::new(0.0, 0.0, 3000.0, 2000.0), values));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(dialog);
+    fixture.settle();
+    let before = listed(&host, id);
+    let list = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_ne!(listed(&host, id), before, "the arrow key applies the next preset");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(listed(&host, id), before, "Escape puts the layout back");
+}
+
 /// New Guide Layout opened on a preset with rows of the user's own keeps both after a refused list.
 #[trial]
 fn a_refused_list_leaves_the_guide_layout_preset_and_its_rows() {

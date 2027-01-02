@@ -2,10 +2,13 @@
 
 use craft_behavior::geometry::CropBox;
 use craft_behavior::kurbo::{Rect, Size};
-use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropLength, CropRatio, CropSettings, CropSizeFields, CropTool, RATIO_MAX, RATIO_MIN};
+use craft_draw::ui::crop::{
+    CropBar, CropDocKey, CropDocument, CropLength, CropPresetChoice, CropPresetList, CropRatio, CropSettings, CropSizeFields, CropTool, RATIO_MAX,
+    RATIO_MIN,
+};
 use craft_host::{AppInfo, Host as AppHost};
 use craft_ui::bars::{Bar, BarKind};
-use craft_ui::contract::ShowContainer as _;
+use craft_ui::contract::{Role, ShowContainer as _};
 use craft_ui::runtime::env::{Env, InchSpelling, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::RangeAlert;
@@ -67,6 +70,64 @@ fn a_ratio_typed_past_its_range_keeps_the_nearest_end_and_reports_it() {
     let unset = CropSettings::default().ratio_fields[0];
     assert!((width(&host) - unset).abs() < 1e-9, "an empty field is no value, got {}", width(&host));
     assert_eq!(host.borrow().alerts.len(), 2, "an empty field raises no alert");
+}
+
+/// Settings that the app sets while a ratio is typed stay, also when Escape follows.
+#[trial]
+fn settings_that_the_app_sets_during_a_typed_ratio_stay() {
+    let settings = Rc::new(RefCell::new(CropSettings::default()));
+    let shown = Rc::clone(&settings);
+    let document = || CropDocument::new(CropDocKey::new(1), Size::new(800.0, 600.0), 72.0);
+    let shown_document = document();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut settings = shown.borrow_mut();
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let _ = CropBar::new(&mut settings, &shown_document).show(ui);
+        });
+    });
+    fixture.settle();
+    let width = fixture.by_label("Width").expect("the Width field");
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+    assert_ne!(*settings.borrow(), CropSettings::default(), "the typed ratio applies");
+    let mut app = CropSettings::default();
+    assert!(app.choose(CropPresetChoice::SizePreset(0), &document(), &[]), "the app picks a size preset");
+    *settings.borrow_mut() = app.clone();
+    fixture.settle();
+    assert_eq!(*settings.borrow(), app, "the settings of the app stay");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*settings.borrow(), app, "and Escape leaves them");
+}
+
+/// Escape in the open preset list puts back the ratio, the ratio fields and the size from before, and the Selection
+/// entry when the list opened on it, also when the settings are the same.
+#[trial]
+fn escape_in_the_crop_preset_list_puts_the_settings_and_the_entry_back() {
+    let sized = CropSettings { ratio: CropRatio::Size, ratio_fields: [3.0, 7.0], ..CropSettings::default() };
+    let free = CropSettings { ratio: CropRatio::Free, ratio_fields: [0.0, 0.0], ..CropSettings::default() };
+    for (start, selection) in [(sized, false), (free, true)] {
+        let case = format!("{:?}, Selection chosen: {selection}", start.ratio);
+        let held = Rc::new(RefCell::new((start.clone(), selection)));
+        let shown = Rc::clone(&held);
+        let document = CropDocument::new(CropDocKey::new(1), Size::new(800.0, 600.0), 72.0);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let (settings, chosen) = &mut *held;
+            let out = CropPresetList::new(settings, &document).selection_entry(true).selection_chosen(*chosen).show(ui);
+            if out.selection {
+                *chosen = true;
+            } else if out.ratio.is_some() {
+                *chosen = false;
+            }
+        });
+        fixture.settle();
+        let list = fixture.by_role(Role::COMBO_BOX)[0];
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_ne!(*held.borrow(), (start.clone(), selection), "{case}: the arrow key applies the next entry");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(*held.borrow(), (start, selection), "{case}: Escape puts them back");
+    }
 }
 
 /// The bar over `settings`, under the `locale`'s number format, collecting the range and the invalid-entry reports.

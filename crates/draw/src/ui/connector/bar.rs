@@ -1,6 +1,6 @@
 //! [`ConnectorBar`]: the connector part of an options bar.
 
-use craft_behavior::{IconId, Mixed};
+use craft_behavior::{Applied, IconId, Mixed};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, Outcome, Show as _, ShowContainer as _};
 use craft_ui::display::Divider;
@@ -144,7 +144,7 @@ impl<'a> ConnectorBar<'a> {
                             })
                             .picture_only();
                     }
-                    if let Some(id) = select.show(ui).value().cloned() {
+                    if let Some(id) = select.show(ui).landed().cloned() {
                         *slot = Some(id);
                     }
                 }
@@ -176,11 +176,16 @@ impl<'a> ConnectorBar<'a> {
                     StrokePreview::new(&sample(weight, dashed), weight as f32).paint(cx, rect);
                 })
                 .picture_only();
-            if let Some(pick) = select.show(ui).value().copied() {
-                line_pick = Some(match pick {
+            let chosen = select.show(ui);
+            let mut next = line;
+            let applied = chosen.apply_to(&mut next, |next, pick| {
+                *next = Mixed::Same(match *pick {
                     LinePick::Style(dashed) => ConnectorLine { dashed, ..held },
                     LinePick::Weight(index) => ConnectorLine { weight: ConnectorLine::WEIGHTS[index], ..held },
                 });
+            });
+            if chosen.value().is_some() || applied == Applied::Restored {
+                line_pick = next.same().copied();
             }
         });
         ConnectorBarOutput { response: shown.output, routing: routing_pick, start_cap, end_cap, line: line_pick }

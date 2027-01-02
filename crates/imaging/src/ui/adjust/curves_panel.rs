@@ -509,7 +509,7 @@ impl<'a> CurvesPanel<'a> {
             if !entries.is_empty() {
                 Row::new().show(ui, |ui, _| {
                     Text::new(words.channel.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
-                    if let Some(&at) = Select::new(words.channel.clone(), Bind::given(channel), &entries).show(ui).value() {
+                    if let Some(&at) = Select::new(words.channel.clone(), Bind::given(channel), &entries).show(ui).landed() {
                         picked = at;
                     }
                 });

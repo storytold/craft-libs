@@ -241,18 +241,24 @@ impl Rows<'_> {
         });
     }
 
+    /// Keeps a control's edit: each value in the settings that the controls before it leave.
+    fn take<T>(&mut self, events: EditEvents<T>, set: Write<T>) {
+        let base = self.pass.edit.landed().unwrap_or(self.base).clone();
+        self.pass.edit.extend(lift(events, &base, set));
+    }
+
     /// The Opacity slider (0..=100 %, whole numbers); its edit is the pass's edit.
     fn slider(&mut self, ui: &mut Ui, label: &Label, value: f64, range: RangeInclusive<f64>, set: Write<f64>) {
         let field = SliderField::new(label.clone(), Bind::given(value), range).step(1.0).unit_kind(UnitKind::Percent);
         let shown = field.show(ui);
-        self.pass.edit.extend(lift(shown.edit.events, self.base, set));
+        self.take(shown.edit.events, set);
         self.pass.out_of_range = shown.out_of_range;
     }
 
     /// A check box over `value`; its edit is the pass's edit.
     fn check(&mut self, ui: &mut Ui, label: &Label, value: bool, set: Write<bool>) {
         let events = Checkbox::new(Bind::given(value)).label(label.clone()).show(ui).events;
-        self.pass.edit.extend(lift(events, self.base, set));
+        self.take(events, set);
     }
 
     /// A select over `options` captioned `label`; its edit is the pass's edit.
@@ -267,7 +273,7 @@ impl Rows<'_> {
         let entries: Vec<Entry<T>> = options.iter().map(|(value, text)| Entry::new(value.clone(), (*text).clone())).collect();
         Field::new(label.clone()).show(ui, |ui, _| {
             let events = Select::new(label.clone(), Bind::given(current.clone()), &entries).show(ui).events;
-            self.pass.edit.extend(lift(events, self.base, set));
+            self.take(events, set);
         });
     }
 }

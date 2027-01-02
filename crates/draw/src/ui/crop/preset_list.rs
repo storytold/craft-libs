@@ -108,7 +108,25 @@ impl<'a> CropPresetList<'a> {
         let response = pick.response().clone();
         let mut out = CropPresetListOutput { response, ratio: None, new_preset: false, delete_preset: false, selection: false };
         let choice = pick.value().copied();
+        // The settings from before the list opened are the stored ones, which are not empty while Selection is chosen.
+        let mut next = stored.clone();
+        let applied = pick.apply_to(&mut next, |next, choice| {
+            if !matches!(choice, CropPresetChoice::NewPreset | CropPresetChoice::DeletePreset) {
+                if selection_chosen {
+                    next.clear();
+                }
+                next.choose(*choice, document, user_presets);
+            }
+        });
+        let back_to_selection = choice.is_none() && pick.landed() == Some(&CropPresetChoice::Selection);
         match choice {
+            // Escape in the open list: the settings from before, and the Selection entry when the list opened on it. The
+            // settings can be the same while the chosen entry is not.
+            None if back_to_selection || applied == craft_behavior::Applied::Restored => {
+                out.selection = back_to_selection;
+                out.ratio = Some(CropRatioChange { editing: false, swapped: false, cancelled: out.selection });
+                *settings = next;
+            }
             None | Some(CropPresetChoice::NewPreset | CropPresetChoice::DeletePreset) => {
                 out.new_preset = choice == Some(CropPresetChoice::NewPreset);
                 out.delete_preset = choice == Some(CropPresetChoice::DeletePreset);

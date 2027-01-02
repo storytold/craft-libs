@@ -262,7 +262,7 @@ impl<'a> CropBar<'a> {
             ];
             Field::new(words.fill_name.clone()).id_salt("fill").show(ui, |ui, _| {
                 let pick = Select::new(words.fill_name.clone(), Bind::given(settings.fill), &fills).description(fill_description.clone()).show(ui);
-                if let Some(fill) = pick.value().copied() {
+                if let Some(fill) = pick.landed().copied() {
                     settings.fill = fill;
                 }
             });
@@ -435,8 +435,9 @@ fn ratio_field(
                 cx.memory::<RatioStart>().0 = None;
                 *changed |= apply(settings, value);
             }
-            EditEvent::Cancel { .. } => {
-                if let Some((ratio, fields, size, from_selection)) = cx.memory::<RatioStart>().0.take() {
+            EditEvent::Cancel { before, .. } => {
+                // Without a value from before the edit, the app changed the ratio and its settings stay.
+                if let Some((ratio, fields, size, from_selection)) = cx.memory::<RatioStart>().0.take().filter(|_| before.is_some()) {
                     settings.ratio = ratio;
                     settings.ratio_fields = fields;
                     settings.size = size;

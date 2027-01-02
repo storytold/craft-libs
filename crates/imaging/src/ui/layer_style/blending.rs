@@ -215,7 +215,7 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
             FieldGroup::new(words.blend_if.clone()).show(ui, |ui, _| {
                 Field::new(words.blend_if.clone()).show(ui, |ui, _| {
                     let edit = Select::new(words.blend_if.clone(), Bind::given(shown_value), &choices).show(ui);
-                    if let Some(&picked) = edit.value()
+                    if let Some(&picked) = edit.landed()
                         && let Some(&(index, _)) = listed.iter().find(|(_, value)| *value == picked)
                     {
                         out.borrow_mut().blend_if_channel = Some(index);

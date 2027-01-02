@@ -58,7 +58,7 @@ impl<'a> MaskViewControls<'a> {
                 let key_of = |mode: &MaskViewMode| keys.iter().find(|(held, _)| held == mode).map(|(_, text)| text.clone()).unwrap_or_default();
                 let select =
                     Select::new(words.view_mode.clone(), Bind::given(state.mode), &entries).decorate(move |mode, row| row.trailing(key_of(mode)));
-                if let Some(&mode) = select.show(ui).value() {
+                if let Some(&mode) = select.show(ui).landed() {
                     let change = MaskViewChange::Mode(mode);
                     state.apply(change);
                     changed = Some(change);

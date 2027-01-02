@@ -33,6 +33,24 @@ fn a_preset_thumbnail_applies_its_preset_and_the_preview_is_larger() {
     assert_eq!(dialog.borrow().edited().count, Some(2));
 }
 
+/// Escape in the open Apply to list puts back the part of the document from before the list opened.
+#[trial]
+fn escape_in_the_apply_to_list_puts_the_part_back() {
+    let choices = [ColumnsApply::Section, ColumnsApply::Document, ColumnsApply::Forward];
+    let dialog = Rc::new(RefCell::new(TextColumnsDialog::new(TextColumns::default()).word(468.0).apply_to(&choices, ColumnsApply::Document)));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(2);
+    let list = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(dialog.borrow().edited().apply, Some(ColumnsApply::Forward), "the arrow key applies the next part");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(dialog.borrow().edited().apply, Some(ColumnsApply::Document));
+}
+
 /// Columns with their own widths are the same again when the number typed into Number is deleted in the same frame in
 /// which Tab leaves the field.
 #[trial]

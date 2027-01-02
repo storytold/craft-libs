@@ -2,7 +2,7 @@
 
 use super::options::{CropLength, FIELD_MAX, LENGTH_MIN, ResolutionUnit, trim_number};
 use super::{CropBarWords, CropDocument, CropSizeFields};
-use craft_behavior::{EditEvent, IconId, NumberCodec};
+use craft_behavior::{Applied, EditEvent, IconId, NumberCodec};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::form::Field;
@@ -245,16 +245,21 @@ pub(super) fn show(
         Entry::new(ResolutionUnit::PixelsPerCentimetre, words.pixels_per_centimetre.clone()),
     ];
     let pick = Select::new(words.resolution_unit.clone(), Bind::given(size.resolution_unit), &unit_entries).show(ui);
-    if let Some(next) = pick.value().copied()
-        && next != size.resolution_unit
-    {
+    let mut entry = (size.resolution.clone(), size.resolution_unit);
+    let applied = pick.apply_to(&mut entry, |(text, unit), next| {
+        if *next == *unit {
+            return;
+        }
         // The same resolution in the other unit, as in Photoshop.
         if let Some(v) = resolution {
-            let converted = if next == ResolutionUnit::PixelsPerCentimetre { v / CM_PER_INCH } else { v * CM_PER_INCH };
-            let (low, high) = limits.resolution_bounds(next);
-            size.resolution = trim_number(converted.clamp(low, high), limits.resolution_decimals);
+            let converted = if *next == ResolutionUnit::PixelsPerCentimetre { v / CM_PER_INCH } else { v * CM_PER_INCH };
+            let (low, high) = limits.resolution_bounds(*next);
+            *text = trim_number(converted.clamp(low, high), limits.resolution_decimals);
         }
-        size.resolution_unit = next;
+        *unit = *next;
+    });
+    if applied != Applied::Unchanged {
+        (size.resolution, size.resolution_unit) = entry;
         changed = true;
     }
     SizeCells { changed, swapped, out_of_range, invalid_entry }

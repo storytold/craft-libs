@@ -780,7 +780,7 @@ impl<M: Value> Pass<'_, M> {
         let current = self.values.mode.clone();
         let pick = Field::new(caption.clone())
             .id_salt("mode")
-            .show(ui, |ui, _| Select::new(caption.clone(), Bind::given(current.clone()), entries).show(ui).value().cloned())
+            .show(ui, |ui, _| Select::new(caption.clone(), Bind::given(current.clone()), entries).show(ui).landed().cloned())
             .inner
             .flatten();
         if let Some(mode) = pick {
@@ -799,7 +799,7 @@ impl<M: Value> Pass<'_, M> {
         let current = *mode;
         let pick = Field::new(words.mode.clone())
             .id_salt("mode")
-            .show(ui, |ui, _| Select::new(words.mode.clone(), Bind::given(current), &entries).show(ui).value().copied())
+            .show(ui, |ui, _| Select::new(words.mode.clone(), Bind::given(current), &entries).show(ui).landed().copied())
             .inner
             .flatten();
         if let Some(next) = pick.filter(|next| *next != current) {
@@ -869,16 +869,17 @@ impl<M: Value> Pass<'_, M> {
         let pick = Field::new(words.combination.clone())
             .side(SideLabel::new().kind(LabelKind::Hidden))
             .id_salt("mixer-combination")
-            .show(ui, |ui, _| Select::new(words.combination.clone(), Bind::given(shown), &entries).show(ui).value().copied())
-            .inner
-            .flatten();
-        if let Some(index) = pick {
-            self.set_with(&words.combination, |v| {
-                v.mixer.combination = index;
-                if let Some(Some((wet, load, mix))) = MIXER_COMBINATIONS.get(index) {
-                    (v.mixer.wet, v.mixer.load, v.mixer.mix) = (*wet, *load, *mix);
+            .show(ui, |ui, _| Select::new(words.combination.clone(), Bind::given(shown), &entries).show(ui))
+            .inner;
+        if let Some(pick) = pick {
+            let mut next = self.values.mixer.clone();
+            pick.apply_to(&mut next, |mixer, index| {
+                mixer.combination = *index;
+                if let Some(Some((wet, load, mix))) = MIXER_COMBINATIONS.get(*index) {
+                    (mixer.wet, mixer.load, mixer.mix) = (*wet, *load, *mix);
                 }
             });
+            self.set_with(&words.combination, |v| v.mixer = next);
         }
     }
 }

@@ -1,0 +1,114 @@
+//! An edit that writes a state the component shows in another form: what each value sets, and what a cancel puts back.
+
+use craft_behavior::{Applied, CancelReason, EditEvent, EditEvents, GestureId, Mixed};
+use craft_ui::contract::apply_edit;
+use craft_ui::testing::{Fixture, trial};
+use egui::Id;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// A chosen name and the size that the name sets. The user can also set the size alone.
+type State = (u32, u32);
+
+/// The state at the start: its size is not the one that its name sets.
+const START: State = (1, 7);
+
+/// One pass: the state that the app sets before it, and the events of the component.
+type Pass = (Option<State>, Vec<EditEvent<u32>>);
+
+fn begin(n: u64, name: u32) -> EditEvent<u32> {
+    EditEvent::begin(GestureId::new(n), Mixed::Same(name), "Name".into(), None)
+}
+
+fn update(name: u32) -> EditEvent<u32> {
+    EditEvent::update(GestureId::new(1), name)
+}
+
+fn commit(name: u32) -> EditEvent<u32> {
+    EditEvent::commit(GestureId::new(1), Mixed::Same(1), name)
+}
+
+fn cancel(reason: CancelReason, before: Option<Mixed<u32>>) -> EditEvent<u32> {
+    EditEvent::cancel(GestureId::new(1), reason, before)
+}
+
+/// Runs `passes` over [`START`], one in a frame with an idle frame after each. Returns the state they leave and what the
+/// last of them reported.
+fn run(passes: Vec<Pass>) -> (State, Applied) {
+    let state = Rc::new(RefCell::new((START, Applied::Unchanged)));
+    let queued = Rc::new(RefCell::new(None::<Pass>));
+    let (shown, next) = (state.clone(), queued.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let Some((set, events)) = next.borrow_mut().take() else { return };
+        let mut held = shown.borrow_mut();
+        let (state, applied) = &mut *held;
+        if let Some(set) = set {
+            *state = set;
+        }
+        let events: EditEvents<u32> = events.into_iter().collect();
+        *applied = apply_edit(ui.ctx(), Id::new("name"), &events, state, |state, name| *state = (*name, name * 10));
+    });
+    for pass in passes {
+        *queued.borrow_mut() = Some(pass);
+        fixture.idle(2);
+        assert!(queued.borrow().is_none(), "the pass ran");
+    }
+    let held = *state.borrow();
+    held
+}
+
+#[trial]
+fn a_cancel_puts_back_the_whole_state_from_before_the_edit() {
+    let escape = || cancel(CancelReason::Escape, Some(Mixed::Same(1)));
+    let moved = || cancel(CancelReason::HostChanged, None);
+    let cases: Vec<(&str, Vec<Pass>, State, Applied)> = vec![
+        ("an update sets both fields", vec![(None, vec![begin(1, 1)]), (None, vec![update(2)])], (2, 20), Applied::Changed),
+        ("Escape", vec![(None, vec![begin(1, 1), update(2)]), (None, vec![update(3)]), (None, vec![escape()])], START, Applied::Restored),
+        ("Escape with no update", vec![(None, vec![begin(1, 1)]), (None, vec![escape()])], START, Applied::Unchanged),
+        (
+            "Escape over a mixed value",
+            vec![(None, vec![begin(1, 1), update(2)]), (None, vec![cancel(CancelReason::Escape, Some(Mixed::Mixed))])],
+            START,
+            Applied::Restored,
+        ),
+        ("a commit", vec![(None, vec![begin(1, 1), update(2)]), (None, vec![commit(3)])], (3, 30), Applied::Changed),
+        ("a set in one step", vec![(None, vec![EditEvent::set(Mixed::Same(1), 4, "Name".into(), None)])], (4, 40), Applied::Changed),
+        (
+            "the app changes the state and the cancel has no value from before",
+            vec![(None, vec![begin(1, 1), update(2)]), (Some((5, 5)), vec![moved()])],
+            (5, 5),
+            Applied::Unchanged,
+        ),
+        (
+            "the app changes the state and Escape has the value from before",
+            vec![(None, vec![begin(1, 1), update(2)]), (Some((5, 5)), vec![escape()])],
+            (1, 10),
+            Applied::Restored,
+        ),
+        (
+            "the app changes the state between two updates",
+            vec![(None, vec![begin(1, 1), update(2)]), (Some((5, 5)), vec![update(3)]), (None, vec![escape()])],
+            (1, 10),
+            Applied::Restored,
+        ),
+        (
+            "an app that applies only commits",
+            vec![(None, vec![begin(1, 1), update(2)]), (Some(START), vec![update(3)]), (Some(START), vec![escape()])],
+            START,
+            Applied::Unchanged,
+        ),
+        (
+            "a second gesture after a commit in the same pass",
+            vec![
+                (None, vec![begin(1, 1), update(2)]),
+                (None, vec![commit(2), begin(2, 2), update(3)]),
+                (None, vec![cancel(CancelReason::Escape, Some(Mixed::Same(2)))]),
+            ],
+            (2, 20),
+            Applied::Restored,
+        ),
+    ];
+    for (case, passes, state, applied) in cases {
+        assert_eq!(run(passes), (state, applied), "{case}");
+    }
+}

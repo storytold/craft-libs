@@ -155,7 +155,7 @@ fn show_swatches(
             if !view.libraries.is_empty() {
                 let entries: Vec<Entry<usize>> = view.libraries.iter().enumerate().map(|(i, lib)| Entry::new(i, lib.name.clone())).collect();
                 let shown = Select::new(library_label.clone(), Bind::given(chosen), &entries).show(ui);
-                if let Some(next) = shown.value().copied() {
+                if let Some(next) = shown.landed().copied() {
                     chosen = next;
                     *library = next;
                 }

@@ -911,8 +911,10 @@ impl<W: TransformWarp> TransformSession<W> {
                 set(&mut self.draft, &after);
                 self.before = None;
             }
-            EditEvent::Cancel { .. } => {
-                if let Some(before) = self.before.take() {
+            EditEvent::Cancel { before, reason, .. } => {
+                // A draft that another change moved during the gesture stays as it is.
+                let moved = before.is_none() && reason.document_moved();
+                if let Some(before) = self.before.take().filter(|_| !moved) {
                     self.draft = before;
                 }
             }

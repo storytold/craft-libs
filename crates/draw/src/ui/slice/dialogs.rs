@@ -203,7 +203,7 @@ fn text_row(ui: &mut Ui, label: &Label, value: &mut String) {
 /// A labelled `Select` over `entries`.
 fn select_row<T: Copy + Value>(ui: &mut Ui, label: &Label, value: &mut T, entries: &[Entry<T>]) {
     Field::new(label.clone()).show(ui, |ui, _| {
-        if let Some(picked) = Select::new(label.clone(), Bind::given(*value), entries).show(ui).value().copied() {
+        if let Some(picked) = Select::new(label.clone(), Bind::given(*value), entries).show(ui).landed().copied() {
             *value = picked;
         }
     });
@@ -446,7 +446,7 @@ impl StackDialog for SliceOptionsDialog {
             }
             FieldGroup::new(words.options_title.clone()).show(ui, |ui, _| {
                 Field::new(words.kind.clone()).show(ui, |ui, _| {
-                    if let Some(kind) = Select::new(words.kind.clone(), Bind::given(options.kind), &kinds).show(ui).value().copied() {
+                    if let Some(kind) = Select::new(words.kind.clone(), Bind::given(options.kind), &kinds).show(ui).landed().copied() {
                         options.kind = kind;
                     }
                 });

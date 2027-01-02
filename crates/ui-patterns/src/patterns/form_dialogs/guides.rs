@@ -444,9 +444,8 @@ fn preset_row(ui: &mut Ui, words: &GuideDialogWords, options: &mut GuideLayoutOp
     let entries: Vec<Entry<GuideLayoutPreset>> = GuideLayoutPreset::ALL.into_iter().map(|preset| Entry::new(preset, preset.label(words))).collect();
     let current = options.preset;
     Field::new(words.preset.clone()).show(ui, |ui, _| {
-        if let Some(picked) = Select::new(words.preset.clone(), Bind::given(current), &entries).sizing(Sizing::Content).show(ui).value().copied() {
-            pick_preset(options, picked);
-        }
+        let picked = Select::new(words.preset.clone(), Bind::given(current), &entries).sizing(Sizing::Content).show(ui);
+        picked.apply_to(options, |options, preset| pick_preset(options, *preset));
     });
 }
 
@@ -533,7 +532,7 @@ fn target_row(ui: &mut Ui, words: &GuideDialogWords, options: &mut GuideLayoutOp
     }
     let current = options.target;
     Field::new(words.target.clone()).show(ui, |ui, _| {
-        if let Some(picked) = Select::new(words.target.clone(), Bind::given(current), &entries).sizing(Sizing::Content).show(ui).value().copied() {
+        if let Some(picked) = Select::new(words.target.clone(), Bind::given(current), &entries).sizing(Sizing::Content).show(ui).landed().copied() {
             options.target = picked;
         }
     });

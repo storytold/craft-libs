@@ -214,8 +214,8 @@ impl Component for StrokeButton<'_> {
             StrokeEditor::new(words.title.clone(), Bind::given(style.clone())).sections(sections).closed(closed).corners(corners).show(ui)
         });
         let Some(out) = out else { return };
-        let emptied = out.empty_draft.is_some() && out.empty_draft == out.field;
-        for event in out.events {
+        for (event, field) in out.events.into_iter().zip(out.event_fields) {
+            let emptied = out.empty_draft == Some(field);
             match event {
                 EditEvent::Set { after, .. } => cx.set(after),
                 EditEvent::Begin { .. } => cx.begin(),

@@ -2,13 +2,15 @@
 //! the pattern there, and the first field never clears. Its Caps row on a solid closed path: disabled by default,
 //! enabled with `caps_on_closed`. Its labeled rows in a host's group: a label column of their own by default, the
 //! host group's with `host_labels`. The tooltips of its dash and gap fields. A change of its edit target: the typed value and the invalid edit it drops.
-//! Its number fields over two strokes: an empty field gives each stroke its own number back.
+//! Its number fields over two strokes: an empty field gives each stroke its own number back. Two of its controls that
+//! report in one pass.
 
 use craft_behavior::EditEvent;
 use craft_draw::ui::stroke::{LineCap, StrokeEditor, StrokeField, StrokeSections, StrokeStyle, StrokeWords};
 use craft_i18n::WordSet as _;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use egui::{Key, Modifiers, vec2};
@@ -39,6 +41,35 @@ fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     }
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.idle(3);
+}
+
+/// Two controls that report in one pass both change the style, and `event_fields` names the control of each event.
+#[trial]
+fn two_controls_that_report_in_the_same_pass_both_change_the_stroke() {
+    let style = Rc::new(RefCell::new(StrokeStyle::default()));
+    let passes = Rc::new(RefCell::new(Vec::new()));
+    let (shown, log) = (Rc::clone(&style), Rc::clone(&passes));
+    let mut fixture = Fixture::new(move |ui| {
+        let given = shown.borrow().clone();
+        let out = StrokeEditor::new("Stroke", Bind::given(given)).sections(StrokeSections::PANEL).show(ui);
+        assert_eq!(out.events.len(), out.event_fields.len(), "each event has its field");
+        assert_eq!(out.field, out.event_fields.first().copied());
+        for event in out.events.iter() {
+            event.apply(&mut *shown.borrow_mut());
+        }
+        if !out.event_fields.is_empty() {
+            log.borrow_mut().push(out.event_fields);
+        }
+    });
+    fixture.settle();
+    let limit = fixture.by_label("Miter limit").expect("the Miter limit field");
+    let square = fixture.by_label("Square").expect("the Square cap");
+    fixture.frame(vec![access_request_on(AccessActionKind::SetValue(12.0), &limit), access_request_on(AccessActionKind::Click, &square)]);
+    fixture.settle();
+    assert_eq!(*style.borrow(), StrokeStyle { cap: LineCap::Square, miter_limit: 12.0, ..StrokeStyle::default() }, "both edits apply");
+    let mut fields = passes.borrow().first().cloned().expect("the editor reports the edits");
+    fields.dedup();
+    assert_eq!(fields, [StrokeField::Cap, StrokeField::MiterLimit], "one pass reports both, in the order of the rows");
 }
 
 /// The panel editor over a solid closed path, with `caps_on_closed` as given, and the style it writes through to.

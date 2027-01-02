@@ -619,7 +619,7 @@ impl StackDialog for FindReplaceDialog {
                     Text::new(words.go_to_what.clone()).show(ui);
                     let entries: Vec<Entry<usize>> = kinds.iter().enumerate().map(|(at, kind)| Entry::new(at, kind.label.clone())).collect();
                     let edit = Select::new(words.go_to_what.clone(), Bind::given(kind_at), &entries).show(ui);
-                    if let Some(value) = edit.events.value() {
+                    if let Some(value) = edit.events.landed() {
                         go_kind = *value;
                     }
                     if let Some(kind) = kinds.get(kind_at) {
@@ -657,7 +657,7 @@ impl StackDialog for FindReplaceDialog {
                                     if focus_input && go_kind == kind_at {
                                         focus_input = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
                                     }
-                                    if let Some(&picked) = edit.events.value()
+                                    if let Some(&picked) = edit.events.landed()
                                         && let Some(name) = names.get(picked)
                                     {
                                         target.clone_from(name);

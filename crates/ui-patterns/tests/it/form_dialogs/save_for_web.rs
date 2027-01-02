@@ -2033,6 +2033,25 @@ fn the_jpeg_quality_name_and_the_quality_follow_each_other() {
     }
 }
 
+/// Escape in the open Format list puts back every setting that the change of the format replaced.
+#[trial]
+fn escape_in_the_format_list_puts_the_settings_back() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 45.into()).unwrap();
+    fixture.settle();
+    let start = current(&host);
+    let list = fixture.by_label("Format").expect("the Format list");
+    fixture.click(&list).settle();
+    // The list stops at its ends, so one of the two keys reaches another format.
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    if current(&host).format == start.format {
+        fixture.key(Key::ArrowUp, Modifiers::NONE).idle(4);
+    }
+    assert_ne!(current(&host).format, start.format, "an arrow key applies another format");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(current(&host), start, "Escape puts the settings back");
+}
+
 /// Escape in the open quality name list puts back the quality from before the list opened, not the quality of the
 /// name the arrow keys reached or of the name the list opened on.
 #[trial]

@@ -15,9 +15,9 @@ use super::words::ParamWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use crate::contract::{
-    Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, Gap, LabelKind, LabelScheme, LeastWidth, NoValue, Outcome, Pad, Props as _,
-    Remember as _, Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, UncaptionedRows, Validity, WrapWidth,
-    clicked,
+    Bind, BodyCx, CanvasGesture, CaptionColumn, EditResponse, Entry, FieldLayout, Gap, LabelKind, LabelScheme, LeastWidth, NoValue, Outcome, Pad,
+    Props as _, Remember as _, Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, UncaptionedRows, Validity,
+    WrapWidth, apply_edit, clicked,
 };
 use crate::dialog::DrawnColors;
 use crate::display::{Divider, Shade, Text};
@@ -44,7 +44,7 @@ use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use egui::{Id, Response, Ui};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -97,7 +97,8 @@ pub struct ParamRowsOutput {
     pub(crate) emptied: Option<RangeAlert>,
     /// The pass's edits of the whole values, lifted from the rows' controls: a gesture as begin, update, commit or
     /// cancel with the control's gesture id, a one-step change as a set; empty when nothing changed. The typing in a
-    /// number row that is left empty ends as a cancel, and the row has its number from before the typing.
+    /// number row that is left empty ends as a cancel, and the row has its number from before the typing. After a cancel
+    /// [`values`](Self::values) hold what the row had before the edit.
     pub events: EditEvents<DialogFields>,
     /// A row's text does not parse: OK and Enter wait while it stays so.
     pub unparsed: bool,
@@ -534,6 +535,8 @@ struct Memo {
     /// each once its row shows: the last one that holds the focus moves it there, and one whose row shows with no stop
     /// passes the press on to the next row with the letter. They last that one pass.
     deferred: Vec<Deferred>,
+    /// The other keys that the change rule of a row changed during its running edit, by the row's key.
+    linked: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A press of an access key that the next pass completes ([`Memo::deferred`]).
@@ -673,6 +676,8 @@ struct Pass<'p> {
     ended_prev: bool,
     /// The edits of the row being shown, until `lift` makes them edits of the whole values.
     pending: EditEvents<FieldValue>,
+    /// The value the row being shown has after its control's edit, whose change rule has run already.
+    settled: Option<Option<FieldValue>>,
     /// The rows take no input: they stand under a check head that is off.
     locked: bool,
     /// The option groups are shaded: a card under each section's rows (`ParamRows::labels`).
@@ -942,6 +947,7 @@ impl<'p> Pass<'p> {
             sampling_ended: false,
             ended_prev: false,
             pending: EditEvents::new(),
+            settled: None,
             locked: false,
             shaded: false,
             heading: None,
@@ -971,6 +977,7 @@ impl<'p> Pass<'p> {
         self.actions.clear();
         self.sampling_ended = false;
         self.pending = EditEvents::new();
+        self.settled = None;
         self.locked = false;
         self.color = None;
         self.picked_color_option = false;
@@ -1310,6 +1317,8 @@ impl<'p> Pass<'p> {
                 None
             };
         line.access = keyed.filter(|_| line.enabled);
+        // A row nested in another row's control keeps what that row has settled.
+        let outer_settled = self.settled.take();
         let held = self.work.get(line.key).cloned();
         let held_unit = param.option().typed_unit_key(&param.key).map(|unit| HeldUnit {
             key: unit.to_owned(),
@@ -1377,7 +1386,9 @@ impl<'p> Pass<'p> {
         if let Some(own) = own {
             self.work = own;
         }
-        param.changed(held.as_ref(), &mut self.work);
+        // The rule has run for the values of the control's edit, so it runs here for a later change of the pass alone.
+        let settled = std::mem::replace(&mut self.settled, outer_settled).unwrap_or_else(|| held.clone());
+        param.changed(settled.as_ref(), &mut self.work);
         // The picker opens at the colour the row's resets and change rule leave.
         if let Some(picks) = param.picks_color().filter(|_| std::mem::take(&mut self.picked_color_option)) {
             let color = self.work.color(&picks.key).map_or(Srgba::rgb(0.0, 0.0, 0.0), Srgba::from_rgb_array);
@@ -1539,17 +1550,46 @@ impl<'p> Pass<'p> {
         noted
     }
 
-    /// Notes the events of the number field of the row `key` and writes the number that the row has after them.
-    fn note_number(&mut self, key: &str, events: &EditEvents<Option<f64>>, to: impl Fn(Option<f64>) -> Option<FieldValue>) {
-        let noted = self.note(events, to);
-        if let Some(number) = noted.landed() {
-            self.work.set(key, number.clone());
+    /// Notes `edit`, the edit of the row's control, and writes it to the row ([`take`](Self::take)).
+    fn write<T: Clone>(&mut self, ui: &Ui, line: &Line<'_>, edit: &EditResponse<T>, to: impl Fn(T) -> Option<FieldValue>) {
+        let noted = self.note(&edit.events, to);
+        self.take(ui, line, edit.response.id, &noted);
+    }
+
+    /// Writes `events`, the edit by the component `control`, to the row's value and runs the row's change rule for each
+    /// value. A cancel puts back what the row had before the edit (every digit of its number, no value or the mixed
+    /// mark) and the other values that the rule changed since.
+    fn take(&mut self, ui: &Ui, line: &Line<'_>, control: Id, events: &EditEvents<FieldValue>) {
+        if events.is_empty() {
+            return;
         }
+        let (key, param) = (line.key, line.param);
+        let ruled = param.has_change_rule();
+        let mut linked = self.memo.linked.remove(key).unwrap_or_default();
+        let mut row = RowValues { key: key.to_owned(), fields: self.work.clone() };
+        apply_edit(ui.ctx(), control, events, &mut row, |row, value| {
+            let before = row.fields.get(key).cloned();
+            row.fields.set(key, value.clone());
+            if ruled {
+                let set = row.fields.clone();
+                param.changed(before.as_ref(), &mut row.fields);
+                linked.extend(changed_keys(&set, &row.fields));
+            }
+        });
+        // A cancel gives the whole form as it was at the start of the edit, and other rows can have changed since.
+        for key in linked.iter().map(String::as_str).chain([key]) {
+            copy_key(&row.fields, key, &mut self.work);
+        }
+        if !linked.is_empty() && matches!(events.last(), Some(EditEvent::Begin { .. } | EditEvent::Update { .. })) {
+            self.memo.linked.insert(key.to_owned(), linked);
+        }
+        self.settled = Some(self.work.get(key).cloned());
     }
 
     /// Lifts the events the row's control noted to edits of the whole values: each carries the values around the
-    /// row's own, which stood at `held` before the row. A row that keeps a typed unit may have changed it with its
-    /// value: `unit` is what that unit held before the row, which the values before each edit carry.
+    /// row's own, which stood at `held` before the row. A cancel that ends the row's events carries the values the row
+    /// has put back. A row that keeps a typed unit may have changed it with its value: `unit` is what that unit held
+    /// before the row, which the values before each edit carry.
     fn lift(&mut self, key: &str, held: Option<FieldValue>, unit: Option<HeldUnit>) {
         let events = std::mem::take(&mut self.pending);
         if events.is_empty() {
@@ -1567,7 +1607,13 @@ impl<'p> Pass<'p> {
             fields.set(key, value);
             fields
         });
-        self.events.extend(lifted.into_iter().map(|mut event| {
+        let last = lifted.len() - 1;
+        self.events.extend(lifted.into_iter().enumerate().map(|(at, mut event)| {
+            if at == last
+                && let EditEvent::Cancel { before: Some(before @ Mixed::Same(_)), .. } = &mut event
+            {
+                *before = Mixed::Same(self.work.clone());
+            }
             if let Some(unit) = &unit {
                 unit_before(&mut event, unit);
             }
@@ -1710,16 +1756,15 @@ impl<'p> Pass<'p> {
             self.unparsed |= shown.edit.unparsed;
             // A press on the slider can commit a typed number in the same pass: each part's events round by its own rule.
             let typed_events = shown.edit.events.len() - shown.slid_events;
+            let control = shown.edit.response.id;
             let mut events = shown.edit.events.into_iter().map(|event| event.map(Some));
             let typed: EditEvents<Option<f64>> = events.by_ref().take(typed_events).collect();
             let slid: EditEvents<Option<f64>> = events.collect();
-            let typed = self.note_range(typed, places, shown.empty_draft, |v| line.param.range_value_at(v, places));
-            let slid = self.note_range(slid, places, false, |v| line.param.slid_value_at(v, places));
+            let mut edits = self.note_range(typed, places, shown.empty_draft, |v| line.param.range_value_at(v, places));
+            edits.extend(self.note_range(slid, places, false, |v| line.param.slid_value_at(v, places)));
+            self.take(ui, line, control, &edits);
             self.alert(shown.out_of_range);
             self.note_emptied(line, shown.emptied);
-            if let Some(value) = slid.landed().or_else(|| typed.landed()) {
-                self.work.set(line.key, value.clone());
-            }
         };
         match layout {
             SliderFieldLayout::Stacked if helped => {
@@ -1877,10 +1922,9 @@ impl<'p> Pass<'p> {
                 // A whole shown value keeps the precision the stored unit needs, so the row's decimals do not round it again.
                 let slid = shown.slid || shown.arrow_dragged;
                 let stored = |v: f64| if slid { line.param.slid_value_at(v, places) } else { line.param.range_value_at(v, places) };
+                let control = shown.edit.response.id;
                 let noted = self.note_range(shown.edit.events, places, shown.empty_draft, stored);
-                if let Some(value) = noted.landed() {
-                    self.work.set(line.key, value.clone());
-                }
+                self.take(ui, line, control, &noted);
             });
         });
     }
@@ -1971,7 +2015,7 @@ impl<'p> Pass<'p> {
                 self.invalid_entry = Some(worded(alert));
             }
             self.unparsed |= shown.edit.unparsed;
-            self.note_number(line.key, &shown.edit.events, |v| v.map(FieldValue::Number));
+            self.write(ui, line, &shown.edit, |v| v.map(FieldValue::Number));
             if let (Some(key), Some(unit)) = (option.typed_unit_key(line.key), shown.typed_unit.and_then(unit_value)) {
                 self.work.set(key, unit);
             }
@@ -2018,7 +2062,7 @@ impl<'p> Pass<'p> {
                 let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.note_number(line.key, &shown.edit.events, |v| v.map(|v| FieldValue::Number(v * factor)));
+                self.write(ui, line, &shown.edit, |v| v.map(|v| FieldValue::Number(v * factor)));
             });
             return;
         }
@@ -2041,8 +2085,8 @@ impl<'p> Pass<'p> {
             let shown = field.show(ui);
             self.alert(shown.out_of_range);
             self.unparsed |= shown.edit.unparsed;
-            self.note_number(line.key, &shown.edit.events, |v| v.map(|v| FieldValue::Number(v * factor)));
-            let picked = shown.unit.value().copied();
+            self.write(ui, line, &shown.edit, |v| v.map(|v| FieldValue::Number(v * factor)));
+            let picked = shown.unit.landed().copied();
             if let Some(unit) = picked.and_then(|kind| choices.list().iter().find(|unit| unit.kind == kind)) {
                 self.work.set(choices.key(), FieldValue::Text(unit.id.clone()));
             }
@@ -2070,7 +2114,7 @@ impl<'p> Pass<'p> {
                 let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.note_number(line.key, &shown.edit.events, |v| whole(v).map(FieldValue::Int));
+                self.write(ui, line, &shown.edit, |v| whole(v).map(FieldValue::Int));
                 if random && clicked(&Button::new(self.words.randomize.clone()).id_salt("random").show(ui)) {
                     let mut state = self.seed.unwrap_or(self.start);
                     let drawn = random_in(&mut state, min.unwrap_or(0), max.unwrap_or(RANDOM_HIGH));
@@ -2123,10 +2167,7 @@ impl<'p> Pass<'p> {
             ),
             _ => check().show(ui),
         };
-        self.note(&shown.events, |v| Some(FieldValue::Bool(v)));
-        if let Some(v) = shown.value().cloned() {
-            self.work.set(line.key, FieldValue::Bool(v));
-        }
+        self.write(ui, line, &shown, |v| Some(FieldValue::Bool(v)));
     }
 
     fn choice(&mut self, ui: &mut Ui, line: &Line<'_>, options: &[(String, Label)]) {
@@ -2166,10 +2207,7 @@ impl<'p> Pass<'p> {
                 select = select.picture(|id, cx, rect| (pictures.paint)(id.as_str(), cx, rect)).picture_aspect(pictures.aspect);
             }
             let shown = select.show(ui);
-            self.note(&shown.events, |v| Some(FieldValue::Text(v)));
-            if let Some(v) = shown.value().cloned() {
-                self.work.set(line.key, FieldValue::Text(v));
-            }
+            self.write(ui, line, &shown, |v| Some(FieldValue::Text(v)));
             // A committed pick of the colour option asks for the picker, also when the option was already chosen.
             self.picked_color_option = line.param.picks_color().is_some_and(|picks| shown.events.committed() == Some(&picks.option));
         });
@@ -2199,10 +2237,7 @@ impl<'p> Pass<'p> {
                 select = select.automation_key(key.clone());
             }
             let shown = select.show(ui);
-            self.note(&shown.events, |v| Some(FieldValue::Text(v)));
-            if let Some(v) = shown.value().cloned() {
-                self.work.set(line.key, FieldValue::Text(v));
-            }
+            self.write(ui, line, &shown, |v| Some(FieldValue::Text(v)));
         });
     }
 
@@ -2443,10 +2478,7 @@ impl<'p> Pass<'p> {
             crate::runtime::memory::with_session(ui.ctx(), column_id, |widest: &mut f32| *widest = measured);
             ui.ctx().request_repaint();
         }
-        self.note(&group.output.events, |v| Some(FieldValue::Text(v)));
-        if let Some(v) = group.output.value().cloned() {
-            self.work.set(line.key, FieldValue::Text(v));
-        }
+        self.write(ui, line, &group.output, |v| Some(FieldValue::Text(v)));
     }
 
     /// The rows of `nested` that stand under the option `id`: right after it in a row of options (`in_row`), each its
@@ -2496,12 +2528,10 @@ impl<'p> Pass<'p> {
                 let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.note(&dial.events, |v| Some(FieldValue::Number(v)));
-                self.note_number(line.key, &shown.edit.events, |v| v.map(FieldValue::Number));
-                // The angle of the dial replaces one that the field gives in the same pass.
-                if let Some(v) = dial.value().cloned() {
-                    self.work.set(line.key, FieldValue::Number(v));
-                }
+                let turned = self.note(&dial.events, |v| Some(FieldValue::Number(v)));
+                // A press on the dial ends the typing in the field, so the angle of the dial is the later one.
+                self.write(ui, line, &shown.edit, |v| v.map(FieldValue::Number));
+                self.take(ui, line, dial.response.id, &turned);
             });
         });
     }
@@ -2557,8 +2587,10 @@ impl<'p> Pass<'p> {
                         .id_salt("opacity");
                     let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
-                    if let (Some([r, g, b, _]), Some(percent)) = (color, shown.edit.events.landed_number()) {
-                        self.work.set(line.key, FieldValue::Rgba([r, g, b, (percent / 100.0) as f32]));
+                    if let Some([r, g, b, _]) = color {
+                        let at = |percent: f64| FieldValue::Rgba([r, g, b, (percent / 100.0) as f32]);
+                        let edits = shown.edit.events.clone().filter_map_or_cancel(|percent| percent.map(at));
+                        self.take(ui, line, shown.edit.response.id, &edits);
                     }
                 }
                 if option.eyedropper() {
@@ -2602,17 +2634,23 @@ impl<'p> Pass<'p> {
                             let cell = number_field(self.units, Label::from(name), Some(cells[at] as f64), WHOLE, None).id_salt(at);
                             let shown = number_after_undo(ui, cell).show(ui);
                             self.unparsed |= shown.edit.unparsed;
-                            if let Some(v) = shown.edit.events.landed_number() {
-                                next[at] = v.round() as i64;
+                            // Each cell edits the grid that the cell before it leaves.
+                            let edits = shown.edit.events.clone().filter_map_or_cancel(|v| {
+                                v.map(|v| {
+                                    let mut grid = next.clone();
+                                    grid[at] = v.round() as i64;
+                                    FieldValue::Grid(grid)
+                                })
+                            });
+                            self.take(ui, line, shown.edit.response.id, &edits);
+                            if !edits.is_empty() {
+                                next = self.work.grid(line.key).filter(|grid| grid.len() == count).map_or_else(|| cells.clone(), <[i64]>::to_vec);
                             }
                         }
                     });
                 }
             });
         });
-        if next != cells {
-            self.work.set(line.key, FieldValue::Grid(next));
-        }
     }
 
     fn point(&mut self, ui: &mut Ui, line: &Line<'_>, default: [f64; 2]) {
@@ -2625,21 +2663,26 @@ impl<'p> Pass<'p> {
             beside(ui, |ui| {
                 let shown = [Mixed::Same(point[0]), Mixed::Same(point[1])];
                 let picker = PointPicker::new(Bind::given(shown), PERCENT, PERCENT).label(line.name.clone()).id_salt("point").show(ui);
-                let mut next = match picker.value().cloned() {
-                    Some([Mixed::Same(x), Mixed::Same(y)]) => [x, y],
-                    _ => point,
-                };
+                let picked = picker.events.clone().filter_map_or_cancel(|at| match at {
+                    [Mixed::Same(x), Mixed::Same(y)] => Some(FieldValue::Point([x, y])),
+                    _ => None,
+                });
+                self.take(ui, line, picker.response.id, &picked);
                 for (axis, name) in names.iter().enumerate() {
                     let field = number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent)).range(PERCENT).id_salt(axis);
                     let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
                     self.unparsed |= shown.edit.unparsed;
-                    if let Some(v) = shown.edit.events.landed_number() {
-                        next[axis] = *v;
-                    }
-                }
-                if next != point {
-                    self.work.set(line.key, FieldValue::Point(next));
+                    // Each axis edits the point that the control before it leaves.
+                    let now = self.work.point(line.key).unwrap_or(point);
+                    let edits = shown.edit.events.clone().filter_map_or_cancel(|v| {
+                        v.map(|v| {
+                            let mut next = now;
+                            next[axis] = v;
+                            FieldValue::Point(next)
+                        })
+                    });
+                    self.take(ui, line, shown.edit.response.id, &edits);
                 }
             });
         });
@@ -2655,9 +2698,8 @@ impl<'p> Pass<'p> {
                 select = select.automation_key(key.clone());
             }
             let shown = select.show(ui);
-            if let Some(v) = shown.value().cloned() {
-                self.work.set(line.key, FieldValue::Int(i64::try_from(v).unwrap_or(0)));
-            }
+            let edits = shown.events.clone().map(|v| FieldValue::Int(i64::try_from(v).unwrap_or(0)));
+            self.take(ui, line, shown.response.id, &edits);
         });
     }
 
@@ -2666,7 +2708,7 @@ impl<'p> Pass<'p> {
         let browse = line.param.browse.clone();
         let across = line.param.option().full_width();
         line.show_body(ui, |ui| {
-            let typed = match &browse {
+            let edit = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
                     if let Some(revision) = history_target(ui) {
@@ -2692,7 +2734,7 @@ impl<'p> Pass<'p> {
                     if shown.browse {
                         self.path = Some(PathRequest::new(line.key, kind.clone()));
                     }
-                    shown.edit.value().cloned()
+                    shown.edit
                 }
                 None => {
                     let mut field = TextField::new(line.name.clone(), line.bind(value.clone(), Some(default.to_owned()))).id_salt("text");
@@ -2724,12 +2766,11 @@ impl<'p> Pass<'p> {
                     if across {
                         field = field.sizing(Sizing::FillWidth);
                     }
-                    text_after_undo(ui, field).show(ui).value().cloned()
+                    text_after_undo(ui, field).show(ui)
                 }
             };
-            if let Some(v) = typed {
-                self.work.set(line.key, FieldValue::Text(v));
-            }
+            let edits = edit.events.clone().map(FieldValue::Text);
+            self.take(ui, line, edit.response.id, &edits);
         });
     }
 
@@ -2755,9 +2796,8 @@ impl<'p> Pass<'p> {
                 let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                if let Some(v) = shown.edit.events.landed_number() {
-                    self.work.set(line.key, FieldValue::Number(*v));
-                }
+                let edits = shown.edit.events.clone().filter_map_or_cancel(|v| v.map(FieldValue::Number));
+                self.take(ui, line, shown.edit.response.id, &edits);
             });
         });
     }
@@ -2872,6 +2912,36 @@ fn lifted_edit(step: Lifted, before: &DialogFields, after: &DialogFields, label:
         (Some(id), Some(GesturePhase::Cancel)) => EditEvent::cancel(id, step.reason.unwrap_or(CancelReason::Dismissed), Some(was)),
         _ => EditEvent::set(was, after.clone(), label.as_str().into(), None),
     }
+}
+
+/// The values around an edit of the row `key`. Two are equal when the row's own value is.
+#[derive(Clone)]
+struct RowValues {
+    key: String,
+    fields: DialogFields,
+}
+
+impl PartialEq for RowValues {
+    fn eq(&self, other: &Self) -> bool {
+        self.fields.get(&self.key) == other.fields.get(&self.key) && self.fields.is_mixed(&self.key) == other.fields.is_mixed(&self.key)
+    }
+}
+
+/// Sets `key` in `to` as it stands in `from`: its value, the mixed mark or no value.
+fn copy_key(from: &DialogFields, key: &str, to: &mut DialogFields) {
+    match from.get(key) {
+        Some(value) => to.set(key, value.clone()),
+        None if from.is_mixed(key) => to.set_mixed(key),
+        None => {
+            to.remove(key);
+        }
+    }
+}
+
+/// The keys whose values differ between `before` and `after`.
+fn changed_keys(before: &DialogFields, after: &DialogFields) -> Vec<String> {
+    let keys = before.iter().chain(after.iter()).map(|(key, _)| key);
+    keys.filter(|key| before.get(key) != after.get(key)).map(str::to_owned).collect()
 }
 
 /// The kept typed unit of a row as it stood before the row.

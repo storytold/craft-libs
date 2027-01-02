@@ -783,12 +783,10 @@ impl ParagraphDialog {
             .map(|(value, text)| Entry::new(value, text.clone()))
             .collect();
         let current = self.format.align.map_or(Mixed::Mixed, Mixed::Same);
-        let picked = Field::new(words.alignment.clone())
-            .show(ui, |ui, _| Select::new(words.alignment.clone(), Bind::given(current), &entries).show(ui).value().copied())
-            .inner
-            .flatten();
-        if let Some(align) = picked {
-            self.format.align = Some(align);
+        let picked =
+            Field::new(words.alignment.clone()).show(ui, |ui, _| Select::new(words.alignment.clone(), Bind::given(current), &entries).show(ui)).inner;
+        if let Some(picked) = picked {
+            picked.apply_to(&mut self.format.align, |align, picked| *align = Some(*picked));
         }
     }
 
@@ -808,15 +806,20 @@ impl ParagraphDialog {
             Entry::new(SpecialIndent::Hanging, words.hanging.clone()),
         ];
         let current = self.format.special.map_or(Mixed::Mixed, Mixed::Same);
-        let picked = Field::new(words.special.clone())
-            .show(ui, |ui, _| Select::new(words.special.clone(), Bind::given(current), &entries).show(ui).value().copied())
-            .inner
-            .flatten();
-        if let Some(special) = picked.filter(|special| Some(*special) != self.format.special) {
-            self.format.special = Some(special);
-            if matches!(special, SpecialIndent::FirstLine | SpecialIndent::Hanging) && self.format.by.is_none_or(|by| by == 0.0) {
-                self.format.by = Some(DEFAULT_BY);
-            }
+        let picked =
+            Field::new(words.special.clone()).show(ui, |ui, _| Select::new(words.special.clone(), Bind::given(current), &entries).show(ui)).inner;
+        if let Some(picked) = picked {
+            let mut indent = (self.format.special, self.format.by);
+            picked.apply_to(&mut indent, |(special, by), picked| {
+                if *special == Some(*picked) {
+                    return;
+                }
+                *special = Some(*picked);
+                if matches!(picked, SpecialIndent::FirstLine | SpecialIndent::Hanging) && by.is_none_or(|by| by == 0.0) {
+                    *by = Some(DEFAULT_BY);
+                }
+            });
+            (self.format.special, self.format.by) = indent;
         }
         self.field(ui, scope, Row::By, &words.by, valid);
     }
@@ -843,13 +846,14 @@ impl ParagraphDialog {
         }
         entries.push(Entry::new(LinePreset::Exactly, words.exactly.clone()));
         let picked = Field::new(words.line_spacing.clone())
-            .show(ui, |ui, _| {
-                Select::new(words.line_spacing.clone(), Bind::given(current.map_or(Mixed::Mixed, Mixed::Same)), &entries).show(ui).value().copied()
-            })
-            .inner
-            .flatten();
-        if let Some(chosen) = picked.filter(|chosen| Some(*chosen) != current) {
-            self.format.line_spacing = Some(chosen.choose(self.format.line_spacing));
+            .show(ui, |ui, _| Select::new(words.line_spacing.clone(), Bind::given(current.map_or(Mixed::Mixed, Mixed::Same)), &entries).show(ui))
+            .inner;
+        if let Some(picked) = picked {
+            picked.apply_to(&mut self.format.line_spacing, |spacing, chosen| {
+                if spacing.map(LinePreset::of) != Some(*chosen) {
+                    *spacing = Some(chosen.choose(*spacing));
+                }
+            });
         }
 
         self.field(ui, scope, Row::At, &words.at, valid);

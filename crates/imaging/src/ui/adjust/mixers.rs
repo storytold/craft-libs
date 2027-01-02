@@ -40,7 +40,7 @@ impl Tables<'_> {
     ) -> Option<usize> {
         let mut chosen = None;
         Field::new(self.name.clone()).id_salt("select").show(ui, |ui, _| {
-            chosen = Select::new(self.name.clone(), Bind::given(self.picked), self.entries).show(ui).value().copied();
+            chosen = Select::new(self.name.clone(), Bind::given(self.picked), self.entries).show(ui).landed().copied();
         });
         for (i, field) in self.fields.iter().enumerate() {
             let set = set.clone();

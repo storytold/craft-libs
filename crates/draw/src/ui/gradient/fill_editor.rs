@@ -88,20 +88,20 @@ impl Outcome for GradientFillEditorOutput {
     }
 }
 
-/// `events` of one field as events of the whole fill: each carried value is `base` with the field set by `set`.
-fn lift<T>(events: EditEvents<T>, base: &GradientFill, set: impl Fn(&mut GradientFill, T)) -> EditEvents<GradientFill> {
-    events.map(|field| {
-        let mut fill = base.clone();
-        set(&mut fill, field);
-        fill
-    })
+/// The fill that the pass's `events` leave: `now` while none carries one.
+fn left(events: &EditEvents<GradientFill>, now: &GradientFill) -> GradientFill {
+    events.landed().unwrap_or(now).clone()
 }
 
-/// Adds `lifted` to the pass's `events`.
-fn absorb(events: &mut EditEvents<GradientFill>, lifted: EditEvents<GradientFill>) {
-    for event in lifted.iter() {
-        events.push(event.clone());
-    }
+/// Adds the events of one field to the pass's `events` as events of the whole fill: each carried value is the fill that
+/// the events so far leave, with the field set by `set`.
+fn absorb<T>(events: &mut EditEvents<GradientFill>, now: &GradientFill, field: EditEvents<T>, set: impl Fn(&mut GradientFill, T)) {
+    let base = left(events, now);
+    events.extend(field.map(|value| {
+        let mut fill = base.clone();
+        set(&mut fill, value);
+        fill
+    }));
 }
 
 /// `stops` with every midpoint centred, as a preset gives them.
@@ -174,7 +174,7 @@ impl<'a> GradientFillEditor<'a> {
             color_requested = stops.color_requested;
             screen_pick = stops.screen_pick;
             let selected = stops.selected;
-            absorb(&mut events, lift(stops.edit.events, &now, |fill, stops| fill.stops = stops));
+            absorb(&mut events, &now, stops.edit.events, |fill, stops| fill.stops = stops);
 
             Text::new(words.options.clone()).show(ui);
             Row::new().show(ui, |ui, _| {
@@ -182,35 +182,37 @@ impl<'a> GradientFillEditor<'a> {
                 let entries: Vec<Entry<GradientStyle>> =
                     GradientStyle::ALL.iter().map(|style| Entry::new(*style, style.label(&words)).icon(style.icon())).collect();
                 let pick = Segmented::new(words.style.clone(), Bind::given(now.style), &entries).show(ui);
-                absorb(&mut events, lift(pick.events, &now, |fill, style| fill.style = style));
+                absorb(&mut events, &now, pick.events, |fill, style| fill.style = style);
             });
             Row::new().show(ui, |ui, _| {
                 Text::new(words.angle.clone()).show(ui);
                 let dial = AngleDial::new(Bind::given(now.angle)).label(words.angle.clone()).range(ANGLE_RANGE).show(ui);
-                absorb(&mut events, lift(dial.events, &now, |fill, angle| fill.angle = angle));
                 let field =
                     NumberField::new(words.angle.clone(), Bind::given(Some(now.angle))).unit_kind(UnitKind::Degrees).range(ANGLE_RANGE).show(ui);
-                absorb(&mut events, lift(field.edit.events.filter_map_or_cancel(|angle| angle), &now, |fill, angle| fill.angle = angle));
+                // A press on the dial ends the typing in the field, so the angle of the dial is the later one.
+                absorb(&mut events, &now, field.edit.events.filter_map_or_cancel(|angle| angle), |fill, angle| fill.angle = angle);
+                absorb(&mut events, &now, dial.events, |fill, angle| fill.angle = angle);
             });
             Row::new().show(ui, |ui, _| {
                 Text::new(words.scale.clone()).show(ui);
                 let field = NumberField::new(words.scale.clone(), Bind::given(Some(now.scale * 100.0))).range(SCALE_RANGE).unit("%").show(ui);
-                let numbers = field.edit.events.filter_map_or_cancel(|percent| percent);
-                absorb(&mut events, lift(numbers, &now, |fill, percent| fill.scale = percent / 100.0));
+                let percent = field.edit.events.filter_map_or_cancel(|percent| percent);
+                absorb(&mut events, &now, percent, |fill, percent| fill.scale = percent / 100.0);
             });
             Row::new().show(ui, |ui, _| {
                 let reverse = Checkbox::new(Bind::given(now.reverse)).label(words.reverse.clone()).show(ui);
-                absorb(&mut events, lift(reverse.events, &now, |fill, on| fill.reverse = on));
+                absorb(&mut events, &now, reverse.events, |fill, on| fill.reverse = on);
                 let dither = Checkbox::new(Bind::given(now.dither)).label(words.dither.clone()).show(ui);
-                absorb(&mut events, lift(dither.events, &now, |fill, on| fill.dither = on));
+                absorb(&mut events, &now, dither.events, |fill, on| fill.dither = on);
             });
             let align = Checkbox::new(Bind::given(now.align)).label(words.align.clone()).show(ui);
-            absorb(&mut events, lift(align.events, &now, |fill, on| fill.align = on));
+            absorb(&mut events, &now, align.events, |fill, on| fill.align = on);
             let reset = Button::new(words.reset_alignment.clone()).enabled(now.offset != kurbo::Vec2::ZERO).show(ui);
             if clicked(&reset) {
-                let mut centred = now.clone();
+                let before = left(&events, &now);
+                let mut centred = before.clone();
                 centred.offset = kurbo::Vec2::ZERO;
-                events.push(EditEvent::set(Mixed::Same(now.clone()), centred, Arc::from(words.reset_alignment.as_str()), None));
+                events.push(EditEvent::set(Mixed::Same(before), centred, Arc::from(words.reset_alignment.as_str()), None));
             }
 
             for event in events.iter() {

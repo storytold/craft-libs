@@ -960,9 +960,9 @@ fn header(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     let mut picked_model = None;
     let mut new_chat = false;
     Row::new().show(ui, |ui, _| {
-        picked_kind = Select::new(words.program.clone(), Bind::given(kind), &programs).id_salt("program").show(ui).value().copied();
+        picked_kind = Select::new(words.program.clone(), Bind::given(kind), &programs).id_salt("program").show(ui).landed().copied();
         if models.len() > 1 {
-            picked_model = Select::new(words.model.clone(), Bind::given(model.clone()), &models).id_salt("model").show(ui).value().cloned();
+            picked_model = Select::new(words.model.clone(), Bind::given(model.clone()), &models).id_salt("model").show(ui).landed().cloned();
         }
         new_chat = Button::new(words.new_chat.clone()).enabled(!state.entries.is_empty() || state.unread.get()).show(ui).clicked();
     });

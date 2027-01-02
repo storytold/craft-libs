@@ -919,6 +919,28 @@ fn top_to_bottom(fixture: &Fixture, texts: &[&str]) -> Vec<String> {
     found.into_iter().map(|painted| painted.text.clone()).collect()
 }
 
+/// A change of the color mode drops the profile of the old mode. Escape in the open Color Mode list puts it back.
+#[trial]
+fn escape_in_the_color_mode_list_puts_the_profile_back() {
+    let start = DocumentOptions { profile: Some("display-p3".to_owned()), ..DocumentOptions::default() };
+    let held = Rc::new(RefCell::new(start.clone()));
+    let shared = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut options = shared.borrow().clone();
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).profiles(two_mode_profiles()).show(ui);
+        *shared.borrow_mut() = options;
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert_eq!(*held.borrow(), start, "showing the dialog changes nothing");
+    let mode = fixture.by_label("Color Mode").expect("the Color Mode row");
+    fixture.click(&mode).idle(10);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(10);
+    assert_ne!(held.borrow().color_mode, start.color_mode, "the arrow key applies the next mode");
+    assert_eq!(held.borrow().profile, None, "the profile of the old mode is dropped");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(10);
+    assert_eq!(*held.borrow(), start, "Escape puts the document settings back");
+}
+
 #[trial]
 fn unmanaged_profile_lists_dont_color_manage_second_and_keeps_it_across_modes() {
     let held = Rc::new(RefCell::new(DocumentOptions::default()));

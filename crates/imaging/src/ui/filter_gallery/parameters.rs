@@ -78,7 +78,7 @@ impl<'a> EffectParameters<'a> {
         let mut path = None;
         let stack = Stack::new().show(ui, |ui, _| {
             let picked = Select::new(words.filter.clone(), Bind::given(effect.filter.clone()), &entries).show(ui);
-            if let Some(key) = picked.value().filter(|key| **key != effect.filter) {
+            if let Some(key) = picked.landed().filter(|key| **key != effect.filter) {
                 change = Some(EffectChange::set_filter(at, key.clone()));
             }
             let Some(filter) = filter else { return };

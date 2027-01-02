@@ -1,6 +1,6 @@
 //! [`PinWarpBar`]: Puppet Warp's options bar.
 
-use craft_behavior::{EditEvent, IconId};
+use craft_behavior::{Applied, EditEvent, IconId};
 use craft_theme::variant::Tone;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, IconButton};
@@ -114,7 +114,7 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
     ];
     captioned(ui, &words.mode, |ui| {
         let picked = Select::new(words.mode.clone(), Bind::given(options.mode), &modes).sizing(Sizing::Content).show(ui);
-        if let Some(&mode) = picked.value().filter(|&&mode| mode != options.mode) {
+        if let Some(&mode) = picked.landed().filter(|&&mode| mode != options.mode) {
             edits.push(PinEdit::Options(PinWarpOptions { mode, ..options }));
         }
     });
@@ -125,7 +125,7 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
     ];
     captioned(ui, &words.density, |ui| {
         let picked = Select::new(words.density.clone(), Bind::given(options.density), &densities).sizing(Sizing::Content).show(ui);
-        if let Some(&density) = picked.value().filter(|&&density| density != options.density) {
+        if let Some(&density) = picked.landed().filter(|&&density| density != options.density) {
             edits.push(PinEdit::Options(PinWarpOptions { density, ..options }));
         }
     });
@@ -168,8 +168,13 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         let rotations = [Entry::new(false, words.auto.clone()), Entry::new(true, words.fixed.clone())];
         captioned(ui, &words.rotate, |ui| {
             let picked = Select::new(words.rotate.clone(), Bind::given(pin.angle.is_some()), &rotations).show(ui);
-            if let Some(&fixed) = picked.value().filter(|&&fixed| fixed != pin.angle.is_some()) {
-                let angle = fixed.then_some(0.0);
+            let mut angle = pin.angle;
+            let applied = picked.apply_to(&mut angle, |angle, fixed| {
+                if *fixed != angle.is_some() {
+                    *angle = fixed.then_some(0.0);
+                }
+            });
+            if applied != Applied::Unchanged {
                 edits.push(PinEdit::replace(pins, with_pin(pins, i, Pin { angle, ..pin }), words.rotate.as_str()));
             }
         });

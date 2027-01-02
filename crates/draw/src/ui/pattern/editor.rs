@@ -146,7 +146,6 @@ impl<'a> PatternFillEditor<'a> {
             let Some(Mixed::Same(current)) = options.reborrow().read(cx) else { return };
             let mut state = cx.keep::<PresetState<String>>().clone();
             let mut next: EditEvents<PatternFillOptions> = EditEvents::new();
-            let mut take = |edits: EditEvents<PatternFillOptions>| next.extend(edits);
             if let Some(colors) = current.colors {
                 let browser = Field::new(words.pattern.clone()).id_salt("grid").show(ui, |ui, _| {
                     PresetBrowser::new(words.pattern.clone(), Bind::bound(&mut state), rows)
@@ -159,11 +158,13 @@ impl<'a> PatternFillEditor<'a> {
                 });
                 for picked in browser.inner.into_iter().flatten().filter_map(selected_key) {
                     if picked != current.pattern {
-                        take(set(&current, &name, |o| o.pattern = picked).into());
+                        next.push(set(&left(&next, &current), &name, |o| o.pattern = picked));
                     }
                 }
-                take(colour_row(ui, &words.foreground, "foreground", colors.foreground, &current, |c, color| c.foreground = color));
-                take(colour_row(ui, &words.background, "background", colors.background, &current, |c, color| c.background = color));
+                let base = left(&next, &current);
+                next.extend(colour_row(ui, &words.foreground, "foreground", colors.foreground, &base, |c, color| c.foreground = color));
+                let base = left(&next, &current);
+                next.extend(colour_row(ui, &words.background, "background", colors.background, &base, |c, color| c.background = color));
             } else {
                 if swatches.is_empty() {
                     Text::new(words.no_patterns.clone()).shade(Shade::Muted).show(ui);
@@ -201,10 +202,10 @@ impl<'a> PatternFillEditor<'a> {
                         .flatten()
                         .unwrap_or_default();
                     if let Some(pattern) = picked.filter(|pattern| *pattern != current.pattern) {
-                        take(set(&current, &name, |o| o.pattern = pattern).into());
+                        next.push(set(&left(&next, &current), &name, |o| o.pattern = pattern));
                     }
                     if snapped {
-                        take(set(&current, &name, |o| o.phase = [0.0, 0.0]).into());
+                        next.push(set(&left(&next, &current), &name, |o| o.phase = [0.0, 0.0]));
                     }
                     copied = copy;
                 }
@@ -236,17 +237,18 @@ impl<'a> PatternFillEditor<'a> {
                     .inner
                     .flatten();
                 let clamped = |v: f64| v.clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end());
-                // Both edits start from `current`, so when the dial moves in the pass the typed field commits (a click
+                // Both edits start from the same options, so when the dial moves in the pass the typed field commits (a click
                 // on the dial ends the typing), the dial, the later action, wins, and the typed value it replaces is not
                 // reported as inserted.
                 if let Some((dial, typed, held)) = angle {
+                    let base = left(&next, &current);
                     if dial.is_empty() {
                         if let Some(alert) = held {
                             out_of_range = Some(worded(alert, false, ANGLE_DECIMALS));
                         }
-                        take(typed.map(|v| edited(&current, |o| o.angle = clamped(v))));
+                        next.extend(typed.filter_map_or_cancel(|v| v.map(|v| edited(&base, |o| o.angle = clamped(v)))));
                     } else {
-                        take(dial.map(|v| edited(&current, |o| o.angle = clamped(v))));
+                        next.extend(dial.map(|v| edited(&base, |o| o.angle = clamped(v))));
                     }
                 }
                 let (scale, held) = Field::new(words.scale.clone())
@@ -268,7 +270,8 @@ impl<'a> PatternFillEditor<'a> {
                 if let Some(alert) = held {
                     out_of_range = Some(worded(alert, true, 0));
                 }
-                take(scale.map(|v| edited(&current, |o| o.scale = v)));
+                let base = left(&next, &current);
+                next.extend(scale.filter_map_or_cancel(|v| v.map(|v| edited(&base, |o| o.scale = v))));
                 let link = Field::new(words.link.clone())
                     .id_salt("link")
                     .layout(FieldLayout::After)
@@ -276,7 +279,8 @@ impl<'a> PatternFillEditor<'a> {
                     .show(ui, |ui, _| Checkbox::new(Bind::given(current.link)).show(ui).events)
                     .inner
                     .unwrap_or_default();
-                take(link.map(|v| edited(&current, |o| o.link = v)));
+                let base = left(&next, &current);
+                next.extend(link.map(|v| edited(&base, |o| o.link = v)));
             }
             for edit in &next {
                 let _ = options.reborrow().write(cx, edit);
@@ -349,6 +353,11 @@ fn colour_row(
         .inner
         .unwrap_or_default();
     edits.map(|picked| edited(current, |o| set_colors(o, |c| change(c, picked.color))))
+}
+
+/// The options that the pass's `events` leave: `current` while none carries options.
+fn left(events: &EditEvents<PatternFillOptions>, current: &PatternFillOptions) -> PatternFillOptions {
+    events.landed().unwrap_or(current).clone()
 }
 
 /// A copy of `options` with `change` applied.

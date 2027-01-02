@@ -510,7 +510,7 @@ impl Kit {
                     Dimension::Resolution => size.set_resolution(number),
                 }
             }
-            if let Some(kind) = shown.unit.value().copied() {
+            if let Some(kind) = shown.unit.landed().copied() {
                 match which {
                     Dimension::Width => size.set_width_unit(kind),
                     Dimension::Height => size.set_unit(kind),

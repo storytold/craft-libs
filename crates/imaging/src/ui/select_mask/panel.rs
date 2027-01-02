@@ -143,7 +143,7 @@ impl<'a> SelectMaskPanel<'a> {
                         Entry::new(ColorIndicates::SelectedAreas, words.selected_areas.clone()),
                     ];
                     let indicates = Select::new(words.indicates.clone(), Bind::given(view.overlay_indicates), &entries).show(ui);
-                    if let Some(&picked) = indicates.events.value()
+                    if let Some(&picked) = indicates.events.landed()
                         && picked != view.overlay_indicates
                     {
                         view.overlay_indicates = picked;
@@ -245,19 +245,25 @@ struct Rows<'p> {
 }
 
 impl Rows<'_> {
+    /// Keeps a control's edit: each value in the refinement that the controls before it leave.
+    fn take<T>(&mut self, events: EditEvents<T>, set: Setter<T>) {
+        let base = self.edit.landed().unwrap_or(self.base).clone();
+        self.edit.extend(lift(events, &base, set));
+    }
+
     /// A slider with a number field over `track`; its edit is the pass's edit.
     fn slider(&mut self, ui: &mut Ui, track: Track<'_>, set: Setter<f64>) {
         let mut field = SliderField::new(track.label.clone(), Bind::given(track.value), track.range).step(1.0).enabled(track.enabled);
         if let Some(kind) = track.unit {
             field = field.unit_kind(kind);
         }
-        self.edit.extend(lift(field.show(ui).edit.events, self.base, set));
+        self.take(field.show(ui).edit.events, set);
     }
 
     /// A check box over `value`; its edit is the pass's edit.
     fn check(&mut self, ui: &mut Ui, label: &Label, value: bool, set: Setter<bool>) {
         let events = Checkbox::new(Bind::given(value)).label(label.clone()).show(ui).events;
-        self.edit.extend(lift(events, self.base, set));
+        self.take(events, set);
     }
 
     /// A select over `options` named `label`; its edit is the pass's edit.
@@ -271,7 +277,7 @@ impl Rows<'_> {
     ) {
         let entries: Vec<Entry<T>> = options.iter().map(|(value, text)| Entry::new(value.clone(), (*text).clone())).collect();
         let events = Select::new(label.clone(), Bind::given(current), &entries).show(ui).events;
-        self.edit.extend(lift(events, self.base, set));
+        self.take(events, set);
     }
 }
 

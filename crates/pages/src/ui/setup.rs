@@ -13,10 +13,10 @@ pub(crate) mod stories;
 
 use std::ops::RangeInclusive;
 
-use craft_behavior::{ColumnWidth, EditEvent, NumberCodec};
+use craft_behavior::{Applied, ColumnWidth, NumberCodec};
 use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui::contract::{Bind, EditResponse, Entry, FieldLayout, Pattern, Props, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger};
+use craft_ui::contract::{Bind, Entry, FieldLayout, Pattern, Props, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger};
 use craft_ui::display::{Divider, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::{Grid, Row};
@@ -177,11 +177,6 @@ enum PaperChoice {
 #[derive(Clone, Default)]
 struct CustomSize(bool);
 
-/// The setup from before the length gesture that is running, so a cancel restores everything the gesture touched (a
-/// width typed past the height turns the orientation too).
-#[derive(Clone, Default)]
-struct Before(Option<PageSetup>);
-
 /// `value` rounded to `places` decimals.
 fn rounded(value: f64, places: usize) -> f64 {
     let scale = 10f64.powi(i32::try_from(places).unwrap_or(0));
@@ -219,31 +214,6 @@ struct Length {
     range: RangeInclusive<f64>,
 }
 
-/// Runs the events of a number field of the dialog in order: `write` puts their values into the setup. A `Begin`
-/// remembers the setup; a `Cancel`, which also ends the edit of a field left empty, puts the remembered setup back.
-fn apply(form: &mut FormCx<'_, '_>, setup: &mut PageSetup, edit: &EditResponse<Option<f64>>, write: impl Fn(&mut PageSetup, f64)) {
-    for event in edit.events.clone().filter_map_or_cancel(|number| number) {
-        match event {
-            EditEvent::Begin { .. } => {
-                form.memory::<Before>().0 = Some(setup.clone());
-            }
-            EditEvent::Cancel { .. } => {
-                if let Some(before) = form.memory::<Before>().0.take() {
-                    *setup = before;
-                }
-            }
-            event => {
-                if let Some(value) = event.value() {
-                    write(setup, *value);
-                }
-                if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
-                    form.memory::<Before>().0 = None;
-                }
-            }
-        }
-    }
-}
-
 impl Rows<'_> {
     /// The caption cell of a grid row: `label` with the language's colon, dimmed while the field is disabled.
     fn caption(&self, ui: &mut Ui, label: &Label, enabled: bool) {
@@ -252,8 +222,9 @@ impl Rows<'_> {
 
     /// A length in the dialog's unit over the setup's value, as two grid cells (its caption and its field), which an
     /// edit changes (clamped to the range). A value that rounds to what the field showed changes nothing, so an
-    /// untouched length keeps its exact value. `false` while the field's text is not a number.
-    fn length(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup, length: Length) -> bool {
+    /// untouched length keeps its exact value. A canceled edit puts back everything it touched: a width typed past the
+    /// height turns the orientation too. `false` while the field's text is not a number.
+    fn length(&self, ui: &mut Ui, setup: &mut PageSetup, length: Length) -> bool {
         let Length { key, label, get, set, range } = length;
         let unit = self.unit;
         let places = *unit.decimals().end();
@@ -268,7 +239,7 @@ impl Rows<'_> {
             .step(in_unit(unit, MARGIN_SCRUB_STEP))
             .unit(self.units.symbol(unit))
             .show(ui);
-        apply(form, setup, &field.edit, |next, value| {
+        field.edit.apply_number(setup, |next, value| {
             let points = if rounded(value, places) == shown { exact } else { to_points(unit, value).clamp(*range.start(), *range.end()) };
             set(next, points);
         });
@@ -277,7 +248,7 @@ impl Rows<'_> {
 
     /// The Margins section: Top and Bottom, Left and Right, then the gutter, two to a line; the notice under them while
     /// the margins do not fit.
-    fn margins(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup, document_setup: bool) -> bool {
+    fn margins(&self, ui: &mut Ui, setup: &mut PageSetup, document_setup: bool) -> bool {
         let words = self.words;
         let (left, right) = if setup.mirrored { (&words.inside, &words.outside) } else { (&words.left, &words.right) };
         let side = 0.0..=MAX_PAGE_SIDE;
@@ -286,7 +257,7 @@ impl Rows<'_> {
             let mut valid = true;
             Grid::new(&PAIRS).show(ui, |ui, _| {
                 let mut side_cells = |ui: &mut Ui, key: &'static str, label: Label, get: fn(&PageSetup) -> f64, set: fn(&mut PageSetup, f64)| {
-                    valid &= self.length(ui, form, setup, Length { key, label, get, set, range: side.clone() });
+                    valid &= self.length(ui, setup, Length { key, label, get, set, range: side.clone() });
                 };
                 side_cells(ui, "top", words.top.clone(), |s| s.margins.top, |s, v| s.margins.top = v);
                 side_cells(ui, "bottom", words.bottom.clone(), |s| s.margins.bottom, |s, v| s.margins.bottom = v);
@@ -349,7 +320,7 @@ impl Rows<'_> {
                         if !document_setup {
                             return self.paper_rows(ui, form, setup, papers);
                         }
-                        self.page_count(ui, form, setup)
+                        self.page_count(ui, setup)
                     })
                     .inner
             })
@@ -359,7 +330,7 @@ impl Rows<'_> {
     }
 
     /// Document Setup's Number of Pages row; `false` while its text is not a number.
-    fn page_count(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup) -> bool {
+    fn page_count(&self, ui: &mut Ui, setup: &mut PageSetup) -> bool {
         let words = self.words;
         let shown = f64::from(setup.pages.unwrap_or(1));
         let codec = NumberCodec::new(self.units.reader(None), 0);
@@ -373,7 +344,7 @@ impl Rows<'_> {
             })
             .inner;
         let Some(field) = field else { return true };
-        apply(form, setup, &field.edit, |next, value| {
+        field.edit.apply_number(setup, |next, value| {
             if value != shown {
                 next.pages = Some(value.round() as u32);
             }
@@ -400,16 +371,18 @@ impl Rows<'_> {
         entries.push(Entry::new(PaperChoice::Custom, words.custom_size.clone()));
         Field::new(words.paper_size.clone()).id_salt("paper").show(ui, |ui, _| {
             let picked = Select::new(words.paper_size.clone(), Bind::given(choice), &entries).show(ui);
-            match picked.value().copied() {
-                Some(PaperChoice::Named(index)) => {
-                    if let Some(paper) = papers.get(index) {
-                        let (width, height) = setup.orientation.turn((paper.width, paper.height));
-                        setup.set_size(width, height);
-                    }
-                    form.memory::<CustomSize>().0 = false;
+            let mut next = (setup.clone(), custom);
+            let applied = picked.apply_to(&mut next, |(setup, custom), choice| {
+                *custom = *choice == PaperChoice::Custom;
+                if let PaperChoice::Named(index) = choice
+                    && let Some(paper) = papers.get(*index)
+                {
+                    let (width, height) = setup.orientation.turn((paper.width, paper.height));
+                    setup.set_size(width, height);
                 }
-                Some(PaperChoice::Custom) => form.memory::<CustomSize>().0 = true,
-                None => {}
+            });
+            if applied != Applied::Unchanged {
+                (*setup, form.memory::<CustomSize>().0) = next;
             }
         });
         let sides = MIN_PAGE_SIDE..=MAX_PAGE_SIDE;
@@ -417,8 +390,8 @@ impl Rows<'_> {
         let height = Length { key: "height", label: words.height.clone(), get: |s| s.height, set: |s, v| s.set_size(s.width, v), range: sides };
         let mut valid = true;
         Grid::new(&PAIRS).show(ui, |ui, _| {
-            let wide = self.length(ui, form, setup, width.clone());
-            valid = self.length(ui, form, setup, height.clone()) && wide;
+            let wide = self.length(ui, setup, width.clone());
+            valid = self.length(ui, setup, height.clone()) && wide;
         });
         valid
     }
@@ -427,7 +400,7 @@ impl Rows<'_> {
     /// kind enables on one line, then the section direction (with `direction`) and the vertical alignment (with
     /// `layout`). Without a grid, the section direction is a section of its own and the vertical alignment heads the
     /// Headers and footers section. `false` while a count's text is not a number.
-    fn grid(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup, layout: bool, direction: bool) -> bool {
+    fn grid(&self, ui: &mut Ui, setup: &mut PageSetup, layout: bool, direction: bool) -> bool {
         let words = self.words;
         let Some(grid) = setup.grid else {
             if direction {
@@ -453,7 +426,6 @@ impl Rows<'_> {
             Grid::new(&PAIRS).show(ui, |ui, _| {
                 let chars = self.count(
                     ui,
-                    form,
                     setup,
                     ("chars", words.chars_per_line.clone(), kind.chars_enabled()),
                     |grid| grid.chars_per_line,
@@ -461,7 +433,6 @@ impl Rows<'_> {
                 );
                 let lines = self.count(
                     ui,
-                    form,
                     setup,
                     ("lines", words.lines_per_page.clone(), kind.lines_enabled()),
                     |grid| grid.lines_per_page,
@@ -486,7 +457,6 @@ impl Rows<'_> {
     fn count(
         &self,
         ui: &mut Ui,
-        form: &mut FormCx<'_, '_>,
         setup: &mut PageSetup,
         (key, label, enabled): (&'static str, Label, bool),
         get: fn(&DocumentGrid) -> u32,
@@ -502,7 +472,7 @@ impl Rows<'_> {
             .range(1.0..=f64::from(MAX_GRID_COUNT))
             .enabled(enabled)
             .show(ui);
-        apply(form, setup, &field.edit, |next, value| {
+        field.edit.apply_number(setup, |next, value| {
             if let Some(grid) = next.grid.as_mut() {
                 set(grid, value.round().clamp(1.0, f64::from(MAX_GRID_COUNT)) as u32);
             }
@@ -521,7 +491,7 @@ impl Rows<'_> {
         ];
         Field::new(words.vertical_alignment.clone()).id_salt("vertical").show(ui, |ui, _| {
             let picked = Select::new(words.vertical_alignment.clone(), Bind::given(setup.vertical_align), &entries).show(ui);
-            if let Some(align) = picked.value().copied() {
+            if let Some(align) = picked.landed().copied() {
                 setup.vertical_align = align;
             }
         });
@@ -656,13 +626,13 @@ impl<'a> PageSetupDialog<'a> {
             dialog = dialog.held(held);
         }
         dialog.show(ui, |ui, form, setup| {
-            let margins = rows.margins(ui, form, setup, document_setup);
+            let margins = rows.margins(ui, setup, document_setup);
             rows.orientation(ui, setup);
             // Page Setup's Paper rows sit in the Pages section; Document Setup's are a section of their own.
             let pages = rows.pages(ui, form, setup, document_setup, papers);
             let paper = !document_setup || rows.paper(ui, form, setup, papers);
             let gridded = setup.grid.is_some();
-            let grid = rows.grid(ui, form, setup, layout, direction);
+            let grid = rows.grid(ui, setup, layout, direction);
             if layout {
                 rows.layout(ui, setup, !gridded);
             }

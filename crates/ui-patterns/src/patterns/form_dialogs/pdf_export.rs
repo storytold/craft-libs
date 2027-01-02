@@ -33,7 +33,7 @@ use crate::runtime::env::{Env, Label, Message, UnitKind};
 use crate::runtime::overlay::CloseReason;
 use crate::style::TypeRole;
 use crate::text::TextField;
-use craft_behavior::{DisplayOrder, ItemSource, Value};
+use craft_behavior::{Applied, DisplayOrder, ItemSource, Value};
 use craft_pdf::settings::{
     ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, SettingsWarning, Standard, builtin_presets, default_preset_name,
 };
@@ -587,7 +587,6 @@ impl<'a> PdfExportDialog<'a> {
             let preset_name = reference.map_or_else(Label::default, |preset| words.preset_name(&preset.name, &app));
             let mut name_refused = false;
             // Preset, Standard and Compatibility line up.
-            let mut standard_picked = false;
             FieldGroup::new(words.standard.clone()).show(ui, |ui, _| {
                 let named_events = if editor {
                     let check = check_name.as_deref().map(NameCheck::of_host);
@@ -657,9 +656,16 @@ impl<'a> PdfExportDialog<'a> {
                     .collect();
                 Field::new(words.standard.clone()).id_salt("standard").show(ui, |ui, _| {
                     let chosen = Select::new(words.standard.clone(), Bind::given(work.standard), &standards).show(ui);
-                    if let Some(next) = chosen.value().copied() {
-                        work.standard = next;
-                        standard_picked = true;
+                    let mut next = (work.clone(), live.switches);
+                    let applied = chosen.apply_to(&mut next, |(work, switches), standard| {
+                        work.standard = *standard;
+                        apply_standard(work);
+                        if work.standard != Standard::None {
+                            *switches = PasswordSwitches::default();
+                        }
+                    });
+                    if applied != Applied::Unchanged {
+                        (*work, live.switches) = next;
                     }
                 });
                 let allowed = work.standard;
@@ -669,19 +675,12 @@ impl<'a> PdfExportDialog<'a> {
                     .collect();
                 Field::new(words.compatibility.clone()).id_salt("compatibility").show(ui, |ui, _| {
                     let chosen = Select::new(words.compatibility.clone(), Bind::given(work.compatibility), &versions).show(ui);
-                    if let Some(next) = chosen.value().copied() {
-                        work.compatibility = next;
+                    chosen.apply_to(work, |work, version| {
+                        work.compatibility = *version;
                         apply_version(work);
-                    }
+                    });
                 });
             });
-            if standard_picked {
-                apply_standard(work);
-                if work.standard != Standard::None {
-                    live.switches = PasswordSwitches::default();
-                }
-            }
-
             // What the sections show of the checks.
             let range_error = |choice: &ArtboardChoice| -> Option<String> {
                 let text = choice.range.trim();

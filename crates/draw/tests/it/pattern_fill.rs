@@ -14,7 +14,7 @@ use craft_ui::dialog::{DialogHost, DialogId, DialogResult, dialog_id};
 use craft_ui::patterns::presets::{DefaultOpen, PresetFns, PresetPicker, PresetRow, PresetSource};
 use craft_ui::runtime::measure;
 use craft_ui::testing::access::focused_key;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, Target, trial};
 use craft_ui::text::RangeAlert;
@@ -139,6 +139,18 @@ fn type_tab(fixture: &mut Fixture, field: &Target, text: &str) {
     fixture.click(field).settle();
     fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
     fixture.key(Key::Tab, Modifiers::NONE).settle();
+}
+
+/// Angle and Scale that are set in the same pass both change the options.
+#[trial]
+fn angle_and_scale_set_in_the_same_pass_both_apply() {
+    let held = Rc::new(RefCell::new(PatternFillOptions::bitmap("bubbles")));
+    let (mut fixture, _) = editor(&held);
+    let angle = named(&fixture, Role::SPIN_BUTTON, "Angle");
+    let scale = named(&fixture, Role::SPIN_BUTTON, "Scale");
+    fixture.frame(vec![access_request_on(AccessActionKind::SetValue(45.0), &angle), access_request_on(AccessActionKind::SetValue(50.0), &scale)]);
+    fixture.settle();
+    assert_eq!((held.borrow().angle, held.borrow().scale), (45.0, 50.0));
 }
 
 /// The Angle row has a degree field beside the dial (photocraft#16346): a typed angle is held and the dial follows it,

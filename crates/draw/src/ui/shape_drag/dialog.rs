@@ -401,7 +401,7 @@ fn size_field(
         field = field.range(low.min(high)..=low.max(high));
     }
     let out = field.unit_tab_last(true).show(ui);
-    if let Some(kind) = out.unit.value().copied() {
+    if let Some(kind) = out.unit.landed().copied() {
         *unit = kind;
     }
     if let Some(&value) = out.edit.events.landed_number()

@@ -161,6 +161,54 @@ fn the_grid_counts_follow_the_grid_kind_and_a_refused_ok_shows_its_reason() {
     assert!(fixture.by_label(reason).is_none(), "changing a value clears the refusal");
 }
 
+/// A setup that the app sets while a width is typed stays, also when Escape follows. Without such a change, Escape puts
+/// back the width and the orientation that the typed width turned.
+#[trial]
+fn a_setup_that_the_app_sets_during_a_typed_edit_stays() {
+    for app_changes in [false, true] {
+        let start = PageSetup::default();
+        let state = Rc::new(RefCell::new(start.clone()));
+        let seen = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            PageSetupDialog::new(Bind::bound(&mut *seen.borrow_mut())).opened(Bind::given(true)).show(ui);
+        });
+        fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+        let width = fixture.by_label("Width").expect("the Width field");
+        fixture.click(&width).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("20").settle();
+        assert_ne!(*state.borrow(), start, "the typed width applies");
+        let mut expected = start;
+        if app_changes {
+            expected.set_size(400.0, 650.0);
+            *state.borrow_mut() = expected.clone();
+            fixture.settle();
+            assert_eq!(*state.borrow(), expected, "the setup of the app stays");
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(*state.borrow(), expected, "after Escape, the app changed the setup: {app_changes}");
+    }
+}
+
+/// Escape in the open Paper size list puts back a custom size, which no entry of the list sets.
+#[trial]
+fn escape_in_the_paper_list_puts_a_custom_size_back() {
+    let mut start = PageSetup::default();
+    start.set_size(500.0, 701.0);
+    let state = Rc::new(RefCell::new(start.clone()));
+    let seen = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        PageSetupDialog::new(Bind::bound(&mut *seen.borrow_mut())).opened(Bind::given(true)).show(ui);
+    });
+    fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+    let list = fixture.by_label("Paper size").expect("the Paper size list");
+    fixture.click(&list).settle();
+    // Custom size is the last entry.
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_ne!(*state.borrow(), start, "the arrow key applies a named paper");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*state.borrow(), start, "Escape puts the custom size back");
+}
+
 /// Page Setup lays its rows out two to a line, as WordCraft's dialog did: Top beside Bottom, Left beside Right, Width
 /// beside Height, Portrait beside Landscape, the grid kinds side by side (Text snaps to characters on a second line, at
 /// the dialog's wrap width) and the two grid counts on one line, and the section direction on the counts' section.

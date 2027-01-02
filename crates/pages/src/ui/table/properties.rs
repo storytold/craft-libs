@@ -306,7 +306,7 @@ fn choose<T: Value + Copy>(
     let mut picked = None;
     Field::new(caption.clone()).show(ui, |ui, _| {
         let shown = value.map_or(Mixed::Mixed, Mixed::Same);
-        picked = Select::new(caption.clone(), Bind::given(shown), entries).show(ui).value().copied().map(change);
+        picked = Select::new(caption.clone(), Bind::given(shown), entries).show(ui).landed().copied().map(change);
     });
     picked
 }

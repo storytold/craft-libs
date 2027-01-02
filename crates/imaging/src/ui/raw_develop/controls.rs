@@ -185,8 +185,7 @@ fn points_of(curve: &Curve) -> Vec<[f32; 2]> {
     }
 }
 
-/// A control's edit of one field as an edit of the settings: the settings at the start of the pass with that field
-/// replaced.
+/// A control's edit of one field as an edit of the settings: `base` with that field replaced.
 pub(super) fn lift<T>(events: EditEvents<T>, base: &RawDevelopSettings, set: &impl Fn(&mut RawDevelopSettings, T)) -> EditEvents<RawDevelopSettings> {
     events.map(|value| {
         let mut settings = base.clone();
@@ -215,6 +214,12 @@ impl<'p> Rows<'p> {
         Rows { base, defaults, pass: Pass::default() }
     }
 
+    /// Keeps a control's edit: each value in the settings that the controls before it leave.
+    fn take<T>(&mut self, events: EditEvents<T>, set: impl Fn(&mut RawDevelopSettings, T)) {
+        let base = self.pass.edit.landed().unwrap_or(self.base).clone();
+        self.pass.edit.extend(lift(events, &base, &set));
+    }
+
     /// A slider with a number field over `value`; `set` writes an edit into the settings, and the edit is the pass's.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn slider(
@@ -233,7 +238,7 @@ impl<'p> Rows<'p> {
             field = field.track_face(TrackFace::new(ToneRamp::new(stops)));
         }
         let events = field.show(ui).edit.events;
-        self.pass.edit.extend(lift(events, self.base, &|settings: &mut RawDevelopSettings, v: f64| set(settings, v as f32)));
+        self.take(events, |settings, v| set(settings, v as f32));
     }
 
     /// One slider row for each entry of `table`.
@@ -248,9 +253,7 @@ impl<'p> Rows<'p> {
     fn curve(&mut self, ui: &mut Ui, label: &Label) {
         let curve = curve_of(&self.base.point_curve);
         let shown = CurveEditor::new(label.clone(), Bind::given(curve)).levels(LEVELS as u32).show(ui);
-        self.pass.edit.extend(lift(shown.edit.events, self.base, &|settings: &mut RawDevelopSettings, curve: Curve| {
-            settings.point_curve = points_of(&curve);
-        }));
+        self.take(shown.edit.events, |settings, curve| settings.point_curve = points_of(&curve));
     }
 
     /// The three region splits under the editor: between shadows and darks, darks and lights, lights and highlights.
@@ -285,7 +288,7 @@ impl<'p> Rows<'p> {
             Entry::new(VignetteStyle::PaintOverlay, words.paint_overlay.clone()),
         ];
         let events = Select::new(words.vignette_style.clone(), Bind::given(self.base.vignette_style), &entries).show(ui).events;
-        self.pass.edit.extend(lift(events, self.base, &|settings: &mut RawDevelopSettings, style: VignetteStyle| settings.vignette_style = style));
+        self.take(events, |settings, style| settings.vignette_style = style);
     }
 
     /// The Demosaic select of the Detail section.
@@ -296,7 +299,7 @@ impl<'p> Rows<'p> {
             Entry::new(Demosaic::Bilinear, words.demosaic_bilinear.clone()),
         ];
         let events = Select::new(words.demosaic.clone(), Bind::given(current), &entries).show(ui).events;
-        if let Some(picked) = events.value().copied() {
+        if let Some(picked) = events.landed().copied() {
             self.pass.demosaic = Some(picked);
         }
     }

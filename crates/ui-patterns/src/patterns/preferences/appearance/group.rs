@@ -332,7 +332,7 @@ fn pick<T: craft_behavior::Value + 'static>(
     };
     field.show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
-            picked = Select::new(label.clone(), Bind::given(current.clone()), entries).id_salt(key).show(ui).value().cloned();
+            picked = Select::new(label.clone(), Bind::given(current.clone()), entries).id_salt(key).show(ui).landed().cloned();
             if let Some(after) = &after {
                 Text::new(after.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             }

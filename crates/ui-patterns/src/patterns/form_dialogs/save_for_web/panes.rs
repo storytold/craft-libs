@@ -161,7 +161,7 @@ fn zoom_row(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, pressed: &mut bool)
         let speeds: Vec<Entry<usize>> =
             WEB_SPEEDS.iter().enumerate().map(|(at, kbps)| Entry::new(at, Label::from(speed_label(words, panes.units, *kbps)))).collect();
         let current = WEB_SPEEDS.iter().position(|kbps| *kbps == live.speed).unwrap_or(0);
-        if let Some(at) = Select::new(words.download_speed.clone(), Bind::given(current), &speeds).id_salt("speed").show(ui).value().copied()
+        if let Some(at) = Select::new(words.download_speed.clone(), Bind::given(current), &speeds).id_salt("speed").show(ui).landed().copied()
             && let Some(kbps) = WEB_SPEEDS.get(at)
         {
             live.speed = *kbps;

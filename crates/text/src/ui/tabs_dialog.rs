@@ -199,9 +199,12 @@ impl TabStopsDialog {
     }
 
     /// Position order after in-place edits, merging stops within [`SAME_POSITION`] (the edited
-    /// row wins), the selection kept on its stop.
+    /// row wins), the selection kept on its stop. A cleared position that the edited stop ends on is no longer cleared.
     pub fn normalize(&mut self) {
         let Some(edited) = self.edited.take() else { return };
+        if let Some(landed) = self.stops.get(edited).map(|stop| stop.position) {
+            self.cleared.retain(|gone| (gone - landed).abs() >= SAME_POSITION);
+        }
         let followed = self.selected.and_then(|at| self.stops.get(at)).copied();
         let mut kept: Vec<(usize, TabStop)> = Vec::with_capacity(self.stops.len());
         for (at, stop) in self.stops.iter().enumerate() {
@@ -220,8 +223,8 @@ impl TabStopsDialog {
         self.selected = followed.and_then(|moved| self.stops.iter().position(|stop| (stop.position - moved.position).abs() < SAME_POSITION));
     }
 
-    /// An in-place edit of the stop at `at`: clamped, and a cleared position it lands on is no
-    /// longer cleared. The rows keep their order until [`normalize`](Self::normalize).
+    /// An in-place edit of the stop at `at`, clamped. The rows keep their order and the cleared positions stay until
+    /// [`normalize`](Self::normalize).
     pub fn edit_position(&mut self, at: usize, position: f32) {
         if !position.is_finite() {
             return;
@@ -229,8 +232,6 @@ impl TabStopsDialog {
         let range = self.position_range();
         let Some(stop) = self.stops.get_mut(at) else { return };
         stop.position = position.clamp(*range.start(), *range.end());
-        let landed = stop.position;
-        self.cleared.retain(|gone| (gone - landed).abs() >= SAME_POSITION);
         self.edited = Some(at);
     }
 
@@ -587,11 +588,11 @@ impl TabStopsDialog {
                         edits.borrow_mut().extend(out.edit.events.into_iter().map(|event| (at, CellEdit::Position(event))));
                     })
                     .cell_field(ALIGNMENT, align, move |out| {
-                        edits.borrow_mut().extend(out.value().copied().map(|align| (at, CellEdit::Align(align))))
+                        edits.borrow_mut().extend(out.landed().copied().map(|align| (at, CellEdit::Align(align))))
                     });
                 if columns.iter().any(|column| column.key == LEADER) {
                     row.cell_field(LEADER, leader, move |out| {
-                        edits.borrow_mut().extend(out.value().copied().map(|leader| (at, CellEdit::Leader(leader))));
+                        edits.borrow_mut().extend(out.landed().copied().map(|leader| (at, CellEdit::Leader(leader))));
                     })
                 } else {
                     row
@@ -624,25 +625,27 @@ impl TabStopsDialog {
     }
 
     /// An in-place position edit: rows keep their order until the edit ends. Escape restores the position the edit
-    /// began from.
+    /// began from, and so does the end of an edit that leaves the field empty.
     pub fn apply_position(&mut self, at: usize, event: EditEvent<Option<f32>>) {
         let Some(current) = self.stops.get(at).map(|stop| stop.position) else { return };
+        let Some(event) = event.filter_map_or_cancel(|position| position) else { return };
         match event {
             EditEvent::Begin { .. } => self.draft = Some((at, current)),
-            EditEvent::Update { value: Some(position), .. } => {
+            EditEvent::Update { value: position, .. } => {
                 self.draft.get_or_insert((at, current));
                 self.edit_position(at, position);
             }
-            EditEvent::Commit { after: Some(position), .. } | EditEvent::Set { after: Some(position), .. } => {
+            EditEvent::Commit { after: position, .. } | EditEvent::Set { after: position, .. } => {
                 self.draft = None;
                 self.edit_position(at, position);
                 self.normalize();
             }
-            EditEvent::Cancel { .. } => {
-                if let Some((row, start)) = self.draft.take() {
+            EditEvent::Cancel { before, .. } => {
+                // Without a position from before the edit, the app changed the stops and they stay.
+                if let Some((row, start)) = self.draft.take().filter(|_| before.is_some()) {
                     self.edit_position(row, start);
-                    self.normalize();
                 }
+                self.normalize();
             }
             _ => {}
         }

@@ -363,7 +363,7 @@ impl<'a> ImageSize<'a> {
                         .id_salt("method")
                         .enabled(resampling)
                         .show(ui);
-                    if let (true, Some(method)) = (resampling, picked.value().copied()) {
+                    if let (true, Some(method)) = (resampling, picked.landed().copied()) {
                         state.method = method;
                     }
                 });

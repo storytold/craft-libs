@@ -216,7 +216,7 @@ impl<'a> CanvasSize<'a> {
                 Field::new(words.extension.clone()).id_salt("extension").enabled(has_background).show(ui, |ui, _| {
                     let entries = CanvasExtension::entries(words, &state.extension, has_background);
                     let picked = Select::new(words.extension.clone(), Bind::given(state.extension.clone()), &entries).show(ui);
-                    if let (true, Some(extension)) = (has_background, picked.value().cloned()) {
+                    if let (true, Some(extension)) = (has_background, picked.landed().cloned()) {
                         state.extension = extension;
                     }
                 });

@@ -416,8 +416,10 @@ impl PinWarpSession {
                 self.replace(after, solver);
                 self.before = None;
             }
-            EditEvent::Cancel { .. } => {
-                if let Some(before) = self.before.take() {
+            EditEvent::Cancel { before, reason, .. } => {
+                // Pins that another change moved during the gesture stay as they are.
+                let moved = before.is_none() && reason.document_moved();
+                if let Some(before) = self.before.take().filter(|_| !moved) {
                     self.replace(before, solver);
                 }
             }

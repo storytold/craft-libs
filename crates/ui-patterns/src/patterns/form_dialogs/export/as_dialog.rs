@@ -1656,7 +1656,7 @@ impl Pass<'_> {
             let n = (at + 1).to_string();
             Row::new().id_salt(("scale-row", at)).show(ui, |ui, _| {
                 let name = words.size_n.fill(&[("n", n.as_str())]);
-                if let Some(size) = Select::new(name, Bind::given(row.size), &sizes).show(ui).value().copied() {
+                if let Some(size) = Select::new(name, Bind::given(row.size), &sizes).show(ui).landed().copied() {
                     row.size = size;
                 }
                 let name = Label::from(words.suffix_n.fill(&[("n", n.as_str())]));
@@ -1803,7 +1803,7 @@ impl Pass<'_> {
         held.size_seen = Some(options.size);
         row(ui, &self.sizing.resample, "resample", |ui| {
             let entries = Resample::entries(&self.sizing, self.methods);
-            if let Some(method) = Select::new(self.sizing.resample.clone(), Bind::given(options.resample), &entries).show(ui).value().copied() {
+            if let Some(method) = Select::new(self.sizing.resample.clone(), Bind::given(options.resample), &entries).show(ui).landed().copied() {
                 options.resample = method;
             }
         });
@@ -1927,7 +1927,7 @@ fn check(ui: &mut Ui, name: &Label, salt: &str, value: &mut bool) {
 /// A select of `entries` in a field named `name`, over `value`.
 fn choose<T: craft_behavior::Value>(ui: &mut Ui, name: &Label, salt: &str, entries: &[Entry<T>], value: &mut T) {
     row(ui, name, salt, |ui| {
-        if let Some(picked) = Select::new(name.clone(), Bind::given(value.clone()), entries).show(ui).value().cloned() {
+        if let Some(picked) = Select::new(name.clone(), Bind::given(value.clone()), entries).show(ui).landed().cloned() {
             *value = picked;
         }
     });

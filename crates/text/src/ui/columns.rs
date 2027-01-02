@@ -369,7 +369,8 @@ impl TextColumnsDialog {
 
 impl TextColumnsDialog {
     /// Applies a field's event: every `Update` shows in the dialog, and Escape (`Cancel`) restores the columns from
-    /// before the gesture. `set` writes the field's value into the columns.
+    /// before the gesture. A `Cancel` that has no value from before leaves them, because the app changed them during the
+    /// gesture. `set` writes the field's value into the columns.
     fn edit<V>(&mut self, events: impl IntoIterator<Item = EditEvent<V>>, set: impl Fn(&mut Self, V)) {
         for event in events {
             match event {
@@ -382,8 +383,8 @@ impl TextColumnsDialog {
                     self.draft = None;
                     set(self, after);
                 }
-                EditEvent::Cancel { .. } => {
-                    if let Some(before) = self.draft.take() {
+                EditEvent::Cancel { before, .. } => {
+                    if let Some(before) = self.draft.take().filter(|_| before.is_some()) {
                         self.edited = before;
                     }
                 }
@@ -511,12 +512,10 @@ impl TextColumnsDialog {
             })
             .collect();
         let current = self.edited.apply.map_or(Mixed::Mixed, Mixed::Same);
-        let picked = Field::new(words.apply_to.clone())
-            .show(ui, |ui, _| Select::new(words.apply_to.clone(), Bind::given(current), &entries).show(ui).value().copied())
-            .inner
-            .flatten();
-        if let Some(choice) = picked {
-            self.edited.apply = Some(choice);
+        let picked =
+            Field::new(words.apply_to.clone()).show(ui, |ui, _| Select::new(words.apply_to.clone(), Bind::given(current), &entries).show(ui)).inner;
+        if let Some(picked) = picked {
+            picked.apply_to(&mut self.edited.apply, |apply, choice| *apply = Some(*choice));
         }
     }
 

@@ -116,7 +116,7 @@ pub(super) fn show<S: DocumentSettings>(
                 .select_on_focus()
                 .sizing(Sizing::FillWidth)
                 .show(ui);
-            if let Some(name) = shown.value().cloned() {
+            if let Some(name) = shown.landed().cloned() {
                 values.set_name(name);
             }
             if std::mem::take(&mut session.focus_name) {
@@ -228,7 +228,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
                 .sizing(Sizing::FillWidth)
                 .show(ui);
             apply_number(memory, &shown.edit.events, |size, value| size.set_width(value));
-            if let Some(kind) = shown.unit.value().copied() {
+            if let Some(kind) = shown.unit.landed().copied() {
                 memory.size.set_unit(kind);
             }
         });
@@ -276,7 +276,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
         .sizing(Sizing::FillWidth)
         .show(ui);
         apply_number(memory, &shown.edit.events, LinkedSize::set_resolution);
-        if let Some(kind) = shown.unit.value().copied() {
+        if let Some(kind) = shown.unit.landed().copied() {
             memory.size.set_resolution_unit(kind);
         }
     });
@@ -288,17 +288,19 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
     Grid::new(&MODE_AND_DEPTH).fill().show(ui, |ui, _| {
         Field::new(words.color_mode.clone()).layout(FieldLayout::Above).id_salt("mode").show(ui, |ui, _| {
             let shown = Select::new(words.color_mode.clone(), Bind::given(values.color_mode), &modes).sizing(Sizing::FillWidth).show(ui);
-            if let Some(mode) = shown.value().cloned() {
-                values.color_mode = mode;
+            shown.apply_to(values, |values, mode| {
+                values.color_mode = *mode;
                 // A profile of the old mode's colour space does not suit the new one; Don't Color Manage suits every mode.
                 if values.profile.as_ref() != unmanaged {
                     values.profile = None;
                 }
-            }
+                // The depth and the background follow the mode, so that Escape in the open list puts them back too.
+                *values = values.clone().fitted();
+            });
         });
         Field::new(words.depth.clone()).layout(FieldLayout::Above).id_salt("depth").show(ui, |ui, _| {
             let shown = Select::new(words.depth.clone(), Bind::given(values.depth), &depths).sizing(Sizing::FillWidth).show(ui);
-            if let Some(depth) = shown.value().cloned() {
+            if let Some(depth) = shown.landed().cloned() {
                 values.depth = depth;
             }
         });
@@ -307,14 +309,14 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
         Grid::new(&MODE_AND_DEPTH).fill().show(ui, |ui, _| {
             let kind = BackgroundKind::of(values.background);
             let shown = Select::new(words.background.clone(), Bind::given(kind), &backgrounds).sizing(Sizing::FillWidth).show(ui);
-            match shown.value().cloned() {
-                Some(BackgroundKind::White) => values.background = BackgroundContents::White,
-                Some(BackgroundKind::Black) => values.background = BackgroundContents::Black,
-                Some(BackgroundKind::BackgroundColor) => values.background = BackgroundContents::BackgroundColor,
-                Some(BackgroundKind::Transparent) => values.background = BackgroundContents::Transparent,
-                Some(BackgroundKind::Custom) => ask_color = true,
-                None => {}
-            }
+            shown.apply_to(&mut values.background, |background, kind| match kind {
+                BackgroundKind::White => *background = BackgroundContents::White,
+                BackgroundKind::Black => *background = BackgroundContents::Black,
+                BackgroundKind::BackgroundColor => *background = BackgroundContents::BackgroundColor,
+                BackgroundKind::Transparent => *background = BackgroundContents::Transparent,
+                BackgroundKind::Custom => {}
+            });
+            ask_color |= shown.value() == Some(&BackgroundKind::Custom);
             // A transparent background shows as a clear well over the checkerboard.
             let color = background_rgb(values.background, setup.background).map_or(Srgba::new(0.0, 0.0, 0.0, 0.0), Srgba::from_rgb_array);
             // A click asks for a colour again, also while the choice is Custom. The row keeps the well square at the
@@ -331,17 +333,13 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
         Field::new(words.profile.clone()).layout(FieldLayout::Above).id_salt("profile").show(ui, |ui, _| {
             let current = values.profile.clone().filter(|profile| others.contains(&profile) || Some(profile) == unmanaged);
             let shown = Select::new(words.profile.clone(), Bind::given(current), &profiles).sizing(Sizing::FillWidth).show(ui);
-            if let Some(profile) = shown.value().cloned() {
-                values.profile = profile;
-            }
+            shown.apply_to(&mut values.profile, |profile, picked| profile.clone_from(picked));
         });
         Field::new(words.pixel_aspect.clone()).layout(FieldLayout::Above).id_salt("pixel-aspect").show(ui, |ui, _| {
             let listed = pixel_aspects.iter().any(|entry| entry.value() == Some(&values.pixel_aspect));
             let current = if listed { values.pixel_aspect.clone() } else { SQUARE_PIXELS.to_owned() };
             let shown = Select::new(words.pixel_aspect.clone(), Bind::given(current), &pixel_aspects).sizing(Sizing::FillWidth).show(ui);
-            if let Some(id) = shown.value().cloned() {
-                values.pixel_aspect = id;
-            }
+            shown.apply_to(&mut values.pixel_aspect, |aspect, id| aspect.clone_from(id));
         });
     });
 

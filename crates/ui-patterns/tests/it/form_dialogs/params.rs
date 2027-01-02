@@ -3745,10 +3745,14 @@ fn choice_enter_policy_preserves_popup_escape_and_defers_closed_enter() {
     let mut cancelled = Vec::new();
     for submit in [false, true] {
         let (mut fixture, host, id) = choice_enter_policy_dialog(submit);
+        let held = || host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+        let start = held();
         fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
         assert!(!fixture.by_role(Role::LIST_BOX).is_empty());
         fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(held().text("preset"), Some("two"), "the arrow key applies the next choice");
         fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(held(), start, "Escape puts back the values from before the list opened");
         assert!(fixture.by_role(Role::LIST_BOX).is_empty());
         assert!(host.borrow().is_open::<HostedParamDialog>(), "popup Escape does not submit the form");
         let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
@@ -3764,8 +3768,66 @@ fn choice_enter_policy_preserves_popup_escape_and_defers_closed_enter() {
             assert!(host.borrow_mut().take_by_id::<HostedParamDialog>(id).is_none(), "there is one completion");
         }
     }
-    // The new activation policy must preserve the form row's existing Escape writeback semantics.
+    // Escape in the open list does the same with either Enter policy.
     assert_eq!(cancelled[0], cancelled[1]);
+}
+
+/// A change rule that sets `linked` from the value of `row`.
+fn link_from_row(fields: &mut DialogFields) {
+    let linked = format!("for {}", fields.text("row").unwrap_or_default());
+    fields.set("linked", FieldValue::Text(linked));
+}
+
+/// Escape in a choice row, a blend row and a text row puts back the row's value, no value or the mixed mark, and the
+/// value that the row's change rule set. The last event carries the same values.
+#[trial]
+fn escape_in_a_row_puts_back_its_value_and_what_its_change_rule_set() {
+    let choices = || ParamKind::choice(["a", "b", "c"].map(|key| (key.to_owned(), key.to_uppercase().into())).to_vec(), Some("a".into()));
+    let modes = || {
+        let modes = vec![
+            (BlendKeyEntry::new("a".to_owned(), BlendShortcut::Normal), "Normal".into()),
+            (BlendKeyEntry::new("b".to_owned(), BlendShortcut::Multiply), "Multiply".into()),
+        ];
+        ParamKind::blend(modes, Some("a".into()))
+    };
+    for held in ["a value", "no value", "mixed"] {
+        for (kind, typed) in [(choices(), None), (modes(), None), (ParamKind::text("a"), Some("typed"))] {
+            let case = format!("{held} in {kind:?}");
+            let mut start = DialogFields::new();
+            start.set("linked", FieldValue::Text("the user's own".to_owned()));
+            match held {
+                "a value" => start.set("row", FieldValue::Text("a".to_owned())),
+                "mixed" => start.set_mixed("row"),
+                _ => {}
+            }
+            let values = Rc::new(RefCell::new(start.clone()));
+            let (mut fixture, log) = logged_rows(vec![Param::new("row", "Row", kind).on_change(link_from_row)], &values, false);
+            assert_eq!(*values.borrow(), start, "{case}: showing the row changes nothing");
+            match typed {
+                Some(text) => {
+                    let field = fixture.by_label("Row").expect("the text row");
+                    fixture.click(&field).settle();
+                    fixture.key(Key::A, Modifiers::COMMAND).type_text(text).settle();
+                }
+                None => {
+                    let list = fixture.by_role(Role::COMBO_BOX)[0];
+                    fixture.click(&list).settle();
+                    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+                }
+            }
+            let linked = values.borrow().text("row").map(|row| format!("for {row}"));
+            assert!(linked.is_some(), "{case}: the edit applies");
+            assert_eq!(values.borrow().text("linked"), linked.as_deref(), "{case}: the rule runs");
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert_eq!(*values.borrow(), start, "{case}: Escape puts everything back");
+            if held == "a value" {
+                let log = log.borrow();
+                let last = log.last().expect("the edit reports events");
+                assert_eq!(last.phase(), Some(GesturePhase::Cancel), "{case}");
+                assert_eq!(last.landed(), Some(&start), "{case}: the cancel carries the values from before the edit");
+            }
+        }
+    }
 }
 
 /// A blend row takes the same opt-in: Enter on the closed list answers the form, Enter in the open list picks.
