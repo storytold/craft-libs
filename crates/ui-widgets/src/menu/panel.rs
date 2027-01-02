@@ -100,6 +100,8 @@ impl PanelRow {
         match self {
             PanelRow::Hidden(_) => true,
             PanelRow::Keyed(_, row) | PanelRow::Tinted(_, row) => row.is_hidden(),
+            // A hidden row in a submenu does not hide the submenu.
+            PanelRow::Submenu(..) | PanelRow::SubmenuEnabled(..) => false,
             _ => false,
         }
     }
@@ -111,6 +113,8 @@ impl PanelRow {
             Self::Item(entry) => entry.is_separator(),
             Self::Keyed(_, row) | Self::Tinted(_, row) => row.is_separator(),
             Self::Hidden(row) => row.is_separator(),
+            // A submenu that holds separators is no separator itself.
+            Self::Submenu(..) | Self::SubmenuEnabled(..) => false,
             _ => false,
         }
     }

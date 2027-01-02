@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    BUILT_PATH, COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, EITHER_OUTCOME, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER,
+    BUILT_PATH, COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, EITHER_OUTCOME, Error, FEATURE_OFF, FONT_TYPE, FREEBSD_LINT, HARNESS, HELD_FOLDER,
     LOGGED_CREDENTIAL, LOST_ERROR, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, PROCESS_TEXT, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED,
     SAVE_KEY, SHORT_LIMIT, SILENT_SKIP, SLEEP, SOCKET_WAIT, SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
     THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
@@ -1536,6 +1536,69 @@ fn a_server_without_places_for_waiting_connections_is_found() {
         assert_eq!(found("reject", path), [], "{path}");
     }
     assert_eq!(hits(&fixture("reject", "waiting-places.rs"), &[]), []);
+}
+
+#[test]
+fn a_public_function_with_a_type_of_a_font_crate_is_found() {
+    let reject = fixture("reject", "font-type.rs");
+    let marked: Vec<_> = (1_usize..).zip(reject.lines()).filter(|(_, line)| line.ends_with("// reported")).map(|(at, _)| (FONT_TYPE, at)).collect();
+    assert_eq!(hits_at("crates/x/src/lib.rs", &reject), marked);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &fixture("accept", "font-type.rs")), []);
+    assert_eq!(analyze_tests(&reject, Path::new("crates/x/tests/it/x.rs"), true, &|_| true), []);
+
+    let src = "// api/font-type: allow(the caller has the font open)\npub fn read(font: &skrifa::FontRef) {}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), []);
+    let on_two_lines = src.replace("pub fn", "#[inline]\npub\nfn");
+    assert_eq!(hits_at("crates/x/src/lib.rs", &on_two_lines), []);
+
+    // `crate::` leads to this file's imports in the root of the crate alone.
+    let src = "use skrifa::FontRef;\npub mod api {\n    pub fn read(font: &crate::FontRef) {}\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(FONT_TYPE, 3)]);
+    assert_eq!(hits_at("crates/x/src/fonts.rs", src), []);
+
+    // A module of the crate hides the font crate of its name, except from a path that starts with `::`.
+    let src = "pub mod skrifa {\n    pub struct Font;\n}\npub fn own(a: skrifa::Font, b: crate::skrifa::Font) {}\npub fn other(font: ::skrifa::FontRef) {}\nuse ::skrifa::GlyphId;\npub fn imported(glyph: GlyphId) {}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(FONT_TYPE, 5), (FONT_TYPE, 7)]);
+}
+
+/// Each level of modules brings in both modules of the next one, so the number of ways to the last level doubles with each.
+#[test]
+fn a_font_type_is_found_behind_many_levels_of_globs() {
+    let level = |at: usize| {
+        let side = |side: char| {
+            format!("mod {side}{at} {{ fn of_{side}{at}() {{}} pub use super::a{next}::*; pub use super::b{next}::*; }}\n", next = at + 1)
+        };
+        format!("{}{}", side('a'), side('b'))
+    };
+    let levels: String = (0..40).map(level).collect();
+    let src = format!("{levels}mod a40 {{}}\nmod b40 {{ pub fn read(font: &skrifa::FontRef) {{}} }}\npub use a0::*;\n");
+    assert_eq!(hits_at("crates/x/src/lib.rs", &src), [(FONT_TYPE, 82)]);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &src.replace("pub use a0", "use a0")), []);
+}
+
+/// A listed function passes in its own file alone, and one that is gone has to leave the list.
+#[test]
+fn the_list_of_functions_with_a_font_type_matches_the_code() {
+    let src = "use skrifa::{FontRef, GlyphId};\npub struct CharacterMap;\nimpl CharacterMap {\n    pub fn new(font: &FontRef) -> Self { Self }\n    pub fn map(&self) -> GlyphId { GlyphId::NOTDEF }\n}\n";
+    let listed = Path::new("crates/font-cmap/src/character_map.rs");
+    let found = |src: &str, path: &Path| {
+        let found = analyze_tests(src, path, false, &|_| true);
+        found.into_iter().map(|f| (f.rule, f.line, f.message.split('`').nth(1).unwrap().to_owned())).collect::<Vec<_>>()
+    };
+    assert_eq!(found(src, listed), []);
+    let (new, map) = ("CharacterMap::new".to_owned(), "CharacterMap::map".to_owned());
+    assert_eq!(found(src, Path::new("crates/x/src/character_map.rs")), [(FONT_TYPE, 4, new), (FONT_TYPE, 5, map.clone())]);
+    assert_eq!(found(&src.replace("-> GlyphId", "-> u32"), listed), [(FONT_TYPE, 1, map.clone())]);
+
+    // A type of that name in a module is another one.
+    let nested = "pub mod extra {\n    pub struct CharacterMap;\n    impl CharacterMap {\n        pub fn map(&self) -> skrifa::GlyphId { todo!() }\n    }\n}\n";
+    let (both, extra) = (format!("{src}{nested}"), "extra::CharacterMap::map".to_owned());
+    assert_eq!(found(&both, listed), [(FONT_TYPE, 10, extra.clone())]);
+    assert_eq!(found(&both.replace("-> GlyphId", "-> u32"), listed), [(FONT_TYPE, 1, map), (FONT_TYPE, 10, extra)]);
+
+    // The listed type keeps its name in an `impl` of another module.
+    let moved = src.replace("impl CharacterMap {", "mod build {\nuse super::*;\nimpl super::CharacterMap {") + "}\n";
+    assert_eq!(found(&moved, listed), []);
 }
 
 /// The rule reads the code of the image readers outside tests.
