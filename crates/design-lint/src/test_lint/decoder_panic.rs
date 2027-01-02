@@ -11,10 +11,11 @@ use syn::{
 };
 
 use super::shipped::{Imports, bare, bodies, bound_names, full_path, imported_in};
+use super::vendored_patch::files_below;
 use super::{UNCAUGHT_PANIC, crate_of, evaluated_macro_args, finding, for_tests};
+use crate::Error;
 use crate::report::{Finding, Report};
-use crate::time_bounds::{normalize, read_source, stmt_attrs};
-use crate::{Error, collect_rust_files};
+use crate::time_bounds::{read_source, stmt_attrs};
 
 /// Whether the file can hold a finding.
 pub(super) fn applies(src: &str) -> bool {
@@ -23,17 +24,16 @@ pub(super) fn applies(src: &str) -> bool {
 
 /// The Rust files of the copies in `<root>/vendor` with a file that can hold a finding, by their path from `root`. They
 /// are all files of such a copy outside `fixtures` folders, since the module declarations in one file tell which other
-/// files are test code. A file above the size limit is a finding in `report`.
+/// files are test code. Links to folders are not followed, and a link to no file is a finding of `vendor/stale-hash`. A
+/// file above the size limit is a finding in `report`.
 pub(super) fn vendored_sources(root: &Path, report: &mut Report) -> Result<Vec<(PathBuf, String)>, Error> {
     let vendor = root.join("vendor");
-    let mut files = Vec::new();
-    if vendor.is_dir() {
-        collect_rust_files(&vendor, &mut files)?;
-    }
+    let files = if vendor.is_dir() { files_below(&vendor)? } else { Vec::new() };
     let mut copies: BTreeMap<PathBuf, Vec<(PathBuf, String)>> = BTreeMap::new();
-    for file in files {
-        let path = normalize(file.strip_prefix(root).unwrap_or(&file));
-        if path.components().any(|part| part.as_os_str() == "fixtures") {
+    for name in files {
+        let (file, path) = (vendor.join(&name), Path::new("vendor").join(&name));
+        let source = name.extension().is_some_and(|e| e == "rs") && name.components().all(|part| part.as_os_str() != "fixtures");
+        if !source || !file.is_file() {
             continue;
         }
         match read_source(&file, "Rust source").map_err(|source| Error::Io { path: file, source })? {

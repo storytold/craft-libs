@@ -143,7 +143,7 @@ fn without_entry(folder: &Path, files: &[(usize, Value)]) -> Result<Vec<Finding>
 
 /// Returns the sorted paths of files below `folder`. The walk skips links to folders and folders with a valid
 /// `CACHEDIR.TAG`, such as the `target` of a build in the copy.
-fn files_below(folder: &Path) -> Result<Vec<PathBuf>, Error> {
+pub(super) fn files_below(folder: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut files = Vec::new();
     let mut folders = vec![folder.to_owned()];
     while let Some(next) = folders.pop() {

@@ -647,12 +647,13 @@ fn a_linked_source_of_a_copy_without_an_entry_is_found_and_a_linked_folder_is_no
     let copy = workspace.path().join("vendor/copy");
     symlink("a.rs", copy.join("src/inside.rs")).unwrap();
     symlink("../../other/src/a.rs", copy.join("src/outside.rs")).unwrap();
+    symlink("missing.rs", copy.join("src/nowhere.rs")).unwrap();
     symlink("../other/src", copy.join("linked")).unwrap();
     symlink(".", copy.join("src/again")).unwrap();
     symlink("../other/src", copy.join("linked.rs")).unwrap();
     let found = stale_in(&workspace);
     let named: Vec<_> = found.iter().map(|(_, message)| (message.split('`').nth(1).unwrap_or_default(), message.contains(ABC))).collect();
-    assert_eq!(named, [("src/inside.rs", true), ("src/outside.rs", false)]);
+    assert_eq!(named, [("src/inside.rs", true), ("src/nowhere.rs", false), ("src/outside.rs", false)]);
 }
 
 #[cfg(unix)]
