@@ -172,6 +172,7 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                             let seen = {
                                 let mut state = lock(&race);
                                 state.junction_live = true;
+                                state.generation += 1;
                                 state.started_on_junction
                             };
                             moved.notify_all();
@@ -189,10 +190,13 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
             let _done = Done { race: &race, moved: &moved, set: |r| r.reader_done = true };
             start.wait();
             let confinement = layout.confinement();
+            let mut generation_seen = 0;
             for attempt in 0..ATTEMPTS {
                 {
-                    // Every attempt waits for a live junction (or the end of the swapper), so none runs without one.
-                    let mut state = wait_until(&race, &moved, |r| r.junction_live || r.swapper_done);
+                    // Every attempt waits for a junction made since the last attempt (or the end of the swapper),
+                    // so one junction cannot serve all of them.
+                    let mut state = wait_until(&race, &moved, |r| (r.junction_live && r.generation > generation_seen) || r.swapper_done);
+                    generation_seen = state.generation;
                     if state.junction_live {
                         state.started_on_junction += 1;
                     }
@@ -232,6 +236,7 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
 #[derive(Default)]
 struct Race {
     junction_live: bool,
+    generation: usize,
     started_on_junction: usize,
     reader_done: bool,
     swapper_done: bool,
