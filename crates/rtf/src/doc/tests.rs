@@ -900,6 +900,66 @@ fn shppict_imports_one_image_and_skips_legacy_duplicate() -> Result<(), String> 
     Ok(())
 }
 
+/// #7225: `\picscalex` and `\picscaley` scale past 1000% (for example a small picture enlarged to
+/// 1333% or 1500%), including asymmetric scales, export/import round trips, and hostile inputs
+/// staying finite, positive and bounded.
+#[test]
+fn picture_scale_above_1000_percent() -> Result<(), String> {
+    let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([40, 80, 160, 255]));
+    let mut png = Vec::new();
+    pixels.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+    let img_of = |rtf: String| -> Result<model::Img, String> {
+        let f = parse(rtf.as_bytes())?;
+        let mut imgs = f
+            .blocks
+            .into_iter()
+            .filter_map(|b| match b {
+                FBlock::Para(p) => Some(p.inlines),
+                FBlock::Table(_) => None,
+            })
+            .flatten()
+            .filter_map(|i| match i {
+                Inline::Image(img) => Some(img),
+                _ => None,
+            });
+        let img = imgs.next().ok_or("missing picture")?;
+        if imgs.next().is_some() {
+            return Err("unexpected extra picture".into());
+        }
+        Ok(img)
+    };
+
+    // Reporter's table with `\picwgoal180\pichgoal90` (9 x 4.5 pt).
+    for (scale, want_w, want_h) in [(100, 9.0, 4.5), (200, 18.0, 9.0), (1000, 90.0, 45.0), (1333, 119.97, 59.985), (1500, 135.0, 67.5)] {
+        let rtf = format!("{{\\rtf1\\ansi{{\\pict\\pngblip\\picwgoal180\\pichgoal90\\picscalex{scale}\\picscaley{scale} {hex}}}\\par}}");
+        let img = img_of(rtf)?;
+        assert!((img.w - want_w).abs() < 0.01 && (img.h - want_h).abs() < 0.01, "{scale}%: got {} x {}, want {want_w} x {want_h}", img.w, img.h);
+    }
+
+    // Different x and y scales above 1000%, plus export/import round trip.
+    let asym = format!("{{\\rtf1\\ansi{{\\pict\\pngblip\\picwgoal180\\pichgoal90\\picscalex1200\\picscaley2000 {hex}}}\\par}}");
+    let img = img_of(asym.clone())?;
+    assert!((img.w - 108.0).abs() < 0.01 && (img.h - 90.0).abs() < 0.01, "1200% x 2000%: {} x {}", img.w, img.h);
+    let round_trip = img_of(export(&import(asym.as_bytes())?))?;
+    assert!((round_trip.w - 108.0).abs() < 0.01 && (round_trip.h - 90.0).abs() < 0.01, "round trip: {} x {}", round_trip.w, round_trip.h);
+
+    // Hostile values (0, negative, i32::MAX, huge goal sizes): finite, positive and bounded.
+    for (wg, hg, sx, sy) in
+        [(180, 90, 0, -500), (i32::MAX, i32::MAX, i32::MAX, i32::MAX), (180, i32::MAX, 100, i32::MAX), (i32::MAX, 90, i32::MAX, 100)]
+    {
+        let rtf = format!("{{\\rtf1\\ansi{{\\pict\\pngblip\\picwgoal{wg}\\pichgoal{hg}\\picscalex{sx}\\picscaley{sy} {hex}}}\\par}}");
+        let img = img_of(rtf)?;
+        assert!(
+            img.w.is_finite() && img.h.is_finite() && (1.0..=468.0).contains(&img.w) && (1.0..=1584.0).contains(&img.h),
+            "hostile ({wg}, {hg}, {sx}, {sy}): {} x {}",
+            img.w,
+            img.h
+        );
+    }
+    Ok(())
+}
+
 /// #4259: `\wmetafile8` and `\emfblip` pictures are kept as WMF/EMF media (they were dropped),
 /// sized from `\picwgoal`/`\pichgoal` and `\picscalex`/`\picscaley`, else from `\picw`/`\pich`
 /// (0.01 mm for a metafile). As Word writes a floating picture: the `\shprslt` copy is read.
@@ -945,10 +1005,13 @@ fn metafile_pictures_are_imported() -> Result<(), String> {
     let got = images(format!("{{\\rtf1\\ansi{{\\pict\\wmetafile1\\picw96\\pich48 {hex}}}\\par}}"))?;
     let [img] = got.as_slice() else { return Err(format!("{} pictures", got.len())) };
     assert_eq!((img.ext.as_str(), img.w, img.h), ("wmf", 72.0, 36.0));
-    // `\picscalex`/`\picscaley` scale the natural size when there is no goal size.
+    // `\picscalex`/`\picscaley` scale the natural size when there is no goal size, including past 1000%.
     let got = images(format!("{{\\rtf1\\ansi{{\\pict\\wmetafile8\\picw2540\\pich1270\\picscalex50\\picscaley200 {hex}}}\\par}}"))?;
     let [img] = got.as_slice() else { return Err(format!("{} pictures", got.len())) };
     assert_eq!((img.w, img.h), (36.0, 72.0));
+    let got = images(format!("{{\\rtf1\\ansi{{\\pict\\wmetafile8\\picw254\\pich127\\picscalex1500\\picscaley1500 {hex}}}\\par}}"))?;
+    let [img] = got.as_slice() else { return Err(format!("{} pictures", got.len())) };
+    assert!((img.w - 108.0).abs() < 0.01 && (img.h - 54.0).abs() < 0.01, "{} x {}", img.w, img.h);
     // The other mapping modes use their own units: 0.1 mm, 0.01 in, 0.001 in and twips.
     for (mode, w, h) in [(2, 254, 127), (4, 100, 50), (5, 1000, 500), (6, 1440, 720)] {
         let got = images(format!("{{\\rtf1\\ansi{{\\pict\\wmetafile{mode}\\picw{w}\\pich{h} {hex}}}\\par}}"))?;
@@ -960,6 +1023,15 @@ fn metafile_pictures_are_imported() -> Result<(), String> {
     let got = images(format!("{{\\rtf1\\ansi{{\\pict\\wmetafile8\\picw0\\pich-5 {hex}}}\\par}}"))?;
     let [img] = got.as_slice() else { return Err(format!("{} pictures", got.len())) };
     assert_eq!((img.w, img.h), (72.0, 72.0));
+    let got = images(format!(
+        "{{\\rtf1\\ansi{{\\pict\\wmetafile1\\picw{}\\pich{}\\picscalex{}\\picscaley{} {hex}}}\\par}}",
+        i32::MAX,
+        i32::MAX,
+        i32::MAX,
+        i32::MAX
+    ))?;
+    let [img] = got.as_slice() else { return Err(format!("{} pictures", got.len())) };
+    assert!(img.w.is_finite() && img.h.is_finite() && (1.0..=468.0).contains(&img.w) && (1.0..=1584.0).contains(&img.h), "{} x {}", img.w, img.h);
     for blip in ["wmetafile8", "emfblip"] {
         assert!(images(format!("{{\\rtf1\\ansi{{\\pict\\{blip}\\picw2540\\pich1270 0123456789abcdef}}\\par}}"))?.is_empty(), "{blip}");
     }
