@@ -128,8 +128,8 @@ pub struct EditPath {
     /// the overlay's line colour without one.
     pub color: Option<Srgba>,
     /// Whether the path takes copies of its subpaths: an ⌥ drag on a segment (Direct Selection's, and Convert Point's
-    /// with [`alt_takes_subpath`](super::BezierOverlay::alt_takes_subpath)) drags a copy of the subpath
-    /// ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path whose subpaths
+    /// with [`alt_takes_subpath`](super::BezierOverlay::alt_takes_subpath)), or on an anchor with Direct Selection, drags
+    /// a copy of the subpath ([`PathEdit::DuplicateSubpath`]) instead of the subpath itself. The host turns it off for a path whose subpaths
     /// are not copied that way (PhotoCraft: the pen draft and Type Paths, where Direct Selection's drag moves the
     /// subpath and Convert Point's does nothing). It also allows the ⌥ drag from an anchor under Add Anchor and Delete
     /// Anchor, which does nothing without it.
@@ -517,8 +517,8 @@ pub enum PathEdit {
         /// The toggled anchor.
         knot: KnotRef,
     },
-    /// An ⌥ drag on a segment, or on an anchor under Add Anchor or Delete Anchor: a copy of subpath `subpath` goes last
-    /// in the path and moves, with its handles, by `by`; the source stays. The reference application names the step
+    /// An ⌥ drag on a segment, or on an anchor under Direct Selection, Add Anchor or Delete Anchor: a copy of subpath
+    /// `subpath` goes last in the path and moves, with its handles, by `by`; the source stays. The reference application names the step
     /// "Drag Path" for a segment and "Duplicate Paths" for an anchor (`grabbed`).
     #[non_exhaustive]
     DuplicateSubpath {

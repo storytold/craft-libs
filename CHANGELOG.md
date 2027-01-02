@@ -6083,6 +6083,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
 
+### craft-draw: Direct Selection's ⌥ drag from an anchor copies its subpath
+
+- Under `BezierTool::Direct` a drag from an anchor with only ⌥ held moves a copy of the anchor's subpath
+  (`PathEdit::DuplicateSubpath` with `grabbed`), as one from a segment does. It moved the subpath itself, and still does
+  on a path that takes no copies. The copy snaps as an anchor drag does.
+
 ### craft-draw: a click outside the artboards hands over to the app's move tool
 
 - Under `ArtboardRules::move_by_label`, a click of the `ArtboardTool` outside the boards reports the new
