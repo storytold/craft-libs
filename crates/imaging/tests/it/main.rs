@@ -12,6 +12,7 @@ pub(crate) mod channel_mixer_monochrome;
 pub(crate) mod channels_delete;
 pub(crate) mod channels_memo;
 pub(crate) mod channels_reveal;
+pub(crate) mod channels_shift_click;
 pub(crate) mod channels_shortcut_labels;
 pub(crate) mod channels_shortcuts;
 pub(crate) mod channels_spot_label_style;

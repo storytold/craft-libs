@@ -177,12 +177,12 @@ pub(super) fn targeted_for_delete<K>(rows: &[ChannelRow<K>]) -> Option<&ChannelR
 pub enum ChannelsEvent<K> {
     /// A click on a row (not with Cmd/Ctrl), or ↑ ↓ to a row: the app targets the channel
     /// (PhotoCraft: Quick Mask targets the composite) and sends `channel.target {channel, extend}`. `key` is the last
-    /// key of the list's new selection; `extend` is true when that selection holds other keys too (Shift-click).
+    /// key of the list's new selection. Shift-click extends even when the range is just its anchor.
     #[non_exhaustive]
     Target {
         /// The channel to target.
         key: K,
-        /// Whether the selection extends beyond `key`.
+        /// Whether to extend the selection instead of replacing it.
         extend: bool,
     },
     /// An eye click or a sweep over several eyes, as the step to apply: `Flip` sets the eye to the step's value as
