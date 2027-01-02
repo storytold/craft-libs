@@ -520,3 +520,49 @@ fn the_deprecated_delete_keeps_the_tone_curve_rules() {
         assert_eq!(tone.can_delete_point(&three, i), CurveRules::can_delete(&three, i), "point {i}");
     }
 }
+
+/// A graph whose edit target changes during a point drag or a pencil stroke cancels it with `HostChanged`, even when
+/// the new target holds the same curve: the rest of the press edits neither target.
+#[trial]
+fn changing_a_graphs_edit_target_cancels_a_drag_with_equal_curves() {
+    use craft_behavior::CancelReason;
+
+    for pencil in [false, true] {
+        let current = Rc::new(Cell::new(0_usize));
+        let curves = Rc::new([RefCell::new(Curve::smooth(THREE.to_vec())), RefCell::new(Curve::smooth(THREE.to_vec()))]);
+        let events = Rc::new(RefCell::new(Vec::<(usize, &'static str, Option<CancelReason>)>::new()));
+        let rect = Rc::new(Cell::new(egui::Rect::NOTHING));
+        let (target, shown, recorded, area) = (current.clone(), curves.clone(), events.clone(), rect.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let at = target.get();
+            let mut value = shown[at].borrow().clone();
+            let graph = CurveGraph::new("Curve", Bind::bound(&mut value)).edit_target(at);
+            let out = if pencil { graph.pencil().show(ui) } else { graph.show(ui) };
+            *shown[at].borrow_mut() = value;
+            area.set(out.edit.response.rect);
+            let reason = |event: &EditEvent<Curve>| if let EditEvent::Cancel { reason, .. } = event { Some(*reason) } else { None };
+            recorded.borrow_mut().extend(out.edit.events.iter().map(|event| (at, kind(event), reason(event))));
+        });
+        fixture.room(room());
+        fixture.settle();
+        let from = if pencil { rect.get().center() } else { fixture.by_label("Point 2 of 3").expect("the middle point").center() };
+        let step = vec2(10.0, -20.0);
+        fixture.drag_hold_at(from, step);
+        let dragged = curves[0].borrow().clone();
+        assert_ne!(dragged, Curve::smooth(THREE.to_vec()), "the drag edits the first target (pencil: {pencil})");
+
+        *curves[1].borrow_mut() = dragged.clone();
+        current.set(1);
+        fixture.frame(vec![moved(from + step * 2.0)]);
+        fixture.frame(vec![release(from + step * 2.0)]);
+        fixture.idle(1);
+        assert_eq!(*curves[1].borrow(), dragged, "the rest of the press leaves the second target (pencil: {pencil})");
+        let events = events.borrow();
+        let second: Vec<_> = events.iter().filter(|(at, ..)| *at == 1).collect();
+        assert!(
+            second.iter().any(|(_, name, reason)| *name == "cancel" && *reason == Some(CancelReason::HostChanged)),
+            "the drag ends with HostChanged (pencil: {pencil}): {second:?}"
+        );
+        assert!(second.iter().all(|(_, name, _)| *name == "cancel"), "the second target gets no edit but the cancel (pencil: {pencil}): {second:?}");
+    }
+}

@@ -87,3 +87,67 @@ fn the_lightness_slider_holds_its_whole_thumb() {
     // it is long, so the column holds the whole knob only when it is at least as wide as the thumb is long.
     assert!(thumb.width() + 0.5 >= thumb.height(), "the column {column:?} is as wide as the round knob {thumb:?} is long");
 }
+
+/// A wheel whose edit target changes during a drag of the puck or of the lightness slider cancels the drag with
+/// `HostChanged`, even when the new target holds the value the drag reached: the rest of the press edits neither target.
+#[trial]
+fn changing_a_wheels_edit_target_cancels_a_drag_with_equal_values() {
+    type Target = ([f64; 2], f64);
+    for on_slider in [false, true] {
+        let current = Rc::new(Cell::new(0_usize));
+        let values: Rc<[Cell<Target>; 2]> = Rc::new([Cell::new(([0.0, 0.0], 0.0)), Cell::new(([0.0, 0.0], 0.0))]);
+        // Each pass's events, with the target shown in that pass.
+        let events = Rc::new(RefCell::new(Vec::<(usize, &'static str, Option<CancelReason>)>::new()));
+        let ids = Rc::new(Cell::new((Id::NULL, None)));
+        let (target, shown, recorded, owner) = (current.clone(), values.clone(), events.clone(), ids.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let at = target.get();
+            let (mut offset, mut lightness) = shown[at].get();
+            let out =
+                BalanceWheel::new("Balance", Bind::bound(&mut offset)).lightness(Bind::bound(&mut lightness), -1.0..=1.0).edit_target(at).show(ui);
+            shown[at].set((offset, lightness));
+            owner.set((out.offset.response.id, out.lightness.as_ref().map(|lightness| lightness.response.rect)));
+            let kinds = out.offset.events.iter().map(kind).chain(out.lightness.iter().flat_map(|lightness| lightness.events.iter().map(kind)));
+            recorded.borrow_mut().extend(kinds.map(|(name, reason)| (at, name, reason)));
+        });
+        fixture.room(vec2(320.0, 320.0));
+        fixture.settle();
+        let (wheel, slider) = ids.get();
+        let from = if on_slider {
+            slider.expect("the lightness slider").center()
+        } else {
+            fixture.part(wheel, PartKey::new("well")).expect("well").center()
+        };
+        let step = if on_slider { vec2(0.0, -30.0) } else { vec2(30.0, -20.0) };
+        fixture.drag_hold_at(from, step);
+        let dragged = values[0].get();
+        assert_ne!(dragged, ([0.0, 0.0], 0.0), "the drag edits the first target (slider: {on_slider})");
+
+        values[1].set(dragged);
+        current.set(1);
+        fixture.frame(vec![craft_ui::testing::pointer::moved(from + step * 2.0)]);
+        fixture.release_at(from + step * 2.0);
+        assert_eq!(values[1].get(), dragged, "the rest of the press leaves the second target (slider: {on_slider})");
+        let events = events.borrow();
+        let second: Vec<_> = events.iter().filter(|(at, ..)| *at == 1).collect();
+        assert!(
+            second.iter().any(|(_, name, reason)| *name == "cancel" && *reason == Some(CancelReason::HostChanged)),
+            "the drag ends with HostChanged (slider: {on_slider}): {second:?}"
+        );
+        assert!(
+            second.iter().all(|(_, name, _)| *name == "cancel"),
+            "the second target gets no edit but the cancel (slider: {on_slider}): {second:?}"
+        );
+    }
+}
+
+fn kind<T>(event: &EditEvent<T>) -> (&'static str, Option<CancelReason>) {
+    match event {
+        EditEvent::Begin { .. } => ("begin", None),
+        EditEvent::Update { .. } => ("update", None),
+        EditEvent::Commit { .. } => ("commit", None),
+        EditEvent::Cancel { reason, .. } => ("cancel", Some(*reason)),
+        EditEvent::Set { .. } => ("set", None),
+        _ => ("other", None),
+    }
+}

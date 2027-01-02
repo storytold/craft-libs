@@ -8,7 +8,7 @@ use craft_behavior::flow::Axis;
 use craft_behavior::{AccessAction, HitShape, Metrics, NavMove, PartKey, PressPhase, Sense};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Outcome, PaintUi,
-    PartsCx, Pointer as _, Props as _, Role, WordSetCx as _,
+    PartsCx, Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
 use craft_ui::primitives::{Marker, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
@@ -21,6 +21,13 @@ use egui::{Rect, Response, Vec2, vec2};
 pub(crate) mod stories;
 
 const WELL: PartKey = PartKey::new("well");
+
+/// The edit target of the last pass; `seen` is false before the first one.
+#[derive(Clone, Default)]
+struct LastTarget {
+    seen: bool,
+    key: Option<egui::IdSalt>,
+}
 
 craft_ui::words! {
     /// Accessible words for the balance wheel.
@@ -84,6 +91,7 @@ impl Outcome for BalanceWheelOutput {
 }
 
 /// A hue ring and a puck editing a two-dimensional colour balance offset.
+/// A wheel reused across selections names what it edits with [`edit_target`](BalanceWheel::edit_target).
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
 pub struct BalanceWheel<'a> {
@@ -92,17 +100,30 @@ pub struct BalanceWheel<'a> {
     offset: Bind<'a, [f64; 2]>,
     lightness: Option<(Bind<'a, f64>, RangeInclusive<f64>)>,
     lightness_output: Option<EditResponse<f64>>,
+    /// What the offset and the lightness belong to, set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
 }
 
 impl<'a> BalanceWheel<'a> {
     /// Creates a wheel named `label`, bound to an offset with positive y upwards.
     pub fn new(label: impl Into<Label>, offset: Bind<'a, [f64; 2]>) -> Self {
-        Self { common: Common::new(), offset: offset.reset([0.0, 0.0]), lightness: None, lightness_output: None }.label(label).ltr_axis()
+        Self { common: Common::new(), offset: offset.reset([0.0, 0.0]), lightness: None, lightness_output: None, edit_target: None }
+            .label(label)
+            .ltr_axis()
     }
 
     /// Adds a vertical lightness slider over `range`.
     pub fn lightness(mut self, value: Bind<'a, f64>, range: RangeInclusive<f64>) -> Self {
         self.lightness = Some((value, range));
+        self
+    }
+
+    /// Identifies what the wheel edits, for a wheel reused across selections or clips. Changing the key cancels a drag
+    /// of the puck or of the lightness slider (`CancelReason::HostChanged`), even when the two targets hold equal values,
+    /// so the rest of that press changes neither target. A wheel run on the lightness slider ends the same way.
+    #[must_use]
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
         self
     }
 
@@ -180,6 +201,11 @@ impl Component for BalanceWheel<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // A press carried over from the old target has no gesture left, so the rest of it changes nothing.
+        let last = std::mem::replace(cx.memory::<LastTarget>(), LastTarget { seen: true, key: self.edit_target });
+        if last.seen && last.key != self.edit_target {
+            cx.drop_edit(self);
+        }
         let g = self.geometry(cx.rect, cx.style);
         let press = cx.part(WELL).press;
         if primary(&press) && matches!(press.phase, PressPhase::Down { .. }) {
@@ -251,6 +277,10 @@ impl Component for BalanceWheel<'_> {
             let rect = Rect::from_min_size(cx.rect.min, vec2(cx.style.slider_width.min(cx.rect.width()), cx.rect.height()));
             let words = cx.words::<BalanceWheelWords>();
             let slider = Slider::new(value.reborrowed(), range.clone()).axis(Axis::Y).label(words.lightness.clone());
+            let slider = match self.edit_target {
+                Some(target) => slider.edit_target(target),
+                None => slider,
+            };
             self.lightness_output = Some(ui.child("lightness", rect, slider));
         }
     }
