@@ -1986,6 +1986,13 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-settings: a browser settings item over the cap opens the store read-only
+
+- `LocalStorageFiles` reads a stored item over its byte cap (4 MB by default) as a `FileTooLarge` error instead of
+  an absent item. For `config.toml` the store then opens read-only with `ReadOnlyReason::Unreadable` and never saves
+  over it. It used to start on defaults, and the first save replaced the user's settings with a small item
+  (storytold/craft-libs#9645).
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
