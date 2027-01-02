@@ -1998,6 +1998,14 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-imaging: the layer style "+" is on unused effects and always adds a ticked one
+
+- In the Layer Style effect list, the rows of effects the layer does not have now show the "+" when the effect allows
+  several. It adds a ticked, selected instance and, if the effect's instance limit has room, an unticked one too, both
+  with the starting values.
+- "+" on a selected, switched-off Stroke, Inner Shadow or Drop Shadow adds a copy that is switched on. The source stays
+  off.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
