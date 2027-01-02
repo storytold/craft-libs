@@ -37,7 +37,7 @@ fn escape_in_the_use_list_puts_the_selected_file_back() {
         let list = Rc::new(RefCell::new(start.clone()));
         let held = Rc::clone(&list);
         let mut fixture = Fixture::new(move |ui| {
-            let _ = FileListPicker::new("Files to load", Bind::bound(&mut *held.borrow_mut())).show(ui);
+            let _ = FileListPicker::new("Files to load", Bind::bound(&mut *held.borrow_mut())).folder_mode(true).show(ui);
         });
         fixture.settle();
         assert_eq!(*list.borrow(), start, "showing the list changes nothing");
