@@ -24,6 +24,24 @@ craft_ui::words! {
         before: "rawDevelop.before" = "Before";
         /// The accessible name of the side column.
         settings: "rawDevelop.settings" = "Settings";
+        /// No preset source was supplied by the host.
+        no_library: "rawDevelop.noLibrary" = "No preset library";
+        /// The requested index is no longer available.
+        unknown_preset: "rawDevelop.unknownPreset" = "Unknown preset";
+        /// Switch from adjustments to named settings.
+        presets: "rawDevelop.presets" = "Presets";
+        /// Folder of personal settings.
+        user_presets: template "rawDevelop.userPresets" = "User Presets ({n})";
+        /// Filter the list by name.
+        search_presets: "rawDevelop.searchPresets" = "Search presets";
+        /// The strength of a selected preset.
+        preset_amount: "rawDevelop.presetAmount" = "Amount";
+        /// Return to the settings before browsing.
+        remove_preset: "rawDevelop.removePreset" = "Remove preset";
+        /// No matches.
+        no_presets: "rawDevelop.noPresets" = "No matching presets";
+        /// Settings this host could not apply.
+        skipped: template "rawDevelop.skipped" = "Skipped settings ({n})";
         /// The history step of Auto and the Auto button.
         auto: "rawDevelop.auto" = "Auto";
         /// The history step of Load Settings.

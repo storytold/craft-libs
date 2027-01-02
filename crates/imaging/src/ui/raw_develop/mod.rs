@@ -19,6 +19,7 @@ pub(crate) mod controls;
 pub(crate) mod filmstrip;
 mod grid;
 mod mixer;
+mod presets;
 mod preview;
 mod save_images;
 pub(crate) mod scopes;
@@ -249,7 +250,7 @@ impl RawDevelopOpen {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum RawDevelopEvent {
-    /// The settings changed.
+    /// The displayed raw's settings changed. Delivered before a pending filmstrip pick.
     Settings(Box<EditEvent<RawDevelopSettings>>),
     /// A filmstrip pick: the app keeps the current raw's settings and calls `show_item`.
     Show(usize),
@@ -361,6 +362,9 @@ enum Footer {
 
 /// A change the passes ask of the workspace, applied after the dialog has been shown.
 enum Action {
+    Preset(Option<usize>),
+    /// A comparison belongs to the displayed raw, even when the filmstrip selection changes.
+    PresetAmount(Box<EditEvent<RawDevelopSettings>>),
     /// An edit of the settings from the panel or the scope's tone zones.
     Edit(Box<EditEvent<RawDevelopSettings>>),
     /// The Auto button.
@@ -416,6 +420,7 @@ enum Action {
 /// automation surface queued (`set_json_field`) is reported once, by the first pass that runs after it.
 #[derive(Pattern)]
 pub struct RawDevelopWorkspace {
+    presets: Option<presets::Chooser>,
     subject: String,
     size: PixelSize,
     target: RawTarget,
@@ -503,6 +508,7 @@ impl RawDevelopWorkspace {
         }
         let items: Arc<Vec<Option<RawDevelopSettings>>> = Arc::new(open.filmstrip.iter().map(|item| item.settings.clone()).collect());
         Self {
+            presets: None,
             subject: open.subject,
             size: open.size,
             target: open.target,
@@ -690,6 +696,9 @@ impl RawDevelopWorkspace {
     ///
     /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
+        if let Some(presets) = &mut self.presets {
+            presets.clear();
+        }
         let left = self.current;
         let items = Arc::make_mut(&mut self.items);
         if let Some(slot) = items.get_mut(left) {
@@ -903,8 +912,8 @@ impl RawDevelopWorkspace {
     }
 
     /// Takes in one edit event of the panel or the scope strip: records it and moves the settings to what it says. A
-    /// finished edit changes the other selected raws too, in the same history step.
-    fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool, name: &Arc<str>) -> Vec<RawDevelopEvent> {
+    /// finished panel edit changes the other selected raws too. Preset previews stay on the displayed raw.
+    fn take_edit(&mut self, event: EditEvent<RawDevelopSettings>, alt: bool, name: &Arc<str>, sync_selection: bool) -> Vec<RawDevelopEvent> {
         let mut items = Vec::new();
         match &event {
             EditEvent::Begin { id, label, doc_key, .. } => {
@@ -916,7 +925,9 @@ impl RawDevelopWorkspace {
             }
             EditEvent::Set { before, after, label, doc_key, .. } => {
                 let was = Develop { settings: before.same().cloned().unwrap_or_else(|| self.settings.clone()), items: self.items.clone() };
-                items = self.sync(&was.settings, after);
+                if sync_selection {
+                    items = self.sync(&was.settings, after);
+                }
                 self.settings = after.clone();
                 self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), label.clone(), *doc_key));
                 self.diagnostic = None;
@@ -924,7 +935,9 @@ impl RawDevelopWorkspace {
             EditEvent::Commit { id, before, after, .. } => {
                 let before_release = self.develop();
                 let was = Develop { settings: before.same().cloned().unwrap_or_else(|| self.settings.clone()), items: self.items.clone() };
-                items = self.sync(&was.settings, after);
+                if sync_selection {
+                    items = self.sync(&was.settings, after);
+                }
                 self.settings = after.clone();
                 // A settings command, or a step, that ran during the gesture closed it: the commit is its own step then,
                 // so what it changed on the other raws can be undone.
@@ -936,7 +949,9 @@ impl RawDevelopWorkspace {
                 self.diagnostic = None;
             }
             EditEvent::Cancel { id, reason, before, .. } => {
-                if let Some(Mixed::Same(before)) = before {
+                if !reason.document_moved()
+                    && let Some(Mixed::Same(before)) = before
+                {
                     self.settings = before.clone();
                 }
                 self.history.record(&EditEvent::cancel(*id, *reason, None));
@@ -951,11 +966,22 @@ impl RawDevelopWorkspace {
 
     /// Steps the history and reports the step as a change of the settings named `name`.
     /// The other raws a step's edit changed step with it.
-    fn step(&mut self, step: Step, name: Arc<str>) -> Vec<RawDevelopEvent> {
+    fn step(&mut self, ctx: &Context, step: Step, name: Arc<str>) -> Vec<RawDevelopEvent> {
+        // EditHistory abandons an open gesture even on a miss. An unavailable
+        // automation step must leave the slider's original undo point intact.
+        if (step == Step::Undo && !self.history.can_undo()) || (step == Step::Redo && !self.history.can_redo()) {
+            return Vec::new();
+        }
         let before = self.settings.clone();
         let mut now = self.develop();
         if !self.history.step(&mut now, step) {
             return Vec::new();
+        }
+        if let Some(batch) = &mut self.batch {
+            batch.stepped = true;
+            batch.end_comparison |= before != now.settings;
+        } else {
+            self.finish_step(ctx, before != now.settings);
         }
         self.diagnostic = None;
         self.settings = now.settings;
@@ -963,6 +989,16 @@ impl RawDevelopWorkspace {
         let mut events = vec![RawDevelopEvent::Settings(Box::new(event))];
         events.extend(self.restore_items(now.items));
         events
+    }
+
+    // A refused batch restores history. Keep its gesture and preset comparison
+    // intact too, by applying these effects only after the batch succeeds.
+    fn finish_step(&mut self, ctx: &Context, end_comparison: bool) {
+        self.end_gesture(ctx, CancelReason::UndoDuringGesture);
+        craft_ui::runtime::edit::cancel_all(ctx, CancelReason::UndoDuringGesture);
+        if end_comparison && let Some(presets) = &mut self.presets {
+            presets.clear();
+        }
     }
 
     /// The result the button `finish` answers.
@@ -1104,6 +1140,8 @@ fn merge_changes(old: &serde_json::Value, new: &serde_json::Value, target: &mut 
 /// What a running batch of automation fields holds back until it succeeds.
 #[derive(Default)]
 struct Batch {
+    stepped: bool,
+    end_comparison: bool,
     /// A copy to announce.
     copied: bool,
     /// The options a Save Images started in the batch leaves for the next save, written once the batch succeeds.
@@ -1254,67 +1292,76 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let (before, floating_now) = (w.shows_before(), w.floating);
                 let (at, has_selection) = (w.hover, source.has_selection());
                 let (offers_save, save_on, progress) = (!w.save_formats.is_empty(), w.save_enabled(RawDevelopCommands::SaveImages), w.save_progress);
+                let mut chooser = w.presets.take();
                 FullWindowSide::new(words.settings.clone()).headerless().unscrolled().fill_rest().show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        if offers_save && save_images::save_button(ui, &save_words, save_on) {
-                            actions.borrow_mut().push(Action::Save(RawDevelopCommands::SaveImages));
-                        }
-                        sync::settings_button(ui, &words);
-                    });
-                    if let Some(progress) = progress
-                        && save_images::progress_row(ui, progress, &save_words)
-                    {
-                        actions.borrow_mut().push(Action::StopSaving);
-                    }
-                    let mut floating = floating_now;
-                    if let Some(state) = w.scope.as_mut()
-                        && !floating_now
-                    {
-                        let region = state.settings.selected_region;
-                        let mut out = None;
-                        source.scope(before, region, at, &mut |frame| {
-                            let strip = RawScopeStrip::new(&mut *state, frame.as_ref(), Bind::given(settings.clone()))
-                                .floating(Bind::bound(&mut floating))
-                                .has_selection(has_selection)
-                                .show(ui);
-                            out = Some(strip);
+                    let mut show_settings = |ui: &mut Ui| {
+                        Row::new().show(ui, |ui, _| {
+                            if offers_save && save_images::save_button(ui, &save_words, save_on) {
+                                actions.borrow_mut().push(Action::Save(RawDevelopCommands::SaveImages));
+                            }
+                            sync::settings_button(ui, &words);
                         });
-                        // A source that shows no frame still gets its strip.
-                        let strip = out.unwrap_or_else(|| {
-                            RawScopeStrip::new(&mut *state, None, Bind::given(settings.clone()))
-                                .floating(Bind::bound(&mut floating))
-                                .has_selection(has_selection)
-                                .show(ui)
+                        if let Some(progress) = progress
+                            && save_images::progress_row(ui, progress, &save_words)
+                        {
+                            actions.borrow_mut().push(Action::StopSaving);
+                        }
+                        let mut floating = floating_now;
+                        if let Some(state) = w.scope.as_mut()
+                            && !floating_now
+                        {
+                            let region = state.settings.selected_region;
+                            let mut out = None;
+                            source.scope(before, region, at, &mut |frame| {
+                                let strip = RawScopeStrip::new(&mut *state, frame.as_ref(), Bind::given(settings.clone()))
+                                    .floating(Bind::bound(&mut floating))
+                                    .has_selection(has_selection)
+                                    .show(ui);
+                                out = Some(strip);
+                            });
+                            // A source that shows no frame still gets its strip.
+                            let strip = out.unwrap_or_else(|| {
+                                RawScopeStrip::new(&mut *state, None, Bind::given(settings.clone()))
+                                    .floating(Bind::bound(&mut floating))
+                                    .has_selection(has_selection)
+                                    .show(ui)
+                            });
+                            actions.borrow_mut().extend(strip.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
+                        }
+                        // Scroll only the controls so the docked histogram stays in view. The wheel and a trackpad scroll
+                        // them and never move a value, focused or not (photocraft#23834).
+                        let controls = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                            with_env(
+                                ui,
+                                |set| set.wheel = Some(WheelScope::Scroll),
+                                |ui| {
+                                    let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
+                                    if let Some(demosaic) = demosaic {
+                                        panel = panel.demosaic(demosaic);
+                                    }
+                                    panel.show(ui)
+                                },
+                            )
                         });
-                        actions.borrow_mut().extend(strip.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
-                    }
-                    // Scroll only the controls so the docked histogram stays in view. The wheel and a trackpad scroll
-                    // them and never move a value, focused or not (photocraft#23834).
-                    let controls = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                        with_env(
-                            ui,
-                            |set| set.wheel = Some(WheelScope::Scroll),
-                            |ui| {
-                                let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
-                                if let Some(demosaic) = demosaic {
-                                    panel = panel.demosaic(demosaic);
-                                }
-                                panel.show(ui)
-                            },
-                        )
-                    });
-                    if let Some(out) = controls.inner {
-                        let mut queued = actions.borrow_mut();
-                        queued.extend(out.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
-                        if out.auto {
-                            queued.push(Action::Auto);
+                        if let Some(out) = controls.inner {
+                            let mut queued = actions.borrow_mut();
+                            queued.extend(out.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
+                            if out.auto {
+                                queued.push(Action::Auto);
+                            }
+                            if let Some(next) = out.demosaic {
+                                queued.push(Action::Demosaic(next));
+                            }
                         }
-                        if let Some(next) = out.demosaic {
-                            queued.push(Action::Demosaic(next));
-                        }
+                        w.floating = floating;
+                    };
+                    if let Some(presets) = &mut chooser {
+                        presets.show(ui, &words, &settings, &actions, show_settings);
+                    } else {
+                        show_settings(ui);
                     }
-                    w.floating = floating;
                 });
+                w.presets = chooser;
             })
             .show(ui, |ui, cx| {
                 let mut guard = ws.borrow_mut();
@@ -1637,13 +1684,34 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
 
         let output = shown.output;
         let mut events = std::mem::take(&mut self.queued);
+        let mut stepped = false;
         for step in actions.borrow().iter().filter_map(|action| if let Action::Step(step) = action { Some(*step) } else { None }) {
-            events.extend(self.step(step, Arc::from(words.name.as_str())));
+            let changes = self.step(&ctx, step, Arc::from(words.name.as_str()));
+            stepped |= !changes.is_empty();
+            events.extend(changes);
         }
         for action in actions.into_inner() {
             match action {
-                Action::Edit(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.name.as_str()))),
+                // Drop cancelled gesture events and edits based on superseded settings.
+                // A discrete edit is still valid when history only changed other raws.
+                Action::Edit(event) | Action::PresetAmount(event)
+                    if stepped && !matches!(&*event, EditEvent::Set { before, .. } if before.same() == Some(&self.settings)) =>
+                {
+                    continue;
+                }
+                Action::Edit(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.name.as_str()), true)),
+                Action::PresetAmount(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.preset_amount.as_str()), false)),
                 Action::Demosaic(demosaic) => events.extend(self.set_demosaic(demosaic)),
+                Action::Preset(index) => {
+                    let message = match self.choose_preset(&words, index) {
+                        Ok(()) => index
+                            .and_then(|i| self.presets.as_ref()?.names.get(i).cloned())
+                            .unwrap_or_else(|| words.remove_preset.as_str().to_owned()),
+                        Err(e) => e,
+                    };
+                    announce(&ctx, message, Politeness::Polite);
+                    ctx.request_repaint();
+                }
                 Action::Auto => self.run_auto(source, Arc::from(words.auto.as_str())),
                 Action::Show(index) => events.push(RawDevelopEvent::Show(index)),
                 Action::Settings(command) => self.run_settings(&ctx, command, &words),
@@ -1658,8 +1726,15 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Action::Rate(keys, stars) => self.mark(Mark::Rating(stars), &keys),
                 Action::Step(_) => {}
             }
+            // Preset and settings commands enqueue their notifications. Flush
+            // each before a later panel or scope edit reports directly.
+            events.append(&mut self.queued);
         }
-        events.append(&mut self.queued);
+        // Settings has no photo index. A host may switch photos as soon as it
+        // receives Show, including when automation queued the pick before this pass.
+        if let Some(first) = events.iter().position(|e| matches!(e, RawDevelopEvent::Show(_))) {
+            events[first..].sort_by_key(|e| !matches!(e, RawDevelopEvent::Settings(_)));
+        }
         self.save_scope(&ctx);
         self.save_browse(&ctx);
         self.announce_selection(&ctx, &words);
@@ -1762,8 +1837,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             "undo" | "redo" => {
                 if flag(field, &value)? {
                     let step = if field == "undo" { Step::Undo } else { Step::Redo };
-                    self.end_gesture(ctx, CancelReason::UndoDuringGesture);
-                    let events = self.step(step, Arc::from(words.name.as_str()));
+                    let events = self.step(ctx, step, Arc::from(words.name.as_str()));
                     self.queued.extend(events);
                 }
                 Ok(())
@@ -1936,6 +2010,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
         }
         let batch = self.batch.take().unwrap_or_default();
+        if batch.stepped {
+            self.finish_step(ctx, batch.end_comparison);
+        }
         self.save_scope(ctx);
         if let Some(options) = batch.save_options {
             set_saved_value(ctx, &SAVE_OPTIONS_KEY, Some(options));
@@ -1951,10 +2028,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let _ = (ctx, source);
         // A curve passes as stored or as the shown raw opened with it (Reset to Open after an edit reached it beside
         // another raw), so an older curve stays confirmable.
-        let opened = self.opened_of(self.current);
-        if self.settings.validate_changes(&self.stored).is_err() {
-            self.settings.validate_changes(&opened).ok()?;
-        }
+        self.validate_current(&self.settings).ok()?;
         Some(self.result(self.target.accept()))
     }
 }
@@ -2002,6 +2076,10 @@ impl RawDevelopWorkspace {
             return self.settings.clone();
         }
         self.items.get(index).cloned().flatten().unwrap_or_default()
+    }
+
+    fn validate_current(&self, next: &RawDevelopSettings) -> Result<(), String> {
+        next.validate_changes(&self.stored).or_else(|_| next.validate_changes(&self.opened_of(self.current)))
     }
 
     /// The settings raw `index` had when the window opened: its tile's, or the workspace's without a filmstrip.

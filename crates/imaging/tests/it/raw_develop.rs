@@ -562,3 +562,358 @@ fn a_tone_zone_drag_moves_exposure_from_where_it_started() {
     let moved = exposure(&host);
     assert!((moved - 3.0).abs() < 0.01, "the drag counts from the press, a rerun pass inside a frame included: {moved}");
 }
+
+#[trial]
+fn user_presets_compare_without_stacking_and_restore_the_original() {
+    let start = RawDevelopSettings { contrast: 12., ..Default::default() };
+    let mut w = RawDevelopWorkspace::new(RawDevelopOpen::new("Test", PixelSize::new(4, 4), RawTarget::Filter, start.clone()));
+    w.set_presets(vec!["One".into(), "Two".into(), "Broken".into()], |i, base| {
+        let mut next = base.clone();
+        match i {
+            0 => next.exposure = 1.,
+            1 => next.contrast = -7.,
+            _ => return Err("bad preset".into()),
+        }
+        Ok((next, vec![]))
+    });
+    let words = craft_imaging::ui::raw_develop::RawDevelopWords::default();
+    w.choose_preset(&words, Some(0)).unwrap();
+    assert_eq!(w.session().exposure, 1.);
+    assert!(w.choose_preset(&words, Some(2)).is_err());
+    assert_eq!(w.session().exposure, 1.);
+    w.choose_preset(&words, Some(1)).unwrap();
+    assert_eq!((w.session().exposure, w.session().contrast), (start.exposure, -7.));
+    w.choose_preset(&words, None).unwrap();
+    assert_eq!(w.session(), &start);
+}
+
+fn preset_harness(start: RawDevelopSettings, full: RawDevelopSettings) -> super::raw_develop_sync::Harness {
+    let items = vec![RawFilmItem::new("A").settings(start.clone()), RawFilmItem::new("B").settings(RawDevelopSettings::default())];
+    let mut h =
+        super::raw_develop_sync::Harness::new(RawDevelopOpen::new("A", PixelSize::new(400, 200), RawTarget::OpenRaw, start).filmstrip(items, 0));
+    h.with(|hosted| {
+        let w = hosted.workspace_mut();
+        w.set_presets(vec!["Look".into()], move |_, _| Ok((full.clone(), vec![])));
+        w.choose_preset(&Default::default(), Some(0)).unwrap();
+    });
+    h.fixture.idle(8);
+    h
+}
+
+#[trial]
+fn user_presets_do_not_transfer_edits_when_the_selection_changes() {
+    let base = RawDevelopSettings { exposure: 0.5, ..Default::default() };
+    let full = RawDevelopSettings { exposure: 1., ..Default::default() };
+    let mut h = preset_harness(base.clone(), full);
+    let other = h.item(1);
+    h.select(&[1]);
+    h.with(|hosted| hosted.workspace_mut().choose_preset(&Default::default(), None)).unwrap();
+    assert_eq!(h.item(0), base);
+    assert_eq!(h.item(1), other);
+    h.with(|hosted| hosted.workspace_mut().choose_preset(&Default::default(), Some(0))).unwrap();
+    h.fixture.idle(6);
+    nudge(&mut h.fixture, "Amount");
+    assert!(h.item(0).exposure > 1.);
+    assert_eq!(h.item(1), other);
+    assert!(super::raw_develop_sync::reported(&h.events(), 1).is_none());
+}
+
+#[trial]
+fn user_presets_accept_a_preserved_opening_curve_but_reject_a_new_invalid_one() {
+    let legacy = RawDevelopSettings { point_curve: vec![[128., 140.]], ..Default::default() };
+    let mut w = RawDevelopWorkspace::new(open(RawTarget::OpenRaw).filmstrip(vec![RawFilmItem::new("A").settings(legacy.clone())], 0));
+    w.show_item(0, Default::default(), Default::default(), None);
+    w.load(&egui::Context::default(), legacy.clone());
+    w.set_presets(vec!["Exposure".into(), "Malformed".into()], |index, base| {
+        let mut next = base.clone();
+        next.exposure = 1.;
+        if index == 1 {
+            next.point_curve = vec![[1., 2.]];
+        }
+        Ok((next, vec![]))
+    });
+    w.choose_preset(&Default::default(), Some(0)).unwrap();
+    assert!(w.choose_preset(&Default::default(), Some(1)).is_err());
+    assert_eq!(w.session().point_curve, legacy.point_curve);
+    assert_eq!(w.session().exposure, 1.);
+}
+
+#[trial]
+fn user_presets_blend_the_starting_bend_and_keep_legacy_edits_confirmable() {
+    let dense = |offset: f32| {
+        (0..16)
+            .map(|i| {
+                let x = offset + 16. * i as f32;
+                [x, if i == 8 { 200. } else { x }]
+            })
+            .collect::<Vec<_>>()
+    };
+    for (curve, line) in
+        [(vec![[0., 0.], [128., 200.], [255., 255.]], vec![[0., 0.], [255., 255.]]), (vec![[128., 140.]], vec![]), (dense(0.), dense(8.))]
+    {
+        let start = RawDevelopSettings {
+            point_curve: curve.clone(),
+            point_curve_red: curve.clone(),
+            point_curve_green: curve.clone(),
+            point_curve_blue: curve.clone(),
+            ..Default::default()
+        };
+        let full = RawDevelopSettings {
+            point_curve: line.clone(),
+            point_curve_red: line.clone(),
+            point_curve_green: line.clone(),
+            point_curve_blue: line,
+            exposure: 1.,
+            ..Default::default()
+        };
+        let mut h = preset_harness(start.clone(), full.clone());
+        assert_eq!(h.item(0), full);
+        let row = slider(&h.fixture, "Amount");
+        h.fixture.click_at(row.center() - Vec2::new(40., 0.)).idle(5);
+        let mid = h.item(0);
+        assert!(mid.exposure > 0. && mid.exposure < 1.);
+        mid.validate().unwrap();
+        for points in [&mid.point_curve, &mid.point_curve_red, &mid.point_curve_green, &mid.point_curve_blue] {
+            if curve.len() == 1 {
+                assert!(points.iter().all(|[x, y]| (x - y).abs() < 0.001));
+            } else if curve.len() == 3 {
+                assert!(points.iter().any(|[x, y]| *x == 128. && *y > 128. && *y < 200.), "{points:?}");
+            }
+        }
+        h.fixture.click_at(egui::pos2(row.rect.left() + 1., row.center().y)).idle(4);
+        assert_eq!(h.item(0), start);
+    }
+}
+
+#[trial]
+fn user_presets_wheel_over_focused_amount_keeps_the_preview() {
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    nudge(&mut h.fixture, "Amount");
+    let set = h.item(0);
+    assert!(set.exposure > 1.);
+    for turn in [pointer::wheel, pointer::trackpad] {
+        let row = slider(&h.fixture, "Amount");
+        h.fixture.frame(vec![pointer::moved(row.center())]).frame(vec![turn(-160.)]).idle(6);
+        assert_eq!(h.item(0).exposure, set.exposure);
+    }
+}
+
+#[trial]
+fn user_presets_undo_supersedes_amount_motion_and_release_in_the_same_frame() {
+    for release in [false, true] {
+        let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+        let start = slider(&h.fixture, "Amount").center();
+        h.fixture.drag_hold_at(start, Vec2::new(20., 0.));
+        let held = h.item(0).exposure;
+        assert!(held > 1.);
+        let end = start + Vec2::new(45., 0.);
+        let key = |pressed| Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed, repeat: false, modifiers: Modifiers::COMMAND };
+        let mut events = vec![key(true), pointer::moved(end)];
+        if release {
+            events.push(pointer::release(end));
+        }
+        h.fixture.hold(Modifiers::COMMAND).frame(events).frame(vec![key(false)]).hold(Modifiers::NONE);
+        if !release {
+            let after = start + Vec2::new(60., 0.);
+            h.fixture.frame(vec![pointer::moved(after)]);
+            assert_eq!(h.item(0).exposure, 0., "drag motion after undo stays cancelled");
+            h.fixture.release_at(after);
+        }
+        h.fixture.idle(4);
+        assert_eq!(h.item(0).exposure, 0., "undo wins over the queued slider edit");
+        assert!(h.named(Role::SLIDER, "Amount").is_none());
+        h.set("redo", serde_json::json!(true)).unwrap();
+        assert_eq!(h.item(0).exposure, held, "the release left redo intact");
+    }
+}
+
+#[trial]
+fn user_presets_refused_batch_keeps_the_comparison() {
+    use craft_ui::dialog::StackDialog as _;
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    let start = slider(&h.fixture, "Amount").center();
+    h.fixture.drag_hold_at(start, Vec2::new(20., 0.));
+    let before = h.item(0);
+    assert!(before.exposure > 1.);
+    let ctx = h.fixture.ctx().clone();
+    let fields = [("undo".to_owned(), serde_json::json!(true)), ("select".to_owned(), serde_json::json!([99]))];
+    assert!(h.with(|hosted| hosted.set_json_fields(&ctx, &fields)).is_err());
+    h.fixture.idle(3);
+    assert_eq!(h.item(0), before);
+    assert!(h.named(Role::SLIDER, "Amount").is_some());
+    let end = start + Vec2::new(45., 0.);
+    h.fixture.frame(vec![pointer::moved(end)]).release_at(end).idle(2);
+    assert!(h.item(0).exposure > before.exposure, "the refused batch leaves the drag live");
+    h.with(|hosted| hosted.workspace_mut().choose_preset(&Default::default(), None)).unwrap();
+    assert_eq!(h.item(0).exposure, 0.);
+
+    h.with(|hosted| hosted.workspace_mut().choose_preset(&Default::default(), Some(0))).unwrap();
+    h.with(|hosted| hosted.set_json_fields(&ctx, &fields[..1])).unwrap();
+    h.fixture.idle(3);
+    assert_eq!(h.item(0).exposure, 0.);
+    assert!(h.named(Role::SLIDER, "Amount").is_none(), "a successful batch ends the comparison");
+}
+
+#[trial]
+fn user_presets_report_the_edit_before_a_queued_photo_change() {
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    let _ = h.events();
+    let ctx = h.fixture.ctx().clone();
+    h.with(|hosted| {
+        let source = hosted.source().clone();
+        let w = hosted.workspace_mut();
+        w.set_json_field(&ctx, &*source, "show", serde_json::json!(1)).unwrap();
+        w.choose_preset(&Default::default(), None).unwrap();
+    });
+    h.fixture.idle(3);
+    let events = h.events();
+    let edited = events.iter().position(|event| matches!(event, RawDevelopEvent::Settings(_))).unwrap();
+    let switch = events.iter().position(|event| matches!(event, RawDevelopEvent::Show(1))).unwrap();
+    assert!(edited < switch, "the host still needs to be showing the edited photo");
+}
+
+#[trial]
+fn user_presets_removal_supersedes_an_amount_edit_in_the_same_pass() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    let remove = h.named(Role::BUTTON, "Remove preset").unwrap();
+    let amount = slider(&h.fixture, "Amount");
+    let click = access_request_on(AccessActionKind::Click, &remove);
+    let adjust = access_request_on(AccessActionKind::SetValue(150.), &amount);
+    h.fixture.frame(vec![click, adjust]).idle(3);
+    assert!(h.named(Role::SLIDER, "Amount").is_none());
+    assert_eq!(h.item(0).exposure, 0., "Remove restores the starting edit");
+    h.set("undo", serde_json::json!(true)).unwrap();
+    assert_eq!(h.item(0).exposure, 1., "only Remove entered history");
+}
+
+#[trial]
+fn user_presets_undo_on_another_raw_keeps_an_independent_discrete_edit() {
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    h.click(Role::BUTTON, "Settings");
+    h.select(&[1]);
+    h.set("syncSettings", serde_json::json!(["light"])).unwrap();
+    assert_eq!(h.item(1).exposure, 1.);
+    h.select(&[0]);
+    h.focus_canvas();
+    let edit = access_request_on(AccessActionKind::Increment, &slider(&h.fixture, "Contrast"));
+    let key = |pressed| Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed, repeat: false, modifiers: Modifiers::COMMAND };
+    h.fixture.hold(Modifiers::COMMAND).frame(vec![key(true), edit]).frame(vec![key(false)]).hold(Modifiers::NONE).idle(2);
+    assert_eq!(h.item(1).exposure, 0., "undo reverted the sync");
+    assert!(h.item(0).contrast > 0., "the displayed raw still accepts an edit");
+    h.set("undo", serde_json::json!(true)).unwrap();
+    assert_eq!(h.item(0).contrast, 0.);
+    assert_eq!(h.item(1).exposure, 0.);
+}
+
+#[trial]
+fn user_presets_only_a_successful_undo_batch_cancels_a_canvas_drag() {
+    use craft_ui::dialog::StackDialog as _;
+    for refused in [true, false] {
+        let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+        let start = focus_canvas(&mut h.fixture).center();
+        h.fixture.key(Key::S, Modifiers::NONE).idle(2);
+        let by = Vec2::new(20., 0.);
+        h.fixture.drag_hold_at(start, by);
+        let ctx = h.fixture.ctx().clone();
+        let mut fields = vec![("undo".to_owned(), serde_json::json!(true))];
+        if refused {
+            fields.push(("select".to_owned(), serde_json::json!([99])));
+        }
+        assert_eq!(h.with(|hosted| hosted.set_json_fields(&ctx, &fields)).is_err(), refused);
+        h.fixture.release_at(start + by).idle(2);
+        assert_eq!(h.fields()["samplerReadouts"].as_array().unwrap().len(), usize::from(refused));
+    }
+}
+
+#[trial]
+fn user_presets_report_selection_and_floating_scope_edits_in_order() {
+    use craft_behavior::EditEvent;
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::with_histogram()));
+    fixture.idle(10);
+    let float = fixture.by_label("Float").unwrap();
+    fixture.click(&float).idle(6);
+    host.borrow_mut()
+        .get_mut::<Hosted>()
+        .unwrap()
+        .workspace_mut()
+        .set_presets(vec!["Bright".into()], |_, base| Ok((RawDevelopSettings { exposure: 2., ..base.clone() }, vec![])));
+    fixture.idle(6);
+    let zone = slider(&fixture, "Exposure");
+    let start = zone.center();
+    fixture.drag_hold_at(start, Vec2::new(8., 0.));
+    let _ = host.borrow_mut().get_mut::<Hosted>().unwrap().take_events();
+    let pick = access_request_on(AccessActionKind::Click, &fixture.by_label("Bright").unwrap());
+    let end = start + Vec2::new(20., 0.);
+    fixture.frame(vec![pick, pointer::moved(end)]);
+    let events = host.borrow_mut().get_mut::<Hosted>().unwrap().take_events();
+    let edits: Vec<_> = events
+        .iter()
+        .filter_map(|event| {
+            let RawDevelopEvent::Settings(edit) = event else { return None };
+            match &**edit {
+                EditEvent::Set { after, .. } | EditEvent::Update { value: after, .. } => Some(after.exposure),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(edits.len(), 2, "the zone and the preset both reported");
+    assert!(edits.contains(&2.));
+    assert_eq!(edits.last(), Some(&exposure(&host)), "the last notification matches the workspace");
+    fixture.release_at(end);
+}
+
+#[trial]
+fn raw_develop_unavailable_history_step_preserves_a_slider_drag() {
+    for field in ["undo", "redo"] {
+        let mut h = super::raw_develop_sync::Harness::new(open(RawTarget::OpenRaw));
+        let start = slider(&h.fixture, "Contrast").center();
+        let before = h.item(0).contrast;
+        h.fixture.drag_hold_at(start, Vec2::new(20., 0.));
+        let held = h.item(0).contrast;
+        assert_ne!(held, before);
+        h.set(field, serde_json::json!(true)).unwrap();
+        let end = start + Vec2::new(45., 0.);
+        h.fixture.frame(vec![pointer::moved(end)]).release_at(end).idle(2);
+        let after = h.item(0).contrast;
+        assert_ne!(after, held);
+        h.set("undo", serde_json::json!(true)).unwrap();
+        assert_eq!(h.item(0).contrast, before, "one undo restores the start of the drag");
+        h.set("redo", serde_json::json!(true)).unwrap();
+        assert_eq!(h.item(0).contrast, after);
+    }
+}
+
+#[trial]
+fn user_presets_report_paste_before_a_same_pass_amount_edit() {
+    use craft_behavior::EditEvent;
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    let mut h = preset_harness(Default::default(), RawDevelopSettings { exposure: 1., ..Default::default() });
+    h.key(Key::C, Modifiers::COMMAND);
+    nudge(&mut h.fixture, "Amount");
+    assert!(h.enabled("pasteSettings"));
+    h.focus_canvas();
+    let _ = h.events();
+    let paste = Event::Key { key: Key::V, physical_key: Some(Key::V), pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+    let adjust = access_request_on(AccessActionKind::SetValue(150.), &slider(&h.fixture, "Amount"));
+    h.fixture.hold(Modifiers::COMMAND).frame(vec![paste, adjust]).hold(Modifiers::NONE);
+    let edits: Vec<_> = h
+        .events()
+        .iter()
+        .filter_map(|event| {
+            if let RawDevelopEvent::Settings(edit) = event
+                && let EditEvent::Set { after, .. } = &**edit
+            {
+                Some(after.exposure)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(h.item(0).exposure, 1.5);
+    assert_eq!(edits, [1., 1.5], "the host sees paste and then the final Amount");
+}
