@@ -100,3 +100,32 @@ fn object_stream_and_parsed_container_budgets_are_job_wide() {
     assert!(budget.parsed(&lx).is_none());
     assert!(budget.exhausted);
 }
+
+#[trial]
+fn a_spent_budget_on_a_huge_page_tree_is_reported_as_a_limit() {
+    let pages = 30_000usize;
+    let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 3)).collect();
+    let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>")];
+    for _ in 0..pages {
+        objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 << /Type /Font >> >> >> >>".to_string());
+    }
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objects.len() + 1).as_bytes());
+    for offset in &offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n\r\n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    match read(&pdf) {
+        Err(Error::Spool(message)) => {
+            assert!(message.contains("budget was exceeded"), "{message}");
+            assert!(!message.contains("missing"), "{message}");
+        }
+        other => panic!("expected the budget error, got {:?}", other.map(|s| s.sheets.len())),
+    }
+}

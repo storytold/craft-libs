@@ -57,6 +57,9 @@ pub(super) struct Inherited {
     pub(super) resources: Option<Arc<Obj>>,
 }
 
+/// A spent job-wide budget makes later objects unreadable; say so instead of blaming the file.
+const BUDGET_SPENT: &str = "the parser memory budget was exceeded";
+
 /// Read the sheets of a print-ready PDF.
 pub(crate) fn read(data: &[u8]) -> Result<Sheets<'_>, Error> {
     let start = startxref(data).ok_or_else(|| unreadable("no cross-reference table"))?;
@@ -111,7 +114,9 @@ pub(crate) fn read(data: &[u8]) -> Result<Sheets<'_>, Error> {
             }
             _ => None,
         };
-        let mut dict = reader.resolve(&node).and_then(|d| d.dict().cloned()).ok_or_else(|| unreadable("a page is missing"))?;
+        let Some(mut dict) = reader.resolve(&node).and_then(|d| d.dict().cloned()) else {
+            return Err(unreadable(if reader.budget.exhausted { BUDGET_SPENT } else { "a page is missing" }));
+        };
         // A null value is the same as no entry (ISO 32000-1, 7.3.9), so it inherits.
         let own = |key: &[u8]| get(&dict, key).filter(|v| **v != Obj::Null).cloned().map(Arc::new);
         let parent_resources = inherited.resources.clone();
@@ -136,11 +141,13 @@ pub(crate) fn read(data: &[u8]) -> Result<Sheets<'_>, Error> {
         if let Some(unit) = get(&dict, b"UserUnit") {
             let unit = reader.resolve(unit).and_then(|u| u.num());
             if unit != Some(1.0) {
-                return Err(unreadable("nondefault or invalid UserUnit is not supported"));
+                return Err(unreadable(if reader.budget.exhausted { BUDGET_SPENT } else { "nondefault or invalid UserUnit is not supported" }));
             }
         }
         if let Some(contents) = get(&dict, b"Contents").cloned() {
-            let resolved = reader.resolve(&contents).ok_or_else(|| unreadable("page content is missing"))?;
+            let Some(resolved) = reader.resolve(&contents) else {
+                return Err(unreadable(if reader.budget.exhausted { BUDGET_SPENT } else { "page content is missing" }));
+            };
             // An indirect array can live in an object stream. Keep only its stream
             // references in the wrapper; an array reference there renders blank.
             if let Obj::Array(items) = resolved {
@@ -193,7 +200,7 @@ pub(crate) fn read(data: &[u8]) -> Result<Sheets<'_>, Error> {
         sheets.push(Sheet { obj, dict, media, bounds, resources, rotate, print_annotations_safe, annotated });
     }
     if reader.budget.exhausted {
-        return Err(unreadable("the parser memory budget was exceeded"));
+        return Err(unreadable(BUDGET_SPENT));
     }
     if sheets.is_empty() {
         return Err(Error::Spool("the print-ready PDF has no pages".into()));
