@@ -521,7 +521,7 @@ fn group_by_first_point<C: AsRef<[P]>>(contours: &[C], limits: &Limits) -> Resul
 /// hole of its `parent`, or left out without one.
 fn assemble(cs: Vec<Vec<P>>, depth: &[usize], parent: &[Option<usize>]) -> Result<Vec<Outline>> {
     let n = cs.len();
-    let even = |i: usize| depth[i] % 2 == 0;
+    let even = |i: usize| depth[i].is_multiple_of(2);
     let mut outlines: Vec<Outline> = try_vec(n, "outlines")?;
     let mut slot = try_filled(n, usize::MAX, "outline slots")?;
     let mut order = try_collect(0..n, "contour order")?;
