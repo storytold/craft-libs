@@ -419,10 +419,6 @@ fn formatting_revisions_round_trip_through_wordml2003() {
 /// The 2003 format has no equations: each is saved as its linear-format text, in its place.
 #[test]
 fn equations_keep_their_text() {
-    let eq = |linear: &str, display| {
-        let math = Math { nodes: parse_linear(linear), ..Default::default() };
-        InlineObject::Equation { linear: linear.into(), display, math }
-    };
     let mut inline = Paragraph::with_text("so  holds", CharProps::default());
     inline.insert_object(3, eq("a/b", false), &CharProps::default()).unwrap();
     let mut display = Paragraph::with_text("", CharProps::default());
@@ -432,4 +428,46 @@ fn equations_keep_their_text() {
     let back = read_xml(&write_wordml2003(&d).expect("write")).expect("read");
     let text: Vec<&str> = paras(&back).iter().map(|p| p.text.as_str()).collect();
     assert_eq!(text, ["so a/b holds", "x^2=1<2"]);
+}
+
+/// A display equation stands on its own line, also next to another one and inside a tracked change, and a deleted one is
+/// deleted text (`w:delText`), or readers would show it.
+#[test]
+fn display_equations_keep_their_lines_and_deletions() {
+    let mut d = Document::new();
+    for kind in [RevisionKind::Delete, RevisionKind::Insert] {
+        d.revisions.push(Revision { kind, author: "Ada".into(), date: String::new(), move_name: None, date_utc: None });
+    }
+    let (deleted, inserted) = (CharProps { del: Some(0), ..Default::default() }, CharProps { ins: Some(1), ..Default::default() });
+    let mut p = Paragraph::new();
+    for (linear, props) in [("x=1", &CharProps::default()), ("y=2", &CharProps::default()), ("z=3", &deleted), ("w=4", &deleted), ("v=5", &inserted)]
+    {
+        let end = p.len();
+        p.insert_object(end, eq(linear, true), props).unwrap();
+    }
+    let mut mixed = Paragraph::new();
+    for display in [true, false] {
+        let end = mixed.len();
+        mixed.insert_object(end, eq("a=1", display), &CharProps::default()).unwrap();
+        let end = mixed.len();
+        mixed.insert_text(end, " or ", &CharProps::default()).unwrap();
+    }
+    d.body = vec![para_block(p), para_block(mixed)];
+    let xml = write_wordml2003(&d).expect("write");
+    let written = String::from_utf8(xml.clone()).unwrap();
+    for (text, tag) in [("x=1", "w:t"), ("z=3", "w:delText"), ("w=4", "w:delText"), ("v=5", "w:t")] {
+        assert!(written.contains(&format!("<{tag}>{text}</{tag}>")), "{text} is not in {tag}: {written}");
+    }
+    let back = read_xml(&xml).expect("read");
+    let all = paras(&back);
+    let lines: Vec<&str> = all[0].text.lines().collect();
+    assert_eq!(lines, ["x=1", "y=2", "z=3", "w=4", "v=5"]);
+    assert_eq!(all[1].text, "a=1 or a=1 or ");
+    let at = |t: &str| all[0].props_of_char(all[0].text.find(t).unwrap());
+    assert!(at("z=3").del.is_some() && at("w=4").del.is_some() && at("x=1").del.is_none());
+}
+
+fn eq(linear: &str, display: bool) -> InlineObject {
+    let math = Math { nodes: parse_linear(linear), ..Default::default() };
+    InlineObject::Equation { linear: linear.into(), display, math }
 }

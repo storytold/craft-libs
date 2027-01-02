@@ -7,7 +7,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-docx: equations keep their text in Word 2003 XML
 
 - `write_wordml2003` dropped every equation without a trace. Word 2003 XML has no equations, so each is now saved as its
-  linear-format text (`a/b`), as RTF export does.
+  linear-format text (`a/b`), as RTF export does. Display equations keep a line each, and deleted ones are deleted text.
 
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 

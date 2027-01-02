@@ -105,13 +105,15 @@ fn plain(name: &str, kids: Vec<Node>) -> El {
     El { name: name.into(), attrs: Vec::new(), kids }
 }
 
-/// An `m:oMath` as a run of its linear-format text: the 2003 format has no equations.
-fn equation(e: &El) -> Vec<Node> {
-    let text = craft_math::math::to_linear(&crate::read::math::read_omath(e, MathJc::default()).nodes);
-    if text.trim().is_empty() {
-        return Vec::new();
-    }
-    vec![Node::El(plain("w:r", vec![Node::El(plain("w:t", vec![Node::Text(text)]))]))]
+/// What an equation's run depends on beyond the equation: each paragraph starts with none of it.
+#[derive(Clone, Copy, Default)]
+struct InPara {
+    /// Inside a deletion (or the source of a move).
+    deleted: bool,
+    /// Inside an `m:oMathPara`.
+    display: bool,
+    /// Nothing visible since the last display equation.
+    after_display: bool,
 }
 
 fn attr_el(name: &str, attrs: &[(&str, &str)]) -> El {
@@ -175,6 +177,8 @@ struct Conv<'a> {
     inlined_bytes: usize,
     /// A header or footer did not fit in `MAX_INLINED_BYTES`; the export fails.
     over_budget: bool,
+    /// Where in a paragraph the walk is.
+    at: InPara,
 }
 
 impl<'a> Conv<'a> {
@@ -223,6 +227,7 @@ impl<'a> Conv<'a> {
             hf_in_effect: HashMap::new(),
             inlined_bytes: 0,
             over_budget: false,
+            at: InPara::default(),
         }
     }
 
@@ -261,8 +266,13 @@ impl<'a> Conv<'a> {
             // A VML fallback is kept for what the modern drawing could not be.
             "mc:AlternateContent" => return e.child("mc:Fallback").map(|c| self.kids(c, rels, parent, depth)).unwrap_or_default(),
             "w:object" | "w:txbxContent" => return Vec::new(),
-            "m:oMathPara" => return self.equation_group(e, rels, depth),
-            "m:oMath" => return equation(e),
+            "m:oMathPara" => {
+                let outer = std::mem::replace(&mut self.at.display, true);
+                let out = self.kids(e, rels, name, depth);
+                self.at.display = outer;
+                return out;
+            }
+            "m:oMath" => return self.equation(e),
             "w:footnoteReference" | "w:endnoteReference" => return self.note(e, depth),
             "w:commentReference" => return self.comment(e, depth),
             "w:commentRangeStart" | "w:commentRangeEnd" | "w:bookmarkStart" | "w:bookmarkEnd" => return self.range_marker(e),
@@ -302,20 +312,33 @@ impl<'a> Conv<'a> {
                 return Vec::new();
             }
         }
-        el.kids = self.kids(e, rels, name, depth);
+        if name == "w:p" {
+            let outer = std::mem::take(&mut self.at);
+            el.kids = self.kids(e, rels, name, depth);
+            self.at = outer;
+        } else {
+            el.kids = self.kids(e, rels, name, depth);
+        }
+        if name == "w:r" && el.els().any(|k| k.name != "w:rPr") {
+            self.at.after_display = false;
+        }
         vec![Node::El(el)]
     }
 
-    /// The equations of an `m:oMathPara`, each on its own line.
-    fn equation_group(&mut self, e: &El, rels: &Rels, depth: usize) -> Vec<Node> {
-        let mut out = Vec::new();
-        for n in self.kids(e, rels, "m:oMathPara", depth) {
-            if !out.is_empty() {
-                out.push(Node::El(plain("w:r", vec![Node::El(plain("w:br", Vec::new()))])));
-            }
-            out.push(n);
+    /// An `m:oMath` as a run of its linear-format text: the 2003 format has no equations. A display
+    /// equation right after another one starts a new line, as it does in the document.
+    fn equation(&mut self, e: &El) -> Vec<Node> {
+        let text = craft_math::math::to_linear(&crate::read::math::read_omath(e, MathJc::default()).nodes);
+        if text.trim().is_empty() {
+            return Vec::new();
         }
-        out
+        let mut kids = Vec::new();
+        if self.at.display && self.at.after_display {
+            kids.push(Node::El(plain("w:br", Vec::new())));
+        }
+        kids.push(Node::El(text_el(if self.at.deleted { "w:delText" } else { "w:t" }, &text)));
+        self.at.after_display = self.at.display;
+        vec![Node::El(plain("w:r", kids))]
     }
 
     /// A `wordml://` name for the picture at package path `target`, queueing its `w:binData` the
@@ -493,8 +516,12 @@ impl<'a> Conv<'a> {
 
     /// Tracked insertions and deletions (moves become a deletion and an insertion).
     fn revision(&mut self, e: &El, rels: &Rels, parent: &str, depth: usize) -> Vec<Node> {
-        let ty = if matches!(e.name.as_str(), "w:ins" | "w:moveTo") { "Word.Insertion" } else { "Word.Deletion" };
-        self.tracked_annotation(e, ty, rels, parent, depth)
+        let ins = matches!(e.name.as_str(), "w:ins" | "w:moveTo");
+        let outer = self.at.deleted;
+        self.at.deleted |= !ins;
+        let out = self.tracked_annotation(e, if ins { "Word.Insertion" } else { "Word.Deletion" }, rels, parent, depth);
+        self.at.deleted = outer;
+        out
     }
 
     fn tracked_annotation(&mut self, e: &El, ty: &str, rels: &Rels, parent: &str, depth: usize) -> Vec<Node> {
