@@ -264,6 +264,8 @@ impl<'a> Conv<'a> {
             "w:rPrChange" | "w:pPrChange" | "w:tblPrChange" | "w:trPrChange" | "w:tcPrChange" | "w:sectPrChange" => {
                 return self.tracked_annotation(e, "Word.Formatting", rels, name, depth);
             }
+            // 2003 has no positional tabs: an ordinary one keeps the text on its sides apart.
+            "w:ptab" => return vec![Node::El(attr_el("w:tab", &[]))],
             "w:hyperlink" => return vec![Node::El(self.hyperlink(e, rels, depth))],
             "w:numPr" if parent == "w:pPr" => return vec![Node::El(list_pr(e))],
             "w:numFmt" if parent == "w:lvl" => return vec![Node::El(nfc(e))],

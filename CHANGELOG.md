@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: positional tabs become ordinary tabs in Word 2003 XML
+
+- `write_wordml2003` writes a positional tab (`w:ptab`), which Word 2003 XML doesn't have, as an ordinary tab. Before, it
+  was left out and the text on both sides of it ran together.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
