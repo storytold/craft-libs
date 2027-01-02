@@ -49,6 +49,9 @@ pub const NAMESPACES: &[(&str, &str)] = &[
     ("cx6", "http://schemas.microsoft.com/office/drawing/2016/5/12/chartex"),
     ("cx7", "http://schemas.microsoft.com/office/drawing/2016/5/13/chartex"),
     ("cx8", "http://schemas.microsoft.com/office/drawing/2016/5/14/chartex"),
+    // 3D models (`am3d:model3d`, [MS-ODRAWXML]) and the animation they may embed.
+    ("am3d", "http://schemas.microsoft.com/office/drawing/2017/model3d"),
+    ("a3danim", "http://schemas.microsoft.com/office/drawing/2018/animation/model3d"),
     // A tracked change's UTC time (`w16du:dateUtc`).
     ("w16du", "http://schemas.microsoft.com/office/word/2023/wordml/word16du"),
 ];
@@ -157,6 +160,8 @@ const REL_ELEMENTS: &[&str] = &[
     "a:hlinkHover",
     "a:audioFile",
     "a:videoFile",
+    "am3d:blip",
+    "am3d:model3d",
     "c:chart",
     "cx:chart",
     "dgm:relIds",
@@ -223,6 +228,10 @@ impl El {
             Node::El(e) => Some(e),
             Node::Text(_) => None,
         })
+    }
+    /// The child elements, to change.
+    pub fn els_mut(&mut self) -> impl Iterator<Item = &mut El> {
+        self.kids.iter_mut().filter_map(|k| if let Node::El(e) = k { Some(e) } else { None })
     }
     pub fn child(&self, name: &str) -> Option<&El> {
         self.els().find(|e| e.name == name)

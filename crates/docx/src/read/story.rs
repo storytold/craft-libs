@@ -14,7 +14,7 @@ use craft_wordmodel::{Block, Blocks, InlineObject, Paragraph, PartKind, Revision
 use super::Reader;
 use super::props::{sectpr, tcpr, trpr};
 use super::shape_style::{own_fill, preset_kind, shape_paint, vml_color, vml_fill, vml_fraction, vml_preset_kind};
-use crate::package::{ContentTypes, Rels, rt};
+use crate::package::{ContentTypes, Rels, rel_is, rt};
 use crate::units::{int, measure, u32_of};
 use crate::xml::{El, Node};
 use craft_wordmodel::wordart::TextWarp;
@@ -28,6 +28,10 @@ mod vml;
 
 const INK_URI: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingInk";
 const INK_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
+/// The `a:graphicData` URI of a 3D model (`am3d:model3d`).
+pub(crate) const MODEL_3D_URI: &str = "http://schemas.microsoft.com/office/drawing/2017/model3d";
+/// The relationship from a 3D model to its file.
+const MODEL_3D_REL: &str = "http://schemas.microsoft.com/office/2017/06/relationships/model3d";
 /// The `a:graphicData` URI of an Office 2016 chart (`cx:chart`).
 const CHARTEX_URI: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
 

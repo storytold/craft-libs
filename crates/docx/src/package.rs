@@ -203,6 +203,40 @@ impl EmbeddedManifest {
     }
 }
 
+/// Put a part into a document's `passthrough` for an object an app makes, as the reader puts those
+/// of an object in a file: under `stem` + `ext` with the first number no part there has
+/// (`word/media/model3d1.glb`). Returns the part's name, the target of the object's
+/// [`craft_wordmodel::graphic::EmbeddedRef`]. The same bytes under such a name, of the same type, are
+/// not added again.
+/// `None` when the name or content type can't be kept, or the document holds too many parts.
+pub fn add_embedded_part(
+    passthrough: &mut BTreeMap<String, Arc<Vec<u8>>>,
+    (stem, ext): (&str, &str),
+    content_type: &str,
+    bytes: Vec<u8>,
+) -> Option<String> {
+    let mut manifest = passthrough.get(EMBEDDED_PARTS).map(|m| EmbeddedManifest::parse(m)).unwrap_or_default();
+    if manifest.parts.len() >= MAX_EMBEDDED_PARTS || ![stem, ext, content_type].iter().all(|s| manifest_field_ok(s)) {
+        return None;
+    }
+    let numbered = |part: &str| {
+        let n = part.strip_prefix(stem).and_then(|p| p.strip_suffix(ext));
+        n.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let same = |part: &str, p: &EmbeddedPart| {
+        numbered(part) && p.content_type == content_type && p.rels.is_empty() && passthrough.get(part).is_some_and(|b| **b == bytes)
+    };
+    if let Some((part, _)) = manifest.parts.iter().find(|(part, p)| same(part, p)) {
+        return Some(part.clone());
+    }
+    let taken: std::collections::HashSet<String> = passthrough.keys().map(|k| k.to_ascii_lowercase()).collect();
+    let name = (1..=taken.len() + 1).map(|n| format!("{stem}{n}{ext}")).find(|part| !taken.contains(&part.to_ascii_lowercase()))?;
+    passthrough.insert(name.clone(), Arc::new(bytes));
+    manifest.parts.insert(name.clone(), EmbeddedPart { content_type: content_type.to_string(), rels: Vec::new() });
+    passthrough.insert(EMBEDDED_PARTS.into(), Arc::new(manifest.to_bytes()));
+    Some(name)
+}
+
 /// Does relationship type `t` end with `suffix` (ignoring the transitional/strict prefix)?
 pub fn rel_is(t: &str, full: &str) -> bool {
     let tail = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();

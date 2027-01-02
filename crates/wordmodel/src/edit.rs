@@ -487,7 +487,12 @@ impl Relink<'_> {
         // An id that names nothing here becomes one that names nothing at all.
         let map = |m: &BTreeMap<u32, u32>, id: &mut u32| *id = m.get(id).copied().unwrap_or(u32::MAX);
         match o {
-            InlineObject::Image { media, .. } => {
+            InlineObject::Image { media, ole, .. } => {
+                // A 3D model names its file by the part of the document it came from, and that name
+                // may be another model's here: only its picture comes along.
+                if ole.as_ref().is_some_and(|o| o.is_model_3d()) {
+                    *ole = None;
+                }
                 if let Some(k) = self.media.get(media.as_str()) {
                     *media = k.clone();
                 }

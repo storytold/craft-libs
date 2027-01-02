@@ -1,7 +1,8 @@
 use super::{
     AltText, Anchor, Arc, Blocks, CHARTEX_URI, ConnEnd, ContentTypes, El, Embedded, Float, FloatAlign, Glow, Graphic, GraphicItem, GraphicKind,
-    INK_REL, INK_URI, InlineObject, MAX_STORY_DEPTH, Node, PartKind, Reader, Rels, Rgb, Shadow, ShapeEffects, ShapeExtra, ShapeKind, StoryCtx,
-    TextWarp, Wrap, WrapText, cap_alt, children_of_choice, int, measure, on_off_attr, own_fill, preset_kind, rt, shape_paint, u32_of,
+    INK_REL, INK_URI, InlineObject, MAX_STORY_DEPTH, MODEL_3D_REL, MODEL_3D_URI, Node, PartKind, Reader, Rels, Rgb, Shadow, ShapeEffects, ShapeExtra,
+    ShapeKind, StoryCtx, TextWarp, Wrap, WrapText, cap_alt, children_of_choice, int, measure, on_off_attr, own_fill, preset_kind, rel_is, rt,
+    shape_paint, u32_of,
 };
 use craft_wordmodel::para::{RelSize, SizeFrom};
 
@@ -38,6 +39,10 @@ impl Reader<'_> {
             let items = vec![GraphicItem::Image { rect: [0.0, 0.0, w, h], media: String::new() }];
             let graphic = Arc::new(Graphic { kind: GraphicKind::Ink, items, w, h, source: Some(source), ..Default::default() });
             return Some(InlineObject::Graphic { w, h, alt, float, graphic });
+        }
+        if uri == MODEL_3D_URI {
+            float.effect = float.effect.map(|e| e.max(0.0));
+            return self.read_model_3d(gd.child("am3d:model3d")?, rels, (w, h), alt, float);
         }
         let graphic_kind = if uri.ends_with("/chart") {
             Some(GraphicKind::Chart)
@@ -152,7 +157,10 @@ impl Reader<'_> {
         if let Some(linked) = self.read_ink_alternate(sc, ac, rels) {
             return Some(linked);
         }
-        let (object, choice) = (self.read_chartex_alternate(sc, ac, rels)?, chartex_choice(ac));
+        let (object, choice) = match self.read_model_alternate(sc, ac, rels) {
+            Some(model) => (model, graphic_choice(ac, MODEL_3D_URI)),
+            None => (self.read_chartex_alternate(sc, ac, rels)?, graphic_choice(ac, CHARTEX_URI)),
+        };
         let link =
             [choice, ac.child("mc:Fallback")].into_iter().flatten().filter_map(|e| e.child("w:drawing")).find_map(|d| self.drawing_link(d, rels));
         Some((object, link))
@@ -197,11 +205,57 @@ impl Reader<'_> {
         Some((object, link))
     }
 
+    /// A 3D model ([MS-ODRAWXML] 2.31) as the picture of it, holding the model: its markup without
+    /// that picture (`am3d:blip`; the writer puts the current one there) and its file. A model
+    /// without a picture has an empty media key, for the app to draw. When the model can't be kept,
+    /// only the picture is read.
+    fn read_model_3d(&mut self, model: &El, rels: &Rels, (w, h): (f32, f32), alt: String, float: Float) -> Option<InlineObject> {
+        let picture = model.child("am3d:raster").and_then(|r| r.child("am3d:blip")).and_then(|b| b.attr("r:embed"));
+        let media = picture.and_then(|id| self.media_for(rels, id));
+        let mut bare = model.clone();
+        for k in &mut bare.kids {
+            if let Node::El(raster) = k
+                && raster.name == "am3d:raster"
+            {
+                raster.kids.clear();
+            }
+        }
+        // Its file is a part of this package: not a link out of it, or a part of another kind.
+        let file = model.attr("r:embed").and_then(|id| rels.by_id(id)).filter(|r| !r.external && rel_is(&r.kind, MODEL_3D_REL));
+        let ole = file.and_then(|_| self.keep_embedded(&bare, rels, &[]));
+        if ole.is_none() && media.is_none() {
+            return None;
+        }
+        Some(InlineObject::Image { media: media.unwrap_or_default(), w, h, alt, float, crop: [0.0; 4], fx: Default::default(), ole })
+    }
+
+    /// A 3D model with a fallback picture (`mc:AlternateContent`), the way Office writes one: shown
+    /// as that picture. `None` (read as any other alternate) when the model can't be kept.
+    fn read_model_alternate(&mut self, sc: &mut StoryCtx, ac: &El, rels: &Rels) -> Option<InlineObject> {
+        let choice = graphic_choice(ac, MODEL_3D_URI)?;
+        // The writer asks readers for `am3d` alone, so a choice that asks for more is not kept.
+        if choice.attr("Requires").unwrap_or("").split_whitespace().any(|p| p != "am3d") {
+            return None;
+        }
+        let drawing = choice.child("w:drawing")?;
+        let mut object = self.read_drawing(sc, drawing, rels)?;
+        let InlineObject::Image { ole: Some(model), .. } = &object else { return None };
+        let model = model.clone();
+        let fallback = ac.child("mc:Fallback").and_then(|f| f.child("w:drawing")).and_then(|d| self.read_drawing(sc, d, rels));
+        if let Some(mut picture @ InlineObject::Image { .. }) = fallback {
+            if let InlineObject::Image { ole, .. } = &mut picture {
+                *ole = Some(model);
+            }
+            object = picture;
+        }
+        Some(object)
+    }
+
     /// An Office 2016 chart (`cx:chart`: waterfall, sunburst, box & whisker…) drawn from its
     /// fallback picture, keeping both branches so saving writes the chart back rather than only
     /// the picture. `None` (read the fallback alone) when it can't be kept whole.
     fn read_chartex_alternate(&mut self, sc: &mut StoryCtx, ac: &El, rels: &Rels) -> Option<InlineObject> {
-        let choice = chartex_choice(ac)?;
+        let choice = graphic_choice(ac, CHARTEX_URI)?;
         // A requirement in a namespace we can't name couldn't be written back.
         let requires = choice.attr("Requires").unwrap_or("");
         if requires.split_whitespace().next().is_none() || requires.split_whitespace().any(|p| p == "?") {
@@ -740,9 +794,10 @@ fn drawing_frame(d: &El, file_orders: craft_wordmodel::para::FileOrders) -> Opti
     Some(Frame { c, anchored, w, h, alt, float })
 }
 
-/// The `mc:Choice` holding an Office 2016 chart (`cx:chart`) in an `mc:AlternateContent`.
-fn chartex_choice(ac: &El) -> Option<&El> {
-    ac.children("mc:Choice").find(|c| c.child("w:drawing").and_then(|d| d.find("a:graphicData")).and_then(|g| g.attr("uri")) == Some(CHARTEX_URI))
+/// The `mc:Choice` holding a drawing whose graphic is of the kind `uri` names (an Office 2016
+/// chart, a 3D model) in an `mc:AlternateContent`.
+fn graphic_choice<'a>(ac: &'a El, uri: &str) -> Option<&'a El> {
+    ac.children("mc:Choice").find(|c| c.child("w:drawing").and_then(|d| d.find("a:graphicData")).and_then(|g| g.attr("uri")) == Some(uri))
 }
 
 /// The alternative text of a `wp:docPr`, `pic:cNvPr` or `wps:cNvPr` (ECMA-376
