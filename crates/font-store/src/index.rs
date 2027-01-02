@@ -352,8 +352,8 @@ impl Family {
     /// The file with exactly this style: a style name (`Bold Italic`, `SemiBold`, `Regular`), a
     /// CSS weight (`700`), or the part of a PostScript name after its `-` (`BoldItalic`,
     /// `CondensedBold`). A variable font has every weight its `wght` axis reaches. A static file
-    /// of normal width is preferred. No nearer style is offered: a style the family doesn't have
-    /// is [`Unavailable::NoStyle`].
+    /// of normal width is preferred. If none of these match, exactly one file must list the
+    /// style as a named instance, spelled as given. Otherwise returns [`Unavailable::NoStyle`].
     pub fn face(&self, style: &str) -> Result<&FontFile, Unavailable> {
         let no_style = || Unavailable::NoStyle { family: self.family.clone(), style: style.to_string() };
         if let Some((weight, italic)) = parse_style(style) {
@@ -363,11 +363,21 @@ impl Family {
                 return Ok(f);
             }
         }
-        let wanted = squash(style);
-        if wanted.is_empty() {
+        // A blank style asks for Regular, even if the index has an unnamed instance.
+        if style.trim().is_empty() {
             return Err(no_style());
         }
-        self.files.iter().find(|f| f.postscript.iter().any(|p| p.split_once('-').is_some_and(|(_, s)| squash(s) == wanted))).ok_or_else(no_style)
+        let wanted = squash(style);
+        if !wanted.is_empty()
+            && let Some(file) = self.files.iter().find(|f| f.postscript.iter().any(|p| p.split_once('-').is_some_and(|(_, s)| squash(s) == wanted)))
+        {
+            return Ok(file);
+        }
+        let mut matches = self.files.iter().filter(|f| f.instances.iter().any(|i| i.name == style));
+        match (matches.next(), matches.next()) {
+            (Some(file), None) => Ok(file),
+            _ => Err(no_style()),
+        }
     }
 
     /// The file with this PostScript name, matched exactly.
@@ -785,7 +795,8 @@ impl Index {
     }
 
     /// The exact face for a family and style ([`Family::face`]), from the first source whose
-    /// family of that name has the style.
+    /// family of that name has the style. A named instance in an earlier source wins over
+    /// a weight or PostScript suffix match in a later source.
     pub fn find_face(&self, family: &str, style: &str) -> Result<Face<'_>, Unavailable> {
         let mut first_error = None;
         for fam in self.families_named(family) {
