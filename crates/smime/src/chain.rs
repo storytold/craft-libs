@@ -201,7 +201,16 @@ pub(crate) fn judge(full: &[&Cert], now: Timestamp) -> Result<(), Why> {
 
 /// Whether the names of `cert` are within `c`.
 fn within(cert: &Cert, c: &Constraints) -> bool {
-    let mail = cert.raw_addresses();
+    // A name of a kind constrained but not compared here is refused, never let through.
+    if !c.uncompared.is_empty() && cert.has_alternative_name_of(&c.uncompared) {
+        return false;
+    }
+    let mail = if c.permitted_mail.is_none() && c.excluded_mail.is_empty() {
+        Vec::new()
+    } else {
+        let Some(mail) = cert.constrained_addresses() else { return false };
+        mail
+    };
     if let Some(permitted) = &c.permitted_mail
         && !mail.iter().all(|a| permitted.iter().any(|p| mail_within(a, p)))
     {

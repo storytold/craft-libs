@@ -7,6 +7,7 @@ use crate::Timestamp;
 use crate::digital_signature::{MAX_SIGNER_ADDRESSES, signer_text};
 use const_oid::ObjectIdentifier;
 use der::{Decode, Encode};
+use std::mem::{Discriminant, discriminant};
 use x509_cert::Certificate;
 use x509_cert::ext::pkix::constraints::name::GeneralSubtrees;
 use x509_cert::ext::pkix::name::GeneralName;
@@ -39,14 +40,16 @@ const KNOWN: [ObjectIdentifier; 8] = [
 ];
 
 /// The name constraints a certification authority puts on what it vouches for (RFC 5280
-/// §4.2.1.10), for the two kinds of name a mail certificate has: mail addresses and directory
-/// names. The other kinds name nothing that is checked here.
+/// §4.2.1.10): mail addresses and directory names are compared; of any other kind only which
+/// kinds are constrained is kept, and a name of such a kind below is refused.
 #[derive(Clone, Debug, Default)]
 pub struct Constraints {
     pub permitted_mail: Option<Vec<String>>,
     pub excluded_mail: Vec<String>,
     pub permitted_dirs: Option<Vec<Vec<Vec<u8>>>>,
     pub excluded_dirs: Vec<Vec<Vec<u8>>>,
+    /// The other kinds of name constrained, permitted or excluded: they aren't compared here.
+    pub uncompared: Vec<Discriminant<GeneralName>>,
 }
 
 /// A directory identity represented as ordered DER relative names.
@@ -213,6 +216,24 @@ impl Cert {
         out
     }
 
+    /// Every mail address it names, as written: what name constraints are held against. `None`
+    /// when an `emailAddress` in its subject isn't the string type it must be, and so can't be
+    /// compared (where [`Cert::raw_addresses`] leaves it out).
+    pub fn constrained_addresses(&self) -> Option<Vec<String>> {
+        let tbs = self.parsed.tbs_certificate();
+        let mut out = Vec::new();
+        if let Some((_, san)) = tbs.get_extension::<SubjectAltName>().ok()? {
+            out.extend(san.0.iter().filter_map(|n| match n {
+                GeneralName::Rfc822Name(a) => Some(a.as_str().to_string()),
+                _ => None,
+            }));
+        }
+        for atv in tbs.subject().iter().filter(|atv| atv.oid == EMAIL_ADDRESS) {
+            out.push(atv.value.decode_as::<der::asn1::Ia5String>().ok()?.as_str().to_string());
+        }
+        Some(out)
+    }
+
     /// Whether it is for `address`: one of its addresses as written is that address, letter case
     /// aside in plain ASCII (RFC 5280 §4.2.1.6, §7.5). An address with a space, a control or any
     /// character past ASCII on either side never is.
@@ -265,16 +286,25 @@ impl Cert {
         let Some((_, nc)) = self.parsed.tbs_certificate().get_extension::<NameConstraints>().map_err(|_| ())? else { return Ok(None) };
         let mut c = Constraints::default();
         if let Some(permitted) = &nc.permitted_subtrees {
-            let (mail, dirs) = subtrees(permitted)?;
+            let (mail, dirs) = subtrees(permitted, &mut c.uncompared)?;
             c.permitted_mail = mail;
             c.permitted_dirs = dirs;
         }
         if let Some(excluded) = &nc.excluded_subtrees {
-            let (mail, dirs) = subtrees(excluded)?;
+            let (mail, dirs) = subtrees(excluded, &mut c.uncompared)?;
             c.excluded_mail = mail.unwrap_or_default();
             c.excluded_dirs = dirs.unwrap_or_default();
         }
         Ok(Some(c))
+    }
+
+    /// Whether any of its alternative names is of one of `kinds` (or they can't be read).
+    pub fn has_alternative_name_of(&self, kinds: &[Discriminant<GeneralName>]) -> bool {
+        match self.parsed.tbs_certificate().get_extension::<SubjectAltName>() {
+            Ok(Some((_, san))) => san.0.iter().any(|n| kinds.contains(&discriminant(n))),
+            Ok(None) => false,
+            Err(_) => true,
+        }
     }
 
     /// Every directory identity: the nonempty subject and every directoryName SAN.
@@ -360,7 +390,7 @@ pub(crate) fn printable(address: &str) -> bool {
 /// The mail and directory names of `subtrees` (`None` of a kind: none of that kind given).
 type Subtrees = (Option<Vec<String>>, Option<Vec<Vec<Vec<u8>>>>);
 
-fn subtrees(subtrees: &GeneralSubtrees) -> Result<Subtrees, ()> {
+fn subtrees(subtrees: &GeneralSubtrees, uncompared: &mut Vec<Discriminant<GeneralName>>) -> Result<Subtrees, ()> {
     let (mut mail, mut dirs): Subtrees = (None, None);
     for s in subtrees.iter().take(64) {
         if s.minimum != 0 || s.maximum.is_some() {
@@ -369,9 +399,9 @@ fn subtrees(subtrees: &GeneralSubtrees) -> Result<Subtrees, ()> {
         match &s.base {
             GeneralName::Rfc822Name(a) => mail.get_or_insert_with(Vec::new).push(a.as_str().to_string()),
             GeneralName::DirectoryName(n) => dirs.get_or_insert_with(Vec::new).push(n.iter_rdn().filter_map(|r| r.to_der().ok()).collect()),
-            // RFC 5280 4.2.1.10: constraints cannot be treated as processed when
-            // this validator does not implement their name form. Fail closed.
-            _ => return Err(()),
+            // Not compared here: a certificate with a name of this kind is refused instead
+            // (see `Cert::has_alternative_name_of`); one without has nothing it speaks of.
+            other => uncompared.push(discriminant(other)),
         }
     }
     if subtrees.len() > 64 {

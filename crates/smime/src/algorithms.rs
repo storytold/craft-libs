@@ -185,6 +185,19 @@ fn pss(algorithm: &AlgorithmIdentifierOwned) -> Result<Scheme, Fault> {
     Ok(Scheme::Pss(hash, usize::from(params.salt_len)))
 }
 
+/// Whether an `id-RSASSA-PSS` key lets `scheme` be used (RFC 4055 section 1.2, 3.3): RSASSA-PSS
+/// only, and when the key has parameters, their hash and at least their salt length.
+fn pss_key_allows(key: &AlgorithmIdentifierOwned, scheme: Scheme) -> Result<(), Fault> {
+    let Scheme::Pss(hash, salt) = scheme else { return Err(Fault::Malformed) };
+    if key.parameters.is_none() {
+        return Ok(());
+    }
+    match pss(key)? {
+        Scheme::Pss(key_hash, least) if key_hash == hash && salt >= least => Ok(()),
+        _ => Err(Fault::Malformed),
+    }
+}
+
 /// Check `signature` over `data` with the key `key`, by `algorithm` (and `digest`, for a CMS
 /// signer: see [`scheme`]).
 pub fn verify(
@@ -206,16 +219,14 @@ pub fn verify_hashed(
     hashed: &mut dyn FnMut(Hash) -> Vec<u8>,
     signature: &[u8],
 ) -> Result<(), Fault> {
-    // RFC 4055 3.3: an id-RSASSA-PSS SPKI restricts schemes and parameters.
-    // Those restrictions are not implemented here; do not treat it as rsaEncryption.
-    if key.algorithm.oid == PSS {
-        return Err(Fault::Unknown);
-    }
     let scheme = scheme(algorithm, digest)?;
     match scheme {
         Scheme::Pkcs1(hash) | Scheme::Pss(hash, _) => {
-            if key.algorithm.oid != RSA {
+            if key.algorithm.oid != RSA && key.algorithm.oid != PSS {
                 return Err(Fault::Malformed);
+            }
+            if key.algorithm.oid == PSS {
+                pss_key_allows(&key.algorithm, scheme)?;
             }
             let public = rsa_key(key)?;
             let hashed = hashed(hash);
