@@ -32,6 +32,7 @@ use kurbo::{CubicBez, ParamCurve, ParamCurveArclen, ParamCurveNearest, Point, Ve
 
 pub use bridge::{
     ArcRadius, BridgeError, Bridged, Joined, MAX_BRIDGED_CIRCLES, MAX_BRIDGES, ManyError, bridge_many, bridges_any, circle_of, smooth_bridge,
+    smooth_bridge_paths,
 };
 pub(crate) use crossings::loop_ends;
 pub use crossings::{
