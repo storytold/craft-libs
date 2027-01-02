@@ -30,6 +30,9 @@ pub enum HintErrorKind {
     NegativeLoopCounter,
     InvalidJump,
     ExceededExecutionBudget,
+    /// Craft patch (work of many programs): less work was left to the caller
+    /// than the program needs.
+    ExceededWorkLimit,
 }
 
 impl core::fmt::Display for HintErrorKind {
@@ -81,6 +84,7 @@ impl core::fmt::Display for HintErrorKind {
             }
             Self::InvalidJump => write!(f, "the target of a jump instruction was invalid"),
             Self::ExceededExecutionBudget => write!(f, "too many instructions executed"),
+            Self::ExceededWorkLimit => write!(f, "the work limit of the caller was reached"),
         }
     }
 }
@@ -99,6 +103,14 @@ pub struct HintError {
     pub pc: usize,
     pub opcode: Option<Opcode>,
     pub kind: HintErrorKind,
+}
+
+impl HintError {
+    /// Craft patch (work of many programs): whether the program was stopped
+    /// by the work limit of its caller and not by an error of its own.
+    pub fn is_over_work_limit(&self) -> bool {
+        self.kind == HintErrorKind::ExceededWorkLimit
+    }
 }
 
 impl core::fmt::Display for HintError {

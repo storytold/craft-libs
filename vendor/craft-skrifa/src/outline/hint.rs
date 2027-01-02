@@ -8,6 +8,7 @@ use super::{
     OutlineCollectionKind, OutlineGlyph, OutlineGlyphCollection, OutlineKind, OutlinePen, Size,
 };
 use crate::alloc::{boxed::Box, vec::Vec};
+use core::cell::Cell;
 use raw::types::Fixed;
 
 /// Configuration settings for a hinting instance.
@@ -293,6 +294,30 @@ impl HintingInstance {
         location: impl Into<LocationRef<'a>>,
         options: impl Into<HintingOptions>,
     ) -> Result<Self, DrawError> {
+        Self::create(outline_glyphs, size, location, options, None)
+    }
+
+    /// Craft patch (work of many programs): creates an instance as
+    /// [`new`](Self::new) does and takes the work of the font's own programs,
+    /// in instructions, from `work`. When less is left than they need, `work`
+    /// becomes 0 and the result is an error.
+    pub fn new_within<'a>(
+        outline_glyphs: &OutlineGlyphCollection,
+        size: Size,
+        location: impl Into<LocationRef<'a>>,
+        options: impl Into<HintingOptions>,
+        work: &Cell<u64>,
+    ) -> Result<Self, DrawError> {
+        Self::create(outline_glyphs, size, location, options, Some(work))
+    }
+
+    fn create<'a>(
+        outline_glyphs: &OutlineGlyphCollection,
+        size: Size,
+        location: impl Into<LocationRef<'a>>,
+        options: impl Into<HintingOptions>,
+        work: Option<&Cell<u64>>,
+    ) -> Result<Self, DrawError> {
         let options = options.into();
         let mut hinter = Self {
             size: Size::unscaled(),
@@ -300,7 +325,7 @@ impl HintingInstance {
             target: options.target,
             kind: HinterKind::None,
         };
-        hinter.reconfigure(outline_glyphs, size, location, options)?;
+        hinter.reconfigure_within(outline_glyphs, size, location, options, work)?;
         Ok(hinter)
     }
 
@@ -327,6 +352,17 @@ impl HintingInstance {
         size: Size,
         location: impl Into<LocationRef<'a>>,
         options: impl Into<HintingOptions>,
+    ) -> Result<(), DrawError> {
+        self.reconfigure_within(outlines, size, location, options, None)
+    }
+
+    fn reconfigure_within<'a>(
+        &mut self,
+        outlines: &OutlineGlyphCollection,
+        size: Size,
+        location: impl Into<LocationRef<'a>>,
+        options: impl Into<HintingOptions>,
+        work: Option<&Cell<u64>>,
     ) -> Result<(), DrawError> {
         self.size = size;
         self.coords.clear();
@@ -360,6 +396,7 @@ impl HintingInstance {
                         rounded_ppem,
                         self.target,
                         &self.coords,
+                        work,
                     )?;
                     self.kind = HinterKind::Glyf(hint_instance);
                 }
@@ -418,6 +455,7 @@ impl HintingInstance {
         path_style: PathStyle,
         pen: &mut impl OutlinePen,
         is_pedantic: bool,
+        work: Option<&Cell<u64>>,
     ) -> Result<AdjustedMetrics, DrawError> {
         let ppem = self.size.ppem();
         let coords = self.coords.as_slice();
@@ -439,6 +477,7 @@ impl HintingInstance {
                         instance,
                         is_pedantic,
                     )?
+                    .with_work(work)
                     .scale(&outline.glyph, outline.glyph_id)?;
                     scaled_outline.to_path(path_style, pen)?;
                     Ok(AdjustedMetrics {

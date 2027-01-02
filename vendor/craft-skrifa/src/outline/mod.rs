@@ -109,7 +109,7 @@ use super::{
     instance::{LocationRef, NormalizedCoord, Size},
     GLYF_COMPOSITE_RECURSION_LIMIT,
 };
-use core::fmt::Debug;
+use core::{cell::Cell, fmt::Debug};
 use pen::PathStyle;
 use read_fonts::{types::GlyphId, TableProvider};
 
@@ -181,6 +181,8 @@ pub struct DrawSettings<'a> {
     instance: DrawInstance<'a>,
     memory: Option<&'a mut [u8]>,
     path_style: PathStyle,
+    /// Craft patch (work of many programs): the work left to the caller.
+    work: Option<&'a Cell<u64>>,
 }
 
 impl<'a> DrawSettings<'a> {
@@ -191,6 +193,7 @@ impl<'a> DrawSettings<'a> {
             instance: DrawInstance::Unhinted(size, location.into()),
             memory: None,
             path_style: PathStyle::default(),
+            work: None,
         }
     }
 
@@ -211,7 +214,20 @@ impl<'a> DrawSettings<'a> {
             },
             memory: None,
             path_style: PathStyle::default(),
+            work: None,
         }
+    }
+
+    /// Craft patch (work of many programs): builder method to take the work
+    /// of the glyph's TrueType programs, in instructions, from `work`.
+    ///
+    /// When less is left than they need, `work` becomes 0, nothing is sent to
+    /// the pen and drawing fails with an error for which
+    /// [`HintError::is_over_work_limit`](error::HintError::is_over_work_limit)
+    /// is true.
+    pub fn with_work(mut self, work: Option<&'a Cell<u64>>) -> Self {
+        self.work = work;
+        self
     }
 
     /// Builder method to associate a user memory buffer to be used for
@@ -377,6 +393,7 @@ impl<'a> OutlineGlyph<'a> {
                         settings.path_style,
                         pen,
                         is_pedantic,
+                        settings.work,
                     )
                 } else {
                     let mut metrics = self.draw_unhinted(

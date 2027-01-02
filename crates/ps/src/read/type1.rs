@@ -1,5 +1,8 @@
 //! Type 1 glyphs: charstrings decrypted and run into outlines (Adobe Type 1 Font Format).
 
+use std::cell::{Cell, OnceCell};
+use std::rc::Rc;
+
 use crate::read::gstate::Seg;
 use crate::read::obj::{Key, Obj, PDict, name};
 
@@ -12,8 +15,20 @@ pub struct Glyph {
     pub cost: usize,
 }
 
-/// The most charstring operators run for one glyph (subroutines included).
+/// A glyph whose charstring ends in an error or runs into a limit.
+#[derive(Debug, Clone, Copy)]
+pub struct Failed {
+    /// The work done before that, in the units of [`Glyph::cost`].
+    pub cost: usize,
+}
+
+/// A glyph that fonts share, `None` when its charstring failed.
+pub type Made = Option<Rc<Glyph>>;
+
+/// The most charstring operators run for one glyph (subroutines and the two glyphs of an accented character included).
 const MAX_OPS: usize = 100_000;
+/// Bytes of charstrings decrypted, or subroutines listed, that count as one operator.
+const BYTES_PER_OP: usize = 16;
 const MAX_CALL_DEPTH: usize = 12;
 
 pub fn decrypt(data: &[u8], skip: usize) -> Vec<u8> {
@@ -35,33 +50,51 @@ fn string_bytes(o: &Obj) -> Option<Vec<u8>> {
 
 struct Font {
     charstrings: PDict,
-    subrs: Vec<Vec<u8>>,
+    /// The subroutines, each decrypted when it is first called.
+    subrs: Vec<(Obj, OnceCell<Vec<u8>>)>,
     len_iv: i64,
+    /// How many subroutines were listed and bytes decrypted.
+    handled: Cell<usize>,
 }
 
 impl Font {
-    fn of(font: &PDict) -> Option<Font> {
+    /// What drawing `glyph` takes from a font dictionary, `None` when the font has no charstring for it.
+    fn of(font: &PDict, glyph: &[u8]) -> Option<Font> {
         let Some(Obj::Dict(charstrings)) = font.get_name(b"CharStrings") else { return None };
+        // A glyph that the font lacks is looked up each time it is shown, so the subroutines are not listed for it.
+        let Some(Obj::Str(..)) = entry(&charstrings, glyph) else { return None };
         let private = match font.get_name(b"Private") {
             Some(Obj::Dict(p)) => Some(p),
             _ => None,
         };
         let len_iv = private.as_ref().and_then(|p| p.get_name(b"lenIV")).and_then(|o| o.num()).unwrap_or(4.0) as i64;
-        let subrs = match private.as_ref().and_then(|p| p.get_name(b"Subrs")) {
-            Some(Obj::Array(a, _)) => a.items().iter().map(|o| string_bytes(o).unwrap_or_default()).collect(),
+        let subrs: Vec<_> = match private.as_ref().and_then(|p| p.get_name(b"Subrs")) {
+            Some(Obj::Array(a, _)) => a.items().into_iter().map(|o| (o, OnceCell::new())).collect(),
             _ => Vec::new(),
         };
-        Some(Font { charstrings, subrs, len_iv })
+        let handled = Cell::new(subrs.len());
+        Some(Font { charstrings, subrs, len_iv, handled })
+    }
+
+    /// Subroutine `n`, empty when the entry is not a string.
+    fn subr(&self, n: usize) -> Option<&[u8]> {
+        let (data, plain) = self.subrs.get(n)?;
+        Some(plain.get_or_init(|| self.plain(&string_bytes(data).unwrap_or_default())))
     }
 
     fn plain(&self, data: &[u8]) -> Vec<u8> {
+        self.handled.set(self.handled.get().saturating_add(data.len()));
         if self.len_iv < 0 { data.to_vec() } else { decrypt(data, usize::try_from(self.len_iv).unwrap_or(4)) }
     }
 
     fn charstring(&self, glyph: &[u8]) -> Option<Vec<u8>> {
-        let o = self.charstrings.get(&Key::Name(name(glyph))).or_else(|| self.charstrings.get(&Key::Name(name(b".notdef"))))?;
-        string_bytes(&o).map(|d| self.plain(&d))
+        string_bytes(&entry(&self.charstrings, glyph)?).map(|d| self.plain(&d))
     }
+}
+
+/// The CharStrings entry of `glyph`, or of `.notdef` for a glyph that the font lacks.
+fn entry(charstrings: &PDict, glyph: &[u8]) -> Option<Obj> {
+    charstrings.get(&Key::Name(name(glyph))).or_else(|| charstrings.get(&Key::Name(name(b".notdef"))))
 }
 
 #[derive(Default)]
@@ -176,9 +209,7 @@ fn exec(font: &Font, code: &[u8], run: &mut Run, depth: usize, std_glyph: &dyn F
                 let n = usize::try_from(a(s.len().saturating_sub(1)) as i64).ok()?;
                 // Arguments below the subroutine number stay for it.
                 run.stack = s.get(..s.len().saturating_sub(1)).map(<[f64]>::to_vec).unwrap_or_default();
-                let sub = font.subrs.get(n)?;
-                let plain = font.plain(sub);
-                exec(font, &plain, run, depth + 1, std_glyph)?;
+                exec(font, font.subr(n)?, run, depth + 1, std_glyph)?;
                 continue;
             }
             11 => {
@@ -196,13 +227,17 @@ fn exec(font: &Font, code: &[u8], run: &mut Run, depth: usize, std_glyph: &dyn F
                         let (asb, adx, ady, bchar, achar) = (a(0), a(1), a(2), a(3) as usize, a(4) as usize);
                         let base = font.charstring(&std_glyph(bchar)?)?;
                         let accent = font.charstring(&std_glyph(achar)?)?;
-                        let mut b = Run::default();
-                        exec(font, &base, &mut b, depth + 1, std_glyph)?;
-                        let mut acc = Run::default();
-                        exec(font, &accent, &mut acc, depth + 1, std_glyph)?;
+                        // Both count toward the operators of this glyph, also when they fail.
+                        let mut part = |code: &[u8]| {
+                            let mut part = Run { ops: run.ops, ..Run::default() };
+                            let ended = exec(font, code, &mut part, depth + 1, std_glyph);
+                            run.ops = part.ops;
+                            ended.map(|()| part.path)
+                        };
+                        let (base, accent) = (part(&base)?, part(&accent)?);
                         let (dx, dy) = (adx - asb + run.sb.0, ady);
-                        run.path.extend(b.path);
-                        run.path.extend(acc.path.iter().map(|s| s.map(&crate::read::gstate::M([1.0, 0.0, 0.0, 1.0, dx, dy]))));
+                        run.path.extend(base);
+                        run.path.extend(accent.iter().map(|s| s.map(&crate::read::gstate::M([1.0, 0.0, 0.0, 1.0, dx, dy]))));
                         run.done = true;
                     }
                     7 => {
@@ -290,15 +325,19 @@ fn exec(font: &Font, code: &[u8], run: &mut Run, depth: usize, std_glyph: &dyn F
     Some(())
 }
 
-/// The outline and advance of `glyph` in a Type 1 font dictionary, None when it has none.
-pub fn glyph(font: &PDict, glyph: &[u8], std_names: &[&str]) -> Option<Glyph> {
-    let f = Font::of(font)?;
+/// The outline and advance of `glyph` in a Type 1 font dictionary, None when it has no charstring for it.
+pub fn glyph(font: &PDict, glyph: &[u8], std_names: &[&str]) -> Option<Result<Glyph, Failed>> {
+    let f = Font::of(font, glyph)?;
     let code = f.charstring(glyph)?;
     let mut run = Run::default();
     let std_glyph = |i: usize| std_names.get(i).map(|n| n.as_bytes().to_vec());
-    exec(&f, &code, &mut run, 0, &std_glyph)?;
+    let ended = exec(&f, &code, &mut run, 0, &std_glyph);
+    let cost = (run.ops + run.path.len()).saturating_add(f.handled.get() / BYTES_PER_OP);
+    if ended.is_none() {
+        return Some(Err(Failed { cost }));
+    }
     run.close();
-    Some(Glyph { cost: run.ops + run.path.len(), path: run.path, width: run.width })
+    Some(Ok(Glyph { cost, path: run.path, width: run.width }))
 }
 
 #[cfg(test)]
@@ -344,7 +383,7 @@ mod tests {
         let private = PDict::new(2);
         private.put_name(b"Subrs", Obj::Array(PArr::new(vec![Obj::Str(PStr::new(encrypt(&sub)), false)]), false));
         font.put_name(b"Private", Obj::Dict(private));
-        let g = glyph(&font, b"A", &[]).unwrap();
+        let g = glyph(&font, b"A", &[]).unwrap().unwrap();
         assert_eq!(g.width, (600.0, 0.0));
         assert_eq!(g.path.first(), Some(&Seg::Move(50.0, 0.0)));
         assert!(g.path.contains(&Seg::Line(550.0, 700.0)), "{:?}", g.path);
@@ -353,5 +392,62 @@ mod tests {
         chars.put_name(b"B", Obj::Str(PStr::new(encrypt(&[10, 10, 10, 255, 255])), false));
         font.put_name(b"CharStrings", Obj::Dict(chars));
         let _ = glyph(&font, b"B", &[]);
+    }
+
+    /// The operators of a glyph that draws a line `lines` times and then ends with `end`.
+    fn lines(lines: usize, end: &[u8]) -> Vec<u8> {
+        [&[num(0), num(500), vec![13]].concat()[..], &[num(1), vec![6]].concat().repeat(lines), end].concat()
+    }
+
+    /// A font with these charstrings and one subroutine.
+    fn with_glyphs(glyphs: &[(&[u8], Vec<u8>)], subr: &[u8]) -> PDict {
+        let chars = PDict::new(glyphs.len());
+        for (name, code) in glyphs {
+            chars.put_name(name, Obj::Str(PStr::new(encrypt(code)), false));
+        }
+        let private = PDict::new(1);
+        private.put_name(b"Subrs", Obj::Array(PArr::new(vec![Obj::Str(PStr::new(encrypt(subr)), false)]), false));
+        let font = PDict::new(2);
+        font.put_name(b"CharStrings", Obj::Dict(chars));
+        font.put_name(b"Private", Obj::Dict(private));
+        font
+    }
+
+    #[test]
+    fn an_accented_character_takes_the_work_of_both_its_glyphs() {
+        let std = crate::read::encodings::standard();
+        let code = |name: &str| std.iter().position(|n| *n == name).expect("the encoding has the name") as i32;
+        // seac: no offset, then the codes of the base and the accent.
+        let accented = [num(0), num(0), num(0), num(code("A")), num(code("acute")), vec![12, 6]].concat();
+        for (base, accent, end, draws) in [
+            (400, 300, [14].as_slice(), true),
+            // Subroutine 9 is not there.
+            (400, 300, &[148, 10], false),
+            // Each of the two is within the limit of a glyph, and both together are not.
+            (MAX_OPS / 3, MAX_OPS / 3, &[14], false),
+        ] {
+            let glyphs: [(&[u8], Vec<u8>); 3] = [(b"A", lines(base, &[14])), (b"acute", lines(accent, end)), (b"Aacute", accented.clone())];
+            let font = with_glyphs(&glyphs, &[11]);
+            assert!(glyph(&font, b"A", &std).is_some_and(|made| made.is_ok()), "the base alone draws");
+            let made = glyph(&font, b"Aacute", &std).expect("the font has the glyph");
+            assert_eq!(made.is_ok(), draws, "{base} and {accent} lines");
+            let cost = made.map_or_else(|failed| failed.cost, |glyph| glyph.cost);
+            // Each line is a number and an operator.
+            assert!(cost >= (2 * (base + accent)).min(MAX_OPS), "{base} and {accent} lines cost {cost}");
+        }
+    }
+
+    #[test]
+    fn a_subroutine_is_decrypted_once_and_its_length_counts() {
+        // The subroutine returns at once, and the rest of it is never run.
+        let subr = [vec![11], vec![0; 60_000]].concat();
+        let cost = |calls: usize| {
+            let code = [lines(0, &[]), [num(0), vec![10]].concat().repeat(calls), vec![14]].concat();
+            let font = with_glyphs(&[(b"A".as_slice(), code)], &subr);
+            glyph(&font, b"A", &[]).expect("the font has the glyph").expect("the glyph draws").cost
+        };
+        let (none, one, hundred) = (cost(0), cost(1), cost(100));
+        assert!(one - none >= subr.len() / BYTES_PER_OP, "its length counts: {none} and {one}");
+        assert!(hundred - one < subr.len() / BYTES_PER_OP, "later calls only run it: {one} and {hundred}");
     }
 }

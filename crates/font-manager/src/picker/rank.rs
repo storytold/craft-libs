@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines, ShaperRules, cluster_characters, is_hidden};
 use craft_font_cmap::CharacterMap;
 use craft_font_info::authored_names::{published_language, record_language};
-use craft_font_instructions::FaceOutlines;
+use craft_font_instructions::{FaceOutlines, WorkLimit};
 use craft_host::Wake;
 use craft_host::queue::{JobQueue, Priority, QueueOptions};
 use craft_host::target::Runtime;
@@ -1073,8 +1073,9 @@ fn panose_contrast(panose: [u8; 10]) -> Option<Grade> {
     }
 }
 
-/// The [program points](FaceOutlines::program_points) one [`read_shape`] may use. A Latin letter needs about a hundred.
-const MAX_PROGRAM_POINTS: usize = 8192;
+/// The work of TrueType programs, in the units of [`WorkLimit`], that one [`read_shape`] may use: 70,000 instructions for
+/// each of the glyphs it draws at most.
+const MAX_PROGRAM_WORK: u64 = 4_000_000;
 
 /// The x-height, contrast, case and figures of a face at its variation location (a named instance's), from its
 /// `OS/2` metrics (with `MVAR`'s deltas) and the outlines of `x`, `H`, `o`, `0` and the Latin letters. `None` when the
@@ -1084,9 +1085,10 @@ const MAX_PROGRAM_POINTS: usize = 8192;
 /// figures, and for the case at most 52 more (each small letter with a glyph of its own, and its capital). Each outline
 /// is drawn by skrifa, which reports malformed data as an error. There is no time limit, so a face with unusually
 /// large glyphs costs its outlines' size times that count on one host job lane. A face that needs its TrueType
-/// instructions runs them for at most [`MAX_PROGRAM_POINTS`]; the rest of its glyphs are measured as stored. A read that fails (the face cannot
-/// be loaded or parsed, or states no units per em) is final for the [`FamilyInfos`] that holds it, which lives for one
-/// catalog generation: the family is left out while an outline property is chosen, and a rescan reads it again.
+/// instructions runs them, with the font's own programs, for at most [`MAX_PROGRAM_WORK`]; the rest of its glyphs are
+/// measured as stored. A read that fails (the face cannot be loaded or parsed, or states no units per em) is final for
+/// the [`FamilyInfos`] that holds it, which lives for one catalog generation: the family is left out while an outline
+/// property is chosen, and a rescan reads it again.
 fn read_shape(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -> Option<Shape> {
     let data = face_data(catalog, face, seen)?;
     let font = FontRef::from_index(data.bytes(), data.index()).ok()?;
@@ -1096,12 +1098,12 @@ fn read_shape(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) -
     }
     let location = font.axes().location(face.variations.iter().map(|(tag, value)| (Tag::new(tag), *value)));
     let map = CharacterMap::new(&font);
-    let outlines = FaceOutlines::new(font.clone(), location.clone());
-    let program_points = Cell::new(MAX_PROGRAM_POINTS);
+    let program_work = WorkLimit::new(MAX_PROGRAM_WORK);
+    let outlines = FaceOutlines::new_within(font.clone(), location.clone(), &program_work);
     let glyph = |c: char| -> Option<(GlyphId, Vec<Box2>)> {
         let id = map.map(c)?;
         let mut pen = ContourBoxes::default();
-        outlines.draw_within(id, &program_points, &mut pen)?.ok()?;
+        outlines.draw_within(id, &program_work, &mut pen)?.ok()?;
         Some((id, pen.boxes))
     };
     let top = |c: char| glyph(c).and_then(|(_, boxes)| union(&boxes)).map(|b| b[3]);

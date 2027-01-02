@@ -36,6 +36,9 @@ impl Engine<'_> {
         // count to prevent looping in non-pedantic mode (where the stack ops
         // will produce 0 instead of an underflow error)
         let n = n.min(self.value_stack.len() / 2);
+        // Craft patch (work of many programs): each exception takes about as
+        // long as an instruction.
+        self.work_budget.taking(n)?;
         let bias = match opcode {
             Opcode::DELTAP2 => 16,
             Opcode::DELTAP3 => 32,
@@ -103,6 +106,9 @@ impl Engine<'_> {
         // count to prevent looping in non-pedantic mode (where the stack ops
         // will produce 0 instead of an underflow error)
         let n = n.min(self.value_stack.len() / 2);
+        // Craft patch (work of many programs): each exception takes about as
+        // long as an instruction.
+        self.work_budget.taking(n)?;
         let bias = match opcode {
             Opcode::DELTAC2 => 16,
             Opcode::DELTAC3 => 32,
