@@ -340,6 +340,14 @@ fn linear_to_latex_at(linear: &str, depth: usize) -> String {
                 }
             }
             '〗' => {}
+            // What an n-ary operator works on starts here (`∑_(i=1)^n▒i`), or a pre-script's base:
+            // TeX needs no mark for it, and has no character for this one. `▒()` is an empty one.
+            '▒' => {
+                // One with a script (`▒()^2`) stays, as what the script is on.
+                if chars.get(i + 1) == Some(&'(') && chars.get(i + 2) == Some(&')') && !matches!(chars.get(i + 3), Some('^' | '_')) {
+                    i += 2;
+                }
+            }
             '{' => o.push_str("\\{"),
             '}' => o.push_str("\\}"),
             '~' => o.push_str("\\sim "),
@@ -626,6 +634,23 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sum or an integral with something after it is written without the linear format's `▒`,
+    /// which LaTeX can't typeset.
+    #[test]
+    fn an_nary_operand_has_no_mark_in_latex() {
+        for (linear, tex) in [
+            ("∑_(i=1)^n▒i^2", r"\sum_{i=1}^ni^2"),
+            ("∫_0^1▒f(x)dx", r"\int_0^1f(x)dx"),
+            ("∫▒x", r"\int x"),
+            ("∫▒()f(x)", r"\int f(x)"),
+            ("∑▒(a+b)", r"\sum(a+b)"),
+            ("∑^n▒()^2", r"\sum^n()^2"),
+            ("_1^n▒Y", "_1^nY"),
+        ] {
+            assert_eq!(linear_to_latex(linear), tex, "{linear}");
+        }
+    }
 
     #[test]
     fn math_conversions() {
