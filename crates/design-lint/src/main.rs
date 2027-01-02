@@ -22,7 +22,8 @@ const USAGE: &str = "usage:
                                                               tests under crates/ that pass on one system or by luck of
                                                               timing, or check nothing, against design/test-lint.toml;
                                                               also compares the files of the copies in vendor/ with the
-                                                              hashes in SOURCE.json and the names in README.craft.md";
+                                                              hashes in SOURCE.json and the names in README.craft.md,
+                                                              and reports a vendor/<name>/Cargo.toml without a SOURCE.json";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

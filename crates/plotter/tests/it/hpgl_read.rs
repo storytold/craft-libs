@@ -33,7 +33,7 @@ fn assert_points(got: &[Point], want: &[(f64, f64)]) {
 }
 
 /// A PE number as the reference guide's encoding writes it (base 64, or base 32 for 7-bit data).
-fn pe_number(v: i64, seven_bit: bool) -> Vec<u8> {
+pub(crate) fn pe_number(v: i64, seven_bit: bool) -> Vec<u8> {
     let mut n = if v >= 0 { 2 * v as u64 } else { 2 * v.unsigned_abs() + 1 };
     let (base, high) = if seven_bit { (32, 95) } else { (64, 191) };
     let mut out = vec![];

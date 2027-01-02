@@ -10,7 +10,7 @@ use craft_ui::contract::{Bind, Show as _};
 use craft_ui::testing::{Fixture, Room, trial};
 use egui::{Event, Key, Modifiers};
 
-use super::FontPicker;
+use super::{FontPick, FontPicker};
 use crate::FontEnv;
 
 const FACES: [(&str, &str); 3] = [("Hack", "Regular"), ("Inter", "Regular"), ("Inter", "SemiBold")];
@@ -18,6 +18,8 @@ const FACES: [(&str, &str); 3] = [("Hack", "Regular"), ("Inter", "Regular"), ("I
 #[derive(Default)]
 struct Seen {
     picks: Vec<(String, Option<String>)>,
+    /// How each of `picks` was made.
+    picked_by: Vec<Option<FontPick>>,
     edits: Vec<EditEvent<String>>,
 }
 
@@ -45,6 +47,7 @@ fn focused(search_styles: bool, more: &[&[u8]]) -> (Fixture, Rc<RefCell<Seen>>) 
         seen.edits.extend(out.edit.events);
         if let Some(family) = out.picked {
             seen.picks.push((family, out.picked_style));
+            seen.picked_by.push(out.picked_by);
         }
     });
     fx.in_room(Room::Window).settle();
@@ -117,12 +120,14 @@ fn typing_after_an_arrow_starts_the_search_over() {
     let rows = listed(&fx);
     press(&mut fx, &[Key::Enter]);
     assert_eq!(seen.borrow().picks, [("Inter".into(), None)]);
+    assert_eq!(seen.borrow().picked_by, [Some(FontPick::Typed)]);
 
     let (mut fx, seen) = search("inte");
     press(&mut fx, &[Key::ArrowDown, Key::ArrowDown]);
     fx.type_text("r").settle();
     press(&mut fx, &[Key::ArrowDown, Key::Enter]);
     assert_eq!(seen.borrow().picks, [rows[0].clone()], "the first Down after typing selects the first result again");
+    assert_eq!(seen.borrow().picked_by, [Some(FontPick::Row)]);
 }
 
 /// A typo that finds nothing and is taken back leaves the highlight where the arrows put it.

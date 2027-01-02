@@ -39,7 +39,7 @@ impl Desktop {
         {
             let var = |k: &str| std::env::var(k).ok();
             let ssd = if backend == Backend::Wayland { crate::platform::wayland_offers_ssd() } else { None };
-            let kind = kind_from_env(&var);
+            let kind = DesktopKind::from_vars(&var);
             Desktop { kind, ssd, gtk_theme: crate::layout::read_gtk_theme(&var), icon_theme: Some(crate::layout::read_icon_theme(kind, &var)) }
         }
         #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
@@ -74,7 +74,7 @@ pub fn theme_svgs<const N: usize>(theme: &str, icons: [&str; N]) -> [Option<Vec<
 pub fn double_click() -> DoubleClick {
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     {
-        let kind = kind_from_env(&|k: &str| std::env::var(k).ok());
+        let kind = DesktopKind::from_vars(&|k: &str| std::env::var(k).ok());
         desktop_double_click(kind, || crate::platform::gsettings_wm_preference("action-double-click-titlebar"))
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
@@ -106,41 +106,6 @@ fn desktop_double_click(kind: DesktopKind, read: impl FnOnce() -> Option<String>
         return DoubleClick::Zoom;
     }
     read().map_or(DoubleClick::Zoom, |v| parse_gnome_double_click(&v))
-}
-
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-/// Compositors and window managers that tile, matched against the `XDG_CURRENT_DESKTOP` entries.
-const TILING: &[&str] = &["sway", "hyprland", "i3", "niri", "river", "bspwm", "awesome", "dwl", "qtile", "herbstluftwm", "leftwm", "xmonad", "dwm"];
-
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-/// The desktop kind from the first of its variables that is set (`XDG_CURRENT_DESKTOP`,
-/// `XDG_SESSION_DESKTOP`, `DESKTOP_SESSION`). `ubuntu:GNOME` and `Budgie:GNOME` count as GNOME.
-/// craft-platform's `is_gnome_session` (appearance.rs) repeats these rules; change both together.
-pub(crate) fn kind_from_env(var: &dyn Fn(&str) -> Option<String>) -> DesktopKind {
-    // A compositor's own socket variable names it even when the desktop variables are missing.
-    if ["SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"].iter().any(|k| var(k).is_some_and(|v| !v.is_empty())) {
-        return DesktopKind::Tiling;
-    }
-    for key in ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"] {
-        let Some(v) = var(key).map(|v| v.to_ascii_lowercase()).filter(|v| !v.trim().is_empty()) else { continue };
-        if v.split(':').map(str::trim).any(|entry| TILING.contains(&entry)) {
-            return DesktopKind::Tiling;
-        }
-        return if v.contains("gnome") {
-            DesktopKind::Gnome
-        } else if v.contains("kde") || v.contains("plasma") {
-            DesktopKind::Kde
-        } else {
-            DesktopKind::Other
-        };
-    }
-    if var("KDE_FULL_SESSION").is_some() {
-        DesktopKind::Kde
-    } else if var("GNOME_DESKTOP_SESSION_ID").is_some() {
-        DesktopKind::Gnome
-    } else {
-        DesktopKind::Other
-    }
 }
 
 #[cfg(test)]

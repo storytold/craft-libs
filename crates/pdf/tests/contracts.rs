@@ -177,6 +177,61 @@ fn a_soft_mask_drawing_the_form_it_masks_draws_it_whole() {
     assert!(blue > r.bytes().len() / 4 / 2, "the white mask shows the blue cover");
 }
 
+/// A page that draws the RGB image `data`, `side` pixels wide and high, on its left half, and then a blue rectangle on its
+/// right half. `data` is in hexadecimal digits.
+fn image_page(filter: &str, side: usize, data: &str) -> Arc<Vec<u8>> {
+    let content = "q 20 0 0 20 0 0 cm /Im Do Q 0 0 1 rg 20 0 20 20 re f";
+    assemble(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!(
+            "<< /Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /{filter}] /Length {} >>\nstream\n{data}>\nendstream",
+            data.len() + 1
+        ),
+    ])
+}
+
+/// A JPEG on which the decoder panics is left out and reported, and what the page draws after it is there.
+#[cfg(all(panic = "unwind", not(target_arch = "wasm32")))]
+#[test]
+fn a_page_is_drawn_without_a_jpeg_that_makes_the_decoder_panic() {
+    use craft_testkit::jpeg::gray;
+    let ordinary = gray([0x22, 0x11, 0x11], &[&[1, 2, 3]]);
+    // zune-jpeg 0.5.15 panics on this frame. Another release can read it.
+    let small_first = gray([0x11, 0x22, 0x11], &[&[1], &[2], &[3]]);
+    for (jpeg, can_fail) in [(ordinary, false), (small_first, true)] {
+        let data: String = jpeg.iter().map(|byte| format!("{byte:02x}")).collect();
+        let (r, _) = render_with_coverage_budget(image_page("DCTDecode", 8, &data), None);
+        let pixel = |x: usize| r.bytes().as_chunks::<4>().0[10 * 40 + x];
+        let failed = r.diagnostics.image_decode_failed;
+        assert!(can_fail || !failed);
+        assert_eq!(pixel(10), if failed { [255; 4] } else { [128, 128, 128, 255] });
+        assert_eq!(pixel(30), [0, 0, 255, 255]);
+    }
+}
+
+/// The rest of a page is drawn with any damage to a JPEG on which the decoder can panic without damage.
+#[cfg(all(panic = "unwind", not(target_arch = "wasm32")))]
+#[test]
+fn a_page_is_drawn_with_any_damage_to_a_jpeg_that_makes_the_decoder_panic() {
+    let jpeg = craft_testkit::jpeg::gray([0x11, 0x22, 0x11], &[&[1], &[2], &[3]]);
+    let check = |damaged: &[u8], what: &str| {
+        let data: String = damaged.iter().map(|byte| format!("{byte:02x}")).collect();
+        let (r, _) = render_with_coverage_budget(image_page("DCTDecode", 8, &data), None);
+        assert_eq!(r.bytes().as_chunks::<4>().0[10 * 40 + 30], [0, 0, 255, 255], "{what}");
+    };
+    for i in 0..jpeg.len() {
+        check(&jpeg[..i], &format!("cut to {i} bytes"));
+        for value in [0, 0xFF, jpeg[i] ^ 0x80] {
+            let mut damaged = jpeg.clone();
+            damaged[i] = value;
+            check(&damaged, &format!("byte {i} is {value}"));
+        }
+    }
+}
+
 /// A JPEG 2000 image whose components have different numbers of decomposition levels is drawn. One that
 /// cannot be decoded is left out and reported, and what the page draws after it is there.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
@@ -195,21 +250,9 @@ fn a_page_is_drawn_without_a_jpeg_2000_image_that_cannot_be_decoded() {
         // SOT with a length of zero, for a tile part that goes on to the end of the data.
         "ff90000a0000000000000001",
     );
-    let content = "q 20 0 0 20 0 0 cm /Im Do Q 0 0 1 rg 20 0 20 20 re f";
     // SOD and the five packets, the same with five more bytes, and an unknown marker before them.
     for (tile_part, failed) in [("ff930000000000", false), ("ff9300000000000000000000", false), ("ff7fff930000000000", true)] {
-        let data = format!("{header}{tile_part}>");
-        let bytes = assemble(&[
-            "<< /Type /Catalog /Pages 2 0 R >>".into(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>".into(),
-            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
-            format!(
-                "<< /Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /JPXDecode] /Length {} >>\nstream\n{data}\nendstream",
-                data.len()
-            ),
-        ]);
-        let (r, _) = render_with_coverage_budget(bytes, None);
+        let (r, _) = render_with_coverage_budget(image_page("JPXDecode", 64, &format!("{header}{tile_part}")), None);
         let pixel = |x: usize| r.bytes().as_chunks::<4>().0[10 * 40 + x];
         assert_eq!(r.diagnostics.image_decode_failed, failed, "{tile_part}");
         assert_eq!(pixel(10), if failed { [255; 4] } else { [128, 128, 128, 255] }, "{tile_part}");

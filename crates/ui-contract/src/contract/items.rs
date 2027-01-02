@@ -186,11 +186,22 @@ struct Lead<K> {
     stamp: Option<u64>,
     /// The lead `CollectionEvent::Rested` was reported for: one report per lead change.
     rested: Option<K>,
+    /// A key placed the lead on `key`.
+    keyed: bool,
 }
 
 impl<K> Default for Lead<K> {
     fn default() -> Self {
-        Lead { key: None, at: 0, column: 0, active: None, stamp: None, rested: None }
+        Lead { key: None, at: 0, column: 0, active: None, stamp: None, rested: None, keyed: false }
+    }
+}
+
+impl<K: PartialEq> Lead<K> {
+    /// Moves the lead to the item `key` at position `at`. No key placed a lead that so comes to another item.
+    fn move_to(&mut self, key: K, at: usize) {
+        self.keyed &= self.key.as_ref() == Some(&key);
+        self.key = Some(key);
+        self.at = at;
     }
 }
 
@@ -260,8 +271,8 @@ impl Resting for LeftEnd {
 impl<K> Resting for Lead<K> {
     fn at_rest(&self) -> bool {
         // Every field is named, here and below, so a new one has to say when it is at rest.
-        let Lead { key, at, column, active, stamp, rested } = self;
-        key.is_none() && *at == 0 && *column == 0 && active.is_none() && stamp.is_none() && rested.is_none()
+        let Lead { key, at, column, active, stamp, rested, keyed } = self;
+        key.is_none() && *at == 0 && *column == 0 && active.is_none() && stamp.is_none() && rested.is_none() && !*keyed
     }
 }
 

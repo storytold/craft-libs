@@ -140,6 +140,22 @@ fn every_single_byte_mutation_of_the_header_is_safe() {
     }
 }
 
+/// The lossy JPEG has a scan for each component, and the first one has the smaller sampling factors. The JPEG decoder can
+/// panic on such a file before any damage.
+#[test]
+fn a_lossy_jpeg_that_makes_the_decoder_panic_is_safe_with_any_damage() {
+    let d = super::dng::gray_lossy_dng([0x11, 0x22, 0x11], &[&[1], &[2], &[3]]);
+    exercise(&d);
+    for i in 0..d.len() {
+        exercise(&d[..i]);
+        for v in [0x00, 0xff, d[i] ^ 0x80, d[i].wrapping_add(1)] {
+            let mut m = d.clone();
+            m[i] = v;
+            exercise(&m);
+        }
+    }
+}
+
 #[test]
 fn hostile_dimensions_are_rejected_from_the_header() {
     // a DNG claiming a `side` × `side` 16-bit image in one tile of 4 bytes of data
