@@ -2010,7 +2010,7 @@ mod tests {
                 serde_json::json!([[0, -1], [255, 255]]),
                 serde_json::json!([[0, 0], [256, 255]]),
                 serde_json::json!([[0, 0], [1e30, 255]]),
-                serde_json::json!((0..17).map(|i| [i * 15, i * 15]).collect::<Vec<_>>()),
+                serde_json::json!((0..21).map(|i| [i * 12, i * 12]).collect::<Vec<_>>()),
             ] {
                 let p: CameraRaw = serde_json::from_value(serde_json::json!({field: points})).unwrap();
                 assert!(p.validate().is_err(), "{field}: {points}");
@@ -2018,14 +2018,14 @@ mod tests {
             for points in [
                 serde_json::json!([]),
                 serde_json::json!([[0, 0], [255, 255]]),
-                serde_json::json!((0..16).map(|i| [i * 17, i * 17]).collect::<Vec<_>>()),
+                serde_json::json!((0..20).map(|i| [i * 13, i * 13]).collect::<Vec<_>>()),
             ] {
                 let p: CameraRaw = serde_json::from_value(serde_json::json!({field: points})).unwrap();
                 assert!(p.validate().is_ok(), "{field}: {points}");
             }
         }
         assert_eq!(serde_json::from_str::<CameraRaw>("{}").unwrap(), CameraRaw::default());
-        // An older editor could stack two points on one input and exceed 16 points; such a
+        // An older editor could stack two points on one input and exceed 20 points; such a
         // saved Smart Filter must still develop instead of silently disappearing.
         let mut legacy: Vec<[f32; 2]> = (0..20).map(|i| [i as f32 * 12.0, i as f32 * 12.0]).collect();
         legacy.insert(5, [60.0, 200.0]);

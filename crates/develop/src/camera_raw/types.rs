@@ -30,7 +30,7 @@ pub enum VignetteStyle {
 }
 
 /// Most points a point curve accepts from commands and the control channel.
-pub const MAX_CURVE_POINTS: usize = 16;
+pub const MAX_CURVE_POINTS: usize = 20;
 
 /// The settings the Camera Raw filter reads: the field set and serde names of PhotoCraft's
 /// `CameraRaw`, without its three develop inputs (`seed`, `pixel_scale`, `encoding_gamma`).
@@ -149,7 +149,7 @@ impl Default for RawDevelopSettings {
     }
 }
 
-/// Checks a point curve from untrusted input: empty (linear) or 2..=16 finite points in 0..=255
+/// Checks a point curve from untrusted input: empty (linear) or 2..=20 finite points in 0..=255
 /// with inputs increasing by at least one level.
 pub fn validate_curve(points: &[[f32; 2]]) -> Result<(), String> {
     if points.len() == 1 {
