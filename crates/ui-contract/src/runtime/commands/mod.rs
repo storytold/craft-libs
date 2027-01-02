@@ -981,11 +981,17 @@ pub fn holds(ctx: &Context, layer: LayerKey, rect: egui::Rect, commands: &Arc<[C
 /// a tool group, which wears the tool it shows. `behind` are the commands its popup holds, reported as a holder's.
 /// Neither is reported while `ui`'s clip cuts the control off.
 pub fn shows_group(ui: &egui::Ui, rect: egui::Rect, label: Label, face: &Arc<CommandRef>, behind: &Arc<[CommandRef]>) {
-    let (ctx, layer, clip) = (ui.ctx(), ui.layer_id(), crate::runtime::Clip::new(ui.clip_rect()));
-    if !behind.is_empty() {
-        register_shown(ctx, layer, rect, label.clone(), ShownCommands::Held(Arc::clone(behind)), Some(clip));
+    holds_group(ui, rect, label.clone(), behind);
+    register_shown(ui.ctx(), ui.layer_id(), rect, label, ShownCommands::Bound(Arc::clone(face)), Some(crate::runtime::Clip::new(ui.clip_rect())));
+}
+
+/// As [`shows_group`], for a button that shows none of its group's tools: it holds all of `commands`, under its own
+/// `label`. Not reported while `ui`'s clip cuts the button off.
+pub fn holds_group(ui: &egui::Ui, rect: egui::Rect, label: Label, commands: &Arc<[CommandRef]>) {
+    if !commands.is_empty() {
+        let clip = crate::runtime::Clip::new(ui.clip_rect());
+        register_shown(ui.ctx(), ui.layer_id(), rect, label, ShownCommands::Held(Arc::clone(commands)), Some(clip));
     }
-    register_shown(ctx, layer, rect, label, ShownCommands::Bound(Arc::clone(face)), Some(clip));
 }
 
 /// Records a bound component and the clip it must lie wholly inside.

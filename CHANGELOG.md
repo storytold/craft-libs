@@ -2224,6 +2224,13 @@ Each is off, or as before, unless the app sets it.
 - An invalid HTTPS address is refused before it can replace a source or clear its cached index.
 - A download that ends after its address left the list is left out of the result and the cache.
 
+### craft-ui-panels: the idle Extra Tools button is not reported as a tool's own button
+
+- While a rail's Extra Tools cell shows the Edit Toolbar icon, `commands::shown` reports it as the holder of every extra
+  tool, under the cell's own name. Before, it was reported as the button of one of them, so the command palette named that
+  tool beside the Edit Toolbar button.
+- craft-ui-contract: `commands::holds_group` records a button that holds a group's commands and shows none of them.
+
 ### craft-ui: `Link::spoken`
 
 - `Link::spoken` gives a link an accessible name other than its text, for a link whose text is the value it edits.

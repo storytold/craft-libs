@@ -870,6 +870,13 @@ fn note_shown<T>(ui: &Ui, rect: Rect, tools: &[&RailTool<T>], shown: &RailTool<T
     commands::shows_group(ui, rect, label, &Arc::new(shown.command.clone()), &behind);
 }
 
+/// As [`note_shown`], for a button named `label` that shows none of its `tools`: it holds them all.
+fn note_held<T>(ui: &Ui, rect: Rect, tools: &[&RailTool<T>], label: Label) {
+    if !crate::runtime::measure::active(ui.ctx()) {
+        commands::holds_group(ui, rect, label, &tools.iter().map(|tool| tool.command.clone()).collect());
+    }
+}
+
 /// The Extra Tools slot in the Edit Toolbar button's cell.
 struct ExtraSlot<'a, T> {
     slot: &'a ToolSlot<T>,
@@ -909,7 +916,7 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
             .opens(opens)
             .hover_opens(hover_flyouts)
             .marks(flyout_marks)
-            .lead_row(label)
+            .lead_row(label.clone())
             .idle_icon(icon)
             .context_selects();
         if let Some(tips) = tips {
@@ -919,7 +926,12 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
             button = button.marked_row(at);
         }
         let out = show_tooltip(button, ui, tips, &shown.id);
-        note_shown(ui, out.response.rect, &tools, shown, &states);
+        // The idle face is the edit icon, under the slot's own name: the button is then no tool's own.
+        if selected {
+            note_shown(ui, out.response.rect, &tools, shown, &states);
+        } else {
+            note_held(ui, out.response.rect, &tools, label);
+        }
         // The slot wears the mark; while its flyout is open the tool's row does.
         if marked.is_some() && !out.opened {
             TargetMark::new(out.response.rect).id_salt(("mark", slot.id)).show_mark(ui);
