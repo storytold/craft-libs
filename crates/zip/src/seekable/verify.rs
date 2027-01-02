@@ -13,7 +13,8 @@ use zip::read::ZipFile;
 
 use super::SeekableArchive;
 use super::descriptor::Streamed;
-use crate::entry::{has_traversal_component, has_traversal_component_bytes, zip_file_is_dir};
+use super::unpack::Unpacker;
+use crate::entry::{has_traversal_component, has_traversal_component_bytes, zip_file_has_no_data, zip_file_is_dir};
 use crate::{Budget, Error};
 
 /// Bytes unpacked between two calls of the caller's `progress`, at most.
@@ -124,13 +125,16 @@ fn offer<R: Read, S: VerifySink + ?Sized>(sink: &mut S, index: usize, file: &Zip
     sink.begin(&OfferedEntry { index, name: &name, size: file.size(), is_dir: zip_file_is_dir(file) }).map_err(Fault::Sink)
 }
 
-/// Unpack the next bytes of `entry` into `chunk`, and return how many there are. The call that returns 0
-/// compares the checksum.
-fn unpack(entry: &mut impl Read, chunk: &mut [u8]) -> Result<usize, String> {
+/// Unpack the next bytes of `entry` into `chunk`, and return how many there are: at most `left`, what the
+/// entry declares beyond the bytes unpacked before. The call that returns 0 makes the checks at the end.
+fn unpack<R: Read>(entry: &mut Unpacker<'_, R>, chunk: &mut [u8], left: u64) -> Result<usize, String> {
     loop {
         match entry.read(chunk) {
+            Ok(0) => return entry.finish().map(|()| 0),
+            Ok(n) if n as u64 > left => return Err(format!("entry exceeds declared size of {} bytes", entry.entry().size())),
+            Ok(n) => return Ok(n),
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            read => return read.map_err(|e| e.to_string()),
+            Err(e) => return Err(e.to_string()),
         }
     }
 }
@@ -142,6 +146,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
     /// - two entries share a name or overlap, a local header disagrees with the central directory, or
     ///   a local header is missing from the directory;
     /// - an entry does not unpack to exactly the length and the CRC-32 it declares;
+    /// - the DEFLATE stream of an entry ends before or after the compressed size that the entry declares.
+    ///   An empty entry marked as deflated can also have no data at all;
     /// - the data descriptor of a streamed entry is missing, or its checksum or lengths disagree with the
     ///   central directory. Every form is known: with or without the signature, with lengths of four or
     ///   eight bytes;
@@ -282,35 +288,34 @@ impl<R: Read + Seek> SeekableArchive<R> {
         sink: &mut S,
         (done, total): (u64, u64),
     ) -> Result<u64, Fault<S::Error>> {
-        {
-            // Some writers mark an empty file or folder as deflated and store nothing for it, not even
-            // the two bytes of an empty DEFLATE stream. There is nothing to unpack. An empty entry that
-            // is encrypted or uses another method goes on, so that opening it refuses it.
-            let raw = self.zip.by_index_raw(index).map_err(|e| e.to_string())?;
-            let readable = !raw.encrypted() && matches!(raw.compression(), CompressionMethod::Stored | CompressionMethod::Deflated);
-            if readable && raw.size() == 0 && raw.compressed_size() == 0 && raw.crc32() == 0 {
-                if offer(sink, index, &raw)? {
+        let deflated = {
+            // This refuses an entry that cannot be read without a password, which the raw data does not show.
+            let file = self.zip.by_index(index).map_err(|e| e.to_string())?;
+            if zip_file_has_no_data(&file) {
+                if offer(sink, index, &file)? {
                     sink.end().map_err(Fault::Sink)?;
                 }
                 return Ok(0);
             }
-        }
-        let mut entry = self.zip.by_index(index).map_err(|e| e.to_string())?;
+            file.compression() == CompressionMethod::Deflated
+        };
+        let mut entry = if deflated {
+            Unpacker::deflate(self.zip.by_index_raw(index).map_err(|e| e.to_string())?)
+        } else {
+            Unpacker::Zip(self.zip.by_index(index).map_err(|e| e.to_string())?)
+        };
+        let declared = entry.entry().size();
         // The decoder is made by the first read, so only that tells whether there is one for the method.
-        let mut n = unpack(&mut entry, chunk)?;
-        let wanted = offer(sink, index, &entry)?;
-        let declared = entry.size();
+        let mut n = unpack(&mut entry, chunk, declared)?;
+        let wanted = offer(sink, index, entry.entry())?;
         let mut read = 0u64;
         while n > 0 {
             read += n as u64;
-            if read > declared {
-                return Err(format!("entry exceeds declared size of {declared} bytes").into());
-            }
             if wanted {
                 sink.block(&chunk[..n]).map_err(Fault::Sink)?;
             }
             sink.progress(done + read, total).map_err(Fault::Sink)?;
-            n = unpack(&mut entry, chunk)?;
+            n = unpack(&mut entry, chunk, declared - read)?;
         }
         if read != declared {
             return Err(format!("entry ended after {read} bytes, declared {declared}").into());

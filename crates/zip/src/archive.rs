@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
-use crate::entry::{has_traversal_component, has_traversal_component_bytes, sanitize_path};
+use crate::entry::{has_traversal_component, has_traversal_component_bytes, sanitize_path, zip_file_has_no_data};
 use crate::preflight::{ReadError, read_entry};
 use crate::{Budget, Error, check_entry_count};
 
@@ -318,6 +318,9 @@ impl<'a> Archive<'a> {
     fn read_at(&mut self, index: usize, name: &str, max: u64) -> Result<Vec<u8>, Error> {
         let entry = |msg: String| Error::Entry { name: name.to_string(), msg };
         let f = self.zip.by_index(index).map_err(|e| entry(e.to_string()))?;
+        if zip_file_has_no_data(&f) {
+            return Ok(Vec::new());
+        }
         let declared = f.size();
         match read_entry(f, declared, max, &mut self.budget) {
             Ok(data) => Ok(data),

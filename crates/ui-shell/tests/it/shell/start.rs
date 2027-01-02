@@ -129,6 +129,28 @@ fn a_double_click_on_the_empty_room_opens_and_one_on_a_card_opens_only_its_file(
     assert_eq!(opens(&log), 0, "a double click on a rail link opens no file: {:?}", log.borrow());
 }
 
+/// The start screen in the document area of a canvas panel, which senses its own surface too, still takes the double
+/// click on its empty room as Open.
+#[trial]
+fn a_start_screen_in_a_canvas_panel_takes_the_double_click_on_its_empty_room() {
+    use craft_ui::shell::CanvasPanel;
+    let log: Log = Rc::default();
+    let seen = Rc::clone(&log);
+    let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = CanvasPanel::new().show(ui, |ui, _| {
+            let out = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).show(ui);
+            seen.borrow_mut().extend(out.actions);
+        });
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    let corner = fixture.shown().max - egui::vec2(30.0, 30.0);
+    fixture.click_at(corner);
+    assert_eq!(opens(&log), 0, "one click opens no file");
+    fixture.click_at(corner);
+    assert_eq!(opens(&log), 1, "a double click opens a file once");
+}
+
 /// The row of the recent file named `file`: a list row whose name starts with the file's name and carries its folder.
 fn recent_row(fixture: &Fixture, file: &str) -> Option<Target> {
     [Role::LIST_ITEM, Role::LIST_BOX_OPTION]

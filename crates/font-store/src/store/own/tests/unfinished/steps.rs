@@ -384,7 +384,8 @@ fn a_removal_that_is_tried_again_needs_no_ledger_for_copies_that_are_gone() {
         let is_root = std::fs::write(elsewhere.join("probe"), b"").is_ok();
         set_mode(&elsewhere, 0o755);
         if is_root {
-            return; // Modes don't hold root back.
+            skip_as_root();
+            return;
         }
         let (saves, held) = (AtomicUsize::new(0), elsewhere.clone());
         saved.before_write = Some(Box::new(move |path| {
@@ -483,7 +484,8 @@ fn a_replaced_font_does_not_go_back_after_its_family_was_removed() {
 fn a_replaced_font_waits_while_the_removal_that_took_it_cannot_be_read() {
     let (mut f, family) = blocked_install(SOURCE);
     if is_superuser(&f) {
-        return; // Modes don't hold root back.
+        skip_as_root();
+        return;
     }
     let [_, saved] = interrupted(&f.root, &mut f.store, |store| store.remove_family(SOURCE, "My Sans"));
     let indexed = saved.installed_family("an-index", "Indexed").unwrap();
@@ -596,7 +598,8 @@ fn a_replaced_font_that_cannot_be_deleted_does_not_go_back_after_a_later_install
     for source in [SOURCE, "an-index"] {
         let (f, family) = blocked_install(source);
         if is_superuser(&f) {
-            return; // Modes don't hold root back.
+            skip_as_root();
+            return;
         }
         let (old, first) = (format!("{}.old", family.files[0].name), f.folder(&family).join(&family.files[0].name));
         let stage = cut_line_short(&f.store);
@@ -626,7 +629,8 @@ fn a_replaced_font_that_cannot_be_deleted_does_not_go_back_after_a_later_install
 fn a_replaced_font_is_deleted_once_that_is_possible() {
     let (f, family) = blocked_install(SOURCE);
     if is_superuser(&f) {
-        return; // Modes don't hold root back.
+        skip_as_root();
+        return;
     }
     let stage = cut_line_short(&f.store);
     set_mode(&stage, 0o500);
@@ -736,7 +740,8 @@ fn a_replaced_font_that_cannot_move_to_the_removed_ones_is_kept_where_it_is() {
 fn a_replaced_font_that_is_kept_outlives_the_removal_that_named_it() {
     let mut f = Fixture::new();
     if is_superuser(&f) {
-        return; // Modes don't hold root back.
+        skip_as_root();
+        return;
     }
     let (family, copy) = removal_that_cannot_go_back(&mut f, |dir| {
         let removing = dir.join(REMOVING);
@@ -790,7 +795,8 @@ fn only_stages(dir: &Path) -> [PathBuf; 2] {
 fn a_replaced_font_that_no_record_keeps_gets_another_name() {
     let mut f = Fixture::new();
     if is_superuser(&f) {
-        return; // Modes don't hold root back.
+        skip_as_root();
+        return;
     }
     let (family, copy) = removal_that_cannot_go_back(&mut f, |dir| {
         let [install, removal] = only_stages(dir);
@@ -858,7 +864,8 @@ fn a_replaced_font_that_has_the_name_that_keeps_it_does_not_go_back() {
 fn a_replaced_font_with_a_first_name_that_cannot_go_yet_does_not_go_back() {
     let f = Fixture::new();
     if is_superuser(&f) {
-        return; // Modes don't hold root back.
+        skip_as_root();
+        return;
     }
     let family = f.install(&[&font("My Sans", "Regular", 600)]);
     stop_install(&f.store, &family);
@@ -915,7 +922,8 @@ fn a_replaced_font_stays_beside_another_file_with_the_name_that_keeps_it() {
 fn a_removal_deletes_no_replaced_font_beside_another_file_with_the_name_that_keeps_it() {
     let f = Fixture::new();
     if is_superuser(&f) {
-        return; // Modes don't hold root back.
+        skip_as_root();
+        return;
     }
     let family = f.install(&[&font("My Sans", "Regular", 600)]);
     stop_install(&f.store, &family);
@@ -943,7 +951,8 @@ fn a_removal_deletes_no_replaced_font_beside_another_file_with_the_name_that_kee
 fn a_replaced_font_does_not_go_back_after_the_user_took_the_name_that_kept_it() {
     let mut f = Fixture::new();
     if is_superuser(&f) {
-        return; // Modes don't hold root back.
+        skip_as_root();
+        return;
     }
     let (family, _) = removal_that_cannot_go_back(&mut f, |dir| {
         let [install, removal] = only_stages(dir);
@@ -971,7 +980,8 @@ fn a_replaced_font_does_not_go_back_after_the_user_took_the_name_that_kept_it() 
 fn a_replaced_font_that_has_the_name_that_keeps_it_needs_no_other_one() {
     let mut f = Fixture::new();
     if is_superuser(&f) {
-        return; // Modes don't hold root back.
+        skip_as_root();
+        return;
     }
     let (family, _) = removal_that_cannot_go_back(&mut f, |dir| {
         let [install, removal] = only_stages(dir);
@@ -998,7 +1008,8 @@ fn a_replaced_font_that_cannot_be_kept_yet_is_kept_by_a_later_call() {
     for (record, stage) in [(0o600, 0o700), (0o400, 0o700), (0o400, 0o500)] {
         let mut f = Fixture::new();
         if is_superuser(&f) {
-            return; // Modes don't hold root back.
+            skip_as_root();
+            return;
         }
         let (family, copy) = removal_that_cannot_go_back(&mut f, move |dir| {
             let [install, removal] = only_stages(dir);
@@ -1047,7 +1058,8 @@ fn a_replaced_font_stays_when_nothing_could_say_that_it_is_kept() {
     for is_installed_again in [false, true] {
         let mut f = Fixture::new();
         if is_superuser(&f) {
-            return; // Modes don't hold root back.
+            skip_as_root();
+            return;
         }
         let (family, copy) = removal_that_cannot_go_back(&mut f, |dir| {
             let [install, removal] = only_stages(dir);
@@ -1089,7 +1101,8 @@ fn a_replaced_font_waits_while_the_record_of_its_install_cannot_be_read() {
     for is_taken in [false, true] {
         let (f, family) = blocked_install(SOURCE);
         if is_superuser(&f) {
-            return; // Modes don't hold root back.
+            skip_as_root();
+            return;
         }
         let (old, staging) = (format!("{}.old", family.files[0].name), f.store.dir.join(STAGING));
         let install = staging.join(&entries(&staging)[0]);
@@ -1143,7 +1156,8 @@ fn a_replaced_font_stays_when_the_record_of_its_install_is_damaged() {
 fn a_replaced_font_with_a_second_name_is_kept_with_the_removed_ones() {
     let mut f = Fixture::new();
     if is_superuser(&f) {
-        return; // Modes don't hold root back.
+        skip_as_root();
+        return;
     }
     let (family, _) = removal_that_cannot_go_back(&mut f, |dir| {
         let staging = dir.join(STAGING);
@@ -1169,7 +1183,8 @@ fn a_replaced_font_with_a_second_name_is_kept_with_the_removed_ones() {
 fn a_replaced_font_with_a_second_name_that_nothing_can_note_does_not_go_back() {
     let mut f = Fixture::new();
     if is_superuser(&f) {
-        return; // Modes don't hold root back.
+        skip_as_root();
+        return;
     }
     let (family, _) = removal_that_cannot_go_back(&mut f, |dir| {
         let [install, _] = only_stages(dir);

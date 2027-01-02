@@ -17,6 +17,7 @@ mod json_integers;
 mod keys;
 mod layers;
 mod memory;
+mod monitor_zoom;
 mod motion;
 mod non_exhaustive;
 mod pipeline_only;
@@ -46,7 +47,7 @@ use crate::report::Finding;
 use sites::Site;
 
 /// Every rule id of this module, for the marker and exemption validation in [`crate::RULES`].
-pub(crate) const IDS: [&str; 45] = [
+pub(crate) const IDS: [&str; 46] = [
     egui_import::ID,
     runtime_egui::ID,
     text_edit::ID,
@@ -92,12 +93,13 @@ pub(crate) const IDS: [&str; 45] = [
     global_state::ID,
     radio_row::ID,
     dialog_id::ID,
+    monitor_zoom::ID,
 ];
 
 type Check = fn(&Cx<'_>, &mut Vec<Finding>);
 
 /// REGISTRY: add a rule by adding its `check` here and its ids to [`IDS`].
-const REGISTRY: [Check; 27] = [
+const REGISTRY: [Check; 28] = [
     egui_import::check,
     runtime_egui::check,
     text_edit::check,
@@ -125,6 +127,7 @@ const REGISTRY: [Check; 27] = [
     global_state::check,
     radio_row::check,
     dialog_id::check,
+    monitor_zoom::check,
 ];
 
 /// One file as the rules see it.

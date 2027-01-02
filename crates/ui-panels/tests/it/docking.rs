@@ -587,6 +587,41 @@ fn a_double_click_as_the_sizes_start_to_be_held_asks_for_no_reset() {
     }
 }
 
+/// A click on a button that the divider takes the place of is not the first click of a double click on the divider: the
+/// next press there asks for no reset, and the one after it does.
+#[trial]
+fn a_press_on_a_divider_that_follows_a_click_on_a_button_asks_for_no_reset() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    let split = Rc::new(Cell::new(true));
+    let resets = Rc::new(Cell::new(0_usize));
+    let mut fixture = Fixture::new({
+        let (split, resets) = (split.clone(), resets.clone());
+        move |ui| {
+            if !split.get() {
+                let room = ui.max_rect();
+                Button::new("Split").show_at(ui, room);
+                return;
+            }
+            let limits = |_: &usize| SizeLimits::at_least(vec2(40.0, 40.0));
+            let area = SplitArea::pair("Pair", Axis::X, (0, 1), SplitSize::FixedFirst(200.0), FrameRules::new(&limits), 0).show(ui, |_, _| ());
+            resets.set(resets.get() + usize::from(area.output.reset.is_some()));
+        }
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let at = fixture.by_role(Role::SPLITTER).first().expect("the divider is exposed").center();
+    split.set(false);
+    fixture.settle();
+    assert!(fixture.by_label("Split").expect("the button shows").rect.contains(at), "the button covers the divider's place");
+    fixture.click_at(at);
+    split.set(true);
+    fixture.idle(2);
+    fixture.click_at(at);
+    assert_eq!(resets.get(), 0, "one press on the divider");
+    fixture.click_at(at);
+    assert_eq!(resets.get(), 1, "two presses on the divider");
+}
+
 /// A pair whose second pane folds: the divider's fold button asks for the fold by click or Enter and starts no
 /// resize, the folded pane takes no room, and a drag on the rest of the divider still resizes.
 #[trial]

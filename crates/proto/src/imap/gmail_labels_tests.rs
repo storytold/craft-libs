@@ -166,7 +166,7 @@ fn tiny_labels_count_against_the_budget_too() {
 #[test]
 fn a_big_folders_listing_is_not_cut_short_for_its_size() {
     // Sized to a cap of tens of MiB: the gate runs the cheaper tests of the same caps, nightly runs this one.
-    if craft_testkit::hostile::divisor() > 1 {
+    if !craft_testkit::hostile::full_run("a listing of 300,000 messages with labels") {
         return;
     }
     // 300,000 messages with labels: more text than one command may otherwise bring (32 MiB).
@@ -190,7 +190,7 @@ fn a_big_folders_listing_is_not_cut_short_for_its_size() {
 #[test]
 fn a_mailbox_claimed_huge_cant_fill_memory_with_flags() {
     // Sized to a cap of tens of MiB: the gate runs the cheaper tests of the same caps, nightly runs this one.
-    if craft_testkit::hostile::divisor() > 1 {
+    if !craft_testkit::hostile::full_run("a listing with more text in its flags than one may bring") {
         return;
     }
     // Any server (no Gmail here): ten million messages claimed, then message after message with

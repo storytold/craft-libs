@@ -348,6 +348,40 @@ pub(super) fn synthetic_flat_ttf(family: &str, c: char, dx: i16, dy: i16) -> Vec
     synthetic_ttf_with(family, &[(c, false)], false, &[(b"glyf", glyf), (b"loca", loca)])
 }
 
+/// Builds a font for a space and a boxed `A` whose space has a glyph record without contours: the record's header and
+/// then `rest`, which starts with the length of the instructions.
+pub(super) fn synthetic_empty_record_ttf(family: &str, rest: &[u8]) -> Vec<u8> {
+    let glyphs = [(' ', false), ('A', true)];
+    let plain = synthetic_ttf(family, &glyphs, false);
+    let letter = skrifa::raw::FontRef::new(&plain).expect("the font").table_data(skrifa::Tag::new(b"glyf")).expect("the letter");
+    // The number of contours and the bounds are zero.
+    let mut glyf = vec![0u8; 10];
+    glyf.extend(rest);
+    let space_end = glyf.len();
+    glyf.extend(letter.as_bytes());
+    let loca = [0, 0, space_end, glyf.len()].iter().flat_map(|&at| (at as u32).to_be_bytes()).collect();
+    synthetic_ttf_with(family, &glyphs, false, &[(b"glyf", glyf), (b"loca", loca)])
+}
+
+/// Where the record of the first variation axis starts in `font`: its tag, the minimum, the default and the maximum,
+/// each of four bytes.
+pub(super) fn first_axis(font: &[u8]) -> usize {
+    use skrifa::raw::TableProvider as _;
+
+    let font = skrifa::raw::FontRef::new(font).expect("the variable font");
+    let record = font.table_directory.table_records().iter().find(|r| r.tag() == skrifa::Tag::new(b"fvar")).expect("fvar");
+    record.offset() as usize + font.fvar().expect("fvar").axis_instance_arrays_offset().to_u32() as usize
+}
+
+/// `font` with the minimum and the maximum of its first variation axis exchanged.
+pub(super) fn with_backward_axis(font: &[u8]) -> Vec<u8> {
+    let axis = first_axis(font);
+    let mut bytes = font.to_vec();
+    bytes[axis + 4..axis + 8].copy_from_slice(&font[axis + 12..axis + 16]);
+    bytes[axis + 12..axis + 16].copy_from_slice(&font[axis + 4..axis + 8]);
+    bytes
+}
+
 /// Builds a 2-glyph variable font for `c` with a `wght` axis (`100.0` default .. `400.0` max),
 /// where glyph 1 is a 4-point square contour starting at `(50, 50)` with side `base_extent` at
 /// `wght = 100` and changing by `peak_delta` in both width and height at `wght = 400`.
