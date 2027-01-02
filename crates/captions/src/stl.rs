@@ -168,23 +168,27 @@ struct Spacing {
     gap: bool,
 }
 
+impl Spacing {
+    /// Write the space a control code before `c` stands for, and take `c` as the last character.
+    fn before(&mut self, c: char, out: &mut String) {
+        let word = !c.is_whitespace();
+        if word && self.gap && self.after_word {
+            out.push(' ');
+        }
+        *self = Spacing { after_word: word, gap: false };
+    }
+}
+
 /// Decode a text field (up to the first unused byte) into caption text with `<i>` / `<u>` tags.
 fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut bool, spacing: &mut Spacing) {
     let mut i = 0;
     while i < tf.len() {
         let b = tf[i];
         i += 1;
-        if matches!(b, 0x21..=0x7e | 0xa1..=0xff) {
-            if spacing.gap && spacing.after_word {
-                out.push(' ');
-            }
-            *spacing = Spacing { after_word: true, gap: false };
-        } else if matches!(b, b' ' | 0x8a | 0xa0) {
-            *spacing = Spacing::default();
-        }
         match b {
             0x8f => {}
             0x8a => {
+                *spacing = Spacing::default();
                 // a line break; repeated 0x8A (double-height rows) count once
                 if !out.ends_with('\n') || out.is_empty() {
                     out.push('\n');
@@ -208,21 +212,25 @@ fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut boo
             }
             0x00..=0x1f => spacing.gap = true,
             0x7f..=0x9f => {}
-            // literal text, kept apart from the style tags this reader makes
-            b'<' => out.push_str("&lt;"),
-            b'&' => out.push_str("&amp;"),
-            0x20..=0x7e => out.push(b as char),
-            0xc1..=0xcf => {
-                if let Some(&base) = tf.get(i)
-                    && let Some(c) = compose(b, base)
-                {
-                    out.push(c);
+            _ => {
+                let composed = tf.get(i).and_then(|&base| compose(b, base));
+                let special = || SPECIALS.iter().find(|x| x.0 == b).map(|x| x.1);
+                let c = match b {
+                    0x20..=0x7e => Some(b as char),
+                    0xc1..=0xcf => composed,
+                    _ => special(),
+                };
+                // A byte that stands for no character leaves the spacing as it was.
+                let Some(c) = c else { continue };
+                if matches!(b, 0xc1..=0xcf) {
                     i += 1;
                 }
-            }
-            _ => {
-                if let Some((_, c)) = SPECIALS.iter().find(|x| x.0 == b) {
-                    out.push(*c);
+                spacing.before(c, out);
+                // literal text, kept apart from the style tags this reader makes
+                match c {
+                    '<' => out.push_str("&lt;"),
+                    '&' => out.push_str("&amp;"),
+                    _ => out.push(c),
                 }
             }
         }
@@ -533,11 +541,14 @@ mod tests {
     fn teletext_control_codes_keep_words_apart() {
         let full = |end: &[u8]| [&vec![b'x'; TF - end.len()][..], end].concat();
         let xs = |n: usize| "x".repeat(TF - n);
-        let cases: [(&[u8], &str); 11] = [
+        let cases: [(&[u8], &str); 14] = [
             (b"\x0d\x07\x0b\x0bReady?\x03Yes.\x0a\x0a\x8a\x8a\x0d\x06\x0b\x0bGo \x02now\x0a\x0a", "Ready? Yes.\nGo now"),
             (b"\x07\x80Ready?\x81\x03Yes.", "<i>Ready?</i> Yes."),
             (b"Ready?\x03\x80Yes.\x81", "Ready?<i> Yes.</i>"),
             (b"A\xa0\x07B", "A\u{a0}B"),
+            (b"A\x07\xd8 B", "A B"),
+            (b"A\x07\xd8B", "A B"),
+            (b"A\x07\xc1 B", "A B"),
             (b"A\x07\xa0B", "A\u{a0}B"),
             (b"1\x07<\x072\x07\xc2e", "1 &lt; 2 \u{e9}"),
             // the field splits after the code: the text goes on in an extension block
