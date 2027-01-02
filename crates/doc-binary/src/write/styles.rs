@@ -257,7 +257,12 @@ fn std_bytes(st: &Style, name: &str, sti: u16, sheet: &StyleSheet, plan: &Plan, 
         chr.style = None;
     }
     para.style = None;
-    para.numbering = para.numbering.filter(|n| n.num != 0);
+    // An explicit no-list stays only over a base style that supplies a list: it is what takes it away.
+    let based_on_list = std::iter::successors(st.based_on.as_deref(), |id| sheet.styles.iter().find(|s| s.id == *id)?.based_on.as_deref())
+        .take(64)
+        .find_map(|id| sheet.styles.iter().find(|s| s.id == id)?.para.numbering)
+        .is_some_and(|n| n.num != 0);
+    para.numbering = para.numbering.filter(|n| n.num != 0 || based_on_list);
     chr.style = None;
     let mut grfstd: u16 = 0;
     if st.hidden {
