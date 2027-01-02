@@ -35,6 +35,11 @@ impl RefCounts {
         Self::with_limits(doc, MAX_OBJECTS, MAX_NODES, max_read)
     }
 
+    /// No count at all, so nothing is proven to have one owner: for an edit that asks for none.
+    pub(crate) fn uncounted() -> Self {
+        Self { counts: HashMap::new(), extra: HashMap::new(), complete: false, max_nodes: 0 }
+    }
+
     /// The counts, held to at most `max_objects` objects, which bounds the map, and `max_nodes`
     /// values and `max_read` bytes of reading, which bound the time. One object is in memory at a time.
     pub(super) fn with_limits(doc: &Document, max_objects: usize, max_nodes: usize, max_read: usize) -> Self {
@@ -248,5 +253,16 @@ mod tests {
         crate::optional_content::set_properties_all(&mut doc, &layers, &edit).unwrap();
         assert_eq!(SCANS.with(std::cell::Cell::get), 1, "one scan for five layers");
         assert!(layers.iter().all(|l| !crate::optional_content::properties(&doc, *l).unwrap().visible));
+
+        // A name is in the layer's own object: with nothing else to write, no reference is counted.
+        for (locked, scans) in [(None, 0), (Some(true), 1)] {
+            let name = format!("Renamed {scans}");
+            let rename = crate::optional_content::LayerEdit { name: Some(name.clone()), locked, ..crate::optional_content::LayerEdit::default() };
+            SCANS.with(|n| n.set(0));
+            crate::optional_content::set_properties_all(&mut doc, &layers, &rename).unwrap();
+            assert_eq!(SCANS.with(std::cell::Cell::get), scans, "{rename:?}");
+            let names: Vec<String> = layers.iter().map(|l| crate::optional_content::properties(&doc, *l).unwrap().name).collect();
+            assert_eq!(names, vec![name; 5]);
+        }
     }
 }

@@ -140,6 +140,12 @@ fn a_usage_that_is_a_stream_is_read_and_refuses_the_edit_that_would_change_it() 
     let lock = LayerEdit { name: Some("Renamed".into()), locked: Some(true), ..edit() };
     set_properties(&mut doc, l[0], &lock).unwrap();
     assert_eq!(doc.get(usage), streamed, "the stream is left as it was");
+    // With no View application the view state is not written, so the stream stands in no one's way.
+    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "View", l[0])]));
+    assert!(properties(&doc, l[0]).unwrap().visible);
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(false), ..edit() }).unwrap();
+    assert!(!properties(&doc, l[0]).unwrap().visible);
+    assert_eq!(doc.get(usage), streamed, "the stream is left as it was");
 }
 
 /// Layer 0 is listed by a Print application that is a stream, and has a print state of its own.
