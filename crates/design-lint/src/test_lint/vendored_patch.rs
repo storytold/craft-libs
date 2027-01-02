@@ -1,12 +1,14 @@
-//! `vendor/stale-hash`: a file of a vendored copy whose SHA-256 is not the one that the copy's `SOURCE.json` records.
+//! `vendor/stale-hash`: a file of a vendored copy whose SHA-256 is not the one that the copy's `SOURCE.json` records, and
+//! a Rust source of the copy that has no entry there.
 //! `vendor/unlisted-patch`: a patched file of a vendored copy that the copy's `README.craft.md` does not name.
 //!
 //! `SOURCE.json` has the hash of each file in the package and the one here. The README tells a reader which files differ.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, ErrorKind};
-use std::path::{Component, Path};
+use std::io::{self, ErrorKind, Read as _};
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -18,6 +20,8 @@ use crate::time_bounds::read_source;
 
 const README: &str = "README.craft.md";
 const SOURCES: &str = "SOURCE.json";
+/// The start of a `CACHEDIR.TAG` file, which marks a folder of generated files.
+const CACHE_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// The findings of the copies in the folders of `<root>/vendor` that have a `SOURCE.json`. Only a copy that also has a
 /// `README.craft.md` is checked for patched files that the README does not name.
@@ -49,12 +53,16 @@ pub(super) fn check(root: &Path) -> Result<Vec<Finding>, Error> {
             }
             None => continue,
         };
-        let Some(files) = listed_files(&sources_text).filter(|files| !files.is_empty()) else {
+        let files = listed_files(&sources_text);
+        if files.as_ref().is_none_or(Vec::is_empty) {
             let message = format!("this {SOURCES} has no list of `files` that can be read");
             add(&sources, vec![Finding::new(STALE_HASH, 1, 1, 1, message)]);
-            continue;
-        };
-        add(&sources, stale(&root.join(&folder), &files)?);
+        }
+        let Some(files) = files else { continue };
+        let here = root.join(&folder);
+        let here = std::fs::canonicalize(&here).map_err(|source| Error::Io { path: here, source })?;
+        add(&sources, stale(&here, &files)?);
+        add(&sources, without_entry(&here, &files)?);
         if !root.join(&readme).is_file() {
             continue;
         }
@@ -67,10 +75,9 @@ pub(super) fn check(root: &Path) -> Result<Vec<Finding>, Error> {
     Ok(findings)
 }
 
-/// A finding for each entry that does not have the hash of its file in `folder`.
+/// A finding for each entry that does not have the hash of its file in `folder`, a path from `std::fs::canonicalize`.
 fn stale(folder: &Path, files: &[(usize, Value)]) -> Result<Vec<Finding>, Error> {
     let report = |line: usize, message: String| Finding::new(STALE_HASH, line, 1, line, message);
-    let folder = std::fs::canonicalize(folder).map_err(|source| Error::Io { path: folder.to_owned(), source })?;
     let mut findings = Vec::new();
     for (line, file) in files {
         let Some(name) = text(file, "path") else {
@@ -82,7 +89,7 @@ fn stale(folder: &Path, files: &[(usize, Value)]) -> Result<Vec<Finding>, Error>
             Some(_) if !Path::new(name).components().all(|part| matches!(part, Component::Normal(_))) => {
                 format!("`{name}` is not a path below the folder of this copy")
             }
-            Some(recorded) => match hash_of(&folder, name)? {
+            Some(recorded) => match hash_of(folder, Path::new(name))? {
                 Some(here) if here == recorded => continue,
                 Some(here) => format!("the SHA-256 of `{name}` is {here}, and its entry has another `sha256`; record the hash of the file here"),
                 None => format!("`{name}` is not a file of this copy; remove its entry or restore the file"),
@@ -93,9 +100,84 @@ fn stale(folder: &Path, files: &[(usize, Value)]) -> Result<Vec<Finding>, Error>
     Ok(findings)
 }
 
+/// A finding for each Rust source in `folder` that no entry of `files` names. `folder` is a path from
+/// `std::fs::canonicalize`.
+fn without_entry(folder: &Path, files: &[(usize, Value)]) -> Result<Vec<Finding>, Error> {
+    // A `Path` compares part by part, so the separators of Windows make no difference.
+    let listed: BTreeSet<&Path> = files.iter().filter_map(|(_, file)| text(file, "path").map(Path::new)).collect();
+    let found = files_below(folder)?;
+    let sources = found.iter().filter(|path| path.extension().is_some_and(|extension| extension == "rs"));
+    let mut findings = Vec::new();
+    for source in sources.filter(|source| !listed.contains(source.as_path())) {
+        let message = match source.iter().map(OsStr::to_str).collect::<Option<Vec<_>>>() {
+            Some(parts) => {
+                let name = parts.join("/");
+                // A path with other capitals can name a file even when the walk skips its directory.
+                let lowercase = |path: &Path| path.iter().map(|part| part.to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+                let here = lowercase(source);
+                let own_file = |path: &Path| {
+                    found.binary_search_by(|file| file.as_path().cmp(path)).is_ok()
+                        || std::fs::canonicalize(folder.join(path)).is_ok_and(|real| {
+                            real.starts_with(folder)
+                                && real.is_file()
+                                && std::fs::canonicalize(folder.join(source)).is_ok_and(|source| source != real)
+                        })
+                };
+                let other = listed.iter().copied().find(|path| lowercase(path) == here && !own_file(path));
+                match (other, hash_of(folder, source)?) {
+                    (Some(other), _) => {
+                        format!("the Rust source `{name}` has the entry `{}` in `files`; write its `path` as the file is named", other.display())
+                    }
+                    (None, Some(here)) => format!("the Rust source `{name}` has no entry in `files`; add one with the `sha256` {here}"),
+                    (None, None) => format!(
+                        "the Rust source `{name}` has no entry in `files` and is a link to no file of this copy; add the file itself and its entry"
+                    ),
+                }
+            }
+            None => format!("the name of the Rust source {source:?} is not Unicode, so no entry can name it; rename the file and add its entry"),
+        };
+        findings.push(Finding::new(STALE_HASH, 1, 1, 1, message));
+    }
+    Ok(findings)
+}
+
+/// Returns the sorted paths of files below `folder`. The walk skips links to folders and folders with a valid
+/// `CACHEDIR.TAG`, such as the `target` of a build in the copy.
+fn files_below(folder: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut files = Vec::new();
+    let mut folders = vec![folder.to_owned()];
+    while let Some(next) = folders.pop() {
+        let io_error = |source| Error::Io { path: next.clone(), source };
+        for entry in std::fs::read_dir(&next).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            let path = entry.path();
+            if entry.file_type().map_err(io_error)?.is_dir() {
+                if !is_cache(&path) {
+                    folders.push(path);
+                }
+            } else if !path.is_dir() {
+                files.push(path.strip_prefix(folder).unwrap_or(&path).to_owned());
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Whether `folder` has a `CACHEDIR.TAG` file that starts with [`CACHE_SIGNATURE`]. A link does not count.
+fn is_cache(folder: &Path) -> bool {
+    let tag = folder.join("CACHEDIR.TAG");
+    if !std::fs::symlink_metadata(&tag).is_ok_and(|tag| tag.is_file()) {
+        return false;
+    }
+    let mut start = Vec::new();
+    let read = File::open(&tag).and_then(|file| file.take(CACHE_SIGNATURE.len() as u64).read_to_end(&mut start));
+    read.is_ok() && start == CACHE_SIGNATURE
+}
+
 /// The SHA-256 of the file `name` in lowercase hex, or `None` when `folder` has no such file. `folder` is a path
 /// from `std::fs::canonicalize`, whose form on Windows does not depend on the length of the path. A link to a file outside it is not a file of the folder.
-fn hash_of(folder: &Path, name: &str) -> Result<Option<String>, Error> {
+fn hash_of(folder: &Path, name: &Path) -> Result<Option<String>, Error> {
     use ErrorKind::{InvalidFilename, InvalidInput, NotADirectory, NotFound};
     let path = folder.join(name);
     let io_error = |source| Error::Io { path: path.clone(), source };

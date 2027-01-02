@@ -64,6 +64,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - New rule `vendor/stale-hash`: a file of a copy in `vendor` whose SHA-256 is not the `sha256` that the copy's
   `SOURCE.json` records. A repository with such a copy records the hash of its file when it changes the file.
+- The rule also reports a `.rs` file of such a copy that has no entry in `SOURCE.json`. A repository that adds a source
+  to a copy adds its entry, with `null` as the hash of the package.
 - Git keeps the line endings of the files in `vendor` as committed on every system.
 
 ### craft-ui: one Escape closes the layer over a list that selects several rows

@@ -285,7 +285,8 @@
 //!   neighboring points of a polygon, written as `cross`, `perp_dot` or `a.x * b.y - b.x * a.y`, when neither point is a
 //!   difference. Coordinates that are locals of their own, as in `ax * by - bx * ay`, are not seen;
 //! - `vendor/stale-hash`: an entry of `files` in the `SOURCE.json` of a copy in `vendor` whose `sha256` is not the SHA-256
-//!   of the file in the copy, and an entry whose file the copy does not have. Files without an entry are not seen;
+//!   of the file in the copy, an entry whose file the copy does not have, and a `.rs` file of the copy without an entry.
+//!   Other files without an entry, links to folders and folders with a valid `CACHEDIR.TAG` are not seen;
 //! - `vendor/unlisted-patch`: a file that `SOURCE.json` of a copy in `vendor` records with a local change, and that the
 //!   `README.craft.md` beside it does not name. A copy without one of the two files passes.
 //!
@@ -435,7 +436,8 @@ pub const UNBOUNDED_CONNECT: &str = "socket/unbounded-connect";
 pub const UNCHECKED_PALETTE: &str = "image/unchecked-palette";
 /// Rule id of a polygon's area measured from the origin.
 pub const AREA_FROM_ORIGIN: &str = "geometry/area-from-origin";
-/// Rule id of a file of a vendored copy whose SHA-256 is not the one that the copy's `SOURCE.json` records.
+/// Rule id of a file of a vendored copy whose SHA-256 is not the one that the copy's `SOURCE.json` records, and of a Rust
+/// source of the copy that has no entry there.
 pub const STALE_HASH: &str = "vendor/stale-hash";
 /// Rule id of a patched file of a vendored copy that the copy's `README.craft.md` does not name.
 pub const UNLISTED_PATCH: &str = "vendor/unlisted-patch";
@@ -539,9 +541,9 @@ const USAGE: &str = "usage:
       saying what the error was or that hold for a success and for a failure, tests that start a binary by its
       path on the computer that built them, files of /proc with a process's name read as UTF-8, connections to Unix
       sockets that wait with no limit, PNG files decoded with no check of the palette, areas of polygons measured
-      from the origin, files of a copy in <root>/vendor that do not have the hash in its SOURCE.json, patched files
-      there that its README.craft.md does not name, and crates whose FreeBSD code
-      <root>/.github/workflows/freebsd.yml does not lint.
+      from the origin, files of a copy in <root>/vendor that do not have the hash in its SOURCE.json, Rust sources
+      there without an entry in it, patched files there that its README.craft.md does not name, and crates whose
+      FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
