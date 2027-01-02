@@ -21,9 +21,11 @@ use crate::runtime::focus::{fill_slot, is_focused};
 use crate::runtime::frame::request_repaint;
 use crate::runtime::memory::{Remember as _, StageAccess};
 use crate::runtime::overlay::{Backdrop, CloseReason};
+use crate::runtime::windows::WindowSpec;
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
 use craft_behavior::{EditEvent, Mixed, Proposal};
+use craft_host::target::WindowChrome;
 use craft_theme::variant::Tone;
 use egui::{Ui, Vec2, vec2};
 use std::cell::RefCell;
@@ -456,7 +458,9 @@ impl<'a> PreferencesWindow<'a> {
             dialog = dialog.button_place(ButtonPlace::Side).title_room(CLASSIC_SEARCH_WIDTH);
         }
         if !embedded {
-            dialog = dialog.viewport();
+            // The OS's frame and title bar, with its own close button, in every app: an inset frame would put the
+            // title row under the traffic lights.
+            dialog = dialog.viewport_with(WindowSpec::dialog().chrome(WindowChrome::Native)).os_title();
         }
         if let Some(backdrop) = backdrop {
             dialog = dialog.backdrop(backdrop);

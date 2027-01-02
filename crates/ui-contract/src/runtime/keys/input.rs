@@ -1100,7 +1100,7 @@ pub(crate) fn input_hook(
             crate::runtime::wheel::note_held_by_modal(ctx, viewport, now);
         }
         if dropped.press {
-            overlay::note_dropped_press(ctx, viewport);
+            overlay::note_dropped_press(ctx, viewport, dropped.refused);
         }
         with(ctx, viewport, |stage| {
             // Carry forward the holds that survived the blocked releases and focus loss, with no presses to route.

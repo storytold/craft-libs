@@ -37,6 +37,8 @@ pub(crate) struct Spec<'a> {
     pub level: WindowLevel,
     /// Whether the user can resize the window.
     pub resizable: bool,
+    /// Whether the OS offers to minimize and maximize (zoom) the window; `None` leaves the platform's default.
+    pub min_max_buttons: Option<bool>,
     /// Whether the window has a taskbar or Dock entry.
     pub taskbar: bool,
     /// Whether the window has the Windows tool-window style (no taskbar or Alt-Tab entry); other platforms ignore it.
@@ -70,6 +72,9 @@ pub(crate) fn builder(spec: &Spec<'_>) -> ViewportBuilder {
         .with_tool_window(spec.tool_window)
         .with_mouse_passthrough(spec.passes_pointer)
         .with_window_level(spec.level);
+    if let Some(enabled) = spec.min_max_buttons {
+        builder = builder.with_minimize_button(enabled).with_maximize_button(enabled);
+    }
     if let Some(owner) = spec.owner {
         builder = builder.with_owner(owner).with_modal(spec.modal);
     }

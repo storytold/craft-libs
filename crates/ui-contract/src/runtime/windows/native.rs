@@ -5,7 +5,7 @@ use super::host::scale_of;
 #[cfg(doc)]
 use super::logic;
 use super::shell::{base_shell, maximized_now, os_of, window_info};
-use super::spec::{Standing, WindowLevel};
+use super::spec::{AppState, Standing, WindowLevel};
 use super::viewport::{applied_level, owners_below};
 use super::{HandOff, Record, SEARCH_EVERY, shared};
 use crate::runtime::egui::{pass, repaint, viewports, window_fill};
@@ -149,7 +149,9 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
             // On Windows a window that leaves the topmost level takes its owners out of it too.
             let on_top = |window: ViewportId| applied_level(ctx, window) == egui::WindowLevel::AlwaysOnTop;
             let leaves_alone = os_of(ctx) != Os::Windows || !owners_below(ctx, viewport).into_iter().any(on_top);
-            let restacks = own.is_none() && level == egui::WindowLevel::AlwaysOnTop && leaves_alone;
+            let restacks = level == egui::WindowLevel::AlwaysOnTop
+                && leaves_alone
+                && (own.is_none() || (before == egui::WindowLevel::AlwaysOnTop && super::own_modal_standing(ctx, viewport)));
             if restacks {
                 viewports::restack(ctx, viewport, level);
                 ctx.request_repaint_of(viewport);
@@ -253,8 +255,11 @@ pub(super) fn stands_on_top(ctx: &Context, viewport: ViewportId) -> bool {
 fn standing(ctx: &Context, viewport: ViewportId, level: WindowLevel) -> Standing {
     let os = os_of(ctx);
     let app = shared(ctx, |shared| shared.app);
+    let modal_lowers = app.modal_lowers(ctx, viewport);
+    let own_modal = super::own_modal_standing(ctx, viewport);
+    let app = AppState { modal: own_modal.then_some(viewport), ..app };
     let at_owner_level = PerViewport::<Record>::with(ctx, viewport, |record| record.stands_at_owner_level(os, app.away));
-    level.standing(app.modal_lowers(ctx, viewport), app, os, at_owner_level)
+    level.standing(viewport, modal_lowers, app, os, at_owner_level)
 }
 
 /// Puts the window of the lifted or popup layer `viewport` in front of the others at `level`, its own level, without giving

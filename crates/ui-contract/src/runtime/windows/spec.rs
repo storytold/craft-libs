@@ -53,6 +53,8 @@ pub(super) struct AppState {
     /// The modal cannot show above the document windows ([`super::lift::lifts_modal_of`]), so those over it make way for
     /// it ([`super::viewport::covers_modal_of`]).
     pub documents_yield: bool,
+    /// A raise deferred while a native dialog held input is still due for a mounted window.
+    pub native_raise_deferred: bool,
 }
 
 impl AppState {
@@ -91,7 +93,7 @@ impl WindowLevel {
     /// it stays above its owner, and behind the windows of another app the user activates. Raising a modal's window does
     /// not put that window above a palette it owns, directly or through other owned windows, so a modal layer over such
     /// a palette shows in a window above it (`lift_layer`), or the palette hides (`show_viewport`).
-    pub(super) fn standing(self, modal_lowers: bool, app: AppState, os: Os, at_owner_level: bool) -> Standing {
+    pub(super) fn standing(self, viewport: ViewportId, modal_lowers: bool, app: AppState, os: Os, at_owner_level: bool) -> Standing {
         let palette = self == WindowLevel::Palette;
         let lowered = palette && modal_lowers;
         let level = match self {
@@ -101,6 +103,16 @@ impl WindowLevel {
             WindowLevel::Palette if app.away && os != Os::Mac => egui::WindowLevel::AlwaysOnBottom,
             WindowLevel::Palette if app.away || lowered => egui::WindowLevel::Normal,
             WindowLevel::Palette => egui::WindowLevel::AlwaysOnTop,
+        };
+        // A modal in a window of its own stands above the app's other windows while the app is active, so a press on a
+        // blocked window, or the app coming back to the front, leaves the modal in front (#6023). The main window is
+        // left to the one-off raise: its level is set only by commands, and would stay on top once the modal closed.
+        // Away on Windows and X11 it goes to the bottom for the same reasons as a palette.
+        let own_window = app.modal == Some(viewport) && viewport != ViewportId::ROOT;
+        let level = match (own_window, app.away) {
+            (true, false) => egui::WindowLevel::AlwaysOnTop,
+            (true, true) if os != Os::Mac => egui::WindowLevel::AlwaysOnBottom,
+            _ => level,
         };
         Standing { level, shown: !(palette && app.minimized && os != Os::Mac), lowered }
     }

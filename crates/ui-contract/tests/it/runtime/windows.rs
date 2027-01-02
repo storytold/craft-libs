@@ -6872,10 +6872,10 @@ fn nested_dialog_in_front_on(os: Os) {
     }
     let raised = told
         .iter()
-        .position(|told| *told == ("nested", ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)))
+        .rposition(|told| *told == ("nested", ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)))
         .unwrap_or_else(|| panic!("{os:?}: the nested dialog's window comes in front: {told:?}"));
     assert!(
-        told.iter().position(|told| *told == ("nested", ViewportCommand::Visible(true))).is_none_or(|shown| shown < raised),
+        told.iter().rposition(|told| *told == ("nested", ViewportCommand::Visible(true))).is_none_or(|shown| shown < raised),
         "{os:?}: the nested dialog's window comes in front once it shows: {told:?}"
     );
     assert!(
@@ -7002,10 +7002,10 @@ fn a_palette_stands_behind_a_dialogs_own_window_once_the_app_is_idle() {
         assert_eq!(opens, Some(Some(false)), "{before:?}: the dialog's window opens hidden while the palette stands above it");
         assert_eq!(
             told.iter().map(|(_, window, command)| (*window, command.clone())).collect::<Vec<_>>(),
-            [("palette", level(normal)), ("dialog", ViewportCommand::Visible(true)), ("dialog", level(on_top)), ("dialog", level(normal))],
+            [("palette", level(normal)), ("dialog", level(on_top)), ("dialog", ViewportCommand::Visible(true))],
             "{before:?}: the palette leaves its level, then the dialog's window shows and comes in front of it"
         );
-        assert!(told[0].0 < told[1].0, "{before:?}: the palette is lowered in a completed frame before the dialog is shown: {told:?}");
+        assert!(told[0].0 < told[2].0, "{before:?}: the palette is lowered in a completed frame before the dialog is shown: {told:?}");
         assert_eq!(
             settle(false).1.into_iter().map(|(_, window, command)| (window, command)).collect::<Vec<_>>(),
             [("palette", level(on_top))],
@@ -7041,7 +7041,7 @@ fn a_dialogs_own_window_stays_above_palettes_lowered_after_it_opened() {
         frame(false, false);
     }
     assert_eq!(raises(8, false), 1, "raised once above the palette the dialog lowered");
-    assert_eq!(raises(8, true), 1, "raised once more above the palette that opened under it");
+    assert_eq!(raises(8, true), 0, "the dialog stays above the second palette without another raise");
     windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
     assert_eq!(raises(8, true), 0, "nothing is raised while the app is away");
     windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
@@ -7429,6 +7429,72 @@ fn an_egui_window_shown_twice_in_a_pass_closes_only_the_windows_inside_it() {
         twice.set(true);
         assert_eq!(level(&after_frames(4, frame)), Some(after_the_second_run), "{focused:?} has the focus, the first window shown twice");
     }
+}
+
+/// A modal in a window of its own stands above the app's other windows while the app is active, whichever level its
+/// window opened at, and leaves the top once the app is away: for the bottom on Windows and Linux, as a palette does.
+/// No other window stands on top beside it, and a modal in the main window leaves that window at the level it is set
+/// to (#6023).
+#[trial]
+fn the_modals_window_stands_above_the_others_while_the_app_is_active() {
+    use craft_ui::runtime::windows::act;
+
+    let (on_top, bottom) = (Some(egui::WindowLevel::AlwaysOnTop), Some(egui::WindowLevel::AlwaysOnBottom));
+    let on = |os: Os| {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), system.clone()));
+        windows.root_info(focus(true));
+        (windows, system)
+    };
+    for os in [Os::Mac, Os::Windows, Os::Linux] {
+        for level in [WindowLevel::Normal, WindowLevel::Palette] {
+            let (windows, system) = on(os);
+            // The levels the modal's window and another window at `level` are built with once the app's state settled.
+            let settled = |active: bool| {
+                system.set_app_active(Some(active));
+                let frame = || {
+                    windows.frame(vec![], vec![], |ui| {
+                        Palette::new("other", Some(WindowSpec::tool().level(level))).show(ui, |_, _| {});
+                        let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog().level(level)));
+                        Modal { common: Common::new(), props }.label("modal").id_salt("modal").show(ui, |_, _| {});
+                    })
+                };
+                for _ in 0..8 {
+                    frame();
+                }
+                let out = frame();
+                (builder_titled(&out, "modal").1.window_level, builder_titled(&out, "other").1.window_level)
+            };
+            let (modal, other) = settled(true);
+            assert_eq!(modal, on_top, "{os:?}, {level:?}: the modal's window stands on top while the app is active");
+            let (away, _) = settled(false);
+            if os == Os::Mac {
+                assert_ne!(other, on_top, "{level:?}: no other window stands on top beside the modal's");
+                assert_ne!(away, on_top, "{level:?}: the modal's window leaves the top while the app is away");
+            } else {
+                assert_eq!(away, bottom, "{os:?}, {level:?}: away, the modal's window goes behind the other apps' windows");
+            }
+        }
+    }
+    let (windows, _) = on(Os::Mac);
+    let frame = |set: bool| {
+        let out = windows.frame(vec![], vec![], |ui| {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+            Modal { common: Common::new(), props }.id_salt("in the main window").show(ui, |_, _| {});
+            if set {
+                act(ui.ctx(), ViewportId::ROOT, WindowAction::SetLevel(WindowLevel::Normal));
+            }
+        });
+        out.commands
+            .into_iter()
+            .filter(|(id, command)| *id == ViewportId::ROOT && matches!(command, ViewportCommand::WindowLevel(_)))
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..8 {
+        frame(false);
+    }
+    let normal = (ViewportId::ROOT, ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+    assert_eq!(frame(true), [normal], "a modal in the main window leaves the main window at the level it is set to");
 }
 
 /// A palette's window is hidden while the main window is minimized and shown again at its place when the main window
@@ -8450,6 +8516,8 @@ fn tool_windows_ask_for_the_windows_tool_window_style() {
         windows.frame(vec![], vec![], |ui| {
             let spec = if document { WindowSpec::document() } else { WindowSpec::tool() };
             Palette::new("tool", Some(spec)).show(ui, |_, _| {});
+            let changing = if document { WindowSpec::document() } else { WindowSpec::dialog() };
+            Palette::new("changing", Some(changing)).show(ui, |_, _| {});
             Palette::new("listed", Some(WindowSpec::tool().taskbar(true))).show(ui, |_, _| {});
             Palette::new("doc", Some(WindowSpec::document())).show(ui, |_, _| {});
         })
@@ -8460,6 +8528,10 @@ fn tool_windows_ask_for_the_windows_tool_window_style() {
     assert_eq!(builder_titled(&first, "doc").1.tool_window, Some(false), "a document window does not");
     frame(false);
     let turned = frame(true);
+    for (out, enabled) in [(&first, false), (&turned, true)] {
+        let builder = builder_titled(out, "changing").1;
+        assert_eq!((builder.minimize_button, builder.maximize_button), (Some(enabled), Some(enabled)));
+    }
     assert_eq!(builder_titled(&turned, "tool").1.tool_window, Some(false), "the window turned into a document window drops the style");
 }
 
@@ -8477,6 +8549,7 @@ fn a_full_window_viewport_fills_the_main_window_without_viewports_and_opens_its_
     let out = out.expect("the frames ran");
     let (_, builder) = builder_titled(&out, "Workspace");
     assert_eq!(builder.resizable, Some(true), "the user sizes the workspace's window");
+    assert_eq!((builder.minimize_button, builder.maximize_button), (Some(false), Some(false)), "a dialog is never minimized or zoomed");
 
     let without = ShellInfo::default().caps(Caps::native(Os::Linux).difference(Caps::VIEWPORTS));
     let windows = Windows::with(InstallSpec::new(without, Arc::new(FakeSystem::new())));

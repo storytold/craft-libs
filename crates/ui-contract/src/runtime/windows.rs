@@ -818,6 +818,8 @@ pub(crate) struct Record {
     /// What the OS reserves at the window's edges, once measured, in points at interface zoom 1.
     insets: Option<EdgeInsets>,
     kind: Option<WindowKind>,
+    /// Whether the window holds an app-modal layer in a mount of its own.
+    app_modal: bool,
     /// The builder egui's backend keeps for the window, apart from its visibility and window state: the first builder,
     /// patched with each later one (`builder_recreated`).
     builder: Option<egui::ViewportBuilder>,
@@ -1989,7 +1991,7 @@ pub(crate) fn begin(ctx: &Context) {
     if PerViewport::<Record>::with(ctx, viewport, |record| !record.keys_seen_down.is_empty()) {
         repaint::request_after(ctx, viewport, KEY_POLL_SECONDS);
     }
-    let dropped_press = overlay::take_dropped_press(ctx, viewport);
+    let (dropped_press, refused_press) = overlay::take_dropped_press(ctx, viewport);
     // A listing that stays behind the window's own passes would show a new gain in each of them. One that is as old as the
     // window's last pass shows no loss that the window took back since: the events of this pass do.
     let listed_gain = had_focus_before == Some(false) && had_focus != Some(true);
@@ -2007,6 +2009,10 @@ pub(crate) fn begin(ctx: &Context) {
         }
         if dropped_press {
             restore_modal_owners(ctx, modal);
+        }
+        // A press the modal refuses does nothing but sound the alert, as an OS modal does (#6023).
+        if refused_press {
+            craft_window::mac::beep();
         }
         focus_blocking_modal(ctx, modal);
     }
@@ -2536,6 +2542,30 @@ pub(crate) fn modal_family(ctx: &Context, viewport: ViewportId) -> Vec<ViewportI
 /// Whether [`show_viewport`] opened `viewport`'s window: not the root's or one the app opens itself.
 fn mounted(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<Record>::with_existing(ctx, viewport, |record| record.kind.is_some()).unwrap_or(false)
+}
+
+/// Whether `viewport` is a mounted app-modal window of its own, rather than a child dialog. These windows keep their
+/// standing level; a dialog opened from another mounted window keeps the one-off appearance raise.
+fn own_modal_window(ctx: &Context, viewport: ViewportId) -> bool {
+    if viewport == ViewportId::ROOT {
+        return false;
+    }
+    let owner = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.owner).flatten();
+    if owner.is_some_and(|owner| owner != ViewportId::ROOT && mounted(ctx, owner)) {
+        return false;
+    }
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.kind.is_some() && record.app_modal).unwrap_or(false)
+}
+
+/// Whether an own modal window has been reported by the root state or has already stood on top. The first report changes
+/// its level once; the latched level then stays while child modals come and go.
+fn own_modal_standing(ctx: &Context, viewport: ViewportId) -> bool {
+    if !own_modal_window(ctx, viewport) {
+        return false;
+    }
+    let modal = shared(ctx, |shared| shared.app.modal);
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| modal == Some(viewport) || record.stood_at == Some(egui::WindowLevel::AlwaysOnTop))
+        .unwrap_or(false)
 }
 
 /// Whether no window of the app has focus, as the last root frame's windows reported ([`follow_activity`]): the deferred
@@ -3310,7 +3340,9 @@ fn follow_activity(ctx: &Context) -> bool {
     if let Some(due) = handoff.filter(|_| unfocused) {
         repaint::request_after(ctx, ViewportId::ROOT, due - now);
     }
-    let away = inactive || (unfocused && handoff.is_none());
+    // AppKit can report neither window focused for a pass as the blocked editor takes focus.
+    let own_modal = windows.iter().any(|window| own_modal_window(ctx, *window));
+    let away = inactive || (unfocused && handoff.is_none() && !(own_modal && active == Some(true)));
     let palettes: Vec<egui::WindowLevel> = windows.iter().filter_map(|viewport| viewport::shown_palette_level(ctx, *viewport)).collect();
     let poll = match active {
         Some(true) => !away && (palettes.contains(&egui::WindowLevel::AlwaysOnTop) || lift::has_topmost_window(ctx)),
@@ -3318,7 +3350,7 @@ fn follow_activity(ctx: &Context) -> bool {
         // pass after the app is activated again may never arrive either. Nor does it for a window whose focus is unknown.
         // `unfocused` leaves out the windows the app opened with egui itself and the lifted ones.
         Some(false) if unfocused => waits_for_activation() && latest_facts(ctx, &open).iter().any(|facts| facts.focused),
-        Some(false) => !palettes.is_empty() || waits_for_activation(),
+        Some(false) => own_modal || !palettes.is_empty() || waits_for_activation(),
         None => false,
     };
     if poll {
@@ -3394,9 +3426,9 @@ fn follow_activity(ctx: &Context) -> bool {
     let stacking = restacked(ctx, &stacked, &fronts, &came);
     let documents_yield = modal.is_some_and(|modal| !lift::lifts_modal_of(ctx, modal));
     let native_dialog = crate::runtime::frame::external_modal_open(ctx);
-    let (repaint, raise) = shared(ctx, |shared| {
+    let (repaint, raise, native_raise_deferred) = shared(ctx, |shared| {
         shared.set_stacking(stacking);
-        let app = AppState { away, modal, minimized, documents_yield };
+        let mut app = AppState { away, modal, minimized, documents_yield, native_raise_deferred: shared.app.native_raise_deferred };
         let lowered = std::mem::take(&mut shared.lowered);
         let anew = std::mem::take(&mut shared.lowered_anew) || lowered.iter().any(|viewport| !shared.stood_lowered.contains(viewport));
         let modal_changed = app.modal != shared.app.modal;
@@ -3423,12 +3455,20 @@ fn follow_activity(ctx: &Context) -> bool {
             Raise::Done if anew => (Raise::Due(frame), None),
             step => (step, None),
         };
+        if native_dialog && step == Raise::Waiting && app.modal.is_some() {
+            app.native_raise_deferred = true;
+        } else if app.modal.is_none() || (!native_dialog && (modal_changed || (step == Raise::Done && raise.is_none()))) {
+            app.native_raise_deferred = false;
+        }
         shared.raise = step;
         shared.stood_lowered = lowered;
+        let native_raise_deferred = app.native_raise_deferred;
         let changed = std::mem::replace(&mut shared.app, app) != app;
-        (changed || matches!(step, Raise::Due(_)), raise)
+        (changed || matches!(step, Raise::Due(_)), raise, native_raise_deferred)
     });
-    if let Some(modal) = raise {
+    // A mounted window normally gets its standing from the builder; a raise deferred by a native dialog is still sent
+    // when it comes due.
+    if let Some(modal) = raise.filter(|id| !mounted(ctx, *id) || native_raise_deferred) {
         act(ctx, modal, WindowAction::Raise);
     }
     viewport::stack_popups(ctx, &windows, &stacked);
