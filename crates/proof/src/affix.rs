@@ -15,7 +15,8 @@
 //! (`FLAG long`) and numeric flags (`FLAG num`: comma-separated numbers from 0 to 65,535), up to
 //! 65,536 distinct flags in all ([`FlagMode`]), flag aliases (`AF`: a number standing for a set of
 //! flags), `PFX`/`SFX` with strip, append and condition (`.`, letters, `[abc]`, `[^abc]`), cross
-//! products, continuation classes on suffixes (at most two suffixes in a row, as in Hunspell),
+//! products, continuation classes on suffixes (at most two suffixes in a row, as in Hunspell; with
+//! `COMPLEXPREFIXES` at most two prefixes in a row and one suffix),
 //! `FORBIDDENWORD`, `NOSUGGEST`, `KEEPCASE` (the stem is a word only in its own letter case),
 //! `NEEDAFFIX`, `CIRCUMFIX`, `FULLSTRIP`, `CHECKSHARPS` (German `SS` for `ß` in capitals), input conversion (`ICONV`: ligatures such as `ﬁ` read as
 //! `fi`), output conversion of suggestions (`OCONV`) and ignored characters (`IGNORE`), and the
@@ -27,7 +28,7 @@
 //! `COMPOUNDBEGIN`/`MIDDLE`/`END`, `COMPOUNDPERMITFLAG`, `COMPOUNDFORBIDFLAG`, `COMPOUNDWORDMAX`,
 //! the `CHECKCOMPOUND…` checks, `FORCEUCASE`…): see `compound`.
 //! Morphological data (`AM` aliases, the fields after a stem) is skipped. Rejected: the other
-//! directives that change which words are correct (`COMPLEXPREFIXES`, `COMPOUNDMORESUFFIXES`…).
+//! directives that change which words are correct (`PSEUDOROOT`, `COMPOUNDMORESUFFIXES`…).
 //!
 //! Each distinct flag gets a dense `u16` id; a stem's flags and a rule's continuation classes are
 //! a sorted set of ids, interned once in a flat table, so membership is a binary search in a few
@@ -104,7 +105,7 @@ const FLAG_TEXT_PER_FLAG: usize = 6;
 const MAX_DISTINCT_FLAGS: usize = 1 << 16;
 
 /// Directives that change which words are correct in ways this engine doesn't implement.
-const UNSUPPORTED: &[&str] = &["COMPLEXPREFIXES", "PSEUDOROOT"];
+const UNSUPPORTED: &[&str] = &["PSEUDOROOT"];
 
 /// Most `COMPOUNDRULE` patterns kept, and most tokens in one: a hostile `.aff` can't make a
 /// compound check cost more than a few thousand stem lookups per word.
@@ -237,6 +238,9 @@ pub struct AffixDict {
     circumfix: Option<u16>,
     /// `FULLSTRIP`: an affix may strip (and so replace) a whole stem.
     full_strip: bool,
+    /// `COMPLEXPREFIXES`: a word may carry two prefixes in a row (the inner one's continuation
+    /// classes license the outer one) but only one suffix, instead of two suffixes and one prefix.
+    complex_prefixes: bool,
     /// `CHECKSHARPS`: in a word in capitals, `SS` may stand for `ß` (`STRASSE` for `Straße`), and
     /// a `KEEPCASE` word with `ß` may be capitalized and written in capitals with `SS`.
     check_sharps: bool,
@@ -359,6 +363,11 @@ impl AffixDict {
             (Some(&a), Some(&b)) => self.set_data.get(a as usize..b as usize).unwrap_or_default(),
             _ => &[],
         }
+    }
+
+    /// May a suffix follow another one (through continuation classes)?
+    fn chains_suffixes(&self) -> bool {
+        self.has_cont && !self.complex_prefixes
     }
 
     /// Number of stems.

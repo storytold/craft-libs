@@ -566,7 +566,7 @@ impl AffixDict {
                 }
                 // Two suffixes in a row: the outer ones that another suffix's continuation
                 // classes can license, looked for together under one inner scan.
-                if pfx.is_none() && !g.outer_rules.is_empty() {
+                if pfx.is_none() && self.chains_suffixes() && !g.outer_rules.is_empty() {
                     // The condition checks cost work even when they reject every candidate.
                     *work = work.saturating_add(g.outer_rules.len());
                     if *work > MAX_WORK {

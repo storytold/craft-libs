@@ -45,6 +45,9 @@ impl AffixDict {
         if self.full_strip {
             out.push_str("FULLSTRIP\n");
         }
+        if self.complex_prefixes {
+            out.push_str("COMPLEXPREFIXES\n");
+        }
         if self.check_sharps {
             out.push_str("CHECKSHARPS\n");
         }
@@ -171,6 +174,7 @@ impl AffixDict {
                 "TRY" => rules.try_chars = cap_try(at(1)),
                 "KEY" => rules.key = at(1).to_string(),
                 "FULLSTRIP" => rules.full_strip = true,
+                "COMPLEXPREFIXES" => rules.complex_prefixes = true,
                 "CHECKSHARPS" => rules.check_sharps = true,
                 directive @ ("FORBIDDENWORD" | "NOSUGGEST" | "SUBSTANDARD" | "KEEPCASE" | "ONLYINCOMPOUND" | "NEEDAFFIX" | "CIRCUMFIX") => {
                     let c = rules.one_flag(at(1)).map_err(|e| format!("affix dictionary: bad {directive} in `{line}`: {e}"))?;
