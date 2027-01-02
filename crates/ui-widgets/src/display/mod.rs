@@ -23,7 +23,7 @@ mod words;
 
 pub use app_icon::{AppIcon, AppIconSize, AppIconStyle};
 pub use badge::{Badge, BadgeShape, BadgeStyle};
-pub use divider::{Divider, DividerStyle};
+pub use divider::{Divider, DividerRoom, DividerStyle};
 pub use empty_face::EmptyFace;
 pub(crate) use empty_face::empty_edge;
 pub use icon::{Icon, IconExtent, IconStyle};

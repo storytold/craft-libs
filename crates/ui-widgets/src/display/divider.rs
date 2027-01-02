@@ -20,7 +20,7 @@ pub struct DividerStyle {
     pub slot: f32,
     /// The least length of a line, vertical or horizontal: one control height.
     pub length: f32,
-    /// A horizontal line in a menu, with its room.
+    /// The menu separator rule. Its padding also applies to [`DividerRoom::Separator`] outside menus.
     pub separator: SeparatorRule,
     /// The line outside a menu, its colour and width, and the glow of a horizontal one: as the scope's
     /// [`PanelRules`] set it, and in a bar or a tool rail as the look given for its rules does.
@@ -56,22 +56,40 @@ enum Axis {
     Vertical,
 }
 
+/// The room a horizontal [`Divider`] keeps above and below its line ([`Divider::room`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DividerRoom {
+    /// None: the divider is as high as its line, and the gap of the container it stands in is the only space around
+    /// it.
+    #[default]
+    Flush,
+    /// `space.gap.inline` above and below the line, the room a menu's separator has: a break between the sections of
+    /// a page or a panel body, whose line stands further from its neighbours than they stand from each other.
+    Separator,
+}
+
 /// A separator line in the divider colour, snapped to the pixel grid. A horizontal line takes the width it is
 /// offered (at least one control height; in a content-sized column it never widens the column) and a vertical one the height of its row, at least a control's height. In a bar it
 /// shows only with the member after it. In a panel whose scope sets [`PanelRules`] it has that look, and in a bar or a tool rail the look the app
 /// gives its rules (`Bar::rules`, `ToolRail::rules`). Decoration: it is not in the AccessKit tree.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Divider {
     #[common]
     common: Common,
     axis: Axis,
     rule: RuleKind,
+    /// The room a horizontal line keeps above and below it: [`DividerRoom::Flush`] (the default) none,
+    /// [`DividerRoom::Separator`] the room of a menu's separator. A vertical line has none either way, and a
+    /// horizontal line in a menu has the separator's room either way.
+    #[prop(must_use)]
+    room: DividerRoom,
 }
 
 impl Divider {
     /// A line across the width offered.
     pub fn horizontal() -> Self {
-        Divider { common: Common::new(), axis: Axis::Horizontal, rule: RuleKind::Divider }
+        Divider { common: Common::new(), axis: Axis::Horizontal, rule: RuleKind::Divider, room: DividerRoom::Flush }
     }
 
     /// A horizontal menu separator whose paint meets the non-text contrast minimum.
@@ -81,7 +99,7 @@ impl Divider {
 
     /// A line down the full height of its row.
     pub fn vertical() -> Self {
-        Divider { common: Common::new(), axis: Axis::Vertical, rule: RuleKind::Divider }
+        Divider { common: Common::new(), axis: Axis::Vertical, rule: RuleKind::Divider, room: DividerRoom::Flush }
     }
 }
 
@@ -117,6 +135,7 @@ impl Component for Divider {
         let length = cx.style.length;
         match self.axis {
             Axis::Horizontal if in_menu => Vec2::new(length, cx.style.separator.height(cx.ui.ctx().pixels_per_point())),
+            Axis::Horizontal if self.room == DividerRoom::Separator => Vec2::new(length, width + 2.0 * cx.style.separator.pad),
             Axis::Horizontal => Vec2::new(length, width),
             Axis::Vertical if cx.env.get::<InBar>().0 => Vec2::new(cx.style.slot.max(width), length),
             Axis::Vertical => Vec2::new(width, length),
