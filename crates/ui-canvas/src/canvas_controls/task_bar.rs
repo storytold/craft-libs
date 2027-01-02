@@ -299,10 +299,12 @@ impl MoreMenu {
     }
 }
 
-/// Whether the More menu offers `row`: a dock row (`PanelRow::Item`), which only a dock reads, does not belong in it.
+/// Whether the More menu offers `row`: a dock row (`PanelRow::Item`), which only a dock reads, does not belong in it,
+/// also under a key, a tint or a hiding, or in a submenu.
 fn offered(row: &PanelRow) -> bool {
     match row {
         PanelRow::Item(_) => false,
+        PanelRow::Keyed(_, row) | PanelRow::Tinted(_, row) | PanelRow::Hidden(row) => offered(row),
         PanelRow::Submenu(_, rows) | PanelRow::SubmenuEnabled(_, _, rows) => rows.iter().all(offered),
         _ => true,
     }
@@ -370,8 +372,9 @@ impl<'a> TaskBar<'a> {
     }
 
     /// Adds `rows` to the More menu after Hide, Reset and Pin and a divider: command rows take their label, chord, check
-    /// and enabled state from the command, and submenus show as in panel menus. A dock row (`PanelRow::Item`) is not
-    /// offered.
+    /// and enabled state from the command, and submenus show as in panel menus. The rows must hold no dock row
+    /// (`PanelRow::Item`), also not under a key, a tint or a hiding, or in a submenu: a debug build panics on one, and
+    /// picking one does nothing.
     pub fn more_rows(mut self, rows: Vec<PanelRow>) -> Self {
         debug_assert!(rows.iter().all(offered), "the task bar's More menu offers no dock rows");
         self.rows = rows;
