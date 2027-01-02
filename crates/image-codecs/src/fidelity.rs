@@ -57,9 +57,11 @@ pub enum FidelityWarning {
     DpiDropped,
     TextDropped,
     /// Metadata larger than the format can hold in one piece (`what`: "EXIF", "XMP") will be
-    /// dropped.
+    /// dropped. The size that counts is the one with the image's resolution written into the
+    /// metadata, which can be a little more than `bytes`.
     MetadataTooLarge {
         what: &'static str,
+        /// The size of the image's own metadata.
         bytes: usize,
     },
     /// Image exceeds the format's maximum size; encoding will fail.
@@ -285,10 +287,11 @@ pub fn fidelity_warnings_with(image: &Image, format: Format, opts: &EncodeOption
             w.push(W::XmpDropped);
         }
         if format == Format::Jpeg {
-            if let Some(exif) = m.exif.as_deref().filter(|e| crate::codecs::jpeg::exif_segment(e, None).is_none()) {
+            // With the resolution, which can make the blocks that are written longer than the image's own.
+            if let Some(exif) = m.exif.as_deref().filter(|e| crate::codecs::jpeg::source_exif_segment(e, m.dpi, p.layout).is_none()) {
                 w.push(W::MetadataTooLarge { what: "EXIF", bytes: exif.len() });
             }
-            if let Some(xmp) = m.xmp.as_deref().filter(|x| crate::codecs::jpeg::xmp_segment(x, None).is_none()) {
+            if let Some(xmp) = m.xmp.as_deref().filter(|x| crate::codecs::jpeg::xmp_segment(x, m.dpi).is_none()) {
                 w.push(W::MetadataTooLarge { what: "XMP", bytes: xmp.len() });
             }
         }

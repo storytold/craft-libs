@@ -6,12 +6,13 @@
 use std::borrow::Cow;
 
 /// The resolution (pixels per inch, horizontal and vertical) recorded in IFD0 of an EXIF block
-/// or TIFF structure.
+/// or TIFF structure. An absent YResolution takes the value of XResolution.
 pub fn exif_resolution(exif: &[u8]) -> Option<(f32, f32)> {
     craft_metadata::edit::exif_resolution(exif)
 }
 
-/// `exif` with its IFD0 resolution set to `ppi`, borrowed when no edit is needed.
+/// `exif` with its IFD0 resolution set to `ppi`, borrowed when no edit is needed. A block
+/// with XResolution only gets YResolution and the unit too.
 pub fn exif_with_resolution(exif: &[u8], ppi: (f32, f32)) -> Cow<'_, [u8]> {
     craft_metadata::edit::exif_with_resolution(exif, ppi)
 }
@@ -34,6 +35,11 @@ pub fn xmp_with_resolution(xmp: &str, ppi: (f32, f32)) -> Cow<'_, str> {
 /// The EXIF to write next to upright pixels at resolution `ppi`.
 pub fn export_exif(exif: &[u8], ppi: Option<(f32, f32)>) -> Cow<'_, [u8]> {
     craft_metadata::edit::export_exif(exif, ppi)
+}
+
+/// [`export_exif`] for a block that must not get longer.
+pub(crate) fn export_exif_in_place(exif: &[u8], ppi: Option<(f32, f32)>) -> Cow<'_, [u8]> {
+    craft_metadata::edit::export_exif_in_place(exif, ppi)
 }
 
 /// Export EXIF, adding missing resolution entries when `ppi` is supplied.

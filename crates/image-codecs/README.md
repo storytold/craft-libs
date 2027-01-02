@@ -303,12 +303,18 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
 * **Resolution** (#1691, module `resolution`): a file without a resolution of its own format
   (no PNG `pHYs`, a WebP, HEIF, …) takes it from its XMP `tiff:XResolution` / `YResolution` /
   `ResolutionUnit`, else from EXIF IFD0 (RATIONAL X/YResolution, unit 2 inch — the default when
-  absent — or 3 cm; unit 1 or anything malformed counts as no resolution). A JPEG uses, like
+  absent — or 3 cm; unit 1 or anything malformed counts as no resolution; an absent EXIF
+  YResolution takes the value of XResolution, while XMP needs both). A JPEG uses, like
   Photoshop, the first usable of: APP13 Photoshop ResolutionInfo (0x03ED), XMP, EXIF, and only
   then the JFIF density (cameras write EXIF only, many tools write a default JFIF 72). On export
   the EXIF and XMP resolution are rewritten to the image's (`export_exif`, `export_xmp`): the
   RATIONAL values in place, ResolutionUnit set to 2, an entry that can't be rewritten removed
-  from IFD0 without moving any other data. IFD1 (the thumbnail's) is left as it is.
+  from IFD0 without moving any other data. EXIF with a readable XResolution and no readable
+  YResolution gets both tags and the unit in a new IFD0 at its end. If a JPEG segment has no room
+  for that, XResolution is rewritten in place for equal axes and removed for different ones; a CMYK
+  JPEG, which has no JFIF density, then leaves EXIF with different axes out, with a warning.
+  `export_exif` also removes the link to IFD1 (the thumbnail's) and blanks the thumbnail, while
+  `exif_with_resolution` leaves IFD1 as it is.
 * **Resolution without decoding** (module `resolution_probe`): `file_resolution(bytes)` reads
   pixels per inch from the metadata of a JPEG, PNG, WebP, BMP, TIFF or BigTIFF without decoding
   pixels, so you can place a picture at its physical size. JPEG uses the same sources as `decode`.

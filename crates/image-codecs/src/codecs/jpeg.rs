@@ -21,7 +21,7 @@ use crate::error::CodecError;
 use crate::fidelity::Plan;
 use crate::image::{ChannelLayout, DecodeWarning, Image, Metadata, SampleType};
 use crate::options::{EncodeOptions, JpegFormat, Limits, alloc_empty, alloc_zeroed, check_room};
-use crate::resolution::{exif_resolution, export_exif, export_xmp, photoshop_resolution, xmp_resolution};
+use crate::resolution::{exif_resolution, export_exif, export_exif_in_place, export_xmp, photoshop_resolution, xmp_resolution};
 
 const F: Format = Format::Jpeg;
 const EXIF_HEADER: &[u8] = b"Exif\0\0";
@@ -1243,14 +1243,10 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     // warnings) rather than failing the whole export. CMYK has no JFIF density, so its
     // resolution goes into EXIF: without the source EXIF when metadata is off.
     let source_exif = if opts.embed_metadata { img.meta.exif.as_deref() } else { None };
-    let exif = if img.layout() == ChannelLayout::Cmyk {
-        match source_exif {
-            Some(exif) => exif_segment_with_resolution(exif, img.meta.dpi),
-            None if usable_dpi(img.meta.dpi) => exif_segment_with_resolution(&[], img.meta.dpi),
-            None => None,
-        }
-    } else {
-        source_exif.and_then(|x| exif_segment(x, img.meta.dpi))
+    let exif = match source_exif {
+        Some(exif) => source_exif_segment(exif, img.meta.dpi, img.layout()),
+        None if img.layout() == ChannelLayout::Cmyk && usable_dpi(img.meta.dpi) => exif_segment_with_resolution(&[], img.meta.dpi),
+        None => None,
     };
     if let Some(seg) = exif {
         // Complete APP1 payload includes Exif  ; add_exif_metadata would duplicate it.
@@ -1428,18 +1424,34 @@ const MAX_SEGMENT: usize = 65533;
 /// and they alone can outgrow a segment.
 const LAYERED_ONLY_XMP: [&str; 2] = ["DocumentAncestors", "TextLayers"];
 
-/// The EXIF APP1 segment, or `None` when it doesn't fit in one segment.
+/// An EXIF block as the data of an APP1 segment, or `None` when it doesn't fit in one.
+fn exif_app1(exif: &[u8]) -> Option<Vec<u8>> {
+    (EXIF_HEADER.len() + exif.len() <= MAX_SEGMENT).then(|| [EXIF_HEADER, exif].concat())
+}
+
+/// The EXIF APP1 segment, or `None` when it doesn't fit in one segment. Without room for a
+/// YResolution that the block lacks, the resolution is written in place; the JFIF density has both
+/// axes.
 pub(crate) fn exif_segment(exif: &[u8], dpi: Option<(f32, f32)>) -> Option<Vec<u8>> {
     // The pixels are written as they are shown: never let a viewer rotate them again; and store
     // the output resolution, not the source's (#1691).
-    let seg = [EXIF_HEADER, export_exif(exif, dpi).as_ref()].concat();
-    (seg.len() <= MAX_SEGMENT).then_some(seg)
+    exif_app1(&export_exif(exif, dpi)).or_else(|| exif_app1(&export_exif_in_place(exif, dpi)))
 }
 
 /// Build an EXIF APP1 segment, adding missing resolution tags when the source metadata is valid.
+/// Without room for them, the resolution is written in place, or the result is `None` when the
+/// block cannot hold it.
 fn exif_segment_with_resolution(exif: &[u8], dpi: Option<(f32, f32)>) -> Option<Vec<u8>> {
-    let seg = [EXIF_HEADER, crate::resolution::export_exif_adding_missing_resolution(exif, dpi).as_ref()].concat();
-    (seg.len() <= MAX_SEGMENT).then_some(seg)
+    exif_app1(&crate::resolution::export_exif_adding_missing_resolution(exif, dpi)).or_else(|| {
+        let exif = export_exif_in_place(exif, dpi);
+        exif_resolution(&exif).and_then(|_| exif_app1(&exif))
+    })
+}
+
+/// The APP1 segment that [`encode`] writes for an image's own EXIF in a JPEG of `layout`, or `None`
+/// when it doesn't fit in one segment. CMYK has no JFIF density, so its EXIF always gets the resolution.
+pub(crate) fn source_exif_segment(exif: &[u8], dpi: Option<(f32, f32)>, layout: ChannelLayout) -> Option<Vec<u8>> {
+    if layout == ChannelLayout::Cmyk { exif_segment_with_resolution(exif, dpi) } else { exif_segment(exif, dpi) }
 }
 
 /// The XMP APP1 segment. When the packet doesn't fit in one segment, the layered-document
