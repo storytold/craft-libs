@@ -18,6 +18,7 @@ craft-raster-codecs = { workspace = true }
 craft-svg = { workspace = true }
 craft-dxf = { workspace = true }
 craft-embroidery = { workspace = true }
+craft-metafile = { workspace = true }
 craft-pdf = { workspace = true, features = ["paths", "write", "raster"] }
 craft-eps = { workspace = true, features = ["paths"] }
 kurbo = { workspace = true }
@@ -27,6 +28,7 @@ craft-geom = { workspace = true }
 [dev-dependencies]
 craft-heif = { workspace = true, features = ["test-support"] }
 craft-image-codecs = { workspace = true }
+craft-metafile = { workspace = true, features = ["write"] }
 
 [lints]
 workspace = true
