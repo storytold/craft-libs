@@ -364,12 +364,14 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
 // 10-bit samples packed into each 32-bit word, lines on a word boundary — the same layout as
 // DPX's 10-bit packing method A, so the unpacking and packing are shared.
 
-/// The EXIF orientation (1–8) for a Cineon header's orientation code (the same 0–7 order as DPX).
+/// The EXIF orientation (1–8) for a Cineon header's orientation code. Cineon numbers "left to right,
+/// bottom to top" 1 and "right to left, top to bottom" 2, the reverse of DPX; the other codes mean
+/// the same in both.
 pub(crate) fn cineon_orientation(b: &[u8]) -> u16 {
     let Some(code) = b.get(192).copied() else { return 1 };
     match code {
-        1 => 2,
-        2 => 4,
+        1 => 4,
+        2 => 2,
         3 => 3,
         4 => 5,
         5 => 6,

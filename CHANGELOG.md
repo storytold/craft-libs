@@ -2104,6 +2104,11 @@ Each is off, or as before, unless the app sets it.
 - `adopt_legacy_recovery` no longer opens a FIFO that has the name of a recovery copy set aside. Before, the start of the
   app waited until something wrote to it.
 
+### craft-image-codecs: a Cineon frame stored from the bottom line up opens upright
+
+- A Cineon (`.cin`) file whose header says its lines run from bottom to top, or its pixels from right to left, opened
+  turned by 180 degrees. It now opens upright. Cineon numbers these two orders the other way round than DPX does.
+
 ### craft-pdf: an image past the pixel limit is refused before its data is read
 
 - An image with JPEG 2000 data and `/SMaskInData` 1 or 2 whose dictionary gives more pixels than the limit is refused
