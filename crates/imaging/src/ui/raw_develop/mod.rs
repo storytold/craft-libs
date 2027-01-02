@@ -278,7 +278,10 @@ pub enum RawDevelopEvent {
         /// How they are saved.
         options: Box<SaveImagesOptions>,
     },
-    /// Select Folder of the Save Options window: the app asks for a folder and answers with `set_save_folder`.
+    /// Select Folder of the Save Options window, or the pick that makes Save in New Location the destination in its
+    /// Destination list: the app asks for a folder and answers with `set_save_folder`. A cancelled dialog needs no
+    /// answer: without a folder the pick leaves the destination as it was until the answer comes, and a folder chosen
+    /// before stays.
     ChooseSaveFolder,
     /// Stop Saving: the app stops the running Save Images after the file it is writing.
     StopSaving,
