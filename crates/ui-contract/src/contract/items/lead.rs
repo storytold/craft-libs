@@ -183,7 +183,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                         self.change_by(SelectionChange::Set(keys), by);
                     }
                 } else if extend && toggle {
-                    self.add_range(at, by);
+                    self.add_range(seed.unwrap_or(self.lead.at), at, by);
                 } else if extend {
                     let anchor = self.selection.anchor().and_then(|key| self.index_of(key)).or(seed).unwrap_or(self.lead.at);
                     self.change_by(SelectionChange::Set(self.range(self.layout.as_deref(), anchor, at)), by);
@@ -206,8 +206,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// while its row cannot be picked. An anchor that is not selected and cannot be picked gives its place to the row of
     /// the range nearest to it, which is the row at `at` where no other can be picked. Where the first key is the key of
     /// `at`, a row that is not selected joins as the anchor and the lead, and a click on a selected anchor changes nothing.
-    fn add_range(&mut self, at: usize, by: PickBy) {
-        let anchor = self.anchor_at(self.lead.at);
+    /// A selection without an anchor takes the row at `from` as its anchor.
+    fn add_range(&mut self, from: usize, at: usize, by: PickBy) {
+        let anchor = self.anchor_at(from);
         let range = self.range(self.layout.as_deref(), anchor, at);
         let Some(nearest) = range.first().cloned() else { return };
         let (anchor_key, end) = (self.source.key(anchor), self.source.key(at));

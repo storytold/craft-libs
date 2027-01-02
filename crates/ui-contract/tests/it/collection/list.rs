@@ -992,9 +992,9 @@ fn shift_cmd_adds_the_range_and_keeps_the_anchor() {
     assert_eq!(sorted(), vec![0, 1], "the anchor stayed on the first click");
 }
 
-/// The rows selected after each of `clicks`, in order, on a list whose rows in `sections` cannot be selected, and the
-/// number of selection changes the list reported at the last click.
-fn selected_by(start: Selection<usize>, sections: &[usize], clicks: &[(usize, Modifiers)]) -> (Vec<Vec<usize>>, usize) {
+/// The rows selected after each of `clicks`, in order, on a list with the current item `current` whose rows in `sections`
+/// cannot be selected, and the number of selection changes the list reported at the last click.
+fn selected_by(start: Selection<usize>, current: Option<usize>, sections: &[usize], clicks: &[(usize, Modifiers)]) -> (Vec<Vec<usize>>, usize) {
     let words = Words { sections: sections.to_vec(), ..Words::flat(&labels()) };
     let seen = Seen::default();
     let selection = RefCell::new(start);
@@ -1003,7 +1003,10 @@ fn selected_by(start: Selection<usize>, sections: &[usize], clicks: &[(usize, Mo
     let mut show = |ui: &mut Ui| {
         let mut held = selection.borrow().clone();
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
-            let list = List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held));
+            let mut list = List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held));
+            if let Some(current) = current {
+                list = list.current(current);
+            }
             seen.take(list.show_items(ui, &words, &mut |key, cx| {
                 rects.borrow_mut()[*key] = cx.rect;
                 Row::new()
@@ -1047,23 +1050,36 @@ fn shift_cmd_keeps_an_anchor_that_is_clicked_or_not_selected() {
     for (case, clicks, added, next, ranged) in cases {
         let mut clicks = clicks.to_vec();
         clicks.push((next, SHIFT));
-        let (selected, _) = selected_by(Selection::default(), &[], &clicks);
+        let (selected, _) = selected_by(Selection::default(), None, &[], &clicks);
         assert_eq!(selected[clicks.len() - 2], added, "Shift+Cmd on {case}");
         assert_eq!(selected[clicks.len() - 1], ranged, "a Shift click after Shift+Cmd on {case}");
     }
 
-    let (_, changes) = selected_by(Selection::default(), &[], &[(1, PLAIN), (3, both), (1, both)]);
+    let (_, changes) = selected_by(Selection::default(), None, &[], &[(1, PLAIN), (3, both), (1, both)]);
     assert_eq!(changes, 0, "a click that leaves the selection as it was reports no change");
 
     // The first row is the anchor and cannot be selected: the range starts at the row after it.
     let start = Selection::new(vec![5], Some(0), Some(0));
-    let (selected, _) = selected_by(start, &[0], &[(2, both), (3, SHIFT)]);
+    let (selected, _) = selected_by(start, None, &[0], &[(2, both), (3, SHIFT)]);
     assert_eq!(selected, vec![vec![1, 2, 5], vec![1, 2, 3]], "the selectable row nearest to the anchor takes its place");
 
     // The second row is the anchor and cannot be selected, and the clicked row is the only other one of the range.
     let start = Selection::new(vec![2, 5], Some(5), Some(1));
-    let (selected, _) = selected_by(start, &[1], &[(2, both), (0, SHIFT)]);
+    let (selected, _) = selected_by(start, None, &[1], &[(2, both), (0, SHIFT)]);
     assert_eq!(selected, vec![vec![2, 5], vec![0, 2]], "a clicked row that is selected already takes the anchor's place");
+}
+
+/// With nothing picked and no anchor, a range that Shift+Cmd adds starts at the current item, which becomes the anchor.
+#[trial]
+fn shift_cmd_with_nothing_picked_starts_at_the_current_item() {
+    // The third row is the current item. (the row of the Shift+Cmd click, the rows it selects, the row of the Shift click
+    // after it, the rows that one selects)
+    let cases: [(usize, &[usize], usize, &[usize]); 3] = [(4, &[2, 3, 4], 0, &[0, 1, 2]), (0, &[0, 1, 2], 4, &[2, 3, 4]), (2, &[2], 4, &[2, 3, 4])];
+    for (row, added, next, ranged) in cases {
+        let clicks = [(row, Modifiers::COMMAND | Modifiers::SHIFT), (next, Modifiers::SHIFT)];
+        let (selected, _) = selected_by(Selection::default(), Some(2), &[], &clicks);
+        assert_eq!(selected, [added, ranged], "Shift+Cmd on row {row}, then Shift on row {next}");
+    }
 }
 
 /// Cmd/Ctrl on a click toggles that one row: it joins a multi-selection and leaves it again, and the other rows stay.

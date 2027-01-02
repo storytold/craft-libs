@@ -99,39 +99,48 @@ fn angle_grid_reports_a_secondary_activation_apart_from_a_press() {
     assert_eq!(seen.borrow().1.len(), 3, "and no secondary activation");
 }
 
-/// A secondary click reports the modifiers held as the button went down, whatever the user let go of or pressed before it
-/// came up.
+/// A primary and a secondary click report the modifiers held as the button went down, whatever the user let go of or
+/// pressed before it came up.
 #[trial]
-fn angle_grid_reports_the_modifiers_of_the_secondary_press() {
+fn angle_grid_reports_the_modifiers_of_the_press() {
     use craft_ui::testing::pointer;
-    let seen: Rc<RefCell<Vec<(usize, bool, bool)>>> = Rc::default();
+    use egui::PointerButton::{Primary, Secondary};
+    // The button, the cell, and whether Control, Alt and Shift are reported.
+    type Seen = Vec<(egui::PointerButton, usize, [bool; 3])>;
+    let seen: Rc<RefCell<Seen>> = Rc::default();
     let sink = seen.clone();
     let mut fixture = Fixture::new(move |ui| {
         let cells: Vec<_> = ["A", "B", "C", "D"].into_iter().map(AngleCell::new).collect();
         let output = AngleGrid::new("Angles", &cells, 2, 2).show(ui);
+        let mut seen = sink.borrow_mut();
         // Off macOS the keymap represents Control as the platform command key.
-        sink.borrow_mut().extend(output.secondary.map(|s| (s.cell, s.mods.ctrl || s.mods.cmd, s.mods.shift)));
+        seen.extend(output.pressed.map(|(cell, mods)| (Primary, cell, [mods.ctrl || mods.cmd, mods.alt, mods.shift])));
+        seen.extend(output.secondary.map(|s| (Secondary, s.cell, [s.mods.ctrl || s.mods.cmd, s.mods.alt, s.mods.shift])));
     });
     fixture.settle();
     let at = fixture.by_label("B").expect("the second cell's node").center();
     fixture.frame(vec![pointer::moved(at)]);
-    // (modifiers at the press, modifiers at the release, whether Control and Shift are reported)
+    // (button, modifiers at the press, modifiers at the release, the modifiers reported). On macOS a primary click with
+    // Control is a secondary click, so the primary rows hold Alt.
     let cases = [
-        (Modifiers::CTRL, Modifiers::NONE, (true, false)),
-        (Modifiers::NONE, Modifiers::SHIFT, (false, false)),
-        (Modifiers::CTRL, Modifiers::SHIFT, (true, false)),
-        (Modifiers::CTRL | Modifiers::SHIFT, Modifiers::CTRL, (true, true)),
+        (Secondary, Modifiers::CTRL, Modifiers::NONE, [true, false, false]),
+        (Secondary, Modifiers::NONE, Modifiers::SHIFT, [false, false, false]),
+        (Secondary, Modifiers::CTRL, Modifiers::SHIFT, [true, false, false]),
+        (Secondary, Modifiers::CTRL | Modifiers::SHIFT, Modifiers::CTRL, [true, false, true]),
+        (Primary, Modifiers::ALT, Modifiers::NONE, [false, true, false]),
+        (Primary, Modifiers::NONE, Modifiers::SHIFT, [false, false, false]),
+        (Primary, Modifiers::ALT | Modifiers::SHIFT, Modifiers::ALT, [false, true, true]),
     ];
-    for (pressed_with, released_with, (control, shift)) in cases {
+    for (button, pressed_with, released_with, reported) in cases {
         seen.borrow_mut().clear();
         fixture.advance(1.0);
         for (modifiers, pressed) in [(pressed_with, true), (released_with, false)] {
             fixture.hold(modifiers);
-            fixture.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers }]);
+            fixture.frame(vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers }]);
         }
         fixture.hold(Modifiers::NONE);
         fixture.frame(Vec::new());
-        assert_eq!(*seen.borrow(), vec![(1, control, shift)], "pressed with {pressed_with:?} and released with {released_with:?}");
+        assert_eq!(*seen.borrow(), vec![(button, 1, reported)], "pressed with {pressed_with:?} and released with {released_with:?}");
     }
 }
 

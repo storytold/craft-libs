@@ -518,8 +518,8 @@ fn letters_typed_while_a_searchable_list_opens_are_in_its_search_field() {
 }
 
 /// A paste right behind the key that opens a searchable select is in its search field, whichever of the two frames has the
-/// chord's modifiers and its clipboard event. A chord with Shift that the app binds to a command runs that command, once,
-/// and pastes nothing into the field.
+/// chord's modifiers and its clipboard event. A chord with Shift that the app binds to a command runs that command, once.
+/// The command closes the list, as every key command does, and the select keeps its value.
 #[trial]
 fn a_paste_while_a_searchable_list_opens_acts_in_its_search_field() {
     for os in EVERY_OS {
@@ -542,9 +542,14 @@ fn a_paste_while_a_searchable_list_opens_acts_in_its_search_field() {
                 }
                 bed.windows.send(bed.focused.get(), second);
                 bed.frames(PAST_THE_WAIT);
-                let popup = bed.popup().unwrap_or_else(|| panic!("{case}: the list is open"));
-                assert_eq!(bed.text_at(popup, "arial").is_some(), !shift, "{case}: the search field shows the pasted text");
-                assert_eq!(bed.ran.get(), usize::from(shift), "{case}: the commands that ran");
+                if shift {
+                    assert_eq!(bed.popup(), None, "{case}: the command closes the list");
+                } else {
+                    let popup = bed.popup().unwrap_or_else(|| panic!("{case}: the list is open"));
+                    assert!(bed.text_at(popup, "arial").is_some(), "{case}: the search field shows the pasted text");
+                }
+                assert_eq!((bed.ran.get(), bed.pasted.get()), (usize::from(shift), 0), "{case}: the commands that ran, and the plain Pastes");
+                assert_eq!(bed.font(), "Georgia", "{case}: the value stays");
             }
         }
     }

@@ -18,11 +18,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   anchor is not selected and cannot be, the row of the range nearest to it becomes the anchor. A click that changes neither
   the selected rows nor the anchor reports no `SelectionChange`.
 - An app that kept an anchor of its own beside the list for these clicks can remove it.
+- With nothing selected and no anchor, such a click selects the rows from the current item, as a click with Shift does.
+  Before, the range started at the row that the keys or the pointer last led to.
 
-### craft-timeline: a secondary click on an angle has the modifiers of its press
+### craft-timeline: a click on an angle has the modifiers of its press
 
-- `AngleGrid` reports a secondary click with the modifiers that were held when the button went down. Before, it reported
-  the ones held when the button came up.
+- `AngleGrid` reports a primary and a secondary click with the modifiers that were held when the button went down. Before,
+  it reported the ones held when the button came up.
 
 ### craft-ui-contract: a paste right behind the key that opens a list is in its search field
 
