@@ -164,7 +164,9 @@ impl<'a> Navigator<'a> {
     }
 
     fn quad(&self, view: &CanvasView, rect: Rect, inset: f32) -> Vec<Pos2> {
-        clip_polygon(&proxy_quad(view, self.document, preview_rect(rect, self.document, inset)), rect)
+        let fitted = preview_rect(rect, self.document, inset);
+        let clip = if view.rotation == 0.0 && !view.flip_x { fitted } else { rect };
+        clip_polygon(&proxy_quad(view, self.document, fitted), clip)
     }
 }
 
@@ -517,7 +519,8 @@ impl Component for Navigator<'_> {
         // no line runs along the box's edge.
         let quad = proxy_quad(&view, self.document, fitted);
         let shapes: Vec<PaintShape> = if view.axis_aligned() {
-            let proxy = Rect::from_points(&quad).intersect(inside);
+            let clip = if view.rotation == 0.0 && !view.flip_x { inside.intersect(fitted) } else { inside };
+            let proxy = Rect::from_points(&quad).intersect(clip);
             proxy.is_positive().then_some(PaintShape::Rect(proxy, style.radius)).into_iter().collect()
         } else {
             (0..4).filter_map(|at| clip_segment(quad[at], quad[(at + 1) % 4], inside)).map(|edge| PaintShape::Path(edge.to_vec())).collect()
