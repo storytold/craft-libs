@@ -63,13 +63,13 @@ impl MaskViewMode {
         MaskViewMode::ALL.into_iter().find(|m| m.id() == id)
     }
 
-    /// The view's opacity in percent until the user changes it: 50 for Onion Skin and Overlay, 100
-    /// for On Black and On White, `None` for the three without one.
+    /// The view's opacity in percent until the user changes it: 20 for Onion Skin, 50 for
+    /// Overlay, On Black and On White, `None` for the three without one.
     pub fn default_opacity(self) -> Option<f32> {
         // pc: crates/ui-egui/src/canvas/select_mask_view.rs:86-92 `Mode::default_opacity`.
         match self {
-            MaskViewMode::OnionSkin | MaskViewMode::Overlay => Some(50.0),
-            MaskViewMode::OnBlack | MaskViewMode::OnWhite => Some(100.0),
+            MaskViewMode::OnionSkin => Some(20.0),
+            MaskViewMode::Overlay | MaskViewMode::OnBlack | MaskViewMode::OnWhite => Some(50.0),
             MaskViewMode::MarchingAnts | MaskViewMode::BlackAndWhite | MaskViewMode::OnLayers => None,
         }
     }

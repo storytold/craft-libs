@@ -66,10 +66,11 @@ impl<'a> MaskViewControls<'a> {
             });
             let mode = state.mode;
             if let Some(percent) = state.opacity(mode) {
-                let opacity = SliderField::new(words.opacity.clone(), Bind::given(f64::from(percent)), 0.0..=100.0)
+                let label = if mode == MaskViewMode::OnionSkin { &words.transparency } else { &words.opacity };
+                let opacity = SliderField::new(label.clone(), Bind::given(f64::from(percent)), 0.0..=100.0)
                     .step(1.0)
                     .unit_kind(UnitKind::Percent)
-                    .layout(SliderFieldLayout::Inline)
+                    .layout(SliderFieldLayout::Stacked)
                     .show(ui);
                 if let Some(&value) = opacity.value() {
                     let value = (value as f32).round();

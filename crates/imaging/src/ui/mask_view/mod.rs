@@ -38,6 +38,8 @@ craft_ui::words! {
         view: "maskView.view" = "View";
         /// The view drop-down's accessible name.
         view_mode: "maskView.viewMode" = "View Mode";
+        /// The Onion Skin slider's caption and accessible name.
+        transparency: "maskView.transparency" = "Transparency";
         /// The opacity of the current view.
         opacity: "maskView.opacity" = "Opacity";
         /// The Show Edge check box.
