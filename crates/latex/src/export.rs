@@ -334,21 +334,26 @@ impl Writer {
             vec![LINE_WIDTH / cols as f32; cols]
         };
         let col = |w: f32| format!("p{{{}pt}}", num((w - 2.0 * TABCOLSEP).max(12.0)));
-        let spec: String = if t.borderless {
-            widths.iter().map(|w| col(*w)).collect::<Vec<_>>().join(" ")
-        } else {
-            let s: String = widths.iter().map(|w| format!("{}|", col(*w))).collect();
-            format!("|{s}")
-        };
-        let mut o = if t.borderless {
-            format!("\\noindent\\begin{{tabular}}{{{spec}}}\n")
-        } else {
-            format!("\\noindent\\begin{{tabular}}{{{spec}}}\n\\hline\n")
-        };
-        for row in &t.rows {
+        let rows: Vec<&Vec<Cell>> = t.rows.iter().filter(|r| !r.is_empty()).collect();
+        let rules = super::rules::TableRules::of(&rows, cols, t.borderless);
+        let mut spec = String::new();
+        for (k, w) in widths.iter().enumerate() {
+            if rules.bar(k) {
+                spec.push('|');
+            } else if k > 0 {
+                spec.push(' ');
+            }
+            spec.push_str(&col(*w));
+        }
+        if rules.bar(cols) {
+            spec.push('|');
+        }
+        let mut o = format!("\\noindent\\begin{{tabular}}{{{spec}}}\n");
+        o.push_str(&rules.line(0, cols));
+        for (ri, row) in rows.iter().enumerate() {
             let mut cells = Vec::new();
             let mut g = 0usize;
-            for c in row {
+            for (ci, c) in row.iter().enumerate() {
                 let span = (c.colspan.clamp(1, 63) as usize).min(cols.saturating_sub(g).max(1));
                 let w: f32 = widths.get(g..(g + span).min(widths.len())).map(|s| s.iter().sum()).unwrap_or(72.0);
                 let mut body = if c.covered { String::new() } else { self.cell(c) };
@@ -360,27 +365,22 @@ impl Writer {
                     self.uses.color = true;
                     body = format!("\\cellcolor[HTML]{{{}}}{body}", hex(sh));
                 }
-                if span > 1 {
-                    let col_spec = if t.borderless {
-                        col(w)
-                    } else {
-                        let left = if g == 0 { "|" } else { "" };
-                        format!("{left}{}|", col(w))
-                    };
-                    body = format!("\\multicolumn{{{span}}}{{{col_spec}}}{{{body}}}");
+                // The cell's own bars, where it states them; else its columns'.
+                let (left, right) = match &rules.sides {
+                    Some(sides) => sides.get(ri).and_then(|r| r.get(ci)).copied().unwrap_or_default(),
+                    None => (g == 0 && rules.bar(0), rules.bar(g + span)),
+                };
+                if span > 1 || right != rules.bar(g + span) || (g == 0 && left != rules.bar(0)) {
+                    let left = if g == 0 && left { "|" } else { "" };
+                    let right = if right { "|" } else { "" };
+                    body = format!("\\multicolumn{{{span}}}{{{left}{}{right}}}{{{body}}}", col(w));
                 }
                 cells.push(body);
                 g += span;
             }
-            if cells.is_empty() {
-                continue;
-            }
             o.push_str(&cells.join(" & "));
-            if t.borderless {
-                o.push_str(" \\\\\n");
-            } else {
-                o.push_str(" \\\\\n\\hline\n");
-            }
+            o.push_str(" \\\\\n");
+            o.push_str(&rules.line(ri + 1, cols));
         }
         o.push_str("\\end{tabular}\n");
         self.out.push_str(&o);
