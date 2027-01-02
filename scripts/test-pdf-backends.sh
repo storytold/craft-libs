@@ -42,18 +42,24 @@ for package in json.load(sys.stdin)["packages"]:
         print("patch.crates-io." + name + ".path=\"" + test_root + "/" + name + "\"")
 ' "$test_root" || { cat "$test_root/metadata.log" >&2; return 1; }
 }
-# Run `cargo test` for backend $1 with its patches; the other arguments follow.
-test_backend() {
-  local backend=$1 list config used=()
-  shift
-  list=$(patches_for "$backend")
+# Put the arguments that give backend $1 its patches into the array `used` of the caller.
+find_patches() {
+  local list config
+  used=()
+  list=$(patches_for "$1")
   while IFS= read -r config; do
     if [[ -n "$config" ]]; then used+=(--config "$config"); fi
   done <<<"$list"
   if [[ "${#used[@]}" -eq 0 ]]; then
-    echo "test-pdf-backends.sh: cargo metadata lists none of the vendored backends for $backend" >&2
+    echo "test-pdf-backends.sh: cargo metadata lists none of the vendored backends for $1" >&2
     return 1
   fi
+}
+# Run `cargo test` for backend $1 with its patches; the other arguments follow.
+test_backend() {
+  local backend=$1 used
+  shift
+  find_patches "$backend"
   # gate-profiles: allow(a copy of a vendored crate, outside this workspace)
   cargo test --manifest-path "$test_root/$backend/Cargo.toml" "$@" "${used[@]}"
 }
@@ -64,8 +70,20 @@ test_locked() {
   # gate-profiles: allow(a copy of a vendored crate, outside this workspace)
   cargo test --manifest-path "$test_root/$copy/Cargo.toml" --locked "$@"
 }
+# Build hayro-syntax without its `std` feature, which no crate of the workspace does, and fail on a function of the
+# standard library that is newer than the `rust-version` in its manifest. Clippy sees only the code of the chosen
+# features, so it runs without `std`, without `images` and with every feature. Its other warnings are not shown.
+check_hayro_syntax() {
+  local manifest="$test_root/hayro-syntax/Cargo.toml" used only_msrv=(-A warnings -D clippy::incompatible_msrv)
+  find_patches hayro-syntax
+  cargo build --manifest-path "$manifest" --no-default-features --features images "${used[@]}"
+  cargo clippy --manifest-path "$manifest" --no-default-features --features images "${used[@]}" -- "${only_msrv[@]}"
+  cargo clippy --manifest-path "$manifest" --no-default-features --features std "${used[@]}" -- "${only_msrv[@]}"
+  cargo clippy --manifest-path "$manifest" --all-features "${used[@]}" -- "${only_msrv[@]}"
+}
 run_hayro() {
   local backend
+  check_hayro_syntax
   for backend in hayro-syntax hayro-interpret hayro hayro-jbig2 hayro-cmap hayro-postscript; do
     test_backend "$backend" --lib
   done
