@@ -253,22 +253,19 @@ impl StrokeStyle {
         }
     }
 
-    /// This style with the preset `style`: the dash offset goes to 0 and the dashes become empty
-    /// (Solid), [`DASHED`](Self::DASHED), or [`DOTTED`](Self::DOTTED) with the cap set to
-    /// [`LineCap::Round`]. Every other field is kept. [`LineStyle::Custom`] returns the style
-    /// unchanged.
+    /// This style with the preset `style`: the dash offset goes to 0, the dashes become empty
+    /// (Solid), [`DASHED`](Self::DASHED) or [`DOTTED`](Self::DOTTED), and the cap becomes
+    /// [`LineCap::Butt`], or [`LineCap::Round`] for Dotted. Every other field is kept.
+    /// [`LineStyle::Custom`] returns the style unchanged.
     #[must_use]
     pub fn with_line_style(&self, style: LineStyle) -> StrokeStyle {
         // pc: crates/ui-egui/src/tools/shape_stroke_ui.rs:65-75 `StrokeOptions::preset`.
         let mut out = self.clone();
         match style {
             LineStyle::Custom => return out,
-            LineStyle::Solid => out.dashes = Vec::new(),
-            LineStyle::Dashed => out.dashes = Self::DASHED.to_vec(),
-            LineStyle::Dotted => {
-                out.dashes = Self::DOTTED.to_vec();
-                out.cap = LineCap::Round;
-            }
+            LineStyle::Solid => (out.dashes, out.cap) = (Vec::new(), LineCap::Butt),
+            LineStyle::Dashed => (out.dashes, out.cap) = (Self::DASHED.to_vec(), LineCap::Butt),
+            LineStyle::Dotted => (out.dashes, out.cap) = (Self::DOTTED.to_vec(), LineCap::Round),
         }
         out.dash_offset = 0.0;
         out
