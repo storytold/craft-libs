@@ -1054,8 +1054,11 @@ fn photo_print_and_art_list_the_blank_document_presets() {
     assert_eq!((photo.width, photo.height), (2400, 3000));
     let postcard = standard_preset("art", "Postcard");
     assert_eq!((postcard.width, postcard.height, postcard.pixels_per_inch), (1200, 1800, 300.0), "4 x 6 in, portrait");
-    let video = standard_preset("art", "720p");
-    assert_eq!((video.width, video.height, video.pixels_per_inch), (1280, 720, 72.0));
+    for (name, width, height) in [("1080p", 1920, 1080), ("720p", 1280, 720)] {
+        let video = standard_preset("art", name);
+        assert_eq!((video.width, video.height, video.pixels_per_inch), (width, height, 300.0), "{name}");
+        assert!(video.pixel_sized, "{name}");
+    }
 }
 
 #[trial]
