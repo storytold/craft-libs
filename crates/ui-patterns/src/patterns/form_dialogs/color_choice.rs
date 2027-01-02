@@ -20,8 +20,13 @@ pub(super) trait ColorChoice: Copy + PartialEq + Send + Sync + 'static {
     /// Whether Custom… leads the list; otherwise it follows the named colours.
     const CUSTOM_FIRST: bool;
 
-    /// The custom colour for a picker's answer.
+    /// The Custom menu entry, even when its swatch matches a named colour.
     fn from_picked(color: Srgba) -> Self;
+
+    /// The selection after the picker answers. By default this stays on Custom.
+    fn selected_color(color: Srgba) -> Self {
+        Self::from_picked(color)
+    }
 
     /// Whether this is the custom variant.
     fn is_custom(self) -> bool;
@@ -83,7 +88,7 @@ pub(super) fn apply_color_answers<C: ColorChoice>(answers: impl IntoIterator<Ite
         if let HostAnswer::Color { key: answered, color: picked } = answer
             && answered == key
         {
-            *color = C::from_picked(picked);
+            *color = C::selected_color(picked);
         }
     }
 }
