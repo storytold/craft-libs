@@ -1055,11 +1055,12 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
     // A field left open when the walk stops loses its cached result text
     // (that text is only ever emitted whole, at the field's end character,
     // by `finish_field`), but its buffered boundaries and objects are
-    // emitted here, as the walk's other content is.
+    // emitted here, as the walk's other content is, with its parked loose
+    // ends drained back into the boundaries first (see `drain_parked_ends`).
     if let Some(f) = field
         && let Some(result) = f.sep
     {
-        flush_rest(&mut pb, result.marks, result.objects);
+        flush_rest(&mut pb, drain_parked_ends(result.marks, result.parked_ends), result.objects);
     }
     marks.close_open(&mut pb, &mut out);
     if !pb.text.is_empty() {
@@ -1137,7 +1138,7 @@ struct FieldResult {
     /// the held pairs parked in `marks` are never drained, re-examined or
     /// re-collected to get at an end, however many pairs there are. Each
     /// entry carries how many of the held marks in `marks` precede it, so
-    /// `finish_field` can restore the ends to their exact places among
+    /// `drain_parked_ends` can restore the ends to their exact places among
     /// the parked marks; the queue is in encounter order, so those counts
     /// are non-decreasing.
     parked_ends: Vec<(usize, (usize, InlineObject))>,
@@ -1576,6 +1577,32 @@ fn anchor_props(ctx: &WalkCtx<'_>, cp: u32) -> CharProps {
     props
 }
 
+/// Drain a field result's parked loose ends back into its marks: each end
+/// goes at its recorded rank among the held marks — an end's rank is how
+/// many held marks precede it — ahead of the unparked suffix, so the result
+/// is every boundary in encounter order (see `FieldResult::parked_ends`).
+/// `finish_field` drains them before partitioning the marks around the
+/// field anchor; the walk-end fallback for a field left open drains them
+/// the same way before flushing what's left, so a truncated field keeps
+/// the bookmark ends a closed field would have kept.
+fn drain_parked_ends(marks: Vec<(usize, InlineObject)>, parked_ends: Vec<(usize, (usize, InlineObject))>) -> Vec<(usize, InlineObject)> {
+    if parked_ends.is_empty() {
+        return marks;
+    }
+    let mut merged = Vec::with_capacity(marks.len() + parked_ends.len());
+    let mut ends = parked_ends.into_iter().peekable();
+    for (i, mark) in marks.into_iter().enumerate() {
+        while ends.peek().is_some_and(|(rank, _)| *rank == i) {
+            if let Some((_, end)) = ends.next() {
+                merged.push(end);
+            }
+        }
+        merged.push(mark);
+    }
+    merged.extend(ends.map(|(_, end)| end));
+    merged
+}
+
 /// Emit a finished field: HYPERLINK keeps its result text as linked runs (with
 /// its buffered boundaries and objects interleaved, [`emit_hyperlink_result`]);
 /// every other field becomes one inline object with its cached result.
@@ -1587,25 +1614,9 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
         return;
     }
     // The parked loose ends wait apart from `marks` (see `FieldResult`):
-    // restore each to its place among the parked marks — an end's rank is
-    // how many held marks precede it — ahead of the unparked suffix, so
-    // the partition below sees every boundary in encounter order.
-    let marks = if result.parked_ends.is_empty() {
-        result.marks
-    } else {
-        let mut merged = Vec::with_capacity(result.marks.len() + result.parked_ends.len());
-        let mut ends = result.parked_ends.into_iter().peekable();
-        for (i, mark) in result.marks.into_iter().enumerate() {
-            while ends.peek().is_some_and(|(rank, _)| *rank == i) {
-                if let Some((_, end)) = ends.next() {
-                    merged.push(end);
-                }
-            }
-            merged.push(mark);
-        }
-        merged.extend(ends.map(|(_, end)| end));
-        merged
-    };
+    // drain them back into the marks at their recorded ranks, so the
+    // partition below sees every boundary in encounter order.
+    let marks = drain_parked_ends(result.marks, result.parked_ends);
     let objects = result.objects;
     // The cached result text omits the buffered objects' anchors: it is read as the
     // field's plain text, and an object's U+FFFC is not part of it (a + picture + b

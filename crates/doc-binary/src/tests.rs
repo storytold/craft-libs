@@ -4428,6 +4428,41 @@ fn bookmark_over_text_and_picture_splits_across_a_paragraph_mark_in_a_plain_fiel
 }
 
 #[test]
+fn unclosed_field_keeps_parked_bookmark_end() {
+    // The companion case to
+    // bookmark_over_text_and_picture_splits_across_a_paragraph_mark_in_a_plain_field
+    // with the field left unclosed: the text has no 0x15 field end and no
+    // final paragraph mark. The bookmark covers the cached `7` and the
+    // picture, ending at the CR immediately after the picture, so the first
+    // flush sends its start out with the picture and parks its end for the
+    // field object. The walk then stops with the field still open, and the
+    // fallback flush has to drain the parked end just as `finish_field`
+    // would: dropping it would lose the bookmark's close altogether.
+    let text = "\u{13}PAGE\u{14}7\u{1}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let seven = cp_of("7\u{1}");
+    let mark = cp_of("\r");
+    let spec = StructSpec {
+        text,
+        data_stream: pic_data_stream(),
+        chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+        extra_pairs: bookmark_pairs(&[("mix", seven, mark)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    let all_tags: Vec<String> = paras.iter().flat_map(|p| object_tags(p)).collect();
+    assert_eq!(paras.len(), 2, "paras: {:?}; all object tags: {:?}", paras.len(), all_tags);
+    let (p0, p1) = (paras[0], paras[1]);
+    assert_eq!(object_tags(p0), [">mix", "#"], "p0 objects: {:?}; all tags: {:?}", p0.objects, all_tags);
+    assert_eq!(object_tags(p1), ["<mix"], "p1 objects: {:?}; all tags: {:?}", p1.objects, all_tags);
+}
+
+#[test]
 fn retained_bookmark_end_stops_at_its_source_boundary_at_a_second_paragraph_mark() {
     // A plain field whose result is `7 + picture + CR + picture + CR`, with a
     // bookmark covering the cached `7` and the first picture: the first flush
