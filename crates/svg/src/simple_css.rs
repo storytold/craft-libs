@@ -40,7 +40,8 @@ struct Rule {
     tag: Option<String>,
     classes: Vec<String>,
     id: Option<String>,
-    specificity: u32,
+    /// Id, class and type counts, compared in that order.
+    specificity: (u32, u32, u32),
     order: usize,
     /// Index into [`StyleSheet::blocks`]: every selector of a comma list shares one block.
     block: usize,
@@ -182,29 +183,15 @@ pub fn parse(css: &str, sheet: &mut StyleSheet) -> Result<(), Error> {
     }
     let css = strip_comments(css);
     let mut rest = css.as_str();
-    while let Some(open) = rest.find('{') {
-        let sel = rest[..open].trim();
-        if sel.starts_with('@') {
-            // Skip the whole at-rule block, matching nested braces by depth.
-            let mut depth = 0usize;
-            let mut end = None;
-            for (i, c) in rest[open..].char_indices() {
-                match c {
-                    '{' => depth = depth.saturating_add(1),
-                    '}' => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            end = Some(open + i + 1);
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let Some(end) = end else { break };
-            rest = &rest[end..];
+    loop {
+        rest = rest.trim_start();
+        if rest.starts_with('@') {
+            let Some(after) = after_at_rule(rest) else { break };
+            rest = after;
             continue;
         }
+        let Some(open) = rest.find('{') else { break };
+        let sel = rest[..open].trim();
         let Some(close) = rest[open..].find('}') else { break };
         let body = &rest[open + 1..open + close];
         rest = &rest[open + close + 1..];
@@ -231,14 +218,106 @@ pub fn parse(css: &str, sheet: &mut StyleSheet) -> Result<(), Error> {
                 i
             });
             let (tag, classes, id) = parse_compound(one);
-            let specificity = (id.is_some() as u32 * 100)
-                .saturating_add(u32::try_from(classes.len()).unwrap_or(u32::MAX).saturating_mul(10))
-                .saturating_add(tag.is_some() as u32);
+            let specificity = (u32::from(id.is_some()), u32::try_from(classes.len()).unwrap_or(u32::MAX), u32::from(tag.is_some()));
             let order = sheet.rules.len();
             sheet.rules.push(Rule { tag, classes, id, specificity, order, block });
         }
     }
     Ok(())
+}
+
+/// Where an at-rule ends: just after its `;`, or at the `{` that opens its block.
+enum AtRuleEnd {
+    Statement(usize),
+    Block(usize),
+}
+
+/// The text after the at-rule that starts `text` (`@import "a.css";`, `@media print {..}`),
+/// or `None` when the sheet ends inside it. It reads only the text it skips.
+fn after_at_rule(text: &str) -> Option<&str> {
+    match at_rule_end(text)? {
+        AtRuleEnd::Statement(after) => Some(&text[after..]),
+        AtRuleEnd::Block(open) => Some(&text[open + block_len(&text[open..])?..]),
+    }
+}
+
+/// The end of the at-rule prelude at the start of `text`. A `{` or `;` inside `( )` or `[ ]`,
+/// such as an unquoted `url(a{b.css)`, is part of the prelude.
+fn at_rule_end(text: &str) -> Option<AtRuleEnd> {
+    let mut depth = 0usize;
+    for (i, c) in bare_chars(text) {
+        match c {
+            '(' | '[' => depth = depth.saturating_add(1),
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => return Some(AtRuleEnd::Statement(i + 1)),
+            '{' if depth == 0 => return Some(AtRuleEnd::Block(i)),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The length of the `{..}` block that starts `text`, nested blocks included, or `None` when
+/// it never closes.
+fn block_len(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in bare_chars(text) {
+        match c {
+            '{' => depth = depth.saturating_add(1),
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The characters of `text` outside strings, backslash escapes and the inside of an unquoted
+/// `url(..)`, with their byte index. Both at-rule scans use it, so an escaped `\{` never opens
+/// a block.
+fn bare_chars(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut chars = text.char_indices();
+    let mut quote = None;
+    let mut in_url = false;
+    std::iter::from_fn(move || {
+        loop {
+            let (i, c) = chars.next()?;
+            if c == '\\' {
+                // CRLF is one line break, so one escape covers both characters.
+                if chars.next().is_some_and(|(_, escaped)| escaped == '\r') && chars.as_str().starts_with('\n') {
+                    chars.next();
+                }
+            } else if let Some(q) = quote {
+                // A string also ends at a line break, as in CSS.
+                if c == q || matches!(c, '\n' | '\r' | '\u{c}') {
+                    quote = None;
+                }
+            } else if in_url {
+                if c == ')' {
+                    in_url = false;
+                    return Some((i, c));
+                }
+            } else if c == '"' || c == '\'' {
+                quote = Some(c);
+            } else {
+                in_url = c == '(' && opens_unquoted_url(text, i);
+                return Some((i, c));
+            }
+        }
+    })
+}
+
+/// Whether the `(` at `open` starts an unquoted `url(it's.css)`, where quotes are plain text.
+/// The whole name must be `url`: `curl(` is another function.
+fn opens_unquoted_url(text: &str, open: usize) -> bool {
+    let start = open.saturating_sub(3);
+    let in_name = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii();
+    let is_url = text.get(start..open).is_some_and(|name| name.eq_ignore_ascii_case("url")) && !text[..start].ends_with(in_name);
+    is_url && !text[open + 1..].trim_start().starts_with(['"', '\''])
 }
 
 impl StyleSheet {
@@ -321,6 +400,98 @@ mod tests {
         assert_eq!(sheet.rules.len(), 1);
         assert_eq!(sheet.rules[0].classes, vec!["e".to_string()]);
     }
+    #[test]
+    fn a_rule_after_an_at_rule_ending_at_a_semicolon_is_kept() {
+        let mut sheet = StyleSheet::default();
+        let css = r#"@charset "utf-8"; @import url(data:text/css;base64,eA==); @import "a;b{.css"; .a{fill:red}"#;
+        parse(css, &mut sheet).unwrap();
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+        let mut sheet = StyleSheet::default();
+        parse("@import 'x.css'; @media print { .b{} } .c{fill:red}", &mut sheet).unwrap();
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.rules[0].classes, vec!["c".to_string()]);
+    }
+
+    #[test]
+    fn each_at_rule_is_skipped_in_one_read() {
+        // Each call reads only the at-rule it skips, so the parse loop reads a sheet once.
+        let statements = "@a;".repeat(1000);
+        assert_eq!(after_at_rule(&statements).map(str::len), Some(statements.len() - 3));
+        let escaped = "@a \\{} ".repeat(1000) + ".b{fill:red}";
+        assert_eq!(after_at_rule(&escaped), Some(""));
+        let unclosed = "@a({}".repeat(1000) + ".b{fill:red}";
+        assert_eq!(after_at_rule(&unclosed), None);
+        for css in [statements, escaped, unclosed] {
+            parse(&css, &mut StyleSheet::default()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_quote_inside_an_unquoted_url_opens_no_string() {
+        let mut sheet = StyleSheet::default();
+        parse("@import url(it's.css);\n.a{fill:red} @font-face{src:url(it's.woff)}.b{fill:blue}", &mut sheet).unwrap();
+        let classes: Vec<_> = sheet.rules.iter().map(|rule| rule.classes.concat()).collect();
+        assert_eq!(classes, ["a", "b"]);
+    }
+
+    #[test]
+    fn a_brace_inside_an_unquoted_url_stays_in_the_at_rule() {
+        let mut sheet = StyleSheet::default();
+        parse("@import url(a{b.css); .a{fill:red}", &mut sheet).unwrap();
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn a_semicolon_inside_square_brackets_stays_in_the_at_rule() {
+        let mut sheet = StyleSheet::default();
+        parse("@unknown [;] { .inner{fill:blue} } .a{fill:red}", &mut sheet).unwrap();
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn an_escaped_line_break_of_either_kind_continues_a_string() {
+        for line_break in ["\n", "\r\n"] {
+            let mut sheet = StyleSheet::default();
+            parse(&format!("@font-face{{font-family:\"a\\{line_break}b\";}} .a{{fill:red}}"), &mut sheet).unwrap();
+            assert_eq!(sheet.rules.len(), 1, "{line_break:?}");
+            assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+        }
+    }
+
+    #[test]
+    fn a_bare_line_break_of_any_kind_ends_a_string() {
+        for line_break in ["\n", "\r", "\r\n", "\u{c}"] {
+            let mut sheet = StyleSheet::default();
+            parse(&format!("@import \"a{line_break}; .a{{fill:red}}"), &mut sheet).unwrap();
+            assert_eq!(sheet.rules.len(), 1, "{line_break:?}");
+            assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+        }
+    }
+
+    #[test]
+    fn only_the_whole_name_url_starts_an_unquoted_url() {
+        for name in ["curl", "x-url", "éurl"] {
+            let mut sheet = StyleSheet::default();
+            parse(&format!("@media print{{.x{{--v:{name}(a(\")\"));}}}} .a{{fill:red}}"), &mut sheet).unwrap();
+            assert_eq!(sheet.rules.len(), 1, "{name}");
+            assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+        }
+    }
+
+    #[test]
+    fn an_id_outranks_any_number_of_classes() {
+        let mut sheet = StyleSheet::default();
+        parse("#x{fill:blue;stroke:blue} .a.b.c.d.e.f.g.h.i.j.k{fill:red} .a.b.c.d.e.f.g.h.i.j{stroke:red}", &mut sheet).unwrap();
+        sheet.index();
+        let mut result = HashMap::new();
+        sheet.apply("rect", Some("x"), "a b c d e f g h i j k", &mut result, |_| true);
+        assert_eq!(result.get("fill").map(String::as_str), Some("blue"));
+        assert_eq!(result.get("stroke").map(String::as_str), Some("blue"));
+    }
+
     #[test]
     fn specificity_order_and_duplicate_classes_match_once() {
         let mut sheet = StyleSheet::default();
