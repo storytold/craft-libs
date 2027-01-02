@@ -30,6 +30,9 @@ save, and the file would come back as managed media. Identities and digests alon
 since losing them on an older build's save is harmless. A session holding nonempty `Insert::own_params` (a plugin's own values of
 parameters the host drives) declares 6: readers through v5 would ignore those values and erase the user's pre-automation settings
 on save. Sessions without the new values retain their previous required version; an empty map is omitted.
+A document with a plugin in an insert slot past J declares 7: a reader through v6 keeps ten insert
+slots per track (A to J) and would drop the rest on load, while this version keeps `INSERT_SLOTS`
+(25, A to Y).
 
 The application still maps sessions to UI state, engine state, media paths and audio pools. The
 session schema and its format-specific parsing, writing, sanitization and validation live here.

@@ -9249,6 +9249,17 @@ Breaking (migrate as shown):
   lists in its rows. They have no include check: a box is ticked while its tag is in `CharacterValues::opentype`, and a
   click reports `CharacterChange::OpenType`.
 
+### craft-scraft-format: 25 insert slots per track
+
+- `INSERT_SLOTS` is 25 (slots A to Y), up from 10. A file from before keeps its ten slots and opens with all 25.
+- A session with a plugin in any insert slot past J declares `format_version` 7. A reader through v6 trims every
+  track to ten slots on load and would drop those plugins on its next save, so it refuses the file with
+  `SessionError::Version` instead. Sessions that use only A to J keep the version they declared before.
+- Breaking (by value, not by type): code that sized a fixed array or a bitmask from `INSERT_SLOTS`, or that printed
+  slots as `a..j`, needs to follow the new count. Affected app: SoundCraft. Its slot masks, texts
+  and mixer already follow the constant (storytold/soundcraft#2859, storytold/soundcraft#3925); only two of its tests
+  name the count, and they change with the repin (storytold/soundcraft#2858).
+
 ### Windows tool windows
 
 - Tool windows without a taskbar entry ask for the Windows tool-window style, using the tool-window hints that

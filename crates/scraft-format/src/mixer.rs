@@ -3,7 +3,12 @@
 use crate::{AutomationMode, BusId, SourceId, TrackId};
 use std::collections::BTreeMap;
 
-pub const INSERT_SLOTS: usize = 10;
+/// Insert slots per track, lettered A to Y. Up to v6 a session held ten (A to J); a session that
+/// uses a slot past J declares v7 (see `Session::to_json`), so an older reader refuses it by
+/// version instead of dropping those plugins when it trims the list to its own ten.
+pub const INSERT_SLOTS: usize = 25;
+/// The insert slots a reader through v6 keeps.
+pub(crate) const LEGACY_INSERT_SLOTS: usize = 10;
 pub const SEND_SLOTS: usize = 10;
 
 /// Channel formats (track widths).
