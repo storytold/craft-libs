@@ -23,7 +23,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   belongs to, where egui's `Memory::focused` names the field that has it on loan. New `focus::on_loan`, which is false
   once the field holds typed text.
 - A key held since before the press on the arrow, or past the end of the list, reaches neither the field, its list nor the
-  control that gets the focus back; only a command's Cmd or Ctrl chord goes on repeating.
+  control that gets the focus back; only a command's Cmd or Ctrl chord goes on repeating. A held Cmd+V or Cmd+X on the
+  desktop, and every held Cmd chord in a browser on a Mac, still repeat into the field: nothing marks them as repeats.
 - A dock's current panel stays as it was: `DockAreaOutput::focused` is `None` for a focus on loan. A menu command for a
   view that is shown twice goes to the one that had the focus last, and a focus on loan does not count.
 - A popover with such a field in it does not close when the field gives the focus back: for `Dismiss::focus_left`, a

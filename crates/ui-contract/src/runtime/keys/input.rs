@@ -679,7 +679,7 @@ impl Strip<'_> {
             press.mods = Mods::CMD;
             keys.iter().any(|key| self.layout.matches(&Chord::new(Mods::CMD, *key), &press, self.os))
         };
-        let edits = ((self.edits)(command) && clip_is_edit(mods)) || self.egui_edits.contains(command);
+        let edits = (self.edits)(command) && clip_is_edit(mods);
         !self.cmd_hides_releases && edits && down.iter().any(|(key, press)| holds.contains(key) && sends(press))
     }
 
