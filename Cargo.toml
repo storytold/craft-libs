@@ -73,7 +73,7 @@ hayro-interpret = { version = "=0.7.0", default-features = false, features = ["e
 hayro-syntax = { version = "=0.7.2", default-features = false, features = ["std"] }
 # Pinned exactly: a young, single-owner crate that parses untrusted files. Moving the pin is a reviewed change
 # (re-run craft-heif's tests and each app's HEIF corpus tests).
-heic-rs = { version = "=0.1.4", default-features = false }
+heic-rs = { version = "=0.1.5", default-features = false }
 # rPGP, pinned exactly: every size cap in craft-openpgp was checked against this version's parser.
 pgp = { version = "=0.23.1", default-features = false }
 ttf-parser = "=0.25.1"
