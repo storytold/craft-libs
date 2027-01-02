@@ -84,7 +84,8 @@ impl Default for Pictures {
     }
 }
 
-/// An inline picture: its media key, display size (points), crop fractions and alt text.
+/// An inline picture: its media key, display size (points), crop fractions, alt text and whether
+/// it is hidden.
 #[derive(Clone, Debug)]
 pub(crate) struct Inline {
     pub(crate) key: String,
@@ -92,6 +93,7 @@ pub(crate) struct Inline {
     pub(crate) h: f32,
     pub(crate) crop: [f32; 4],
     pub(crate) alt: String,
+    pub(crate) hidden: bool,
 }
 
 impl Pictures {
@@ -126,9 +128,11 @@ impl Pictures {
             Found::Range(pic) => {
                 let bytes = data.get(pic.range.clone()).filter(|b| b.len() <= room)?.to_vec();
                 let key = self.insert(bytes, pic.ext, false)?;
-                Some(Inline { key, w: pic.w, h: pic.h, crop: [0.0; 4], alt: String::new() })
+                Some(Inline { key, w: pic.w, h: pic.h, crop: [0.0; 4], alt: String::new(), hidden: false })
             }
-            Found::Shape { w, h, key, props } => Some(Inline { key: key?, w, h, crop: props.crop, alt: props.alt }),
+            Found::Shape { w, h, key, props } => {
+                Some(Inline { key: key?, w, h, crop: props.crop, alt: props.alt, hidden: props.hidden == Some(true) })
+            }
         }
     }
 

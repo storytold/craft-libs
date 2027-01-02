@@ -342,6 +342,8 @@ pub(crate) struct Props {
     /// `fLayoutInCell` of the Group Shape Boolean Properties, when its use bit is set: Layout in
     /// table cell (None = the default, on).
     pub(crate) layout_in_cell: Option<bool>,
+    /// `fHidden` of the same properties, when its use bit is set.
+    pub(crate) hidden: Option<bool>,
     /// `wzDescription`: the alternative text.
     pub(crate) alt: String,
 }
@@ -394,9 +396,13 @@ impl Props {
                 0x0390 => self.posrelh = Some(op),
                 0x0391 => self.posv = Some(op),
                 0x0392 => self.posrelv = Some(op),
-                // Group Shape Boolean Properties: fLayoutInCell (bit 15) is valid when
-                // fUsefLayoutInCell (bit 31) is set.
-                0x03BF if op & (1 << 31) != 0 => self.layout_in_cell = Some(op & (1 << 15) != 0),
+                // Group Shape Boolean Properties: fHidden (bit 1) and fLayoutInCell (bit 15) are
+                // valid when fUsefHidden (bit 17) and fUsefLayoutInCell (bit 31) are set.
+                0x03BF => {
+                    let flag = |bit: u32| (op & (1 << (bit + 16)) != 0).then_some(op & (1 << bit) != 0);
+                    self.hidden = flag(1).or(self.hidden);
+                    self.layout_in_cell = flag(15).or(self.layout_in_cell);
+                }
                 _ => {}
             }
         }

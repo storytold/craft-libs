@@ -24,10 +24,11 @@ assert_eq!(doc.body[0].as_para().map(|p| p.text.as_str()), Some("Hello"));
 
 `write` produces a Word 97-2003 file (nFib 0x00C1, a version 3 compound file): text, character
 and paragraph formatting, styles, fonts, lists, tables, sections with headers and footers,
-footnotes and endnotes, fields and hyperlinks, bookmarks, inline pictures, tracked insertions
-and deletions, and the document properties. Floating pictures are written in line, nested tables
-become paragraphs of their cell, and shapes, charts, text boxes and comments are left out, each
-kind logged once per save. It never writes a password-protected file.
+footnotes and endnotes, fields and hyperlinks, bookmarks, pictures in line and floating, tracked
+insertions and deletions, and the document properties. A note's floating pictures are written in
+line, nested tables become paragraphs of their cell, and shapes, charts, text boxes and comments
+are left out, each kind logged once per save. A picture sized as a share of the page or margin is
+saved at its current size. It never writes a password-protected file.
 
 ## Limits
 
