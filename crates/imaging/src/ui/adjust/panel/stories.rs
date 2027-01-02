@@ -9,6 +9,13 @@ fn adjustments_panel(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     AdjustmentsPanel::new("Add an adjustment").show(ui).into()
 }
 
+/// Every adjustment with its name under its icon, in groups, two of them greyed in place.
+#[story(AdjustmentsPanel<'static>, covers = [], drive = Drive::Never, title = "Tiles with names")]
+fn adjustments_panel_tiles(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let disabled = [(AdjustmentKind::Grain, Some("not available in Grayscale mode".into())), (AdjustmentKind::HueSaturation, None)];
+    AdjustmentsPanel::new("Add an adjustment").disabled(&disabled).tiles().show(ui).into()
+}
+
 /// An app that offers six adjustments, in its own order.
 #[story(AdjustmentsPanel<'static>, covers = [], drive = Drive::Never, title = "A subset in the app's order")]
 fn adjustments_panel_subset(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

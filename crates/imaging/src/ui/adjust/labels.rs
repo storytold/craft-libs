@@ -172,7 +172,12 @@ craft_ui::words! {
         relative_absolute: "adjust.relativeAbsolute" = "Relative / Absolute";
 
         // The Adjustments panel's titles the editors above lack.
+        light: "adjust.light" = "Light";
         brightness_contrast: "adjust.brightnessContrast" = "Brightness/Contrast";
+        /// The Vibrance adjustment's title, as the layer it makes is named; `vibrance` is its slider.
+        color_vibrance: "adjust.colorVibrance" = "Color and vibrance";
+        clarity_dehaze: "adjust.clarityDehaze" = "Clarity and dehaze";
+        grain: "adjust.grain" = "Grain";
         color_balance: "adjust.colorBalance" = "Color Balance";
         photo_filter: "adjust.photoFilter" = "Photo Filter";
         invert: "adjust.invert" = "Invert";
