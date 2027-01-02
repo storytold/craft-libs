@@ -6,7 +6,7 @@
 //! windows, and returns the mark the ghost paints. Every drag of a group, a window or a column starts through
 //! [`start_group_drag`], or [`start_icon_drag`] out of a collapsed column.
 
-use super::frame::maximize;
+use super::frame::{maximize, split_below};
 use super::placed::{Laid, split_keeping_row_below};
 use super::targets::Landing;
 use super::{DockSpot, DockTargets, FloatSpace, GroupDrag, PanelDrag, PanelKey, Placing, WindowColumn, placed_rect};
@@ -14,8 +14,10 @@ use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, DropZo
 use crate::primitives::IconSpec;
 use crate::runtime::drag::{self, DragPreview};
 use crate::runtime::env::{AppValues, EnvValue, EnvView, Label};
-use craft_behavior::dock::{Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, PanelPlace, Permissions, Target, node_at};
-use craft_behavior::{CancelReason, DockSide};
+use craft_behavior::dock::{
+    Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, PanelPlace, Permissions, Target, node_at, tree_panels,
+};
+use craft_behavior::{Axis, CancelReason, DockSide};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::any::Any;
 use std::hash::Hash;
@@ -264,11 +266,52 @@ fn action_for<P: Clone + Eq + Hash>(
 ) -> Option<(Action<P>, Layout<P>)> {
     let action = spot_action(layout, spot, unit, permissions, laid)?;
     let after = applied(layout, &action, permissions)?;
+    // A row that only changes places with hidden ones would move without a sign of it.
+    if let (DockSpot::Row { .. }, Some(Laid { placing, .. })) = (spot, laid) {
+        let shown = |layout| maximize(layout, placing.maximized, placing.hide, placing.protected).layout;
+        if shown(layout).same_arrangement(&shown(&after)) {
+            return None;
+        }
+    }
     Some((action, after))
 }
 
 /// The size of the split a new row under the canvas makes: the row takes the share an outer edge drop does.
 const NEW_ROW: craft_behavior::dock::SplitSize = craft_behavior::dock::SplitSize::Ratio(0.75);
+
+/// The panel a new row on the boundary the dock shows under `canvas` goes in below: `canvas`, or a panel of the lowest
+/// hidden row between it and the row the dock shows under it. A hidden row that also runs under a frame shown beside the
+/// canvas does not count: below it the new row would be wider than the canvas. `rest` is the layout without the panels
+/// the drop moves; `None` when the dock then shows no row under the canvas, so the boundary is gone.
+fn over_shown_boundary<P: Clone + Eq + Hash>(rest: &Layout<P>, canvas: &P, laid: Option<Laid<'_, P>>) -> Option<P> {
+    let Some(Laid { placing, .. }) = laid else { return Some(canvas.clone()) };
+    let view = maximize(rest, placing.maximized, placing.hide, placing.protected);
+    let shown = split_below(&view.layout, canvas)?.path;
+    let boundary = view.paths.as_ref().map_or(Some(&shown), |paths| paths.get(&shown))?;
+    let root = rest.root.as_ref()?;
+    let PanelPlace::Node(frame) = rest.place(canvas)? else { return None };
+    let mut above = canvas;
+    // From the canvas's frame up to the boundary's split, every row under the canvas is hidden.
+    for depth in (boundary.len() + 1..frame.len()).rev() {
+        let (path, in_second) = (frame.get(..depth)?, *frame.get(depth)?);
+        let Node::Split { axis, first, second, .. } = node_at(root, path)? else { return None };
+        let beside = if in_second { first } else { second };
+        match axis {
+            Axis::Y if !in_second => above = lowest(beside)?,
+            Axis::X if tree_panels(beside).into_iter().any(|panel| view.layout.place(panel).is_some()) => break,
+            _ => {}
+        }
+    }
+    Some(above.clone())
+}
+
+/// A panel of the lowest frame of `node`, the first of those side by side.
+fn lowest<P>(mut node: &Node<P>) -> Option<&P> {
+    while let Node::Split { axis, first, second, .. } = node {
+        node = if *axis == Axis::Y { second } else { first };
+    }
+    tree_panels(node).into_iter().next()
+}
 
 fn spot_action<P: Clone + Eq + Hash>(
     layout: &Layout<P>,
@@ -318,13 +361,20 @@ fn spot_action<P: Clone + Eq + Hash>(
             None => place(outside(layout, after, &moved)?, DockPlacement::group(false, None)),
         },
         DockSpot::Row { canvas, .. } => {
+            // The band is of the previous pass, and the row can go in beside a hidden panel instead.
+            if !permissions(canvas).accepts_splits {
+                return None;
+            }
             // The new row takes its room from the canvas, and the row below keeps its height.
             let mut rest = layout.clone();
             for panel in &moved {
                 rest.apply(Action::close(panel.clone())).ok()?;
             }
-            let outer = split_keeping_row_below(layout, &rest, canvas, laid)?;
-            place(canvas.clone(), DockPlacement::split_sized(DockSide::Bottom, NEW_ROW, outer))
+            // A hidden row that takes no frames beside it does not hold up a drop the canvas takes.
+            let above =
+                over_shown_boundary(&rest, canvas, laid).map(|above| if permissions(&above).accepts_splits { above } else { canvas.clone() })?;
+            let outer = split_keeping_row_below(layout, &rest, &above, laid)?;
+            place(above, DockPlacement::split_sized(DockSide::Bottom, NEW_ROW, outer))
         }
         DockSpot::Column { anchor, side } => {
             let destination = outside(layout, anchor, &moved)?;
