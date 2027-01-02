@@ -745,6 +745,11 @@ impl Lp {
     /// `color` is the `\color` read after the name: it colours the scripts and the operand.
     fn apply(&mut self, name: Arg, mut color: Option<Rgb>) -> Arg {
         color = self.color_decls().or(color);
+        while self.row_tags.is_some() && matches!(self.peek(), Some(Tok::Cmd(c)) if c == "tag") {
+            self.i += 1;
+            let _ = self.defer_tag(color);
+            color = self.color_decls().or(color);
+        }
         // `\textcolor{red}{\sin}x`: the `}` ends the group, it is not the operand.
         if self.at_seq_end() {
             return name;
@@ -1984,6 +1989,32 @@ mod tests {
         let in_matrix = parse_latex(r"\begin{pmatrix} a \tag{1} & b \end{pmatrix}");
         assert!(matches!(in_matrix.as_slice(), [MNode::Delim { .. }]), "matrix tag must not leak to top-level EqArr: {in_matrix:#?}");
         assert!(!to_latex(&in_matrix).contains(r"\tag"));
+
+        // `\tag` between a function name (or `\operatorname`) and its operand must not drop the application.
+        for (mid_tag, end_tag, round_trips) in [
+            (r"\sin\tag{1} x", r"\sin x\tag{1}", true),
+            (r"\sin^2\tag*{A} x", r"\sin^2 x\tag*{A}", true),
+            (r"\operatorname{log}\tag{1} x", r"\operatorname{log} x\tag{1}", true),
+            (r"\operatorname{sgn}\tag{1} x", r"\operatorname{sgn} x\tag{1}", false),
+        ] {
+            let nodes = parse_latex_checked(mid_tag).expect("checked mid-tag func");
+            let end_nodes = parse_latex_checked(end_tag).expect("checked end-tag func");
+            assert_eq!(nodes, end_nodes, "{mid_tag}");
+            let tex = to_latex(&nodes);
+            assert_eq!(tex, to_latex(&end_nodes), "{mid_tag} latex");
+            if round_trips {
+                assert_eq!(parse_latex_checked(&tex), Ok(nodes.clone()), "{mid_tag} round-trip via {tex}");
+            }
+            assert_eq!(crate::math::to_linear(&nodes), crate::math::to_linear(&end_nodes), "{mid_tag} linear");
+        }
+        // Without a following operand, both the function name and the tag are preserved.
+        let bare_fn = parse_latex_checked(r"\sin\tag{1}").expect("checked bare fn tag");
+        let [MNode::EqArr { rows }] = &bare_fn[..] else { panic!("{bare_fn:#?}") };
+        assert!(crate::math::has_number_mark(&rows[0]), "{bare_fn:#?}");
+        assert!(matches!(&rows[0][0], MNode::Run(r) if r.text == "sin"), "{bare_fn:#?}");
+        let bare_tex = to_latex(&bare_fn);
+        assert_eq!(bare_tex, r"\sin \tag{1}");
+        assert_eq!(parse_latex_checked(&bare_tex), Ok(bare_fn), "bare fn round-trip via {bare_tex}");
     }
 
     #[test]
