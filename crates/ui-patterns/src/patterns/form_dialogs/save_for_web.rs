@@ -11,7 +11,7 @@ use crate::patterns::presets::PresetState;
 use crate::runtime::requests::{HostAnswer, PathFilter, PathRequest};
 use crate::sections::{DialogRole, FooterButton};
 
-use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
+use crate::contract::{Bind, Gap, Held, NoValue, Outcome, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
 
 use crate::display::Text;
 use crate::layout_components::{Row, Stack};
@@ -59,6 +59,10 @@ pub const MATTE_COLOR_KEY: &str = "web.matte";
 
 /// The key of the colour request the dialog files for an edited palette entry.
 pub const PALETTE_COLOR_KEY: &str = "web.palette";
+
+/// The key of the eyedropper answer: the colour of the pixel an Eyedropper click landed on
+/// ([`SaveForWebOutput::eyedropper`]), which [`HostedSaveForWeb::answer_eyedropper`] gives back.
+pub const EYEDROPPER_KEY: &str = "web.eyedropper";
 
 /// The key of the path request Save… files.
 pub const SAVE_PATH_KEY: &str = "web.save";
@@ -120,8 +124,9 @@ const MAX_SIDE: f64 = 8192.0;
 /// The zoom range of the panes, as fractions of the picture's size.
 const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.0001..=32.0;
 
-/// The size the dialog opens at until the user resizes it, in points; a view with fewer panes keeps it.
-const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 760.0);
+/// The size the dialog opens at until the user resizes it, in points; a view with fewer panes keeps it. Wide enough
+/// that the four-up comparison takes half of it beside the tool strip and the settings column.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(1152.0, 760.0);
 
 /// The least size the user can resize the dialog to, in points; a smaller window makes the dialog smaller.
 const LEAST_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
@@ -345,6 +350,27 @@ impl OptimizeRows {
             self.k = Some(bytes as f64 / 1024.0);
         }
     }
+
+    /// What the host handed in this pass: its answer, its opening size, and whether to forget the last answer.
+    fn hosted(
+        &mut self,
+        answer: Option<&Result<OptimizeAnswer, Label>>,
+        start: Option<u64>,
+        forget: bool,
+        options: &mut SaveForWebOptions,
+        foreground: Option<[u8; 3]>,
+        background: Option<[u8; 3]>,
+    ) {
+        if let Some(answer) = answer {
+            self.answered(answer, options, foreground, background);
+        }
+        if let Some(bytes) = start {
+            self.started(bytes);
+        }
+        if forget {
+            self.answer = None;
+        }
+    }
 }
 
 /// A value automation sets on the dialog's own state, handed in once through the host.
@@ -360,6 +386,10 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// The tool strip's active tool.
+    Tool(panes::WebTool),
+    /// Whether the slice outlines and numbers show.
+    SlicesVisible(bool),
     /// A hosted setter moved the palette's reduction since the last pass, wherever the settings stand now.
     ReductionMoved,
     /// Quality or a preset was set: the quality is the app's, even where it equals the one the quality name list shows.
@@ -403,6 +433,12 @@ struct Live {
     /// The new name of the picked preset after a Rename, until the host lists the preset under it.
     renamed_preset: Option<String>,
     optimize: OptimizeRows,
+    /// The tool strip's active tool; Hand when the dialog opens.
+    tool: panes::WebTool,
+    /// The colour the eyedropper last took; black until it takes one.
+    eyedropper: [u8; 3],
+    /// Toggle Slices Visibility hid the slice outlines and numbers.
+    slices_hidden: bool,
     /// JPEG's quality from before the quality name list's running gesture, which a cancel puts back, and the quality
     /// that gesture last left: any other quality by then is the app's, and stays. Automation setting Quality or a preset
     /// drops it, whatever the quality.
@@ -483,6 +519,9 @@ impl Default for Live {
             picked_preset: None,
             renamed_preset: None,
             optimize: OptimizeRows::default(),
+            tool: panes::WebTool::default(),
+            eyedropper: [0, 0, 0],
+            slices_hidden: false,
             quality_before: None,
             save_settings: None,
             repopulate: false,
@@ -510,6 +549,21 @@ impl Live {
         self.revision += 1;
     }
 
+    /// The Four-Up choice whose encode is ready and whose delay has passed; one still waiting stays for a later pass.
+    fn take_ready_variant(&mut self, cx: &impl Animate, pictures: &WebPictures) -> Option<PendingVariant> {
+        let pending = self.pending_variant.take()?;
+        let ready = pictures.variants[pending.index].as_ref().is_some_and(|variant| variant.revision == pending.revision && variant.picture.is_ok());
+        if pending.revision != self.revision || !ready {
+            return None;
+        }
+        if cx.now() >= pending.deadline {
+            return Some(pending);
+        }
+        cx.wake_at(pending.deadline);
+        self.pending_variant = Some(pending);
+        None
+    }
+
     /// Moves the playing animation on by the time that has passed and asks for the pass of the next frame.
     fn advance(&mut self, cx: &impl Animate, animation: Option<Animation>) {
         let Some(Animation { frames, fps }) = animation.filter(|animation| animation.frames >= 2) else { return };
@@ -533,6 +587,8 @@ impl Live {
                 WebInput::Speed(kbps) => self.speed = *kbps,
                 WebInput::Zoom(None) => self.shared = PreviewView::fitting().zoom_range(ZOOM_RANGE),
                 WebInput::Zoom(Some(scale)) => self.shared = self.shared.zoomed_to(*scale),
+                WebInput::Tool(tool) => self.tool = *tool,
+                WebInput::SlicesVisible(visible) => self.slices_hidden = !visible,
                 WebInput::Selection(colors) => {
                     let cells: Vec<usize> = palette
                         .map(|palette| colors.iter().filter_map(|color| palette.iter().position(|shown| shown == color)).collect())
@@ -651,6 +707,16 @@ pub struct SaveForWebOutput {
     pub zoom: Option<f32>,
     /// The colours of the selected Color Table cells.
     pub selection: Vec<[u8; 3]>,
+    /// The pane and the point of its picture (in the picture's pixels from its top-left corner) an Eyedropper click
+    /// landed on this pass. The host answers the pixel's colour under [`EYEDROPPER_KEY`]
+    /// ([`HostRequests::answer_eyedropper`]); the answer becomes the eyedropper colour.
+    pub eyedropper: Option<(WebPane, egui::Pos2)>,
+    /// The colour the eyedropper last took; black until it takes one.
+    pub eyedropper_color: [u8; 3],
+    /// The tool strip's active tool.
+    tool: panes::WebTool,
+    /// Toggle Slices Visibility hid the slices.
+    slices_hidden: bool,
 }
 
 impl Outcome for SaveForWebOutput {
@@ -702,9 +768,14 @@ impl WebPictures {
 ///   settings in [`SaveForWebOutput::remembered`] and keeps the dialog open; after Remember, Reset restores the
 ///   remembered settings. Ctrl+Z steps the dialog's own settings. While the Optimize rows are open Save…
 ///   cannot be accepted, so Enter is the rows' OK.
-/// - Panes: a drag pans every pane, Ctrl with the wheel zooms about the pointer, and a double click fits. A plain click
-///   on a ready 4-Up alternative adopts its settings unless it hits an explicit slice. Other slice clicks select the
-///   slice, and Shift adds or removes it. The zoom row has Fit, 100%, Download speed and optional Preview in Browser.
+/// - Panes: a drag pans every pane and Ctrl with the wheel zooms about the pointer. With Hand or Slice Select a double
+///   click fits, a plain click on a ready 4-Up alternative adopts its settings unless it hits an explicit slice, other
+///   slice clicks select the slice, and Shift adds or removes it. With Zoom or Eyedropper every click, a quick second
+///   one too, zooms in a step about the point (Alt with it zooms out) or samples that pixel, and no double click fits.
+///   Their hint says so. The arrow keys move the tool's sample point by one picture pixel, ten with Shift, to any pixel
+///   up to the picture's edges, and Space or the pane's Click action zooms or samples at it; the pane marks the point and
+///   names it. A host's Eyedropper answer is announced politely with the colour's name
+///   and hexadecimal value. The zoom row has Fit, 100%, Download speed and optional Preview in Browser.
 /// - Color Table: an indexed format whose shown pane carries a palette lists it in a multi-select table with the
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
@@ -913,7 +984,6 @@ impl<'a> SaveForWebDialog<'a> {
         let words = env.words::<SaveForWebWords>();
         let sizing = env.words::<SizingWords>();
         let units = env.units();
-        let hint = zoom_hint(&env, &words);
         // Alt turns Done into Remember, as the footer turns Cancel into Reset; the button's name follows its label.
         let done_remembers = remember_button && crate::runtime::pointer::mods(ui.ctx()).alt;
         let done_label = if done_remembers { words.remember.clone() } else { words.done.clone() };
@@ -946,6 +1016,7 @@ impl<'a> SaveForWebDialog<'a> {
         let mut finished = SaveForWebOptions::default();
         let mut reported = options::Asked::default();
         let mut browser_pressed = false;
+        let mut eyedropper = None;
         let mut body_id = None;
         let shown = form.show(ui, |ui, cx, options| {
             body_id = Some(cx.id);
@@ -1002,6 +1073,12 @@ impl<'a> SaveForWebDialog<'a> {
                             asked.table.push(ColorTableEvent { edit: ColorTableEdit::Shift([r, g, b]), colors: vec![editing.color] });
                         }
                     }
+                    HostAnswer::Eyedropper { key, color } if key == EYEDROPPER_KEY => {
+                        let Rgba([r, g, b, _]) = color.to_rgba();
+                        live.eyedropper = [r, g, b];
+                        // The sample is taken from the focused pane, away from the swatch that shows it.
+                        crate::runtime::access::announce(ui.ctx(), panes::eyedropper_announcement(&env, [r, g, b]), Politeness::Polite);
+                    }
                     HostAnswer::Path { key, path } if key == SAVE_PATH_KEY => {
                         chosen = Some(path);
                         cx.request_close_as(CloseReason::Activated);
@@ -1020,21 +1097,16 @@ impl<'a> SaveForWebDialog<'a> {
             live.advance(&**cx, animation);
             let view_before = live.view;
 
-            if let Some(answer) = &optimize_answer {
-                live.optimize.answered(answer, options, foreground, background);
+            live.optimize.hosted(optimize_answer.as_ref(), optimize_start, optimize_forget, options, foreground, background);
+            if optimize_answer.is_some() {
                 // The settings the answer brings count for a colour request that is out, whatever the rows pick after.
                 live.editing_sees(options);
-            }
-            if let Some(bytes) = optimize_start {
-                live.optimize.started(bytes);
-            }
-            if optimize_forget {
-                live.optimize.answer = None;
             }
             let palette = palette_of(&pictures, live.selected);
             live.apply(&inputs, palette, options, &mut asked);
 
             let mut slice_click = None;
+            let mut sample = None;
             let mut adopted_variant = false;
             let failed = failed_of(&pictures, live.selected);
             let below = ui.available_width() < BESIDE_LEAST * Env::of(ui).tokens.size.length.field.md;
@@ -1045,6 +1117,9 @@ impl<'a> SaveForWebDialog<'a> {
             let height = ui.available_height();
             let mut columns = |ui: &mut Ui| {
                 let mut variant_click = None;
+                panes::tool_strip(ui, &mut live, !slices.is_empty(), below);
+                // The hint names what a click does with the tool the strip has just made active.
+                let hint = zoom_hint(&env, &words, live.tool);
                 Stack::new().sizing(preview_sizing).gap(Gap::Stack).id_salt("preview").show(ui, |ui, _| {
                     let reads = panes::Panes {
                         words: &words,
@@ -1061,7 +1136,7 @@ impl<'a> SaveForWebDialog<'a> {
                         speed: live.speed,
                         sizing: preview_sizing,
                     };
-                    variant_click = panes::show(ui, &reads, &mut live, &mut slice_click, &mut browser_pressed);
+                    variant_click = panes::show(ui, &reads, &mut live, &mut slice_click, &mut sample, &mut browser_pressed);
                     if let Some(warning) = &slice_warning {
                         Text::new(warning.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
                     }
@@ -1079,24 +1154,7 @@ impl<'a> SaveForWebDialog<'a> {
                     live.pending_variant =
                         Some(PendingVariant { index: choice.index, revision: live.revision, deadline: cx.now() + delay, select_optimized: true });
                 }
-                let variant = if !measuring {
-                    live.pending_variant.take().and_then(|pending| {
-                        let ready = pictures.variants[pending.index]
-                            .as_ref()
-                            .is_some_and(|variant| variant.revision == pending.revision && variant.picture.is_ok());
-                        if pending.revision != live.revision || !ready {
-                            return None;
-                        }
-                        if cx.now() >= pending.deadline {
-                            return Some(pending);
-                        }
-                        cx.wake_at(pending.deadline);
-                        live.pending_variant = Some(pending);
-                        None
-                    })
-                } else {
-                    None
-                };
+                let variant = if measuring { None } else { live.take_ready_variant(&**cx, &pictures) };
                 if let Some(variant) = variant {
                     let [half, quarter] = four_up_variants(options);
                     let selected = if variant.index == 1 { half } else { quarter };
@@ -1214,6 +1272,9 @@ impl<'a> SaveForWebDialog<'a> {
             }
             *cx.memory::<Live>() = live.clone();
             let accepts = !live.optimize.open;
+            if !measuring {
+                eyedropper = sample;
+            }
             after = live;
             finished = options.clone();
             reported = asked;
@@ -1305,6 +1366,10 @@ impl<'a> SaveForWebDialog<'a> {
             speed: live.speed,
             zoom: (!live.shared.fit).then_some(live.shared.transform.scale),
             selection: live.selected_colors(palette),
+            eyedropper,
+            eyedropper_color: live.eyedropper,
+            tool: live.tool,
+            slices_hidden: live.slices_hidden,
         }
     }
 }
@@ -1396,12 +1461,19 @@ fn save_request(name: &str, format: WebFormat) -> PathRequest {
     PathRequest::save(SAVE_PATH_KEY, format!("{stem}.{extension}"), [PathFilter::new(format.name(), &[extension])])
 }
 
-/// The pan and zoom hint, naming the key the wheel zooms with on this platform.
-fn zoom_hint(env: &Env, words: &SaveForWebWords) -> Label {
+/// The pan and zoom hint of `tool`, naming the key the wheel zooms with on this platform. Zoom and Eyedropper take every
+/// click, so their hints say what a click and Space do, not that a double click fits; Hand and Slice Select keep the
+/// double-click fit.
+fn zoom_hint(env: &Env, words: &SaveForWebWords, tool: panes::WebTool) -> Label {
     let view = env.view();
-    let mut keys = Chord::new(Mods::CMD, Key::Plus).parts_for(view.shell().os, view.keyboard_layout());
-    keys.pop();
-    Label::from(words.pan_hint.fill(&[("modifier", keys.join("+").as_str())]))
+    let keys_of = |mods: Mods| {
+        let mut keys = Chord::new(mods, Key::Plus).parts_for(view.shell().os, view.keyboard_layout());
+        keys.pop();
+        keys.join("+")
+    };
+    let modifier = keys_of(Mods::CMD);
+    panes::tool_hint(env, tool, &modifier, &keys_of(Mods::ALT))
+        .unwrap_or_else(|| Label::from(words.pan_hint.fill(&[("modifier", modifier.as_str())])))
 }
 
 /// The frame rate to use: `fps`, or the default for one that is not a positive number.
