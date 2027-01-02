@@ -7,6 +7,7 @@ use proptest::prelude::*;
 
 use super::read;
 
+mod char_colour;
 mod drawing;
 mod encrypted;
 mod metadata;
