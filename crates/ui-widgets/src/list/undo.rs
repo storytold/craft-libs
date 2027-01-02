@@ -190,7 +190,7 @@ impl Collection for UndoList<'_> {
         SpanLayout::new(source, width, ListRow::line_height(cx, self.items.row_height))
     }
 
-    fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
-        row.rows(self.items.row_height)
+    fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
+        row.rows(self.items.row_height).ruled_between(state)
     }
 }
