@@ -254,6 +254,16 @@ fn a_lost_picture_in_hidden_optional_content_is_silent() {
 }
 
 #[test]
+fn a_lost_inline_image_hidden_by_its_own_membership_is_silent() {
+    let inline = |oc: &str| format!("q 4 0 0 2 0 0 cm BI {oc} /CS [/I /RGB 1] /BPC 8 /W 2 /H 2 ID AAAA EI Q");
+    assert_silent(&file(IMAGE_RES, &inline("/OC << /OCGs [9 0 R] >>"), "", ""), 0);
+    // The same image with no membership, and content after the hidden one, are reported.
+    assert_reported(&file(IMAGE_RES, &inline(""), "", ""), FAILURE, 0);
+    let both = format!("{} {}", inline("/OC << /OCGs [9 0 R] >>"), inline(""));
+    assert_reported(&file(IMAGE_RES, &both, "", ""), FAILURE, 0);
+}
+
+#[test]
 fn a_form_with_no_box_in_hidden_optional_content_is_silent() {
     let form = stream(10, "/Type /XObject /Subtype /Form /OC 9 0 R", "0 0 4 2 re f");
     assert_silent(&file("/XObject << /Im0 10 0 R >>", "/Im0 Do", "", &form), 0);
