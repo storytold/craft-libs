@@ -832,7 +832,7 @@ pub(crate) mod tests {
 }
 
 #[cfg(test)]
-mod detailed_tests {
+pub(crate) mod detailed_tests {
     use super::*;
     use craft_ui::testing::trial;
 
