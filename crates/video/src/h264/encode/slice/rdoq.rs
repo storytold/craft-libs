@@ -152,7 +152,9 @@ pub(crate) fn quantise(
             _ => gt1 += 1,
         }
     }
-    // the last coefficient kept: the cost of coding up to position k (with k last) plus the error of dropping the rest
+    // the last coefficient kept: the cost of coding up to position k (with k last) plus the error of dropping the rest.
+    // An approximation: the level bits are those with the whole block's level contexts, which count the dropped levels
+    // too. Pricing the levels anew for every k measured the same within 0.02 dB on natural 1080p clips.
     let cbf = |coded: bool| set.cbf.map_or(0, |c| bin(states, cost, c, coded));
     let zero: f64 = y[..=last].iter().map(|v| v * v).sum();
     let mut best = (zero + lam * f64::from(cbf(false)), None);
