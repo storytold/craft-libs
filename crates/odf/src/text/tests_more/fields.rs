@@ -136,6 +136,34 @@ fn numbered_bookmark_reference_modes_survive_an_edited_odt_round_trip() {
     assert_eq!(text, ["Edited Standalone (1)", "Edited Full 2(1)", "Edited Relative (1)", "Edited Page 4 and Child item"]);
 }
 
+/// A reference showing where its bookmark is (`direction`: "above" or "below") stays one,
+/// read and written back, beside a reference to the bookmark's text.
+#[test]
+fn an_above_below_bookmark_reference_is_not_a_reference_to_its_text() {
+    use craft_wordmodel::StoryRef;
+
+    let mut d = import(&body(concat!(
+        r#"<text:p><text:bookmark-start text:name="Mark"/>Bookmark text<text:bookmark-end text:name="Mark"/></text:p>"#,
+        r#"<text:p>See <text:bookmark-ref text:reference-format="direction" text:ref-name="Mark">above</text:bookmark-ref>, "#,
+        r#"<text:bookmark-ref text:reference-format="text" text:ref-name="Mark">Bookmark text</text:bookmark-ref></text:p>"#,
+    )))
+    .unwrap();
+    let got = fields(&d);
+    let [(direction, shown), (text, _)] = got.as_slice() else { panic!("{got:?}") };
+    assert!(direction.starts_with("REF Mark ") && direction.split_whitespace().any(|w| w == r"\p"), "{direction}");
+    assert_eq!(shown, "above");
+    assert!(!text.split_whitespace().any(|w| w == r"\p"), "{text}");
+
+    // Edited, so its fields are written from the model.
+    let path = d.para_paths(StoryRef::Body).into_iter().nth(1).unwrap();
+    d.para_mut(StoryRef::Body, &path).unwrap().insert_text(0, "Edited ", &Default::default()).unwrap();
+    let saved = export(&d).unwrap();
+    let xml = crate::text::tests::content_of(&saved);
+    assert!(xml.contains(r#"text:reference-format="direction" text:ref-name="Mark">above<"#), "{xml}");
+    assert!(xml.contains(r#"text:reference-format="text" text:ref-name="Mark">Bookmark text<"#), "{xml}");
+    assert_eq!(fields(&import(&saved).unwrap()), got);
+}
+
 #[test]
 fn a_fixed_date_is_a_locked_field_and_unknown_fields_are_plain_text() {
     // A fixed date (§19.807 `text:fixed`) keeps what it shows: a locked field, written back fixed.
