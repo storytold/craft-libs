@@ -1,7 +1,7 @@
 //! Small files whose objects are large: many numbers of one object stream at one place in it.
 
 use super::work::{CHARGED, LOADED, MAX_HELD_BYTES, MOST_HELD, Work};
-use super::{LayerEdit, LayerError, OutputState, layers, owners::RefCounts, properties, set_properties_all, write::edit_layers};
+use super::{LayerEdit, LayerError, OutputState, all_properties, layers, owners::RefCounts, properties, set_properties_all, write::edit_layers};
 use crate::cos::{Document, ObjRef};
 use std::rc::Rc;
 
@@ -113,6 +113,70 @@ fn a_large_object_that_every_layer_names_is_loaded_once() {
     set_properties_all(&mut doc, &layers, &hidden()).unwrap();
     let once = crate::cos::held_bytes(&doc.get(ObjRef::new(FIRST, 0)), doc.bytes(), 0);
     assert!(once > MAX_HELD_BYTES && LOADED.get() < 2 * once, "{} bytes loaded, {once} in one", LOADED.get());
+}
+
+#[test]
+fn the_lists_of_the_configuration_are_loaded_once_however_many_layers_are_read() {
+    // Each list is too large to keep beside the other, so a read of both for each layer loads both again.
+    let loaded = |count: usize| {
+        let catalog = format!("<</Type/Catalog/OCProperties<</OCGs[]/D<</OFF {FIRST} 0 R/Locked {} 0 R>>>>>>", FIRST + 1);
+        let mut doc = stacked(2, &catalog, &format!("[{}]", nulls(300_000)));
+        for _ in 0..count {
+            super::add_layer(&mut doc, "L", &LayerEdit::default()).unwrap();
+        }
+        LOADED.set(0);
+        assert_eq!(all_properties(&doc).unwrap().len(), count);
+        LOADED.get()
+    };
+    let one = loaded(1);
+    assert!(one > MAX_HELD_BYTES, "{one} bytes loaded");
+    assert!(loaded(8) < 2 * one, "{} bytes loaded for 8 layers, {one} for one", loaded(8));
+}
+
+#[test]
+fn the_usage_applications_are_loaded_once_when_all_layers_are_read() {
+    // `/AS` and the groups of each application are four objects, each too large to keep beside another.
+    let application = |event: &str, groups: u32| format!("<</Event/{event}/Category[/{event}]/OCGs {groups} 0 R>>");
+    let applications = [application("View", FIRST + 1), application("Print", FIRST + 2), application("Export", FIRST + 3)].concat();
+    let catalog = format!("<</Type/Catalog/OCProperties<</OCGs[]/D<</AS {FIRST} 0 R>>>>>>");
+    let mut doc = stacked(4, &catalog, &format!("[{applications}{}]", nulls(300_000)));
+    super::add_layer(&mut doc, "L", &LayerEdit::default()).unwrap();
+    LOADED.set(0);
+    assert_eq!(all_properties(&doc).unwrap().len(), 1);
+    let once = crate::cos::held_bytes(&doc.get(ObjRef::new(FIRST, 0)), doc.bytes(), 0);
+    assert!(once > MAX_HELD_BYTES && LOADED.get() < 5 * once, "{} bytes loaded, {once} in one", LOADED.get());
+}
+
+#[test]
+fn a_large_usage_state_is_loaded_once_for_its_layer() {
+    // The object with the view and print states, `/OFF`, `/Locked` and the layer are four objects, each too large to keep beside another.
+    let layer = ObjRef::new(FIRST + 3, 0);
+    let application = |event: &str| format!("<</Event/{event}/Category[/{event}]/OCGs[{} 0 R]>>", layer.num);
+    let config = format!("<</OFF {} 0 R/Locked {} 0 R/AS[{}{}]>>", FIRST + 1, FIRST + 2, application("View"), application("Print"));
+    let catalog = format!("<</Type/Catalog/OCProperties<</OCGs[{} 0 R]/D{config}>>>>", layer.num);
+    let body = format!("<</Type/OCG/Name(L)/Usage<</View {FIRST} 0 R/Print {FIRST} 0 R>>/ViewState/OFF/PrintState/ON/X[{}]>>", nulls(300_000));
+    let doc = stacked(4, &catalog, &body);
+    let once = crate::cos::held_bytes(&doc.get(layer), doc.bytes(), 0);
+    LOADED.set(0);
+    let alone = properties(&doc, layer).unwrap();
+    assert_eq!((alone.visible, alone.print), (false, OutputState::Always));
+    assert!(once > MAX_HELD_BYTES && LOADED.get() < 5 * once, "{} bytes loaded, {once} in one", LOADED.get());
+    LOADED.set(0);
+    assert_eq!(all_properties(&doc).unwrap(), [(layer, alone)]);
+    assert!(LOADED.get() < 5 * once, "{} bytes loaded, {once} in one", LOADED.get());
+}
+
+#[test]
+fn every_large_layer_is_loaded_once_when_all_are_read() {
+    let (doc, expected) = stacked_layers(200, 5000);
+    LOADED.set(0);
+    assert_eq!(layers(&doc).unwrap(), expected);
+    let listing = LOADED.get();
+    LOADED.set(0);
+    MOST_HELD.set(0);
+    assert_eq!(all_properties(&doc).unwrap().iter().map(|(layer, _)| *layer).collect::<Vec<_>>(), expected);
+    assert!(LOADED.get() < listing + listing / 2, "{} bytes loaded, {listing} to list them", LOADED.get());
+    assert!(MOST_HELD.get() <= MAX_HELD_BYTES, "{} bytes kept", MOST_HELD.get());
 }
 
 #[test]

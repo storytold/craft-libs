@@ -100,8 +100,13 @@ pub(crate) fn applies(reader: &mut Reader, config: &Dict, event: &[u8], category
 /// The groups [`applies`] is true for.
 pub(crate) fn applied_groups(reader: &mut Reader, config: &Dict, event: &[u8], category: &[u8], caps: &Caps) -> HashSet<ObjRef> {
     let list = reader.entry(config, b"AS");
+    groups_of(reader, list.as_array().map_or(&[][..], Vec::as_slice), event, category, caps)
+}
+
+/// The groups [`applies`] is true for, where `list` is the configuration's `/AS`.
+pub(crate) fn groups_of(reader: &mut Reader, list: &[Object], event: &[u8], category: &[u8], caps: &Caps) -> HashSet<ObjRef> {
     let mut found = HashSet::new();
-    walk_applied(reader, list.as_array().map_or(&[][..], Vec::as_slice), event, category, caps, &mut |_, group| {
+    walk_applied(reader, list, event, category, caps, &mut |_, group| {
         found.insert(group);
         true
     });

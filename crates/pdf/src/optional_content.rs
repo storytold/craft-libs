@@ -17,8 +17,9 @@
 //!
 //! The interpreter that draws a page (`interpret`, `raster`) reads the same default
 //! configuration, with its own code. Where both read it they agree on the rows that
-//! `tests/optional_content/renderer.rs` draws and compares (32, each read by [`properties`] and
-//! drawn):
+//! `tests/optional_content/renderer.rs` draws and compares (each row read by [`properties`] and
+//! drawn; the rules, the limits and the open differences are in
+//! `docs/pdf-layer-interpretation-contract.md`):
 //! - no `/D`: every group shows (a file with no `/OCProperties` has no layers here, so
 //!   [`properties`] refuses every group);
 //! - `/BaseState /OFF` hides every group, `/ON` then shows the ones it lists, and `/OFF` is read
@@ -74,11 +75,13 @@
 //! it, each a list of its own. So every limit here is on what is read, kept and copied.
 //!
 //! Loaded: at most 8 MiB of objects are kept at hand, and one larger object. A call loads at most
-//! 512 MiB in all, and 16 bytes more for each byte of the file. An edit and [`layers`] may load
-//! 16 KiB more for each layer the file lists, up to 65,536 layers. An object counts each time it is
-//! loaded, at its size in memory or at the reading it took, whichever is more: 8 for each byte of
-//! its text, 1 for each byte of an object stream decoded for it, and an eighth of the file's size
-//! for a search of the file. An object that cannot be read counts for its reading too.
+//! 512 MiB in all, and 16 bytes more for each byte of the file. An edit, [`layers`] and
+//! [`all_properties`] may load 16 KiB more for each layer the file lists, up to 65,536 layers. An
+//! object counts each time it is loaded, at its size in memory or at the reading it took, whichever
+//! is more: 8 for each byte of its text, 1 for each byte of an object stream decoded for it, and an
+//! eighth of the file's size for a search of the file. An object that cannot be read counts for its reading too. In
+//! [`all_properties`] the text of each layer's name counts once more, as each layer gets a copy; beside the objects it keeps
+//! which layers each list of the configuration names.
 //!
 //! Copied: an edit copies the objects it changes, at every depth. It may copy 1,048,576 values, and
 //! 128 more for each layer the file lists, up to 8,388,608; and one more for each byte of the file,
@@ -209,13 +212,53 @@ pub fn layers(doc: &Document) -> Result<Vec<ObjRef>, LayerError> {
 }
 
 fn layers_with(reader: &mut Reader) -> Vec<ObjRef> {
+    listed_in_order(reader).into_iter().filter(|r| as_group(reader, *r).is_some()).collect()
+}
+
+/// What the catalog's `/OCProperties /OCGs` lists, in its order and each once.
+fn listed_in_order(reader: &mut Reader) -> Vec<ObjRef> {
     let mut seen = HashSet::new();
-    let listed: Vec<ObjRef> = with_properties(reader, |reader, ocp| {
+    with_properties(reader, |reader, ocp| {
         let groups = ocp.map(|ocp| reader.entry(ocp, b"OCGs"));
         let groups = groups.as_deref().and_then(Object::as_array).into_iter().flatten();
         groups.filter_map(Object::as_ref).filter(|r| seen.insert(*r)).collect()
-    });
-    listed.into_iter().filter(|r| require_group(reader, &seen, *r).is_ok()).collect()
+    })
+}
+
+/// Every layer of `doc` with its properties: the layers [`layers`] lists, in its order, each with
+/// what [`properties`] reads for it. The configuration's lists are read once however many layers
+/// there are, so this is the way to fill a layer list. Empty for a file without layers; the one error
+/// is [`LayerError::TooMuchWork`]. The limit is for the call as a whole, so a file can be refused here
+/// though [`properties`] reads each of its layers alone.
+pub fn all_properties(doc: &Document) -> Result<Vec<(ObjRef, LayerProperties)>, LayerError> {
+    let work = Work::reading_all(doc);
+    let all = all_properties_with(&mut work.reader(doc));
+    work.finish(all)
+}
+
+fn all_properties_with(reader: &mut Reader) -> Result<Vec<(ObjRef, LayerProperties)>, LayerError> {
+    let listed = listed_in_order(reader);
+    if listed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let config = with_default_config(reader, |reader, config| Config::read(reader, config.unwrap_or(&Dict::new())));
+    let mut all = Vec::new();
+    for layer in listed {
+        let Some(group) = as_group(reader, layer) else { continue };
+        let Some(group) = group.as_dict() else { continue };
+        let name = reader.entry(group, b"Name");
+        // Many layers may name one string, and each gets a copy of it.
+        if let Object::String(s) = &*name
+            && !reader.spend_text(s.bytes.len())
+        {
+            return Err(LayerError::TooMuchWork);
+        }
+        let name = layer_name(&name);
+        let usage = reader.entry(group, b"Usage");
+        let listing = config.of(reader, usage.as_dict(), layer);
+        all.push((layer, properties_under(name, &listing)));
+    }
+    Ok(all)
 }
 
 /// The properties of `layer`, which must be listed in the catalog's `/OCProperties /OCGs`.
@@ -229,35 +272,108 @@ fn properties_with(reader: &mut Reader, layer: ObjRef) -> Result<LayerProperties
     let group = require_group(reader, &listed, layer)?;
     let empty = Dict::new();
     let group = group.as_dict().unwrap_or(&empty);
-    // A group with no usable name is listed as "Layer", as a viewer lists it.
-    let name = match &*reader.entry(group, b"Name") {
-        Object::String(s) => s.to_text(),
-        _ => "Layer".to_string(),
-    };
+    let name = layer_name(&reader.entry(group, b"Name"));
     let usage = reader.entry(group, b"Usage");
-    Ok(with_default_config(reader, |reader, config| read_properties(reader, name, usage.as_dict(), config.unwrap_or(&empty), layer)))
+    Ok(with_default_config(reader, |reader, config| {
+        let listing = Listing::read(reader, config.unwrap_or(&empty), usage.as_dict(), layer);
+        properties_under(name, &listing)
+    }))
 }
 
-/// The properties of `layer`, called `name` and with the `/Usage` `usage`, under `config`.
-fn read_properties(reader: &mut Reader, name: String, usage: Option<&Dict>, config: &Dict, layer: ObjRef) -> LayerProperties {
-    let listed = |reader: &mut Reader, key: &[u8]| {
-        let list = reader.entry(config, key);
-        list.as_array().is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(layer)))
-    };
-    let base_off = base_state_off(reader, config);
+/// A group with no usable name is listed as "Layer", as a viewer lists it.
+fn layer_name(name: &Object) -> String {
+    match name {
+        Object::String(s) => s.to_text(),
+        _ => "Layer".to_string(),
+    }
+}
+
+/// What the default configuration says of one layer.
+struct Listing {
+    base_off: bool,
+    on: bool,
+    off: bool,
+    locked: bool,
+    /// The layer's own view state, where a usage application for the View event applies to it.
+    view: Option<bool>,
+    /// The same for the Print and Export events.
+    print: OutputState,
+    export: OutputState,
+}
+
+impl Listing {
+    /// Reads `config` for `layer` alone, whose `/Usage` is `usage`.
+    fn read(reader: &mut Reader, config: &Dict, usage: Option<&Dict>, layer: ObjRef) -> Self {
+        let listed = |reader: &mut Reader, key: &[u8]| {
+            let list = reader.entry(config, key);
+            list.as_array().is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(layer)))
+        };
+        let base_off = base_state_off(reader, config);
+        let off = listed(reader, b"OFF");
+        let on = !off && listed(reader, b"ON");
+        let view = view_state(reader, usage).filter(|_| auto::applies(reader, config, b"View", b"View", layer, &auto::VIEW));
+        let mut output = |event: &[u8], key: &[u8]| {
+            let applies = auto::applies(reader, config, event, event, layer, &auto::OUTPUT);
+            output_state_if(applies, reader, usage, event, key)
+        };
+        let (print, export) = (output(b"Print", b"PrintState"), output(b"Export", b"ExportState"));
+        Self { base_off, on, off, locked: listed(reader, b"Locked"), view, print, export }
+    }
+}
+
+/// What the default configuration says of every layer.
+struct Config {
+    base_off: bool,
+    on: HashSet<ObjRef>,
+    off: HashSet<ObjRef>,
+    locked: HashSet<ObjRef>,
+    view: HashSet<ObjRef>,
+    print: HashSet<ObjRef>,
+    export: HashSet<ObjRef>,
+}
+
+impl Config {
+    fn read(reader: &mut Reader, config: &Dict) -> Self {
+        let listed = |reader: &mut Reader, key: &[u8]| -> HashSet<ObjRef> {
+            let list = reader.entry(config, key);
+            list.as_array().into_iter().flatten().filter_map(Object::as_ref).collect()
+        };
+        let base_off = base_state_off(reader, config);
+        let applications = reader.entry(config, b"AS");
+        let applications = applications.as_array().map_or(&[][..], Vec::as_slice);
+        Self {
+            base_off,
+            on: listed(reader, b"ON"),
+            off: listed(reader, b"OFF"),
+            locked: listed(reader, b"Locked"),
+            view: auto::groups_of(reader, applications, b"View", b"View", &auto::VIEW),
+            print: auto::groups_of(reader, applications, b"Print", b"Print", &auto::OUTPUT),
+            export: auto::groups_of(reader, applications, b"Export", b"Export", &auto::OUTPUT),
+        }
+    }
+
+    /// What it says of `layer`, whose `/Usage` is `usage`.
+    fn of(&self, reader: &mut Reader, usage: Option<&Dict>, layer: ObjRef) -> Listing {
+        Listing {
+            base_off: self.base_off,
+            on: self.on.contains(&layer),
+            off: self.off.contains(&layer),
+            locked: self.locked.contains(&layer),
+            view: if self.view.contains(&layer) { view_state(reader, usage) } else { None },
+            print: output_state_if(self.print.contains(&layer), reader, usage, b"Print", b"PrintState"),
+            export: output_state_if(self.export.contains(&layer), reader, usage, b"Export", b"ExportState"),
+        }
+    }
+}
+
+/// The properties of a layer called `name`, which the default configuration lists as `listing` says.
+fn properties_under(name: String, listing: &Listing) -> LayerProperties {
     // `/OFF` wins over `/ON`, as in the renderer (see the module docs); `/BaseState` speaks only for a
     // layer in neither.
-    let by_lists = if listed(reader, b"OFF") { false } else { listed(reader, b"ON") || !base_off };
-    let visible = view_auto_state(reader, config, usage, layer).unwrap_or(by_lists);
-    let mut output = |event: &[u8], key: &[u8]| {
-        if auto::applies(reader, config, event, event, layer, &auto::OUTPUT) {
-            output_state(reader, usage, event, key)
-        } else {
-            OutputState::WhenVisible
-        }
-    };
-    let (print, export) = (output(b"Print", b"PrintState"), output(b"Export", b"ExportState"));
-    LayerProperties { name, visible, locked: listed(reader, b"Locked"), print, export }
+    let by_lists = !listing.off && (listing.on || !listing.base_off);
+    // The view state overrides the lists (§8.11.4.4).
+    let visible = listing.view.unwrap_or(by_lists);
+    LayerProperties { name, visible, locked: listing.locked, print: listing.print, export: listing.export }
 }
 
 /// Whether `config` hides the layers its lists do not name.
@@ -265,17 +381,14 @@ fn base_state_off(reader: &mut Reader, config: &Dict) -> bool {
     reader.name_at(config, b"BaseState").as_deref() == Some(b"OFF")
 }
 
-/// The state the view auto state gives `layer` as the file opens, overriding `/BaseState`, `/ON`
-/// and `/OFF` (§8.11.4.4): its `/Usage /View /ViewState`, when a usage application in `/AS` with
-/// `/Event /View` and `/View` in its `/Category` lists it. Read as the renderer reads it, with the
-/// same caps.
-fn view_auto_state(reader: &mut Reader, config: &Dict, usage: Option<&Dict>, layer: ObjRef) -> Option<bool> {
-    let state = match output_state(reader, usage, b"View", b"ViewState") {
-        OutputState::Always => true,
-        OutputState::Never => false,
-        OutputState::WhenVisible => return None,
-    };
-    auto::applies(reader, config, b"View", b"View", layer, &auto::VIEW).then_some(state)
+/// Whether `usage` asks for the layer to show or to be hidden as the file opens: its `/View
+/// /ViewState`, which speaks only where a usage application for the View event lists the layer.
+fn view_state(reader: &mut Reader, usage: Option<&Dict>) -> Option<bool> {
+    match output_state(reader, usage, b"View", b"ViewState") {
+        OutputState::Always => Some(true),
+        OutputState::Never => Some(false),
+        OutputState::WhenVisible => None,
+    }
 }
 
 /// Runs `read` on the catalog's `/OCProperties` dictionary, if the file has one.
@@ -291,6 +404,11 @@ fn with_default_config<T>(reader: &mut Reader, read: impl FnOnce(&mut Reader, Op
         let config = ocp.map(|ocp| reader.entry(ocp, b"D"));
         read(reader, config.as_deref().and_then(Object::as_dict))
     })
+}
+
+/// The layer's own state for an event, where a usage application for that event `applies` to it.
+fn output_state_if(applies: bool, reader: &mut Reader, usage: Option<&Dict>, category: &[u8], key: &[u8]) -> OutputState {
+    if applies { output_state(reader, usage, category, key) } else { OutputState::WhenVisible }
 }
 
 fn output_state(reader: &mut Reader, usage: Option<&Dict>, category: &[u8], key: &[u8]) -> OutputState {
