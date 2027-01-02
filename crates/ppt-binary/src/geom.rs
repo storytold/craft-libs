@@ -153,10 +153,67 @@ pub fn preset_name(shape_type: u16) -> Option<&'static str> {
         198 => "actionButtonDocument",
         199 => "actionButtonSound",
         200 => "actionButtonMovie",
-        // WordArt text shapes (24–31, 136–175) draw their text as plain text in a rectangle.
+        // WordArt text shapes (24–31, 136–175) sit in a rectangle; their text and warp are read
+        // by `is_word_art` and `text_warp`.
         24..=31 | 136..=175 => "rect",
         _ => return None,
     })
+}
+
+/// Whether a shape type is a WordArt (text effect) shape: its text is in the geometry-text
+/// properties, not in a text box.
+pub fn is_word_art(shape_type: u16) -> bool {
+    matches!(shape_type, 24..=31 | 136..=175)
+}
+
+/// The DrawingML text warp (`prstTxWarp`) of a WordArt shape type (`msosptTextPlainText` to
+/// `msosptTextCanDown`), when `craft_drawingml` draws it. The older text shapes (24–31) have
+/// none.
+pub fn text_warp(shape_type: u16) -> Option<&'static str> {
+    let name = match shape_type {
+        136 => "textPlain",
+        137 => "textStop",
+        138 => "textTriangle",
+        139 => "textTriangleInverted",
+        140 => "textChevron",
+        141 => "textChevronInverted",
+        142 => "textRingInside",
+        143 => "textRingOutside",
+        144 => "textArchUp",
+        145 => "textArchDown",
+        146 => "textCircle",
+        147 => "textButton",
+        148 => "textArchUpPour",
+        149 => "textArchDownPour",
+        150 => "textCirclePour",
+        151 => "textButtonPour",
+        152 => "textCurveUp",
+        153 => "textCurveDown",
+        154 => "textCascadeUp",
+        155 => "textCascadeDown",
+        156 => "textWave1",
+        157 => "textWave2",
+        158 => "textDoubleWave1",
+        159 => "textWave4",
+        160 => "textInflate",
+        161 => "textDeflate",
+        162 => "textInflateBottom",
+        163 => "textDeflateBottom",
+        164 => "textInflateTop",
+        165 => "textDeflateTop",
+        166 => "textDeflateInflate",
+        167 => "textDeflateInflateDeflate",
+        168 => "textFadeRight",
+        169 => "textFadeLeft",
+        170 => "textFadeUp",
+        171 => "textFadeDown",
+        172 => "textSlantUp",
+        173 => "textSlantDown",
+        174 => "textCanUp",
+        175 => "textCanDown",
+        _ => return None,
+    };
+    craft_drawingml::warp::is_supported(name).then_some(name)
 }
 
 /// Whether a shape type is a connector.
