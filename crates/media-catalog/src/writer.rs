@@ -1,8 +1,10 @@
 //! Publish a new Float32 Broadcast Wave representation into a caller-selected folder.
 use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use craft_audio::{AudioBuffer, BitDepth, BwfInfo, ChannelLayout, EncodeFormat, EncodeOptions, FileEncoder};
+use tempfile::{PathPersistError, TempPath};
 use uuid::Uuid;
 
 use crate::{BwfUmid, Catalog, Error, Identity, Result, at, files};
@@ -39,6 +41,45 @@ fn lock_folders<'a>(folders: impl IntoIterator<Item = &'a Path>) -> Result<Vec<F
         locks.push(file);
     }
     Ok(locks)
+}
+
+/// Give the finished file `temp` the name `path` without replacing a file with contents. The caller holds the folder's
+/// lock. On failure the error hands `temp` back.
+fn persist_new(temp: TempPath, path: &Path) -> std::result::Result<(), PathPersistError> {
+    persist_new_with(temp, path, |temp, path| temp.persist_noclobber(path))
+}
+
+/// [`persist_new`], with `noclobber` as the file system's own step that names a file only while the name is free. Where
+/// there is none (macOS on ExFAT and on some network shares), `craft_atomic::rename_new` holds the name with an empty file
+/// until the finished one is renamed over it.
+fn persist_new_with(
+    temp: TempPath,
+    path: &Path,
+    noclobber: impl FnOnce(TempPath, &Path) -> std::result::Result<(), PathPersistError>,
+) -> std::result::Result<(), PathPersistError> {
+    // A publisher cut off between those two steps (a drive unplugged) left its empty file, which would refuse every retry,
+    // also on another computer. The lock keeps live publishers out. Even ExFAT reports a taken name as taken and not as
+    // unsupported, so this can't wait for the answer of `noclobber`.
+    if is_empty_file(path) {
+        let _ = std::fs::remove_file(path);
+    }
+    match noclobber(temp, path) {
+        Err(PathPersistError { error, path: temp }) if unsupported(&error) => {
+            craft_atomic::rename_new(&temp, path).map_err(|error| PathPersistError { error, path: temp })
+        }
+        done => done,
+    }
+}
+
+/// Whether the file system does not have the operation, as opposed to refusing it for this file.
+fn unsupported(e: &io::Error) -> bool {
+    /// Apple's `ENOTSUP`, which not every supported Rust version maps to `Unsupported`.
+    const ENOTSUP: i32 = 45;
+    e.kind() == io::ErrorKind::Unsupported || cfg!(target_vendor = "apple") && e.raw_os_error() == Some(ENOTSUP)
+}
+
+fn is_empty_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
 }
 
 /// A representation's identity, chosen before writing so an interrupted job can retry.
@@ -128,13 +169,13 @@ impl ManagedWave {
         if observed != header {
             return Err(Error::Invalid(format!("unexpected recording header at {}", capture.display())));
         }
-        at(&capture, f.sync_all())?;
+        at(&capture, craft_atomic::sync_file(&f))?;
         let digest = at(&capture, files::digest(&mut f, || false))?;
         drop(f);
         let path = self.path(folder);
-        let mut temp = at(&capture, tempfile::TempPath::try_from_path(&capture))?;
+        let mut temp = at(&capture, TempPath::try_from_path(&capture))?;
         temp.disable_cleanup(true);
-        if let Err(err) = temp.persist_noclobber(&path) {
+        if let Err(err) = persist_new(temp, &path) {
             if err.error.kind() != std::io::ErrorKind::AlreadyExists || self.verify_at(&path)? != digest {
                 return Err(Error::File { path, source: err.error });
             }
@@ -182,7 +223,7 @@ impl ManagedWave {
         let mut enc = FileEncoder::new(temp.as_file_mut(), &options, audio.sample_rate, audio.num_channels()).map_err(encode_error)?;
         enc.write(&audio.channels, audio.frames()).map_err(encode_error)?;
         enc.finish().map_err(encode_error)?;
-        at(temp.path(), temp.as_file().sync_all())?;
+        at(temp.path(), craft_atomic::sync_file(temp.as_file()))?;
         let digest = self.verify_staged(&temp)?;
         Ok(PendingWave { temp, output: PublishedWave { path, umid: self.umid(), digest, original_umid }, wave: self.clone() })
     }
@@ -208,8 +249,8 @@ impl PendingWave {
     }
 
     fn commit(self) -> Result<(PublishedWave, bool)> {
-        let created = match self.temp.persist_noclobber(&self.output.path) {
-            Ok(_) => true,
+        let created = match persist_new(self.temp.into_temp_path(), &self.output.path) {
+            Ok(()) => true,
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists && self.wave.verify_at(&self.output.path)? == self.output.digest => false,
             Err(e) => return Err(Error::File { path: self.output.path, source: e.error }),
         };
@@ -286,6 +327,36 @@ mod tests {
         assert!(!second.path(root).exists());
         assert_eq!(std::fs::read(blocked.path(root)).unwrap(), b"existing recording");
         assert_eq!(root.read_dir().unwrap().count(), 3);
+    }
+
+    /// Where the file system has no step that refuses to replace, a finished file still gets its name, also when a
+    /// publisher that was cut off left its empty file there. A file with contents keeps the name, and the finished file
+    /// keeps its own. The errors are those of macOS on ExFAT.
+    #[test]
+    fn a_file_system_without_exclusive_renames_still_publishes_and_replaces_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (capture, path) = (dir.path().join("capture"), dir.path().join("take.wav"));
+        let publish = || {
+            let mut temp = TempPath::try_from_path(&capture).unwrap();
+            temp.disable_cleanup(true);
+            persist_new_with(temp, &path, |temp, path| {
+                let kind = if path.exists() { io::ErrorKind::AlreadyExists } else { io::ErrorKind::Unsupported };
+                Err(PathPersistError { error: kind.into(), path: temp })
+            })
+        };
+        std::fs::write(&capture, b"first").unwrap();
+        publish().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert!(!capture.exists());
+
+        std::fs::write(&capture, b"second").unwrap();
+        assert_eq!(publish().unwrap_err().error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert_eq!(std::fs::read(&capture).unwrap(), b"second");
+
+        std::fs::write(&path, b"").unwrap();
+        publish().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
     }
 
     #[test]
