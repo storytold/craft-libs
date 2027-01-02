@@ -54,7 +54,7 @@ pub struct Info {
     /// Size as coded, before the transforms.
     pub coded_width: u32,
     pub coded_height: u32,
-    /// The primary image has an alpha auxiliary image.
+    /// The image has an alpha auxiliary image used by the decoder.
     pub has_alpha: bool,
     /// Bits per sample as coded (8 for most photos, 10 for HDR-capable ones).
     pub bit_depth: u8,
@@ -397,6 +397,43 @@ pub fn decode_ne_bytes(bytes: &[u8], options: &Options) -> Result<DecodedNeBytes
 /// the file didn't have it. Transforms are applied as for the primary image; the metadata (and, when the thumbnail
 /// has no profile of its own, the ICC profile) are the primary image's.
 pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Result<Option<Decoded>, Error> {
+    decode_selected_thumbnail(bytes, min_edge, |_, _, _| Ok(*options))
+}
+
+#[cfg(feature = "decode")]
+/// Like [`decode_thumbnail`], with a pixel budget for the selected thumbnail's own format.
+///
+/// `limit` sees the declared size and depth and the colour signal used for conversion, before
+/// decoding any pixels. A thumbnail decodes to RGB even when the primary has alpha. For example,
+/// a caller that expands PQ and HLG to floating point can return a smaller budget for transfers
+/// 16 and 18. The smaller of the returned budget and [`Options::max_pixels`] applies.
+///
+/// The budget does not change which item wins. An over-budget item returns [`Error::Limit`].
+/// If there is no matching thumbnail, the callback is not called.
+pub fn decode_thumbnail_with_limit(
+    bytes: &[u8],
+    min_edge: u32,
+    options: &Options,
+    limit: impl FnOnce(Info, Colour) -> u64,
+) -> Result<Option<Decoded>, Error> {
+    decode_selected_thumbnail(bytes, min_edge, |ctx, id, tiles| {
+        let props = ctx.props(id).map_err(err)?;
+        let (coded_width, coded_height) = ctx.coded_size(id, &props).map_err(err)?;
+        let (width, height) = orient::displayed_size(coded_width, coded_height, &props.transforms);
+        let bit_depth = coded_depth(ctx, &props, tiles)?;
+        let info = Info { width, height, coded_width, coded_height, bit_depth, has_alpha: false };
+        let first = tiles.and_then(<[u32]>::first).map(|&tile| ctx.props(tile)).transpose().map_err(err)?;
+        let signal = colour(&props, first.as_ref().unwrap_or(&props));
+        Ok(Options { max_pixels: options.max_pixels.min(limit(info, signal)), ..*options })
+    })
+}
+
+#[cfg(feature = "decode")]
+fn decode_selected_thumbnail(
+    bytes: &[u8],
+    min_edge: u32,
+    settings: impl FnOnce(&Context<'_>, u32, Option<&[u32]>) -> Result<Options, Error>,
+) -> Result<Option<Decoded>, Error> {
     guarded(|| {
         census::cap(bytes)?;
         let ctx = Context::open(bytes).map_err(err)?;
@@ -461,12 +498,14 @@ pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Resul
         // are counted before heic-rs rebuilds any of them.
         let mut visits = 0_usize;
         item_visits(&ctx, id, 0, &mut visits)?;
-        if let Some((_, tiles)) = ctx.grid(id).map_err(err)? {
-            for &tile in &tiles {
+        let tiles = ctx.grid(id).map_err(err)?.map(|(_, tiles)| tiles);
+        if let Some(tiles) = &tiles {
+            for &tile in tiles {
                 item_visits(&ctx, tile, 0, &mut visits)?;
             }
         }
-        let (mut decoded, data) = decode_item(&ctx, id, options, false)?;
+        let options = settings(&ctx, id, tiles.as_deref())?;
+        let (mut decoded, data) = decode_item(&ctx, id, &options, false)?;
         decoded.data = data;
         // `item_icc` rebuilds the primary grid's descriptor and reads properties: only when those are
         // within budgets of their own (the thumbnail path never counted them).

@@ -248,6 +248,42 @@ fn metadata_aux_images_and_thumbnails() {
 }
 
 #[test]
+fn the_thumbnail_budget_follows_the_selected_picture() {
+    // The small thumbnail shares the primary's PQ signal. The larger grid has its own signal.
+    let bytes = build(&Spec {
+        props: vec![Prop::Nclx(9, 16, 9, false)],
+        alpha: Some(&|_, _| 128),
+        thumbnail: Some(&grey),
+        thumbnail_tile_repeats: 2,
+        ..Spec::new(64, 64, &grey)
+    });
+    let options = Options::default();
+    let limit = |_: crate::Info, colour: crate::Colour| if colour.transfer == 16 { 1000 } else { 4096 };
+    let small = decode_thumbnail(&bytes, 1, &options).unwrap().unwrap();
+    assert_eq!(small.colour.transfer, 16);
+    assert!(matches!(crate::decode_thumbnail_with_limit(&bytes, 1, &options, limit), Err(Error::Limit(_))));
+    let mut seen = None;
+    let grid = crate::decode_thumbnail_with_limit(&bytes, 33, &options, |info, colour| {
+        seen = Some((info, colour));
+        limit(info, colour)
+    })
+    .unwrap()
+    .unwrap();
+    let (info, colour) = seen.unwrap();
+    assert_eq!((info.width, info.height, info.bit_depth, info.has_alpha), (grid.width, grid.height, grid.bit_depth, grid.has_alpha));
+    assert_eq!(colour, grid.colour);
+    let capped = Options { max_pixels: 1024, ..options };
+    assert!(matches!(crate::decode_thumbnail_with_limit(&bytes, 33, &capped, limit), Err(Error::Limit(_))));
+    let mut called = false;
+    let missing = crate::decode_thumbnail_with_limit(&bytes, 65, &options, |_, _| {
+        called = true;
+        0
+    });
+    assert_eq!(missing, Ok(None));
+    assert!(!called);
+}
+
+#[test]
 fn alpha_comes_from_its_auxiliary_image() {
     let alpha = |x: u32, _: u32| (x * 4) as u16;
     let d = decoded(&Spec { props: vec![FULL_601], alpha: Some(&alpha), ..Spec::new(64, 32, &grey) });
