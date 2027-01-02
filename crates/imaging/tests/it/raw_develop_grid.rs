@@ -729,3 +729,36 @@ fn a_photo_menu_closed_without_a_choice_leaves_no_tile_for_a_later_menu_command(
     fixture.idle(4);
     assert_eq!(marks_of(&host, "rejected"), [json!(true), json!(false), json!(false)], "the shown raw, not the tile right-clicked before");
 }
+
+/// An app that refuses the pending pick during a modified drag replaces the drag's starting selection.
+#[trial]
+fn a_refused_pick_stays_out_when_a_modified_drag_is_cancelled_or_finished() {
+    for modifier in [Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::ALT] {
+        for cancelled in [true, false] {
+            let (host, mut fixture) = opened();
+            set(&host, &mut fixture, "browse", json!({"grid": true}));
+            let third = tile_rect(&fixture, "c.CR3").center();
+            fixture.click_at(third).idle(4);
+            assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)]);
+            let tile = tile_rect(&fixture, "a.NEF");
+            let from = tile.left_top() - egui::Vec2::splat(2.0);
+            let to = tile.center();
+            fixture.hold(modifier).drag_hold_at(from, (to - from) * 0.4);
+            let ctx = fixture.ctx().clone();
+            assert_eq!(host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "select", json!([])), Ok(()));
+            fixture.idle(4).frame(vec![egui::Event::PointerMoved(to)]).idle(1);
+            if cancelled {
+                fixture.key(Key::Escape, Modifiers::NONE);
+            }
+            fixture.release_at(to).hold(Modifiers::NONE).idle(4);
+            let selected = marks_of(&host, "selected");
+            fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+            assert_eq!(marks_of(&host, "rejected"), selected, "Reject follows only the final selection");
+            assert_eq!(selected, [json!(true), json!(!cancelled && !modifier.alt), json!(false)], "{modifier:?}, cancelled: {cancelled}");
+            let shown = tile_rect(&fixture, "b.CR3").center();
+            right_click(&mut fixture, shown);
+            click_menu_row(&mut fixture, "Mark for Deletion");
+            assert_eq!(marks_of(&host, "markedForDeletion"), selected);
+        }
+    }
+}

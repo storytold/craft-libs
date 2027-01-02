@@ -591,10 +591,14 @@ struct DragStart {
 impl DragStart {
     /// This start for a pass with `joined`: once the raw shown was put back in the selection since the press, it is in it as
     /// in a drag that began now.
-    fn at(mut self, joined: Joined) -> Self {
-        if self.joined.shown != joined.shown || (self.swept && self.joined.grid_left != joined.grid_left) {
+    fn at(mut self, joined: Joined, selection: &Selection<usize>) -> Self {
+        if self.joined.shown != joined.shown {
+            self.selection.clone_from(selection);
+            (self.apart, self.swept) = (false, false);
+        } else if self.swept && self.joined.grid_left != joined.grid_left {
             (self.apart, self.swept) = (false, false);
         }
+        self.joined = joined;
         self
     }
 
@@ -622,10 +626,10 @@ impl DragStart {
 
 /// What a primary press in the grid found, for the click or the drag it makes; `None` without one. A quick press reports
 /// its release a frame late, so its start is kept for that frame.
-fn drag_start(ui: &Ui, now: impl FnOnce() -> DragStart) -> Option<DragStart> {
+fn drag_start(ui: &Ui, joined: Joined, selection: &Selection<usize>, now: impl FnOnce() -> DragStart) -> Option<DragStart> {
     let ctx = ui.ctx();
     let (pressed, down) = ui.input(|input| (input.pointer.primary_pressed(), input.pointer.primary_down()));
-    let mut start = if pressed { Some(now()) } else { run_value::<Option<DragStart>>(ctx, &DRAG_START_KEY) };
+    let mut start = if pressed { Some(now()) } else { run_value::<Option<DragStart>>(ctx, &DRAG_START_KEY).map(|start| start.at(joined, selection)) };
     if !down {
         let frame = ctx.cumulative_frame_nr();
         start = start.filter(|start| start.up.is_none_or(|up| frame <= up + 1));
@@ -681,12 +685,11 @@ pub(crate) fn grid_view(
         let ctx = ui.ctx().clone();
         let held = craft_ui::runtime::pointer::mods(&ctx);
         let pressed = ui.input(|input| input.pointer.primary_pressed());
-        let start = drag_start(ui, || {
+        let start = drag_start(ui, joined, selection, || {
             let mods = craft_ui::runtime::pointer::frame(&ctx).press_mods.unwrap_or(held);
             let modified = mods.shift || mods.cmd || mods.ctrl || mods.alt;
             DragStart { selection: selection.clone(), apart: *apart, swept, joined, modified, up: None }
-        })
-        .map(|start| start.at(joined));
+        });
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
             .select(SelectMode::Multi)
