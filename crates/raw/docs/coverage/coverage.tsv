@@ -329,19 +329,19 @@ Fujifilm	FinePix HS50 EXR	RAF	2012	verified	corpus: crates/raw/tests/it/body_cor
 Fujifilm	FinePix IS-1	RAF	2007	preview	pre-X FinePix RAF without a raw IFD
 Fujifilm	FinePix IS Pro	RAF	2008	preview	pre-X FinePix RAF without a raw IFD
 Fujifilm	FinePix S1	RAF	2013	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
-Fujifilm	FinePix S100fs	RAF	2007	preview	pre-X FinePix RAF without a raw IFD
-Fujifilm	FinePix S2 Pro	RAF	2003	preview	pre-X FinePix RAF without a raw IFD
+Fujifilm	FinePix S100fs	RAF	2007	verified	CC0 raw.pixls.us 4068 (sensor decode and camera JPEG comparison, raf-legacy.md)
+Fujifilm	FinePix S2 Pro	RAF	2003	verified	CC0 raw.pixls.us 3562 (sensor decode and camera JPEG comparison, raf-legacy.md)
 Fujifilm	FinePix S20 Pro	RAF	2003	preview	pre-X FinePix RAF without a raw IFD
-Fujifilm	FinePix S200 EXR	RAF	2010	preview	pre-X FinePix RAF without a raw IFD
+Fujifilm	FinePix S200 EXR	RAF	2010	verified	CC0 raw.pixls.us 3425 (sensor decode and camera JPEG comparison, raf-legacy.md)
 Fujifilm	FinePix S205 EXR	RAF	2013	preview	pre-X FinePix RAF without a raw IFD
-Fujifilm	FinePix S3 Pro	RAF	2005	preview	pre-X FinePix RAF without a raw IFD
-Fujifilm	FinePix S5 Pro	RAF	2007	preview	pre-X FinePix RAF without a raw IFD
-Fujifilm	FinePix S5000 Z	RAF	2003	preview	pre-X FinePix RAF without a raw IFD
-Fujifilm	FinePix S5200 (FinePix S5600)	RAF	2005	preview	pre-X FinePix RAF without a raw IFD
-Fujifilm	FinePix S6000fd (FinePix S6500fd)	RAF	2005	preview	pre-X FinePix RAF without a raw IFD
-Fujifilm	FinePix S7000 Z	RAF	2003	preview	pre-X FinePix RAF without a raw IFD
-Fujifilm	FinePix S9000 (FinePix S9500)	RAF	2005	preview	pre-X FinePix RAF without a raw IFD
-Fujifilm	FinePix S9100 (FinePix S9600)	RAF	2005	preview	pre-X FinePix RAF without a raw IFD
+Fujifilm	FinePix S3 Pro	RAF	2005	verified	CC0 raw.pixls.us 1964 (sensor decode and camera JPEG comparison, raf-legacy.md)
+Fujifilm	FinePix S5 Pro	RAF	2007	verified	CC0 raw.pixls.us 2634 (sensor decode and camera JPEG comparison, raf-legacy.md)
+Fujifilm	FinePix S5000 Z	RAF	2003	verified	CC0 raw.pixls.us 2726 (sensor decode and camera JPEG comparison, raf-legacy.md)
+Fujifilm	FinePix S5200 (FinePix S5600)	RAF	2005	verified	CC0 raw.pixls.us 1970 (sensor decode and camera JPEG comparison, raf-legacy.md)
+Fujifilm	FinePix S6000fd (FinePix S6500fd)	RAF	2005	verified	CC0 raw.pixls.us 5549 and 3122 (sensor decode and camera JPEG comparison, raf-legacy.md)
+Fujifilm	FinePix S7000 Z	RAF	2003	verified	CC0 raw.pixls.us 3495 (sensor decode and camera JPEG comparison, raf-legacy.md)
+Fujifilm	FinePix S9000 (FinePix S9500)	RAF	2005	verified	CC0 raw.pixls.us 1373 (sensor decode and camera JPEG comparison, raf-legacy.md)
+Fujifilm	FinePix S9100 (FinePix S9600)	RAF	2005	verified	CC0 raw.pixls.us 1642 (sensor decode and camera JPEG comparison, raf-legacy.md)
 Fujifilm	FinePix SL1000	RAF	2012	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
 Fujifilm	FinePix X10	RAF	2010	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
 Fujifilm	FinePix X100	RAF	2010	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
