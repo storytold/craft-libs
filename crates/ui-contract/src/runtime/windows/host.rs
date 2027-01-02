@@ -612,12 +612,15 @@ impl WindowHost {
     }
 
     /// Places `viewport`'s outer rect at `outer`: its position, and the inner size that leaves the window's
-    /// decoration as it is. A minimized window is restored first, and a placement below the window's smallest inner
-    /// size lowers that size to the placed one, so the window takes the place it is given. False when a command could
-    /// not go out.
+    /// decoration as it is. `outer` is in points at the current interface zoom, also in the pass in which the zoom
+    /// changes. A minimized window is restored first, and a placement below the window's smallest inner size lowers that
+    /// size to the placed one, so the window takes the place it is given. False when a command could not go out.
     pub fn set_outer(&self, viewport: ViewportId, outer: Rect) -> bool {
         let facts = self.facts(viewport);
-        let decoration = facts.and_then(|facts| facts.outer.map(|current| current.size() - facts.inner.size())).unwrap_or(Vec2::ZERO);
+        // The facts are in points at the zoom they were recorded at, and the command goes out in points at the current one.
+        let zoom = self.ctx.zoom_factor().max(f32::EPSILON);
+        let decoration =
+            facts.and_then(|facts| facts.outer.map(|current| (current.size() - facts.inner.size()) * (facts.zoom / zoom))).unwrap_or(Vec2::ZERO);
         let inner = (outer.size() - decoration).max(Vec2::ZERO);
         let mut sent = true;
         if facts.is_some_and(|facts| facts.state == WindowState::Minimized) {

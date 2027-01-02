@@ -86,6 +86,40 @@ fn rereading_a_down_in_one_pass_keeps_its_double_press_result() {
     assert_eq!(answers, [[false, false], [true, true]], "both reads report the result of the same press");
 }
 
+/// A press that comes in one frame with the release before it reports its `Down` in the next frame. It keeps the run of
+/// clicks it went down in when the secondary button starts a new run in that next frame: the second press of a double
+/// click stays one, and a press after the secondary one does not follow the press before it.
+#[trial]
+fn a_press_reported_late_keeps_its_click_run_after_a_secondary_press() {
+    let grip = rect(20.0, 20.0, 80.0, 30.0);
+    let at = grip.center();
+    // The pause between the first and the second primary press, and whether each of the three primary presses is the second
+    // one of a double click. The pause before the secondary press always ends the run.
+    for (pause, expected) in [(0.0, [false, true, false]), (0.5, [false, false, false])] {
+        let mut frames = Frames::new();
+        let reads = RefCell::new(Vec::new());
+        let mut show = |ui: &mut Ui| {
+            DoublePressGrip { common: craft_ui::contract::Common::new(), reads: &reads }.show_at(ui, grip);
+        };
+        frames.idle(2, &mut show);
+        frames.frame(vec![moved(at)], &mut show);
+        frames.frame(vec![press(at)], &mut show);
+        frames.advance(pause);
+        frames.frame(vec![release(at), press(at)], &mut show);
+        assert_eq!(reads.borrow().len(), 1, "the first release defers the second Down");
+        frames.advance(0.5);
+        frames.frame(vec![secondary(at, true)], &mut show);
+        assert_eq!(reads.borrow().len(), 2, "the frame of the secondary press reports the second Down");
+        frames.frame(vec![secondary(at, false)], &mut show);
+        frames.frame(vec![release(at)], &mut show);
+        frames.frame(vec![press(at)], &mut show);
+        let reads = reads.borrow();
+        assert_eq!(reads.last().map(|read| read.start.clicks), Some(2), "the last press follows the secondary one in its run");
+        let doubles: Vec<_> = reads.iter().map(|read| read.double).collect();
+        assert_eq!(doubles, expected.map(|double| [double; 2]), "after a pause of {pause} s");
+    }
+}
+
 /// Two handles side by side. Of each press it records the handle, and whether the press is the second of a double click
 /// on that handle alone and on the two as one object.
 #[derive(craft_ui::contract::Component)]
