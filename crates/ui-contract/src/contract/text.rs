@@ -1667,10 +1667,11 @@ impl<C: Component> Cx<'_, C> {
 
     /// Ends the typing in the text part without a commit: the draft goes, and so does the text an input method composes, whose
     /// composition is interrupted. What the draft had applied stays. The next pass starts from the value before it reads its
-    /// own input.
+    /// own input. A `set_draft` after it in the same pass puts its text over the value, and one before it is dropped.
     pub fn end_typing(&mut self) {
         let memory = self.core.memory.shown::<TextMemory>(state_id(self.core.id));
-        memory.text.change = Some(adapter::DraftChange::End);
+        memory.text.ends_typing = true;
+        memory.text.change = None;
         let composes = memory.part.filter(|_| memory.text.preedit.is_some());
         if let Some(part) = composes {
             // Now, and not with the next pass's input: that may bring the commit the input method makes of a press.

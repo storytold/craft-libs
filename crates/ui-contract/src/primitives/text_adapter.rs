@@ -39,15 +39,13 @@ pub(crate) enum End {
     },
 }
 
-/// A change of the draft the component asked for, applied in the next pass (`Cx::set_draft`, `Cx::end_typing`).
+/// A change of the draft the component asked for, applied in the next pass (`Cx::set_draft`).
 #[derive(Clone, Debug)]
 pub(crate) enum DraftChange {
     /// The draft becomes this text, as a change of the typing run.
     Text(String),
     /// The run ends with the text from before it.
     Revert,
-    /// The run and the composition end with the value as it is, before the pass reads its input (`end_typing`).
-    End,
 }
 
 /// The composing text and where it sits in the draft, in characters.
@@ -190,6 +188,9 @@ pub(crate) struct TextState {
     pub completions: completion::Completions,
     /// The draft change `Cx::set_draft` asked for, applied at the start of the next pass.
     pub change: Option<DraftChange>,
+    /// `Cx::end_typing` asked for the run and the composition to end with the value as it is, before the next pass reads
+    /// its input and applies `change`.
+    pub ends_typing: bool,
     /// `Cx::select_all_text` asked for the whole text to be selected at the start of the next pass.
     pub select_all: bool,
     /// `contract::text::arrive_again` asked for the caret or selection of an arriving focus at the start of the next
@@ -237,12 +238,11 @@ pub(crate) fn clear_history(ctx: &Context, widget: Id, state: &mut TextState) {
     state.seed_history = true;
 }
 
-/// Applies `DraftChange::End` to the state a pass of the text widget `widget` begins with.
+/// Applies `TextState::ends_typing` to the state a pass of the text widget `widget` begins with.
 pub(crate) fn end_typing(ctx: &Context, widget: Id, state: &mut TextState) {
-    if !matches!(state.change, Some(DraftChange::End)) {
+    if !std::mem::take(&mut state.ends_typing) {
         return;
     }
-    state.change = None;
     (state.draft, state.start, state.normalised) = (None, None, None);
     (state.dirty, state.invalid, state.misread) = (false, false, false);
     (state.access_edits, state.access_start) = (None, None);
@@ -1297,7 +1297,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
             edited = true;
         }
         Some(DraftChange::Revert) => state.end = Some(End::Revert),
-        Some(DraftChange::End) | None => {}
+        None => {}
     }
     handle_escape(state, &mut input, &base, widget, focused_before);
     let mut display = base.clone();

@@ -686,6 +686,23 @@ fn a_pick_ends_the_composition_in_the_field() {
     }
 }
 
+/// The commit an input method makes of the composing text in the frame right behind the click that picks stays out of a
+/// field that keeps the focus.
+#[trial]
+fn a_commit_right_behind_a_pick_stays_out_of_the_field() {
+    let mut scene = Scene::new(false);
+    request(scene.fixture.ctx(), FocusTarget::Id(scene.id(FONT)));
+    scene.fixture.settle();
+    scene.click_arrow(FONT, "chevron");
+    compose(&mut scene.fixture, "か");
+    let row = scene.fixture.by_label("Georgia").expect("the option's row").center();
+    scene.fixture.frame(vec![moved(row)]).frame(vec![press(row)]).frame(vec![release(row)]);
+    scene.fixture.frame(vec![Event::Ime(ImeEvent::Commit("か".to_owned()))]).settle();
+    assert_eq!((scene.font().as_str(), scene.focused()), ("Georgia", Some(FONT)));
+    scene.click(EMPTY);
+    assert_eq!(scene.font(), "Georgia", "after a click elsewhere");
+}
+
 /// Input in the frame after a pick over typed text finds the picked value in a field that had the focus already: Enter
 /// commits nothing of the old text, and a letter starts new typing.
 #[trial]
