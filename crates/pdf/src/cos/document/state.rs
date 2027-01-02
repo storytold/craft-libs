@@ -323,7 +323,7 @@ impl Eq for SourceIdentity {}
 #[derive(Clone)]
 pub struct ReadState {
     pub(super) source: SourceIdentity,
-    pub(super) trailer: Dict,
+    pub(super) trailer: Arc<Dict>,
     pub(super) overlay: BTreeMap<u32, Slot>,
 }
 
