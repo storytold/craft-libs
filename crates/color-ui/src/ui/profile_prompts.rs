@@ -41,6 +41,8 @@ craft_ui::words! {
         leave: "profile.leave" = "Leave as is (don't color manage)";
         assign_working: "profile.assignWorking" = "Assign working space";
         assign_profile: "profile.assignProfile" = "Assign profile:";
+        /// The check box under the Assign profile list.
+        convert_after: "profile.convertAfter" = "Convert to the working space after assigning";
         remember: "profile.remember" = "Remember this choice for future images";
         remember_tip: "profile.rememberTip" = "Turn the prompt back on with Ask On Mismatch in Edit \u{203a} Color Settings.";
         rgb: "profile.rgb" = "RGB";
@@ -198,6 +200,9 @@ pub struct ProfileAnswer {
     pub profile: Option<String>,
     /// Whether to apply the choice to later files of the same mode without asking.
     pub remember: bool,
+    /// Whether to convert the document to the working space once the picked profile is assigned: the tick of the box
+    /// that [`ProfileMismatchDialog::convertible`] offers. `true` only for `AssignProfile`.
+    pub convert: bool,
 }
 
 /// Photoshop's Embedded Profile Mismatch and Missing Profile prompt on the
@@ -208,6 +213,12 @@ pub struct ProfileAnswer {
 ///   Convert to the working space (name), Discard the embedded profile; or for a missing
 ///   profile Leave as is, Assign working space. The first is chosen at open unless the app
 ///   gives its policy's action ([`action`](Self::action)).
+/// - With [`profiles`](Self::profiles) or [`profile_groups`](Self::profile_groups) (a missing profile only), a third
+///   choice, Assign profile, and the list of the names under it; groups stand apart by a rule. The list takes a pick
+///   only while Assign profile is the choice, or whichever choice is selected with
+///   [`list_always_enabled`](Self::list_always_enabled). With [`convertible`](Self::convertible), the "Convert to the
+///   working space after assigning" check box under the list: enabled only while Assign profile is the choice, and
+///   unticked while disabled.
 /// - With [`rememberable`](Self::rememberable) (a mismatch in a mode that has a policy), the
 ///   "Remember this choice for future images" check box under the radios, with its tooltip.
 /// - OK answers [`ProfileAnswer`]; Cancel answers `DialogResult::Cancel`: the app stops opening
@@ -223,7 +234,13 @@ pub struct ProfileMismatchDialog {
     rememberable: bool,
     remember: bool,
     profiles: Vec<String>,
+    /// The places in `profiles` of the names a rule stands before: the first name of every group after the first.
+    rules: Vec<usize>,
     chosen: usize,
+    list_always_enabled: bool,
+    convertible: bool,
+    /// The convert box's tick. It is never set while another choice than Assign profile is selected.
+    convert: bool,
     open: bool,
 }
 
@@ -243,7 +260,11 @@ impl ProfileMismatchDialog {
             rememberable: false,
             remember: false,
             profiles: Vec::new(),
+            rules: Vec::new(),
             chosen: 0,
+            list_always_enabled: false,
+            convertible: false,
+            convert: false,
             open: true,
         }
     }
@@ -260,7 +281,44 @@ impl ProfileMismatchDialog {
     #[must_use]
     pub fn profiles(mut self, names: Vec<String>) -> ProfileMismatchDialog {
         self.profiles = names;
+        self.rules.clear();
         self.chosen = 0;
+        self
+    }
+
+    /// The profiles of the Assign profile list in groups, with a rule between one group and the next (the standard
+    /// spaces, then the installed profiles). It takes the place of [`profiles`](Self::profiles): the list starts on the
+    /// first name, and the answer is the picked name, so a name belongs in one group only. A group without names
+    /// leaves no rule.
+    #[must_use]
+    pub fn profile_groups(mut self, groups: impl IntoIterator<Item = Vec<String>>) -> ProfileMismatchDialog {
+        self.profiles.clear();
+        self.rules.clear();
+        for names in groups {
+            // A rule stands before a group's first name once names stand before it; a group without names has none.
+            if !names.is_empty() && !self.profiles.is_empty() {
+                self.rules.push(self.profiles.len());
+            }
+            self.profiles.extend(names);
+        }
+        self.chosen = 0;
+        self
+    }
+
+    /// The Assign profile list takes a pick whichever choice is selected. Off by default: the list is enabled only
+    /// while Assign profile is the choice. The answer names the picked profile only for Assign profile either way.
+    #[must_use]
+    pub fn list_always_enabled(mut self, on: bool) -> ProfileMismatchDialog {
+        self.list_always_enabled = on;
+        self
+    }
+
+    /// Offers the "Convert to the working space after assigning" check box under the Assign profile list; only with a
+    /// list of profiles. The box is enabled while Assign profile is the choice. Another choice disables and unticks
+    /// it, and the tick does not come back with Assign profile. [`ProfileAnswer::convert`] is the tick at OK.
+    #[must_use]
+    pub fn convertible(mut self, on: bool) -> ProfileMismatchDialog {
+        self.convertible = on;
         self
     }
 
@@ -274,6 +332,24 @@ impl ProfileMismatchDialog {
     /// Whether Assign profile is offered: a missing profile and a list of profiles to assign.
     fn offers_profile(&self) -> bool {
         !self.profiles.is_empty() && matches!(self.question, ProfileQuestion::Missing { .. })
+    }
+
+    /// Whether the convert box shows: the app offers it and Assign profile is offered.
+    fn offers_convert(&self) -> bool {
+        self.convertible && self.offers_profile()
+    }
+
+    /// The rows of the Assign profile list: each name reports its place in `profiles`, and a rule stands before the
+    /// first name of every group after the first.
+    fn entries(&self) -> Vec<Entry<usize>> {
+        let mut entries = Vec::with_capacity(self.profiles.len() + self.rules.len());
+        for (at, name) in self.profiles.iter().enumerate() {
+            if self.rules.contains(&at) {
+                entries.push(Entry::separator());
+            }
+            entries.push(Entry::new(at, name.clone()));
+        }
+        entries
     }
 
     /// The actions the question offers, in radio order.
@@ -290,10 +366,10 @@ impl ProfileMismatchDialog {
         }
     }
 
-    /// The answer the dialog's state gives: the profile's name only for Assign profile.
+    /// The answer the dialog's state gives: the profile's name only for Assign profile, and the convert box's tick.
     fn answer(&self) -> ProfileAnswer {
         let profile = if self.action == ProfileAction::AssignProfile { self.profiles.get(self.chosen).cloned() } else { None };
-        ProfileAnswer { action: self.action, profile, remember: self.remember && self.can_remember() }
+        ProfileAnswer { action: self.action, profile, remember: self.remember && self.can_remember(), convert: self.convert }
     }
 
     /// Whether "Remember this choice" shows: a mismatch the app made rememberable.
@@ -326,12 +402,15 @@ impl StackDialog for ProfileMismatchDialog {
         self.offered().contains(&self.action).then(|| self.answer())
     }
 
-    /// `action`, the chosen one of the question's actions, `profile` while Assign profile is offered, and `remember`
-    /// while the box shows.
+    /// `action`, the chosen one of the question's actions, `profile` while Assign profile is offered, `convert` while
+    /// its box shows, and `remember` while the box shows.
     fn json_fields(&self) -> Option<serde_json::Value> {
         let mut fields = json!({ "action": action_name(self.action) });
         if self.offers_profile() {
             fields["profile"] = Value::String(self.profiles.get(self.chosen).cloned().unwrap_or_default());
+        }
+        if self.offers_convert() {
+            fields["convert"] = Value::Bool(self.convert);
         }
         if self.can_remember() {
             fields["remember"] = Value::Bool(self.remember);
@@ -339,17 +418,31 @@ impl StackDialog for ProfileMismatchDialog {
         Some(fields)
     }
 
+    /// `convert` takes no input while its box is disabled: set `action` to `assignProfile` first. Another `action`
+    /// unticks the box, as choosing another radio does.
     fn set_json_field(&mut self, _: &Context, field: &str, value: Value) -> Result<(), String> {
         match field {
             "action" => {
                 let picked = self.offered().iter().copied().find(|action| value.as_str() == Some(action_name(*action)));
                 let Some(picked) = picked else { return Err(FieldRefusal::Rejects(&value).message(field)) };
                 self.action = picked;
+                if picked != ProfileAction::AssignProfile {
+                    self.convert = false;
+                }
             }
             "profile" if self.offers_profile() => {
                 let at = value.as_str().and_then(|name| self.profiles.iter().position(|profile| profile == name));
                 let Some(at) = at else { return Err(FieldRefusal::Rejects(&value).message(field)) };
                 self.chosen = at;
+            }
+            "convert" if self.offers_convert() => {
+                if self.action != ProfileAction::AssignProfile {
+                    return Err(FieldRefusal::Inactive.message(field));
+                }
+                match value.as_bool() {
+                    Some(on) => self.convert = on,
+                    None => return Err(FieldRefusal::Rejects(&value).message(field)),
+                }
             }
             "remember" if self.can_remember() => match value.as_bool() {
                 Some(on) => self.remember = on,
@@ -364,9 +457,9 @@ impl StackDialog for ProfileMismatchDialog {
         let env = Env::of(ui);
         let (words, common) = (env.words::<ProfileWords>(), env.words::<CommonWords>());
         let (offered, can_remember, offers_profile) = (self.offered(), self.can_remember(), self.offers_profile());
-        let entries: Vec<Entry<usize>> =
-            if offers_profile { self.profiles.iter().enumerate().map(|(at, name)| Entry::new(at, name.clone())).collect() } else { Vec::new() };
-        let Self { file_name, mode, question, action, remember, chosen, open, .. } = self;
+        let (offers_convert, list_always_enabled) = (self.offers_convert(), self.list_always_enabled);
+        let entries: Vec<Entry<usize>> = if offers_profile { self.entries() } else { Vec::new() };
+        let Self { file_name, mode, question, action, remember, chosen, convert, open, .. } = self;
         let mode_word = mode.word(&words);
         let name = file_name.as_str();
         let (title, message, embedded, working) = match &*question {
@@ -396,11 +489,13 @@ impl StackDialog for ProfileMismatchDialog {
             .collect();
         let group_label = title.clone();
         let select_label = words.assign_profile.clone();
+        let convert_label = words.convert_after.clone();
         let (remember_label, remember_tip) = (words.remember.clone(), words.remember_tip.clone());
         let answers = [FooterButton::new(common.ok.clone(), DialogRole::Accept), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
         let held = &mut *action;
         let ticked = &mut *remember;
         let picked_profile = &mut *chosen;
+        let converting = &mut *convert;
         let shown = Prompt::new(title, message)
             .answers(answers)
             .extras(move |ui| {
@@ -410,9 +505,15 @@ impl StackDialog for ProfileMismatchDialog {
                     }
                 });
                 if offers_profile {
-                    Select::new(select_label.clone(), Bind::bound(&mut *picked_profile), &entries)
-                        .enabled(*held == ProfileAction::AssignProfile)
-                        .show(ui);
+                    let assigning = *held == ProfileAction::AssignProfile;
+                    Select::new(select_label.clone(), Bind::bound(&mut *picked_profile), &entries).enabled(list_always_enabled || assigning).show(ui);
+                    if offers_convert {
+                        // Disabled, the box is unticked: a tick does not outlast the choice it belongs to.
+                        if !assigning {
+                            *converting = false;
+                        }
+                        Checkbox::new(Bind::bound(&mut *converting)).label(convert_label.clone()).enabled(assigning).show(ui);
+                    }
                 }
                 if can_remember {
                     Checkbox::new(Bind::bound(&mut *ticked)).label(remember_label.clone()).tooltip(remember_tip.clone()).show(ui);
