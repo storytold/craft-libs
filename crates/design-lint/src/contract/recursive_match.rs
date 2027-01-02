@@ -296,7 +296,7 @@ impl Place<'_, '_> {
     fn spelled_out(&self, path: &[String]) -> Vec<String> {
         let mut path = path.to_vec();
         for scope in self.scopes.iter().rev() {
-            let Scope { module, enums, imports } = &**scope;
+            let Scope { module, enums, imports, .. } = &**scope;
             let stays = |path: &[String]| match path {
                 [only] => enums.contains_key(only) || self.functions.known(module, only).is_some(),
                 _ => module.is_some(),
