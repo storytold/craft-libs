@@ -391,7 +391,7 @@ impl TextColumnsDialog {
             let now = (previous.clone(), get(self));
             match event {
                 EditEvent::Begin { id, .. } => self.runs.push(FieldRun { id: *id, before: now.clone(), left: now }),
-                EditEvent::Update { id, value } => {
+                EditEvent::Update { id, value, .. } => {
                     let mut run = running.unwrap_or_else(|| FieldRun { id: *id, before: now.clone(), left: now });
                     if self.edited != run.left.0 {
                         // Another field changed the columns: its change belongs to what a later cancel leaves.
