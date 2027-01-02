@@ -143,6 +143,9 @@ pub enum RelinkRequest<K> {
     },
     /// Leave every missing link offline.
     OfflineAll,
+    /// Look again for every missing link where it was (a drive plugged back in); the host gives back the rows still
+    /// missing. Only with [`RelinkOptions::reload`].
+    Reload,
 }
 
 /// An app's own match property (a duration, a frame size and rate): a check row under the
@@ -206,9 +209,19 @@ pub struct RelinkOptions {
     pub rows_shown: Option<u16>,
     /// The preview's width and height in points; `None` (the default) for the preview's own size.
     pub preview_size: Option<(u16, u16)>,
+    /// A Reload button that asks the host to look again for the missing files where they were
+    /// ([`RelinkRequest::Reload`]); [`RelinkFlow::Host`] only. Default off.
+    pub reload: bool,
 }
 
 impl RelinkOptions {
+    /// Shows Reload ([`RelinkOptions::reload`]).
+    #[must_use]
+    pub fn reload(mut self, reload: bool) -> Self {
+        self.reload = reload;
+        self
+    }
+
     /// Lets the host run the actions ([`RelinkFlow`]).
     #[must_use]
     pub fn flow(mut self, flow: RelinkFlow) -> Self {
@@ -352,6 +365,7 @@ impl Default for RelinkOptions {
             search_line: RelinkSearchLine::Split,
             rows_shown: None,
             preview_size: None,
+            reload: false,
         }
     }
 }
@@ -411,6 +425,7 @@ craft_ui::words! {
         offline: "relinkDialog.offline" = "Leave Offline";
         offline_all: "relinkDialog.offlineAll" = "Leave All Offline";
         done: "relinkDialog.done" = "Done";
+        reload: "relinkDialog.reload" = "Reload";
     }
 }
 
@@ -496,6 +511,7 @@ impl Pick {
 /// What a footer button asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    Reload,
     OfflineAll,
     Offline,
     Locate,
@@ -820,7 +836,13 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> StackDialog for RelinkDialog<
         let link = if host_runs { (link.0, link.1.accented(true)) } else { link };
         let actions = if host_runs {
             // Each action applies at once: no Done, and Cancel before Locate… and Link, which act on the selected row.
-            vec![offline_all, offline, cancel, locate, link]
+            // Reload, when the host offers it, comes first: it acts on every row, as a drive plugged back in does.
+            let mut actions = Vec::new();
+            if model.options.reload {
+                actions.push((Action::Reload, FooterButton::new(words.reload.clone(), DialogRole::Other).stays_open(true).key("reload")));
+            }
+            actions.extend([offline_all, offline, cancel, locate, link]);
+            actions
         } else {
             let mut actions = vec![offline_all, offline, locate];
             if open {
@@ -853,6 +875,7 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> StackDialog for RelinkDialog<
         if host_runs {
             let key = model.selected_row().map(|row| model.rows[row].link.key.clone());
             let request = match (picked, key) {
+                (Some(Action::Reload), _) => Some(RelinkRequest::Reload),
                 (Some(Action::OfflineAll), _) => Some(RelinkRequest::OfflineAll),
                 (Some(Action::Offline), Some(key)) => Some(RelinkRequest::Offline { key }),
                 (Some(Action::Locate), Some(key)) => Some(RelinkRequest::Locate { key }),
@@ -870,7 +893,7 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> StackDialog for RelinkDialog<
             Some(Action::Locate) => model.locate(&words),
             Some(Action::Link) if open => model.link_selected(ui.ctx()),
             Some(Action::Link | Action::Done) => return Some(DialogResult::Ok(model.outcome())),
-            Some(Action::Cancel) | None => {}
+            Some(Action::Cancel | Action::Reload) | None => {}
         }
         if output.closed.is_some() {
             model.search = None;
