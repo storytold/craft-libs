@@ -539,12 +539,18 @@ struct Memo {
     linked: HashMap<Id, Linked>,
 }
 
-/// The running edit of a row's control, and the keys that the row's change rule changed since it began, each with what
-/// the rule left there.
+/// The running edit of a row's control, and the keys that the row's change rule changed since it began.
 #[derive(Clone, Default)]
 struct Linked {
     gesture: Option<GestureId>,
-    left: BTreeMap<String, Slot>,
+    keys: BTreeMap<String, LinkedKey>,
+}
+
+/// What a key held before a change rule wrote it, and what the rule left there.
+#[derive(Clone)]
+struct LinkedKey {
+    start: Slot,
+    left: Slot,
 }
 
 /// What a form holds under one key: a value or none, and the mixed mark.
@@ -1580,7 +1586,7 @@ impl<'p> Pass<'p> {
         let mut linked = self.memo.linked.remove(&control).unwrap_or_default();
         for event in events {
             if let EditEvent::Begin { id, .. } = event {
-                linked = Linked { gesture: Some(*id), left: BTreeMap::new() };
+                linked = Linked { gesture: Some(*id), keys: BTreeMap::new() };
             }
             let mut row = RowValues { key: key.to_owned(), fields: self.work.clone() };
             let mut changed = Vec::new();
@@ -1593,19 +1599,25 @@ impl<'p> Pass<'p> {
                     changed.extend(changed_keys(&set, &row.fields));
                 }
             });
-            // A cancel gives the whole form as it was at the start of the edit, and other rows can have changed since.
-            for (other, left) in &linked.left {
-                if !changed.contains(other) && slot(&self.work, other) == *left {
-                    copy_key(&row.fields, other, &mut self.work);
+            // A cancel gives the whole form as it was at the start of the edit, and other rows can have changed since. So
+            // only the row's own value comes from there, and each linked key goes back on its own.
+            put_slot(&mut self.work, key, &slot(&row.fields, key));
+            let ended = matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) && linked.gesture == event.id();
+            if ended && matches!(event, EditEvent::Cancel { before: Some(_), .. }) {
+                for (other, kept) in &linked.keys {
+                    if !changed.contains(other) && slot(&self.work, other) == kept.left {
+                        put_slot(&mut self.work, other, &kept.start);
+                    }
                 }
             }
-            copy_key(&row.fields, key, &mut self.work);
             for other in changed {
-                copy_key(&row.fields, &other, &mut self.work);
-                let left = slot(&self.work, &other);
-                linked.left.insert(other, left);
+                let (now, left) = (slot(&self.work, &other), slot(&row.fields, &other));
+                put_slot(&mut self.work, &other, &left);
+                // A value that something else wrote since the rule's last one is what a cancel puts back.
+                let start = linked.keys.remove(&other).filter(|kept| kept.left == now).map_or(now, |kept| kept.start);
+                linked.keys.insert(other, LinkedKey { start, left });
             }
-            if matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) && linked.gesture == event.id() {
+            if ended {
                 linked = Linked::default();
             }
         }
@@ -2963,13 +2975,13 @@ fn slot(fields: &DialogFields, key: &str) -> Slot {
     (fields.get(key).cloned(), fields.is_mixed(key))
 }
 
-/// Sets `key` in `to` as it stands in `from`: its value, the mixed mark or no value.
-fn copy_key(from: &DialogFields, key: &str, to: &mut DialogFields) {
-    match from.get(key) {
-        Some(value) => to.set(key, value.clone()),
-        None if from.is_mixed(key) => to.set_mixed(key),
-        None => {
-            to.remove(key);
+/// Writes `held` to `key` in `fields`: a value, the mixed mark or no value.
+fn put_slot(fields: &mut DialogFields, key: &str, held: &Slot) {
+    match held {
+        (Some(value), _) => fields.set(key, value.clone()),
+        (None, true) => fields.set_mixed(key),
+        (None, false) => {
+            fields.remove(key);
         }
     }
 }

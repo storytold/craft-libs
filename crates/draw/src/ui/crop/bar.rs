@@ -449,10 +449,11 @@ fn ratio_field(
                 *editing = true;
                 *changed |= apply(settings, value);
             }
-            EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. } => {
+            EditEvent::Commit { after: value, .. } => {
                 cx.memory::<RatioStart>().0 = None;
                 *changed |= apply(settings, value);
             }
+            EditEvent::Set { after: value, .. } => *changed |= apply(settings, value),
             EditEvent::Cancel { before, .. } => {
                 // Without a value from before the edit, the app changed the ratio and its settings stay.
                 if let Some((ratio, fields, size, from_selection)) = cx.memory::<RatioStart>().0.take().filter(|_| before.is_some()) {

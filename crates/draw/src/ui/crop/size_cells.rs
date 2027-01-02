@@ -345,7 +345,8 @@ impl LengthCell<'_> {
                     EditEvent::Begin { .. } => start.0 = Some(put_back.take().unwrap_or((*value, *empty_unit))),
                     // Without a value from before the edit, the app changed the length and it stays.
                     EditEvent::Cancel { before, .. } => put_back = start.0.take().filter(|_| before.is_some()),
-                    EditEvent::Commit { .. } | EditEvent::Set { .. } => (start.0, put_back) = (None, None),
+                    EditEvent::Commit { .. } => (start.0, put_back) = (None, None),
+                    EditEvent::Set { .. } => put_back = None,
                     _ => {}
                 }
             }

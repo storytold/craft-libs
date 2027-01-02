@@ -114,6 +114,18 @@ fn a_cancel_puts_back_the_whole_state_from_before_the_edit() {
             Applied::Unchanged,
         ),
         (
+            "a commit of the first gesture while a second one runs",
+            vec![(None, vec![begin(1, 1), update(2)]), (None, vec![commit(2), begin(2, 2), update(3)]), (None, vec![commit(4)])],
+            (3, 30),
+            Applied::Unchanged,
+        ),
+        (
+            "a cancel of the first gesture after the app changed the state during the second one",
+            vec![(None, vec![begin(1, 1), commit(2), begin(2, 2), update(3)]), (Some((5, 5)), vec![escape()])],
+            (5, 5),
+            Applied::Unchanged,
+        ),
+        (
             "a set in one step during the gesture, then Escape",
             vec![(None, vec![begin(1, 1), update(2)]), (None, vec![EditEvent::set(Mixed::Same(2), 4, "Name".into(), None)]), (None, vec![escape()])],
             START,

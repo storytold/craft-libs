@@ -12,12 +12,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the contour editor, Save Images and the crop bar, the format and color table of Save for Web, the standard and version
   of Save PDF, the color mode of New Document, the paper of Page Setup and the lists of the Paragraph dialog.
 - `EditResponse::apply_to` and `apply_edit` write an edit to a state that the component shows in another form, and a
-  cancel puts the state back as it was when the edit began. `EditResponse::apply_number` does this for a number field.
-  `EditResponse::landed` gives the value to store after the pass.
+  cancel puts the state back as it was when the edit began. `EditResponse::landed` gives the value to store after the
+  pass.
+- Escape in the width, height and resolution of the crop bar, and in the lengths of New Guide Layout, puts back the stored
+  value with its unit. Before, the typed number stayed in the crop bar, and a percentage of a guide layout became a
+  length in the ruler unit.
 - Two controls of an editor that report in the same pass both apply. Before, the later one replaced the earlier one, or
-  only the first one was reported. This is so in `StrokeEditor`, `PatternFillEditor`, the gradient and picture fill
-  editors, the artboard bar and the panels of Fill, Liquify, Select and Mask, raw development, Wide Angle and Vanishing
-  Point.
+  only the first one was reported. This is so in `StrokeEditor`, the artboard bar and the panels of Fill, Liquify, Select
+  and Mask, raw development, Wide Angle and Vanishing Point.
 - `StrokeEditorOutput::event_fields` names the field of each event. An app that reads `field` for every event of a pass
   uses `event_fields` instead.
 - In the Tabs dialog, a cleared position stays cleared when a typed number only passes it. Before, the first digits of a

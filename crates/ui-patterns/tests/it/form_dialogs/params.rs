@@ -3854,9 +3854,16 @@ fn escape_in_a_row_puts_back_its_value_and_what_its_change_rule_set() {
     }
 }
 
-/// Escape in a row leaves a value that the app changed after the row's change rule wrote it.
+/// Escape in a row leaves a value that the app changed after the row's change rule wrote it, also when the rule wrote it
+/// again since.
 #[trial]
 fn escape_in_a_row_keeps_a_newer_value_of_a_linked_key() {
+    for types_on in [false, true] {
+        newer_linked_value_stays(types_on);
+    }
+}
+
+fn newer_linked_value_stays(types_on: bool) {
     let start = DialogFields::from_pairs([("row", FieldValue::Text("a".to_owned())), ("linked", FieldValue::Text("old".to_owned()))]);
     let values = Rc::new(RefCell::new(start));
     let (mut fixture, _) = logged_rows(vec![Param::new("row", "Row", ParamKind::text("a")).on_change(link_from_row)], &values, false);
@@ -3865,6 +3872,10 @@ fn escape_in_a_row_keeps_a_newer_value_of_a_linked_key() {
     fixture.key(Key::A, Modifiers::COMMAND).type_text("typed").settle();
     assert_eq!(values.borrow().text("linked"), Some("for typed"), "the rule runs");
     values.borrow_mut().set("linked", FieldValue::Text("from the app".to_owned()));
+    if types_on {
+        fixture.type_text("!").settle();
+        assert_eq!(values.borrow().text("linked"), Some("for typed!"), "the rule runs again");
+    }
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     let held = (values.borrow().text("row").map(str::to_owned), values.borrow().text("linked").map(str::to_owned));
     assert_eq!(held, (Some("a".to_owned()), Some("from the app".to_owned())));
