@@ -215,6 +215,12 @@
 //!   is missed. The rule does not follow a path in a local or a constant, one put together with
 //!   `join(..)`, or a file that a local holds. It skips macros whose arguments it cannot read as expressions.
 //!   `/proc/stat` and `/proc/cmdline`, which belong to no process, pass. The rule reads the files that `thread/spawn` reads;
+//! - `flatpak/inherited-id`: outside test code, the string `"FLATPAK_ID"`, as in `std::env::var_os("FLATPAK_ID")`. A
+//!   program on the host inherits the variable when the one that starts it has it, so it does not show that the process is
+//!   in a Flatpak. `/.flatpak-info` exists in every Flatpak and has the app's id. The string passes as the first argument of
+//!   `env(..)` or `env_remove(..)`, the methods that set a child's variable or take it away. The rule does not see a name put
+//!   together from parts. It skips macros whose arguments it cannot read as expressions. The rule reads the files that
+//!   `thread/spawn` reads;
 //! - `test/harness`: a `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[test_case(..)]` that never runs, because no target
 //!   that the standard harness runs compiles its file: a target with `harness = false` does, or only targets that
 //!   `cargo test` skips do. It skips targets with `test = false`, and examples and benchmarks without `test = true`.
@@ -321,7 +327,7 @@
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
 //! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential`,
-//! `file/process-text` or `root/unchecked` marker covers nothing else. A `thread/spawn`, `random/source` or `file/private-mode` marker alone
+//! `file/process-text`, `flatpak/inherited-id` or `root/unchecked` marker covers nothing else. A `thread/spawn`, `random/source` or `file/private-mode` marker alone
 //! above a function with a finding of that rule covers the whole function for that rule. Other markers alone above a
 //! function in test code, or above one with an `atomic/unflushed` finding, cover the whole function. `test/marker`
 //! reports a marker that has no reason or covers nothing.
@@ -334,6 +340,7 @@ mod feature_off;
 mod fixture_text;
 mod freebsd_lint;
 mod held_folder;
+mod inherited_id;
 mod logged_credential;
 mod outcomes;
 mod png_palette;
@@ -469,6 +476,8 @@ pub const STALE_HASH: &str = "vendor/stale-hash";
 pub const UNLISTED_PATCH: &str = "vendor/unlisted-patch";
 /// Rule id of a file of `/proc` with a process's name, arguments or environment that is read as UTF-8.
 pub const PROCESS_TEXT: &str = "file/process-text";
+/// Rule id of the variable `FLATPAK_ID`, which a program outside a Flatpak can inherit, read by code that ships.
+pub const INHERITED_ID: &str = "flatpak/inherited-id";
 /// Rule id of a test that leaves checks out for what the machine has or lacks and prints no line about it.
 pub const SILENT_SKIP: &str = "test/silent-skip";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
@@ -477,7 +486,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 36] = [
+const FORMS: [MarkerForm; 37] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -502,6 +511,7 @@ const FORMS: [MarkerForm; 36] = [
     MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
     MarkerForm { prefix: "image/copied-samples: allow", rule: TEST_MARKER, covers: "image/copied-samples finding" },
     MarkerForm { prefix: "file/process-text: allow", rule: TEST_MARKER, covers: "file/process-text finding" },
+    MarkerForm { prefix: "flatpak/inherited-id: allow", rule: TEST_MARKER, covers: "flatpak/inherited-id finding" },
     MarkerForm { prefix: "test/harness: allow", rule: TEST_MARKER, covers: "test/harness finding" },
     MarkerForm { prefix: "test/system-helper: allow", rule: TEST_MARKER, covers: "test/system-helper finding" },
     MarkerForm { prefix: "test/feature-off: allow", rule: TEST_MARKER, covers: "test/feature-off finding" },
@@ -516,7 +526,7 @@ const FORMS: [MarkerForm; 36] = [
     MarkerForm { prefix: "test/silent-skip: allow", rule: TEST_MARKER, covers: "test/silent-skip finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 36] = [
+const RULES: [&str; 37] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -541,6 +551,7 @@ const RULES: [&str; 36] = [
     WAITING_PLACES,
     COPIED_SAMPLES,
     PROCESS_TEXT,
+    INHERITED_ID,
     HARNESS,
     SYSTEM_HELPER,
     FEATURE_OFF,
@@ -570,8 +581,8 @@ const USAGE: &str = "usage:
       views fails, tests that end the read of a socket the way only some systems do, assertions that fail without
       saying what the error was or that hold for a success and for a failure, tests that start a binary by its
       path on the computer that built them, tests that leave checks out for what the computer lacks and print no
-      line about it, files of /proc with a process's name read as UTF-8, connections to Unix sockets that wait
-      with no limit, PNG files decoded with no check of the palette, areas of polygons measured from the origin,
+      line about it, files of /proc with a process's name read as UTF-8, the variable FLATPAK_ID, which a program
+      outside a Flatpak can inherit, read by code that ships, connections to Unix sockets that wait with no limit, PNG files decoded with no check of the palette, areas of polygons measured from the origin,
       files of a copy in <root>/vendor that do not have the hash in its SOURCE.json, Rust sources there without an
       entry in it, patched files there that its README.craft.md does not name, and crates whose FreeBSD code
       <root>/.github/workflows/freebsd.yml does not lint.
@@ -963,7 +974,7 @@ impl FileScan {
             let shipped = SHIPPED.iter().zip(&self.shipped).find(|(shipped, _)| **shipped == rule);
             let functions = match shipped {
                 Some((_, shipped)) => shipped.functions.as_slice(),
-                None if matches!(rule, LOGGED_CREDENTIAL | PROCESS_TEXT | ROOT_UNCHECKED) => &[],
+                None if matches!(rule, LOGGED_CREDENTIAL | PROCESS_TEXT | INHERITED_ID | ROOT_UNCHECKED) => &[],
                 None => self.functions.as_slice(),
             };
             out.extend(apply_markers(form, markers, of_rule, functions));
@@ -978,6 +989,9 @@ fn shipped_code_rules(src: &str, tree: &syn::File) -> Vec<Finding> {
     let mut findings = Vec::new();
     if process_text::applies(src) {
         findings.extend(process_text::check(tree));
+    }
+    if inherited_id::applies(src) {
+        findings.extend(inherited_id::check(tree));
     }
     if connect_wait::applies(src) {
         findings.extend(connect_wait::check(tree));

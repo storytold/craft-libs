@@ -120,7 +120,7 @@ fn settings_uri(name: &str) -> String {
 /// `xdg-mime default <desktop id> <types>`: one call sets every type.
 fn xdg_make_default(app: &AppIdentity) -> Result<DefaultApp, DefaultAppError> {
     use std::process::Command;
-    if std::env::var_os("FLATPAK_ID").is_some() || std::path::Path::new("/.flatpak-info").exists() {
+    if crate::open::in_flatpak_sandbox() {
         return Err(DefaultAppError::Sandboxed);
     }
     let var = |k: &str| std::env::var(k).ok();

@@ -491,6 +491,43 @@ fn a_refusing_launcher_is_reported_while_a_child_still_holds_its_pipe() {
     });
 }
 
+/// A program on the host that inherited `FLATPAK_ID` is in no sandbox: it checks the chosen browser itself instead of
+/// asking `flatpak-spawn`, and looks for the app's desktop entry before it changes the default app. The variable is set
+/// for a child process that runs this test alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_inherited_flatpak_id_does_not_count_as_a_sandbox() {
+    use crate::default_app::{AppIdentity, DefaultAppError, make_default};
+    const CHILD: &str = "CRAFT_INHERITED_FLATPAK_ID_CHILD";
+    const CHECKED: &str = "the child checked both";
+    if std::path::Path::new("/.flatpak-info").exists() {
+        eprintln!("SKIPPED: this computer runs the tests in a Flatpak");
+        return;
+    }
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "open_tests::an_inherited_flatpak_id_does_not_count_as_a_sandbox", "--nocapture"])
+            .env(CHILD, "1")
+            .env("FLATPAK_ID", "org.example.Terminal")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success() && text.contains(CHECKED), "{text}");
+        return;
+    }
+    // A folder exists and is no application, which only the check on this side of a sandbox can tell.
+    let folder = crate::temp::TempDir::new("craft-inherited-id-").unwrap();
+    let error = crate::open::open_url_with(folder.path(), "https://x.test/").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+    let app = AppIdentity {
+        registered_name: "Missing".into(),
+        desktop_id: "org.example.craft-not-installed.desktop".into(),
+        mime_types: vec!["application/x-craft-test".into()],
+    };
+    assert_eq!(make_default(&app), Err(DefaultAppError::NotInstalled));
+    eprintln!("{CHECKED}");
+}
+
 /// Input that can't be handed safely to a browser is refused before anything is started, so even a missing browser
 /// reports the input rather than `NotFound`; a URL with a scheme gets past the check to the missing browser.
 #[cfg(not(target_arch = "wasm32"))]

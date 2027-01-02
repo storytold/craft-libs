@@ -271,10 +271,20 @@ pub fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
     process.WaitForSingleObject(Some(ms)).is_ok_and(|w| w == co::WAIT::OBJECT_0)
 }
 
-/// Whether this process is running inside a Flatpak container sandbox.
+/// Whether this process is running inside a Flatpak container sandbox, where `/.flatpak-info`
+/// always exists. The variable `FLATPAK_ID` doesn't count: a program on the host can inherit it.
 pub fn in_sandbox() -> bool {
-    std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists()
+    #[cfg(test)]
+    if let Some(info) = std::env::var_os(TEST_FLATPAK_INFO) {
+        return Path::new(&info).exists();
+    }
+    Path::new("/.flatpak-info").exists()
 }
+
+/// In this crate's tests, a variable with the path that [`in_sandbox`] looks at in place of
+/// `/.flatpak-info`, for a child process that stands for an app inside or outside a sandbox.
+#[cfg(test)]
+pub(crate) const TEST_FLATPAK_INFO: &str = "CRAFT_UPDATE_TEST_FLATPAK_INFO";
 
 /// A command to run `flatpak`, delegating to the host via `flatpak-spawn --host` if inside a sandbox.
 pub fn flatpak_command() -> Command {
