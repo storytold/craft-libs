@@ -1986,6 +1986,11 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-pathops: offsetting a curve with a handle on its end point
+
+- `try_offset_path` no longer returns `NonFinite` at some distances for a finite outline where a curve's handle sits on
+  its own end point. `offset_path` and `outline_stroke` use the same stroking step and are covered too.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
