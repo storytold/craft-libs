@@ -222,7 +222,7 @@ fn orphan_markers_from_editing_are_dropped_on_save() {
     d.para_mut(StoryRef::Body, &Path::top(0)).unwrap().insert_object(0, InlineObject::FieldEnd, &c).unwrap();
     d.para_mut(StoryRef::Body, &Path::top(1))
         .unwrap()
-        .insert_object(1, InlineObject::FieldStart { instr: "ADDIN X".into(), locked: true, dirty: false, form: String::new() }, &c)
+        .insert_object(1, InlineObject::FieldStart { instr: "ADDIN X".into(), locked: true, dirty: false, form: String::new(), payload: None }, &c)
         .unwrap();
     let xml = document_xml(&write(&d).unwrap());
     assert_eq!(count(&xml, "begin"), 0);
@@ -236,8 +236,12 @@ fn programmatic_range_field_writes_as_word_field() {
     let mut d = Document::from_text("ab");
     let c = CharProps::default();
     let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
-    p.insert_object(1, InlineObject::FieldStart { instr: "ADDIN ZOTERO_ITEM {}".into(), locked: false, dirty: false, form: String::new() }, &c)
-        .unwrap();
+    p.insert_object(
+        1,
+        InlineObject::FieldStart { instr: "ADDIN ZOTERO_ITEM {}".into(), locked: false, dirty: false, form: String::new(), payload: None },
+        &c,
+    )
+    .unwrap();
     let end = 1 + OBJ.len_utf8() + 1;
     p.insert_object(end, InlineObject::FieldEnd, &c).unwrap();
     d.set_custom_prop("ZOTERO_PREF_1", "<data/>");
@@ -247,4 +251,156 @@ fn programmatic_range_field_writes_as_word_field() {
     assert_eq!(r[0].instr, "ADDIN ZOTERO_ITEM {}");
     assert_eq!(para_text(&d2, 0), "ab");
     assert_eq!(d2.custom_prop("ZOTERO_PREF_1"), Some("<data/>"));
+}
+
+// Citation managers keep long records outside the field code: base64 in `w:fldData` on the field's
+// begin (ECMA-376 §17.16.18), repeated on a field with no result nested in the code.
+
+const OUTER: &str = "PEVuZE5vdGU+PENpdGU+\nb3V0ZXI8L0NpdGU+";
+const INNER: &str = "PEVuZE5vdGU+PENpdGU+\naW5uZXI8L0NpdGU+";
+
+fn begin_with_data(data: &str) -> String {
+    format!(r#"<w:r><w:fldChar w:fldCharType="begin"><w:fldData xml:space="preserve">{data}</w:fldData></w:fldChar></w:r>"#)
+}
+
+fn cite(result: &str) -> String {
+    [
+        begin_with_data(OUTER),
+        instr(" ADDIN EN.CITE "),
+        begin_with_data(INNER),
+        instr(" ADDIN EN.CITE.DATA "),
+        fld("end"),
+        fld("separate"),
+        t(result),
+        fld("end"),
+    ]
+    .concat()
+}
+
+/// The field markers, codes, data and text of `xml` in order: what a program reading the fields sees.
+fn field_parts(xml: &str) -> Vec<String> {
+    // The writer spells a line break in text as a character reference.
+    let xml = xml.replace("&#10;", "\n");
+    let mut parts = Vec::new();
+    for piece in xml.split('<') {
+        let Some((tag, text)) = piece.split_once('>') else { continue };
+        match tag.split(' ').next().unwrap_or_default() {
+            "w:fldChar" => parts.extend(["begin", "separate", "end"].into_iter().find(|k| tag.contains(&format!("\"{k}\""))).map(String::from)),
+            "w:fldData" => parts.push(format!("data {text}")),
+            "w:instrText" | "w:delInstrText" => parts.push(format!("code {}", text.trim())),
+            "w:t" | "w:delText" => parts.push(format!("text {text}")),
+            _ => {}
+        }
+    }
+    parts
+}
+
+#[test]
+fn hidden_citation_data_survives_saves() {
+    // Plain, inserted and deleted with Track Changes, and with no result yet.
+    let tracked = |tag: &str, s: &str| format!(r#"<w:{tag} w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z">{s}</w:{tag}>"#);
+    let deleted = cite("[2]").replace("w:instrText", "w:delInstrText").replace("w:t>", "w:delText>").replace("<w:t ", "<w:delText ");
+    let no_result =
+        [begin_with_data(OUTER), instr(" ADDIN EN.CITE "), begin_with_data(INNER), instr(" ADDIN EN.CITE.DATA "), fld("end"), fld("end")].concat();
+    for (name, body) in [("plain", cite("[1-3]")), ("inserted", tracked("ins", &cite("[1]"))), ("deleted", tracked("del", &deleted))] {
+        let source = package(&format!("<w:p>{}{body}{}</w:p>", t("See "), t(".")));
+        let want = field_parts(&document_xml(&source));
+        let mut d = read(&source).unwrap();
+        for _ in 0..2 {
+            let out = write(&d).unwrap();
+            assert_eq!(field_parts(&document_xml(&out)), want, "{name}");
+            d = read(&out).unwrap();
+        }
+    }
+    let d = read(&package(&format!("<w:p>{no_result}</w:p>"))).unwrap();
+    let parts = field_parts(&document_xml(&write(&d).unwrap()));
+    for data in [OUTER, INNER] {
+        assert!(parts.contains(&format!("data {data}")), "{parts:?}");
+    }
+}
+
+#[test]
+fn hidden_citation_data_survives_word_2003_xml() {
+    let d = read(&package(&format!("<w:p>{}</w:p>", cite("[1-3]")))).unwrap();
+    let xml = craft_docx::write_wordml2003(&d).unwrap();
+    let parts = field_parts(&document_xml(&write(&craft_docx::read_xml(&xml).unwrap()).unwrap()));
+    assert_eq!(parts, field_parts(&document_xml(&write(&d).unwrap())));
+    for data in [OUTER, INNER] {
+        assert!(parts.contains(&format!("data {data}")), "{parts:?}");
+    }
+}
+
+#[test]
+fn a_nested_field_with_a_result_still_gives_its_text_to_the_code() {
+    // Only fields with no result are data: one with a result is part of the code's text.
+    let body = [
+        begin_with_data(OUTER),
+        instr(" ADDIN X "),
+        fld("begin"),
+        instr(" ADDIN Y "),
+        fld("separate"),
+        t("shown"),
+        fld("end"),
+        fld("separate"),
+        t("r"),
+        fld("end"),
+    ]
+    .concat();
+    let parts = field_parts(&document_xml(&write(&read(&package(&format!("<w:p>{body}</w:p>"))).unwrap()).unwrap()));
+    assert!(parts.iter().any(|p| p.starts_with("code ADDIN X") && p.ends_with("shown")), "{parts:?}");
+    assert!(parts.contains(&format!("data {OUTER}")), "{parts:?}");
+}
+
+#[test]
+fn a_data_field_keeps_its_own_tracked_change() {
+    // A manager that updated the citation with Track Changes on: the old record deleted, the new one
+    // inserted, in a field that is itself untracked, inserted or moved. Saving the old one as live would
+    // bring it back.
+    let change = |tag: &str, author: &str, s: &str| format!(r#"<w:{tag} w:id="9" w:author="{author}" w:date="2026-01-01T00:00:00Z">{s}</w:{tag}>"#);
+    let record = |data: &str, code: &str| {
+        [begin_with_data(data), format!(r#"<w:r><w:{code} xml:space="preserve"> ADDIN EN.CITE.DATA </w:{code}></w:r>"#), fld("end")].concat()
+    };
+    let nested = change("del", "Old", &record(OUTER, "delInstrText")) + &change("ins", "New", &record(INNER, "instrText"));
+    let (head, tail) = ([begin_with_data(INNER), instr(" ADDIN EN.CITE ")].concat(), [fld("separate"), t("[1]"), fld("end")].concat());
+    // Both ends of a move, the field being in the destination; the source holds plain text.
+    let range = |end: &str, s: &str| {
+        let start = format!(r#"<w:{end}RangeStart w:id="20" w:author="Mover" w:date="2026-01-01T00:00:00Z" w:name="m"/>"#);
+        format!(r#"{start}{s}<w:{end}RangeEnd w:id="20"/>"#)
+    };
+    let source_end = range("moveFrom", &change("moveFrom", "Mover", &t("See [1]")));
+    let dest_end = range("moveTo", &[change("moveTo", "Mover", &(t("See ") + &head)), nested.clone(), change("moveTo", "Mover", &tail)].concat());
+    for (name, body) in [
+        ("untracked", format!("{head}{nested}{tail}")),
+        ("inserted", change("ins", "Outer", &head) + &nested + &change("ins", "Outer", &tail)),
+        ("moved", source_end + &dest_end),
+    ] {
+        let source = package(&format!("<w:p>{body}</w:p>"));
+        let want = tracked_codes(&document_xml(&source));
+        assert_eq!(want.len(), 3, "{want:?}");
+        let mut d = read(&source).unwrap();
+        for _ in 0..2 {
+            let out = write(&d).unwrap();
+            assert_eq!(tracked_codes(&document_xml(&out)), want, "{name}");
+            d = read(&out).unwrap();
+        }
+    }
+}
+
+/// Each field code in `xml` with the tracked changes around it, outermost first, as kind and author.
+fn tracked_codes(xml: &str) -> Vec<(String, Vec<String>)> {
+    let (mut open, mut codes) = (Vec::new(), Vec::new());
+    for piece in xml.split('<') {
+        let Some((tag, text)) = piece.split_once('>') else { continue };
+        let name = tag.split(' ').next().unwrap_or_default();
+        match name {
+            "w:ins" | "w:del" | "w:moveTo" | "w:moveFrom" => {
+                let author = tag.split_once("w:author=\"").and_then(|(_, a)| a.split('"').next()).unwrap_or_default();
+                open.push(format!("{name} {author}"));
+            }
+            "/w:ins" | "/w:del" | "/w:moveTo" | "/w:moveFrom" => drop(open.pop()),
+            "w:instrText" | "w:delInstrText" => codes.push((format!("{name} {}", text.trim()), open.clone())),
+            _ => {}
+        }
+    }
+    codes
 }

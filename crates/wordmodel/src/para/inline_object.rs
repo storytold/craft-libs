@@ -2,6 +2,34 @@ use super::float::{Float, Wrap, cap_alt};
 use super::inline_kinds::{NoteKind, PTabAlign, PTabBase, RubyAlign, ShapeKind};
 use super::{CharProps, Deserialize, Serialize};
 
+/// What a citation manager keeps with an `ADDIN` field outside the field code, where Word doesn't
+/// show it: long records go here rather than in the code. Opaque, written back as read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FieldPayload {
+    /// The begin marker's `w:fldData`: base64, line breaks included.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data: String,
+    /// The `ADDIN` fields with no result nested at the end of the code.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested: Vec<NestedDataField>,
+}
+
+/// A field with no result that only holds data for the field whose code it is in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NestedDataField {
+    pub instr: String,
+    /// As [`FieldPayload::data`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data: String,
+    /// The tracked insertion and deletion it is in, as [`CharProps::ins`] and [`CharProps::del`]: a
+    /// manager replaces the record inside a field that stays. Like theirs, these are indexes into
+    /// `Document::revisions`, so code that renumbers or resolves revisions covers them too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ins: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub del: Option<u32>,
+}
+
 /// An inline object anchored at a U+FFFC in the paragraph text.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -118,6 +146,9 @@ pub enum InlineObject {
         /// The source's legacy form definition, as [`InlineObject::Field::form`].
         #[serde(default, skip_serializing_if = "String::is_empty")]
         form: String,
+        /// Data another program keeps with the field outside its code, kept for round trip.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<std::sync::Arc<FieldPayload>>,
     },
     /// The end of the innermost open [`InlineObject::FieldStart`].
     FieldEnd,

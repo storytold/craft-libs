@@ -709,6 +709,7 @@ fn allowed_w(local: &str) -> bool {
             | "delText"
             | "instrText"
             | "fldChar"
+            | "fldData"
             | "fldSimple"
             | "footnoteRef"
             | "endnoteRef"
