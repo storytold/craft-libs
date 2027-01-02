@@ -143,6 +143,23 @@ fn a_style_picked_while_an_empty_field_ends_stays() {
     }
 }
 
+/// An angle that assistive technology sets on the dial in the frame in which the typed angle is canceled stays.
+#[trial]
+fn an_angle_set_on_the_dial_while_the_typed_angle_is_canceled_stays() {
+    let mut s = shown();
+    let field = s.fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| s.fixture.tree().name_of(field.node) == Some("Angle"));
+    let field = field.expect("the Angle field");
+    s.fixture.click(&field).settle();
+    s.fixture.key(Key::A, Modifiers::COMMAND).type_text("70").settle();
+    assert_eq!(s.held.borrow().angle, 70.0, "the typed angle applies");
+    let dial = s.fixture.by_role(Role::SLIDER).into_iter().next().expect("the angle dial");
+    let set = access_request_on(AccessActionKind::SetValue(45.0), &dial);
+    // Setting the dial moves the focus to it. The focus returns to the field in the same frame, so the typing stays open.
+    let focus = access_request_on(AccessActionKind::Focus, &field);
+    s.fixture.frame(vec![set, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
+    assert_eq!(s.held.borrow().angle, 45.0);
+}
+
 #[trial]
 fn a_style_tile_samples_its_parameter_from_the_start_point_outward() {
     let tile = |style, angle| GradientTile::Style { style, angle };

@@ -170,6 +170,22 @@ fn a_web_size_linked_during_a_width_edit_keeps_its_proportions() {
     assert_eq!((now.size, now.percent, now.constrain_proportions), (Some(PixelSize::new(150, 75)), 75.0, true));
 }
 
+/// A percent that is left empty is the one from before the typing, also where the typed percent makes the same pixels and
+/// Constrain proportions is unchecked during the typing.
+#[trial]
+fn a_web_percent_unlinked_during_its_edit_comes_back_exactly() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let [constrain, percent] = ["Constrain proportions", "Percent"].map(|label| fixture.by_label(label).expect("the control"));
+    fixture.click(&percent).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("100.1").idle(4);
+    assert_eq!((current(&host).size, current(&host).percent), (None, 100.1), "the typed percent applies");
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &constrain), access_request_on(AccessActionKind::Focus, &percent)]).idle(4);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(4);
+    let now = current(&host);
+    assert_eq!((now.size, now.percent, now.constrain_proportions), (None, 100.0, false));
+}
+
 #[trial]
 fn initial_exact_size_respects_save_for_webs_side_limit() {
     let mut options = SaveForWebOptions::default();

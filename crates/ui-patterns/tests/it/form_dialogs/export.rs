@@ -1034,3 +1034,22 @@ fn an_export_size_linked_during_a_width_edit_keeps_its_proportions() {
     fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
     assert_eq!((options.borrow().size, options.borrow().lock_aspect), (ExportSize::pixels(100, 100), true));
 }
+
+/// A scale that is left empty is the one from before the typing, also where the typed scale makes the same pixels and
+/// Constrain Proportions is unchecked during the typing.
+#[trial]
+fn an_export_scale_unlinked_during_its_edit_comes_back_exactly() {
+    let mut given = ExportOptions::default();
+    given.size = ExportSize::Scale(100.0);
+    given.lock_aspect = true;
+    let options = Rc::new(RefCell::new(given));
+    let mut fixture = export_as(PixelSize::new(100, 100), &options);
+    let [constrain, scale] = ["Constrain Proportions", "Scale"].map(|label| fixture.by_label(label).expect("the control"));
+    fixture.click(&scale).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("100.1").idle(2);
+    assert_eq!(options.borrow().size, ExportSize::Scale(100.1), "the typed scale applies");
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &constrain), access_request_on(AccessActionKind::Focus, &scale)]).settle();
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+    assert_eq!((options.borrow().size, options.borrow().lock_aspect), (ExportSize::Scale(100.0), false));
+}

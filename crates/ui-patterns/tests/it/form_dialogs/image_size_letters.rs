@@ -113,6 +113,28 @@ fn a_linked_width_set_while_the_height_ends_empty_keeps_its_height() {
     assert_eq!(confirm(&mut fixture, &host).size, PixelSize::new(602, 452));
 }
 
+/// Resample turned off while a typed width is open keeps the pixels of the document when the width is left empty, also
+/// after an earlier edit had changed them.
+#[trial]
+fn a_width_left_empty_after_resample_is_turned_off_keeps_the_pixels_of_the_document() {
+    let mut host = DialogHost::new();
+    #[allow(clippy::redundant_closure, reason = "the builder must be generic over the bind's lifetime")]
+    let dialog = HostedImageSize::new(ImageSizeValues::new(SIZE).pixels_per_inch(100.0).unit(UnitKind::Inches), |values| ImageSize::new(values));
+    host.open(dialog);
+    let host = Rc::new(RefCell::new(host));
+    let mut fixture = open_fixture(&host);
+    type_over(&mut fixture, "Width", "6");
+    fixture.key(Key::Tab, Modifiers::NONE).idle(3);
+    // 12 inches make the 1200 pixels of the document again.
+    type_over(&mut fixture, "Width", "12");
+    let [resample, width] = ["Resample", "Width"].map(|label| fixture.by_label(label).expect("the control"));
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &resample), access_request_on(AccessActionKind::Focus, &width)]).idle(3);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(3);
+    let result = confirm(&mut fixture, &host);
+    assert_eq!((result.resample, result.size), (None, SIZE));
+}
+
 /// Canvas Size was not measured: it keeps taking every character.
 #[trial]
 fn canvas_size_keeps_taking_letters() {

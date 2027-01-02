@@ -387,7 +387,8 @@ impl TextColumnsDialog {
         for (at, event) in events.iter().enumerate() {
             let is_emptied = is_empty && at + 1 == events.len();
             let running = self.runs.iter().position(|run| event.id() == Some(run.id)).map(|at| self.runs.remove(at));
-            let now = (self.edited.clone(), get(self));
+            let previous = self.edited.clone();
+            let now = (previous.clone(), get(self));
             match event {
                 EditEvent::Begin { id, .. } => self.runs.push(FieldRun { id: *id, before: now.clone(), left: now }),
                 EditEvent::Update { id, value } => {
@@ -398,13 +399,13 @@ impl TextColumnsDialog {
                         run.before = (self.edited.clone(), get(self));
                     }
                     match value {
-                        Some(number) if !is_emptied => set(self, Some(*number)),
+                        Some(number) if !is_emptied => self.write(&previous, *number, &set),
                         _ => self.put_back(&run, &get, &set),
                     }
                     run.left = (self.edited.clone(), get(self));
                     self.runs.push(run);
                 }
-                EditEvent::Commit { after: Some(number), .. } | EditEvent::Set { after: Some(number), .. } => set(self, Some(*number)),
+                EditEvent::Commit { after: Some(number), .. } | EditEvent::Set { after: Some(number), .. } => self.write(&previous, *number, &set),
                 EditEvent::Commit { .. } | EditEvent::Cancel { .. } => {
                     if let Some(run) = running {
                         self.put_back(&run, &get, &set);
@@ -415,9 +416,28 @@ impl TextColumnsDialog {
         }
     }
 
-    /// Takes back what the gesture `run` changed. Columns whose count, spacing and widths nothing else changed are again
-    /// exactly the ones from before it, and Line between and Apply to stay as they are now. After a change by another
-    /// number field, only the number of the gesture's own field goes back, unless the other change wrote that number too.
+    /// Writes `number` with `set`, also into the columns that a cancel of each other running gesture gives back, so that
+    /// such a cancel keeps it. `previous` are the columns from before the event. A gesture that something else changed the
+    /// columns after is left alone.
+    fn write(&mut self, previous: &TextColumns, number: f64, set: &impl Fn(&mut Self, Option<f64>)) {
+        set(self, Some(number));
+        let mut runs = std::mem::take(&mut self.runs);
+        for run in &mut runs {
+            let left = TextColumns { line_between: previous.line_between, apply: previous.apply, ..run.left.0.clone() };
+            if left == *previous {
+                let now = std::mem::replace(&mut self.edited, run.before.0.clone());
+                set(self, Some(number));
+                run.before.0 = std::mem::replace(&mut self.edited, now);
+                run.left.0 = self.edited.clone();
+            }
+        }
+        self.runs = runs;
+    }
+
+    /// Takes back what the gesture `run` changed. Columns whose count, spacing and widths only number fields changed are
+    /// again the ones from before it, with the numbers that the other fields wrote. Line between and Apply to stay as they
+    /// are now. After another change, only the number of the gesture's own field goes back, unless that change wrote it
+    /// too.
     fn put_back(&mut self, run: &FieldRun, get: impl Fn(&Self) -> Option<f64>, set: impl Fn(&mut Self, Option<f64>)) {
         // `columns` with the choices that no number field edits.
         let with_choices =

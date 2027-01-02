@@ -238,10 +238,11 @@ impl LinkedSize {
         }
     }
 
-    /// Writes `part` as it is, without the limits and the link of a typed number.
+    /// Writes `part` as it is, without the limits and the link of a typed number. While Resample is off, the size keeps the
+    /// opening pixels.
     pub(super) fn put(&mut self, part: SizePart) {
         let SizePart { current, ppi, typed, edited_side, multiple_sides_edited } = part;
-        self.current = current;
+        self.current = if self.resampling { current } else { self.original };
         self.ppi = ppi;
         self.typed = typed;
         self.edited_side = edited_side;

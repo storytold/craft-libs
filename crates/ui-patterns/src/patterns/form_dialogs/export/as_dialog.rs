@@ -172,10 +172,12 @@ impl SizeEdit {
         let current = now.size.output(source);
         let opening = start.size.output(source);
         let merged = merged_pixels(opening, left.size.output(source), current, left.lock && now.lock);
-        if merged == current {
+        // Two scales can give the same pixels, so a stored size that nothing else changed comes back as it was.
+        let is_unchanged = now.size == left.size;
+        if merged == current && !is_unchanged {
             return *now;
         }
-        let mut next = if merged == opening {
+        let mut next = if is_unchanged || merged == opening {
             SizeEdit { lock: now.lock, ..*start }
         } else {
             SizeEdit { size: ExportSize::pixels(merged.width, merged.height), ..*now }

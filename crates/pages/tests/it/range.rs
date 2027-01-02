@@ -212,6 +212,25 @@ fn a_page_set_after_a_deletion_in_one_frame_changes_the_range() {
     }
 }
 
+/// Assistive technology sets From past To in the frame in which the typing in To begins. Deleting the typed page gives To
+/// the page that From raised it to.
+#[trial]
+fn a_first_page_set_as_the_typing_in_the_last_begins_stays() {
+    let start = PageRange { scope: PageScope::Range, from: 2, to: Some(5), subset: Subset::All };
+    let (mut fixture, range) = range_fixture(start);
+    let mut fields = fixture.by_role(Role::SPIN_BUTTON).into_iter();
+    let from = fields.next().expect("the From field");
+    let to = fields.next().expect("the To field");
+    fixture.click(&to).key(Key::A, Modifiers::COMMAND).settle();
+    let set = access_request_on(AccessActionKind::SetValue(8.0), &from);
+    let focus = access_request_on(AccessActionKind::Focus, &to);
+    fixture.frame(vec![set, focus, egui::Event::Text("10".to_owned())]).settle();
+    assert_eq!(range().from, 8, "From takes the page that was set");
+    assert_ne!(range().to, Some(8), "the page typed into To applies");
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(range(), PageRange { from: 8, to: Some(8), ..start });
+}
+
 /// In a document dialog the page range options read as production's: the heading over a column of radio buttons, the
 /// page fields ending in "of N", and no Subset where the dialog keeps it in a row of its own.
 #[trial]

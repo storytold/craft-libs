@@ -143,6 +143,36 @@ fn a_line_between_checked_during_a_number_edit_stays() {
     assert_eq!(*dialog.borrow().edited(), TextColumns { line_between: Some(true), ..columns });
 }
 
+/// A width that assistive technology sets while a typed number is open stays when the field is left empty, and the other
+/// column gives up the difference from its own width.
+#[trial]
+fn a_width_set_during_a_number_edit_stays_with_the_columns_from_before() {
+    let columns = TextColumns {
+        count: Some(2),
+        spacing: Some(36.0),
+        widths: vec![(100.0, 36.0), (332.0, 0.0)],
+        equal_width: Some(false),
+        ..TextColumns::default()
+    };
+    let dialog = Rc::new(RefCell::new(TextColumnsDialog::new(columns.clone()).word(468.0)));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(2);
+    let number = fixture.by_role(Role::SPIN_BUTTON)[0];
+    fixture.click(&number).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+    assert_eq!(dialog.borrow().edited().count, Some(3), "the typed number applies");
+    let width = fixture.by_role(Role::SPIN_BUTTON)[1];
+    let set = access_request_on(AccessActionKind::SetValue(120.0), &width);
+    fixture.frame(vec![set, access_request_on(AccessActionKind::Focus, &number)]).settle();
+    assert_eq!(dialog.borrow().edited().widths.first(), Some(&(120.0, 36.0)), "the width applies to the three columns");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+    assert_eq!(*dialog.borrow().edited(), TextColumns { widths: vec![(120.0, 36.0), (312.0, 0.0)], ..columns });
+}
+
 /// Tab reaches a preset thumbnail and draws a focus ring on it.
 #[trial]
 fn a_focused_preset_thumbnail_draws_a_focus_ring() {

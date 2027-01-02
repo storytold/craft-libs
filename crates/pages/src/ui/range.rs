@@ -5,7 +5,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{Codec, EditEvents, GestureId, GesturePhase, NotAValue, NumberCodec};
+use craft_behavior::{Codec, EditEvent, EditEvents, GestureId, GesturePhase, Mixed, NotAValue, NumberCodec};
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::{
@@ -269,7 +269,13 @@ impl PageEdit {
     ) -> Ends {
         for event in events.filter_map_or_cancel(|page| page) {
             let id = event.id();
-            let fresh = PageRun { id, shown: shown(now), start: now, left: now };
+            // A cancel and deleted text report the page that the field showed when the edit began. The other field can
+            // change the pages in the same pass.
+            let opening = match &event {
+                EditEvent::Begin { before: Mixed::Same(page), .. } => page.round() as usize,
+                _ => shown(now),
+            };
+            let fresh = PageRun { id, shown: opening, start: now, left: now };
             let mut run = self.0.filter(|run| id.is_some() && run.id == id).unwrap_or(fresh);
             // A page that another edit changed in the meantime stays.
             if now.from != run.left.from {

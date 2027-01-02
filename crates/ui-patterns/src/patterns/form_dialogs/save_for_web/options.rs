@@ -1259,7 +1259,10 @@ impl WebSize {
         let original = sides.original();
         let link = SizePart::merged(&start.link, &left.link, &now.link, left.linked && now.linked);
         let pixels = link.pixels();
-        let (size, percent) = if pixels == now.link.pixels() {
+        // Two percents can give the same pixels, so a stored size that nothing else changed comes back as it was.
+        let (size, percent) = if (now.size, now.percent) == (left.size, left.percent) {
+            (start.size, start.percent)
+        } else if pixels == now.link.pixels() {
             (now.size, now.percent)
         } else if pixels == start.link.pixels() {
             (start.size, start.percent)

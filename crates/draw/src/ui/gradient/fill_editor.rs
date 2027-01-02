@@ -173,10 +173,15 @@ impl<'a> GradientFillEditor<'a> {
             Row::new().show(ui, |ui, _| {
                 Text::new(words.angle.clone()).show(ui);
                 let dial = AngleDial::new(Bind::given(now.angle)).label(words.angle.clone()).range(ANGLE_RANGE).show(ui);
+                let before_dial = fill.angle;
                 absorb(&mut events, &mut fill, dial.events, |fill, angle| fill.angle = angle);
                 let field =
                     NumberField::new(words.angle.clone(), Bind::given(Some(now.angle))).unit_kind(UnitKind::Degrees).range(ANGLE_RANGE).show(ui);
                 let part = cx.memory_at::<EditedPart<f64>>("angle");
+                // The dial edits the same angle, so a cancel in the field keeps an angle that the dial set.
+                if fill.angle != before_dial {
+                    part.take_in(&fill.angle, |_, _, now| *now);
+                }
                 events.extend(part.lift(&field.edit.events, field.empty_draft, &mut fill, |fill| &mut fill.angle, |fill, angle| fill.angle = angle));
             });
             Row::new().show(ui, |ui, _| {
