@@ -20,9 +20,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whether the draft in the field is typed text or one that the list put there. New `Cx::focus_on_loan`, for a component
   that treats a focus it has only for its open list differently.
 - New `focus::resting`, for an app whose own widget takes the focus and gives it back later: it names the stop the focus
-  belongs to, where egui's `Memory::focused` names the field that has it on loan. New `focus::on_loan`. A key held since
-  before the press on the arrow types nothing in the field, and a dock's current panel stays as it was:
-  `DockAreaOutput::focused` is `None` for a focus on loan.
+  belongs to, where egui's `Memory::focused` names the field that has it on loan. New `focus::on_loan`, which is false
+  once the field holds typed text.
+- A key held since before the press on the arrow, or past the end of the list, reaches neither the field, its list nor the
+  control that gets the focus back; only a command's Cmd or Ctrl chord goes on repeating.
+- A dock's current panel stays as it was: `DockAreaOutput::focused` is `None` for a focus on loan. A menu command for a
+  view that is shown twice goes to the one that had the focus last, and a focus on loan does not count.
 - A popover with such a field in it does not close when the field gives the focus back: for `Dismiss::focus_left`, a
   borrowed focus counts as where its lender is. A dialog, popover, panel or menu bar that takes the focus meanwhile gives
   it back to the lender, or to the field while that holds typed text. A text field that lends its focus applies its typed

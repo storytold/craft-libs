@@ -5,7 +5,7 @@ use super::combo_list::list_open;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, PartKey};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, CommandSet, Entry, MemoProps, MemoView, Show as _, ShowContainer as _, Tracked, bind_tracked};
+use craft_ui::contract::{Bind, CommandSet, Entry, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Tracked, bind_tracked};
 use craft_ui::layout_components::Stack;
 use craft_ui::pickers::ComboBox;
 use craft_ui::popover::Popover;
