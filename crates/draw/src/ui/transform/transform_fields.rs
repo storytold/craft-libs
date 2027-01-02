@@ -562,6 +562,8 @@ pub struct TransformFields<'a> {
     length_steps: Option<fn(UnitKind) -> f64>,
     /// The unit of a number typed without one, set by [`bare_lengths`](Self::bare_lengths).
     bare_lengths: Option<fn(UnitKind) -> Option<UnitKind>>,
+    /// What the number fields say about their values, set by [`note`](Self::note).
+    note: Option<Label>,
 }
 
 impl<'a> TransformFields<'a> {
@@ -593,6 +595,7 @@ impl<'a> TransformFields<'a> {
             position_decimals: None,
             length_steps: None,
             bare_lengths: None,
+            note: None,
         }
     }
 
@@ -747,6 +750,15 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// A note about the values the fields show, such as that the measured bounds are approximate. Each number field
+    /// shows it as its tooltip and carries it as its accessible description, so it is read with the field that has
+    /// the focus; the fields have no tooltip of their own. The reference point, the link and the other controls keep
+    /// theirs. Without it nothing changes.
+    pub fn note(mut self, note: impl Into<Label>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
     /// Shows the fields.
     pub fn show(self, ui: &mut Ui) -> TransformFieldsOutput {
         let TransformFields {
@@ -775,6 +787,7 @@ impl<'a> TransformFields<'a> {
             position_decimals,
             length_steps,
             bare_lengths,
+            note,
         } = self;
         let env = Env::of(ui);
         let mut cells = Cells {
@@ -805,6 +818,7 @@ impl<'a> TransformFields<'a> {
             position_decimals,
             length_steps,
             bare_lengths,
+            note,
             out: Out::default(),
         };
         let response = if bar {
@@ -873,6 +887,7 @@ struct Cells<'a> {
     position_decimals: Option<fn(UnitKind) -> usize>,
     length_steps: Option<fn(UnitKind) -> f64>,
     bare_lengths: Option<fn(UnitKind) -> Option<UnitKind>>,
+    note: Option<Label>,
     out: Out,
 }
 
@@ -1014,6 +1029,8 @@ impl Cells<'_> {
         let mut link_pressed = false;
         let mut stepped = false;
         let shown_value = (!pass.blank).then_some(current);
+        // Resolved here, so the description is in the scope's language as the tooltip is.
+        let note = self.note.as_ref().map(|note| cx.env.resolve(note));
         Field::new(name.clone()).id_salt(field.key()).enabled(self.enabled).side(side).sizing(sizing).show(ui, |ui, _| {
             let mut number = NumberField::new(name.clone(), Bind::given(shown_value))
                 .range(-bound..=bound)
@@ -1032,6 +1049,9 @@ impl Cells<'_> {
             }
             if let Some(target) = self.edit_target {
                 number = number.edit_target(target);
+            }
+            if let Some(note) = &note {
+                number = number.tooltip(note.clone()).description(note.as_str());
             }
             let shown = number.show(ui);
             events = shown.edit.events.clone();

@@ -73,6 +73,7 @@ pub(crate) mod transform_session;
 pub(crate) mod symmetry;
 pub(crate) mod transform_bar;
 pub(crate) mod transform_fields;
+pub(crate) mod transform_fields_note;
 pub(crate) mod transform_interpolation_label;
 
 // draw-presets

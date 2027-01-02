@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: the transform fields can carry a note
+
+- `TransformFields::note(text)` gives every number field of the pattern (X, Y, W, H, the angle and the two skews) the
+  text as its tooltip and its accessible description: a host says there that the measured bounds are approximate. The
+  fields have no tooltip of their own, and the other controls keep theirs.
+- Fields without a note are unchanged.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
