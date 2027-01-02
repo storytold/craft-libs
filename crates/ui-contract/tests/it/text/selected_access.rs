@@ -2708,7 +2708,8 @@ fn a_clipboard_paste_at_the_character_limit_preserves_unselected_text() {
 fn an_ime_commit_at_the_character_limit_keeps_the_text_around_it() {
     let preedit = |composing: &str| Event::Ime(egui::ImeEvent::Preedit { text: composing.into(), active_range_chars: None });
     let commit = || Event::Ime(egui::ImeEvent::Commit("XYZW".into()));
-    let cases: [(&str, fn(Id) -> Vec<Event>); _] =
+    type Case = (&'static str, fn(Id) -> Vec<Event>);
+    let cases: [Case; _] =
         [("alone", |_| Vec::new()), ("before a replacement", |id| request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("Q")))];
     for (name, behind) in cases {
         for (limit, (anchor, focus), expected) in [(7, (1, 3), "BXYZore"), (7, (3, 1), "BXYZore"), (7, (1, 1), "BXefore"), (6, (1, 1), "Before")] {
