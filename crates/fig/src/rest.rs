@@ -181,6 +181,8 @@ mod image_filter_tests;
 #[cfg(test)]
 mod library_variant_tests;
 #[cfg(test)]
+mod prop_row_tests;
+#[cfg(test)]
 mod swap_tests;
 #[cfg(test)]
 mod tests;
@@ -428,6 +430,9 @@ struct Mapper<'a> {
     override_scopes: BTreeMap<String, Rc<OverrideScope>>,
     /// Entries held by `override_scopes` (bounded by `max_nodes` together).
     override_scope_entries: usize,
+    /// The properties each main or component set defines, by original definition, read when an
+    /// instance first needs them (at most one entry per definition in the file).
+    defined_props: BTreeMap<String, Rc<BTreeSet<String>>>,
     /// Component-bearing branches of the file's internal canvases (cached library definitions).
     library_contexts: Vec<Value>,
     /// Layers visited while scanning internal canvases, across all of them.
@@ -526,6 +531,7 @@ impl<'a> Mapper<'a> {
             sets: Obj::new(),
             override_scopes: BTreeMap::new(),
             override_scope_entries: 0,
+            defined_props: BTreeMap::new(),
             library_contexts: Vec::new(),
             library_scan_count: 0,
             warnings: craft_figma_rest::Warnings::default(),
