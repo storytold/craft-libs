@@ -1491,6 +1491,7 @@ dependencies = [
  "craft-csv",
  "craft-cutout",
  "craft-dav",
+ "craft-dcl",
  "craft-dds",
  "craft-deckcraft-format",
  "craft-design-lint",
