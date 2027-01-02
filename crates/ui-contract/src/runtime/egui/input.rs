@@ -206,7 +206,8 @@ impl HeldInput {
 
     /// Gives the events this frame's input hook held the frame's input time `now`, which the begin hook reads.
     pub(crate) fn stamp(&mut self, now: f64) {
-        for arrived in &mut self.events {
+        let handed = self.handed.iter_mut().flat_map(|(_, events)| events);
+        for arrived in self.events.iter_mut().chain(handed) {
             if arrived.at.is_none() {
                 arrived.at = Some(now);
             }

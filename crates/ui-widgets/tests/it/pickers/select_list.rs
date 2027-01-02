@@ -613,6 +613,38 @@ fn a_wheel_turn_and_typed_text_in_one_pass_preview_the_entry_enter_picks() {
     assert_eq!(*value.borrow(), previewed, "Enter picks the entry the field previewed");
 }
 
+/// The letters typed right behind the key that opens a searchable list in the same window are all in its search field, one in
+/// a frame or all in the frame of the key.
+#[trial]
+fn letters_typed_as_a_searchable_list_opens_are_in_its_search_field() {
+    use std::cell::RefCell;
+    for together in [false, true] {
+        let value = Rc::new(RefCell::new(1u8));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let entries = [Entry::new(1u8, "Bat"), Entry::new(2u8, "Hat"), Entry::new(3u8, "Cat")];
+            Select::new("Pick", Bind::bound(&mut *held.borrow_mut()), &entries).searchable().show(ui);
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let mut frames = vec![vec![key_press(Key::Enter, Modifiers::NONE), key_release(Key::Enter, Modifiers::NONE)]];
+        for (key, typed) in [(Key::C, "c"), (Key::A, "a"), (Key::T, "t")] {
+            frames.push(vec![key_press(key, Modifiers::NONE), text(typed), key_release(key, Modifiers::NONE)]);
+        }
+        if together {
+            frames = vec![frames.concat()];
+        }
+        for events in frames {
+            fixture.frame(events);
+        }
+        fixture.settle();
+        assert!(list_open(&mut fixture), "together: {together}: Enter opens the list");
+        assert!(fixture.texts().iter().any(|shown| shown.text == "cat"), "together: {together}: the search field shows every letter");
+        fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*value.borrow(), 3, "together: {together}: the list picks the match");
+    }
+}
+
 /// Over a list a search query narrows, the wheel steps over the entries the query leaves shown: a notch passes the
 /// hidden ones, so the wheel keeps moving, and Enter picks the entry the field shows.
 #[trial]

@@ -398,6 +398,29 @@ fn a_click_on_a_key_reports_it_and_a_drag_does_not() {
     assert!(matches!(dragged.borrow().changes.last(), Some(SelectionChange::Clear)));
 }
 
+/// Arrows that arrive in one frame count once each: two presses of Right select the key after the next one, more stop at the
+/// last key, and three of Shift+Right move the selected key three frames in one edit.
+#[trial]
+fn every_arrow_press_of_a_frame_steps_or_moves_a_lanes_keys() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::key_press;
+    let presses = |key: Key, mods: Modifiers, count: usize| -> Vec<egui::Event> {
+        (0..count).flat_map(|_| [key_press(key, mods), key_release(key, mods)]).collect()
+    };
+    let (mut fixture, seen) = lane_in(None, None);
+    let first = key_at(&fixture, 1.0);
+    fixture.click(&first).settle();
+    assert_eq!(seen.borrow().selection.items, vec![KeyframeId::new(1)], "the click selects the first key");
+    fixture.frame(presses(Key::ArrowRight, Modifiers::NONE, 2)).settle();
+    assert_eq!(seen.borrow().selection.items, vec![KeyframeId::new(3)], "two presses go two keys on");
+    fixture.frame(presses(Key::ArrowLeft, Modifiers::NONE, 1)).frame(presses(Key::ArrowRight, Modifiers::NONE, 5)).settle();
+    assert_eq!(seen.borrow().selection.items, vec![KeyframeId::new(3)], "more presses than keys stop at the last one");
+    assert!(seen.borrow().deltas.is_empty(), "selecting moves no key");
+    fixture.hold(Modifiers::SHIFT);
+    fixture.frame(presses(Key::ArrowRight, Modifiers::SHIFT, 3)).settle();
+    assert_eq!(seen.borrow().deltas, vec![FrameRate::FPS_24.tick_of(3)], "three presses with Shift are one move of three frames");
+}
+
 /// A lane on its own resolves its marquee: a sweep over two keys selects them, as the lane's own output.
 #[trial]
 fn a_marquee_on_a_lane_on_its_own_selects_the_keys_it_covers() {

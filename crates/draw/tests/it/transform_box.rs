@@ -19,6 +19,7 @@ use craft_ui::dialog::Dialog;
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Shape, Vec2};
@@ -690,6 +691,23 @@ fn the_arrows_move_the_whole_box_after_a_handle_drag_leaves_focus_on_the_handle(
     let after = h.state().quad;
     for (a, b) in before.iter().zip(&after) {
         assert!((b.x - a.x - 1.0).abs() < 1e-6 && (b.y - a.y).abs() < 1e-6, "every corner moved one unit right: {before:?} -> {after:?}");
+    }
+}
+
+/// Ten presses of Right and one of Up that arrive in one frame move the box by all of them.
+#[trial]
+fn the_box_moves_by_every_arrow_press_of_a_frame() {
+    let mut h = harness(BoxState::from_rect(RECT), |config| config.rules = free_rules());
+    drag(&mut h, Point::new(300.0, 220.0), Point::new(320.0, 240.0));
+    let before = h.state().quad;
+    let mut events = Vec::new();
+    for key in [Key::ArrowRight; 10].into_iter().chain([Key::ArrowUp]) {
+        events.extend([key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)]);
+    }
+    h.fixture.frame(events).settle();
+    let after = h.state().quad;
+    for (a, b) in before.iter().zip(&after) {
+        assert!((b.x - a.x - 10.0).abs() < 1e-6 && (b.y - a.y + 1.0).abs() < 1e-6, "ten right and one up: {before:?} -> {after:?}");
     }
 }
 

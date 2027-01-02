@@ -376,6 +376,128 @@ fn with_no_session_control_the_arrows_and_enter_reach_the_tool_with_nothing_focu
     assert!(matches!(seen[..], [ToolKey::Nudge { .. }, ToolKey::Submit]), "{seen:?}");
 }
 
+/// A press of `key` and its release.
+fn tap(key: Key) -> [egui::Event; 2] {
+    [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)]
+}
+
+/// The nudges the tool got: the direction, and whether Shift was held.
+fn nudges(canvas: &ToolFixture<Taker>) -> Vec<(f32, f32, bool)> {
+    let nudge = |key: &ToolKey| match key {
+        ToolKey::Nudge { direction, mods, .. } => Some((direction.x, direction.y, mods.shift)),
+        _ => None,
+    };
+    canvas.tool().seen.iter().filter_map(nudge).collect()
+}
+
+/// Every arrow press that arrives in one frame is a nudge of the tool, in the order of the presses and with the modifiers
+/// of each. So is every auto-repeat of a held arrow. Later frames without a press add none.
+#[trial]
+fn every_arrow_press_of_a_frame_is_a_nudge_in_order() {
+    let (right, left, up) = ((1.0, 0.0, false), (-1.0, 0.0, false), (0.0, -1.0, false));
+    let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+    let far = [
+        key_press(Key::ArrowRight, none),
+        key_release(Key::ArrowRight, none),
+        egui::Event::ModifiersChanged(shift),
+        key_press(Key::ArrowRight, shift),
+        key_release(Key::ArrowRight, shift),
+        egui::Event::ModifiersChanged(none),
+    ];
+    let held = [
+        key_press(Key::ArrowRight, none),
+        key_repeat(Key::ArrowRight, none),
+        key_repeat(Key::ArrowRight, none),
+        key_repeat(Key::ArrowRight, none),
+        key_release(Key::ArrowRight, none),
+    ];
+    let cases = [
+        ("one", tap(Key::ArrowRight).to_vec(), vec![right]),
+        ("ten", [Key::ArrowRight; 10].into_iter().flat_map(tap).collect(), vec![right; 10]),
+        ("back", [Key::ArrowRight, Key::ArrowRight, Key::ArrowLeft].into_iter().flat_map(tap).collect(), vec![right, right, left]),
+        ("two ways", [Key::ArrowRight, Key::ArrowUp].into_iter().flat_map(tap).collect(), vec![right, up]),
+        ("with Shift", far.to_vec(), vec![right, (1.0, 0.0, true)]),
+        ("held", held.to_vec(), vec![right; 4]),
+    ];
+    for (name, events, expected) in cases {
+        for focused in [false, true] {
+            let (mut canvas, ..) = session(false);
+            canvas.fixture().settle();
+            if focused {
+                canvas.fixture().key(Key::Tab, none).settle();
+                assert_eq!(canvas.fixture().focused(), Some(canvas.canvas_id()), "{name}: Tab focuses the canvas");
+            }
+            canvas.fixture().frame(events.clone()).settle();
+            assert_eq!(nudges(&canvas), expected, "{name}, focused: {focused}");
+            canvas.fixture().idle(3);
+            assert_eq!(nudges(&canvas), expected, "{name}, focused: {focused}, after idle frames");
+        }
+    }
+}
+
+/// The arrows pressed in the frame whose Tab moves the focus to the canvas are nudges too.
+#[trial]
+fn arrows_in_the_frame_that_focuses_the_canvas_are_nudges() {
+    let (mut canvas, ..) = session(false);
+    canvas.fixture().settle();
+    canvas.fixture().frame([Key::Tab, Key::ArrowRight, Key::ArrowRight].into_iter().flat_map(tap).collect()).settle();
+    assert_eq!(canvas.fixture().focused(), Some(canvas.canvas_id()), "Tab focuses the canvas");
+    assert_eq!(nudges(&canvas), [(1.0, 0.0, false); 2]);
+}
+
+/// An arrow, a command's key and an arrow in one frame are a move, the command and a move: the command runs after the first
+/// move and before the second.
+#[trial]
+fn a_command_between_two_arrows_of_a_frame_runs_between_the_moves() {
+    let step = CommandRef::new("canvasTrial.step");
+    let keys = [(Key::Z, Modifiers::COMMAND, CommandRef::from(EditCommands::Undo)), (Key::G, Modifiers::NONE, step.clone())];
+    for (key, mods, command) in keys {
+        for focused in [false, true] {
+            let case = format!("{key:?}, focused: {focused}");
+            let (mut canvas, ..) = session(false);
+            let def = CommandDef::new(step.clone(), "Step", Scope::app()).with_default(Binding::parse("G").expect("the trial's chord parses"));
+            canvas.fixture().commands(CommandInput::new().catalog(AppCatalog::new(vec![def], 1).expect("the trial's catalog is valid")));
+            canvas.fixture().settle();
+            if focused {
+                canvas.fixture().key(Key::Tab, Modifiers::NONE).settle();
+            }
+            take_output(canvas.fixture().ctx());
+            let mut events = tap(Key::ArrowRight).to_vec();
+            events.extend([key_press(key, mods), key_release(key, mods)]);
+            events.extend(tap(Key::ArrowRight));
+            let mut ran = Vec::new();
+            // Within a frame the commands run before the tool gets its keys.
+            for events in [events, Vec::new(), Vec::new(), Vec::new(), Vec::new()] {
+                let before = nudges(&canvas).len();
+                canvas.fixture().frame(events);
+                ran.extend(take_output(canvas.fixture().ctx()).fired.iter().filter(|fired| fired.command.id == command.id).map(|_| "command"));
+                ran.extend(vec!["move"; nudges(&canvas).len() - before]);
+            }
+            assert_eq!(ran, ["move", "command", "move"], "{case}");
+        }
+    }
+}
+
+/// A crop frame moves by every arrow press of a frame, and an Enter behind them applies the frame they moved.
+#[trial]
+fn a_crop_frame_moves_by_every_arrow_of_a_frame_before_enter_applies_it() {
+    let (mut canvas, crop, reports) = session(true);
+    let start = crop.borrow().rect;
+    canvas.fixture().settle();
+    canvas.fixture().frame([Key::ArrowRight; 10].into_iter().flat_map(tap).collect()).settle();
+    assert_eq!(crop.borrow().rect, start + craft_behavior::kurbo::Vec2::new(10.0, 0.0), "ten presses move the frame by ten");
+    let keys = [Key::ArrowDown, Key::ArrowDown, Key::Enter];
+    let mut events: Vec<egui::Event> = keys.into_iter().flat_map(tap).collect();
+    for _ in 0..5 {
+        canvas.fixture().frame(std::mem::take(&mut events));
+        if reports.get().0 {
+            break;
+        }
+    }
+    assert_eq!(reports.get(), (true, false), "Enter applies");
+    assert_eq!(crop.borrow().rect, start + craft_behavior::kurbo::Vec2::new(10.0, 2.0), "both moves came before it");
+}
+
 /// A nudge carries the keys held when its arrow went down, in the order of the frame's events: a key let go after the
 /// arrow in the same frame was held with it, and one pressed after it was not.
 #[trial]

@@ -460,6 +460,68 @@ fn typing_after_the_keys_open_a_searchable_select_searches_its_list() {
     }
 }
 
+/// The letters typed right behind the key that opens a searchable select are all in its search field, in their order: while
+/// the list's window waits for the focus they still arrive in the palette. They come one in a frame, two in a frame, or in
+/// the frame of the key itself, and none runs a command of the main window.
+#[trial]
+fn letters_typed_while_a_searchable_list_opens_are_in_its_search_field() {
+    let letter = |key: Key| [key_press(key, Modifiers::NONE), text(&key.name().to_lowercase()), key_release(key, Modifiers::NONE)];
+    for os in EVERY_OS {
+        for opener in [Key::Enter, Key::Space] {
+            for (in_a_frame, with_opener) in [(1, false), (2, false), (ARIAL.len(), false), (1, true), (ARIAL.len(), true)] {
+                let case = format!("{os:?} {opener:?}, {in_a_frame} letters in a frame, the first with the opener: {with_opener}");
+                let bed = Palette::new(os, Control::Searchable);
+                bed.key(Key::Tab, Modifiers::NONE);
+                let mut first = vec![key_press(opener, Modifiers::NONE)];
+                if opener == Key::Space {
+                    first.push(text(" "));
+                }
+                first.push(key_release(opener, Modifiers::NONE));
+                let mut frames: Vec<Vec<Event>> = ARIAL.chunks(in_a_frame).map(|keys| keys.iter().copied().flat_map(letter).collect()).collect();
+                if with_opener {
+                    first.append(&mut frames.remove(0));
+                }
+                frames.insert(0, first);
+                for events in frames {
+                    bed.windows.send(bed.focused.get(), events);
+                    bed.frame();
+                }
+                bed.frames(PAST_THE_WAIT);
+                let popup = bed.popup().unwrap_or_else(|| panic!("{case}: the list is open"));
+                assert_eq!(bed.focused.get(), popup, "{case}: the search field's window has the focus");
+                assert!(bed.text_at(popup, "arial").is_some(), "{case}: the search field shows every letter");
+                bed.type_keys(&[Key::ArrowDown, Key::Enter]);
+                bed.frames(PAST_THE_WAIT);
+                assert_eq!((bed.font().as_str(), bed.popup(), bed.ran.get()), ("Arial", None, 0), "{case}");
+            }
+        }
+    }
+}
+
+/// The release of the key that opened the list goes to the palette, which read its press, and the letter in the same frame
+/// goes to the search field. The palette's own keys work again after the list closes.
+#[trial]
+fn the_opening_keys_release_stays_in_the_palette() {
+    for os in EVERY_OS {
+        let bed = Palette::new(os, Control::Searchable);
+        bed.key(Key::Tab, Modifiers::NONE);
+        bed.windows.send(bed.palette.get(), vec![key_press(Key::Enter, Modifiers::NONE)]);
+        bed.frame();
+        let events =
+            vec![key_press(Key::U, Modifiers::NONE), text("u"), key_release(Key::Enter, Modifiers::NONE), key_release(Key::U, Modifiers::NONE)];
+        bed.windows.send(bed.focused.get(), events);
+        bed.frames(PAST_THE_WAIT);
+        let popup = bed.popup().expect("the list stays open");
+        assert!(bed.text_at(popup, "u").is_some(), "{os:?}: the search field shows the letter");
+        bed.type_keys(&[Key::ArrowDown, Key::Enter]);
+        bed.frames(PAST_THE_WAIT);
+        assert_eq!((bed.font().as_str(), bed.popup()), ("Univers", None), "{os:?}: the list picks the match");
+        bed.type_keys(&[Key::Enter]);
+        bed.frames(PAST_THE_WAIT);
+        assert!(bed.popup().is_some(), "{os:?}: Enter in the palette opens the list again");
+    }
+}
+
 /// The search field gets the system's focus also where no window reports it as the list opens: once the palette reports it
 /// again.
 #[trial]

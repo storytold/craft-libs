@@ -171,6 +171,13 @@ fn selected_warp_anchors_move_together_by_drag_and_arrow() {
         assert_eq!(nudged.points[index] - dragged.points[index], delta);
     }
     assert_eq!(nudged.points[0], before.points[0]);
+    // Three presses in one frame move them three times as far.
+    let (press, release) = (craft_ui::testing::input::key_press, craft_ui::testing::focus::key_release);
+    h.fixture.frame((0..3).flat_map(|_| [press(Key::ArrowRight, Modifiers::NONE), release(Key::ArrowRight, Modifiers::NONE)]).collect()).settle();
+    let last = h.mesh();
+    for index in selected {
+        assert!((last.points[index] - nudged.points[index] - delta * 3.0).hypot() < 1e-6, "every press moves the group");
+    }
 }
 
 #[trial]

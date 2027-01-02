@@ -215,6 +215,60 @@ fn a_cancelled_composition_deletes_the_selected_text() {
     ]);
 }
 
+/// Text that is typed beside a composition stays, in the order in which it arrived, also where one frame brings both. Text
+/// typed while a composition runs takes the place of its marked text, and the end that the host still sends for it inserts
+/// nothing more.
+#[trial]
+fn text_typed_beside_a_composition_stays_in_order() {
+    let typed = |text: &str| Event::Text(text.to_owned());
+    let marked = |text: &str| Event::Ime(preedit(text));
+    let done = |text: &str| Event::Ime(commit(text));
+    let cases: [(&[&[Event]], &str); _] = [
+        // Typed before the composition starts.
+        (&[&[typed("3"), marked("7")], &[marked(""), done("7")]], "37"),
+        (&[&[typed("3"), typed("4"), marked("7")], &[done("7")]], "347"),
+        (&[&[typed("3"), marked("7")], &[marked("")]], "3"),
+        (&[&[typed("3"), marked("7"), marked(""), done("7")]], "37"),
+        (&[&[Event::Paste("5".to_owned()), marked("7")], &[done("7")]], "57"),
+        // Typed before text that is committed with nothing marked.
+        (&[&[typed("3"), done("7")]], "37"),
+        (&[&[typed("3"), done("7"), typed("4")]], "374"),
+        // Typed while the composition runs, and its end in a later frame or in the same one.
+        (&[&[marked("7")], &[typed("8")], &[done("")]], "8"),
+        (&[&[marked("7")], &[typed("8")], &[done("8")]], "8"),
+        (&[&[marked("7")], &[typed("8"), done("")]], "8"),
+        (&[&[marked("7")], &[typed("8"), done("8")]], "8"),
+        (&[&[marked("7"), typed("7"), done("7")]], "7"),
+        // The next composition starts behind it.
+        (&[&[marked("7")], &[typed("7"), marked("8")], &[marked(""), done("8")]], "78"),
+        (&[&[marked("7")], &[typed("7")], &[marked("7")], &[done("7")]], "77"),
+    ];
+    for (row, (frames, insert)) in cases.into_iter().enumerate() {
+        let (kind, selected) = field_of_row(row);
+        let case = format!("{kind:?}, {selected:?}, {frames:?}");
+        let mut typing = Typing::new(kind, selected);
+        for events in frames {
+            typing.fixture.frame(events.to_vec()).settle();
+        }
+        assert_eq!(typing.text(), selected.with(insert), "{case}");
+        typing.fixture.type_text("9").settle();
+        assert_eq!(typing.text(), selected.with(&format!("{insert}9")), "typing after {case}");
+        assert_eq!(typing.value(), typing.text(), "the app's value after {case}");
+    }
+}
+
+/// A Backspace before a composition in the same frame deletes the text that stood there, and leaves the composed text.
+#[trial]
+fn a_backspace_before_a_composition_deletes_the_text_before_it() {
+    for (kind, selected) in FIELDS {
+        let mut typing = Typing::new(kind, selected);
+        typing.fixture.frame(vec![Event::Text("35".to_owned())]).settle();
+        typing.fixture.frame(vec![key_press(Key::Backspace, Modifiers::NONE), Event::Ime(preedit("7"))]).settle();
+        typing.send(&[&[preedit(""), commit("7")]]);
+        assert_eq!((typing.text(), typing.value()), (selected.with("37"), selected.with("37")), "{kind:?}, {selected:?}");
+    }
+}
+
 /// One Undo takes back the composed text and brings back the text it replaced, however long the composition rested.
 #[trial]
 fn one_undo_brings_back_the_text_a_composition_replaced() {

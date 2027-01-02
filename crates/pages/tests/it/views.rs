@@ -1758,6 +1758,31 @@ fn arrows_go_to_the_next_page_and_scroll_a_line_in_a_continuous_view() {
     assert!(longer > plain, "a longer key line scrolls farther: {longer} against {plain}");
 }
 
+/// Arrows that arrive in one frame turn and scroll the view once each: three presses of Right go three pages on, and three
+/// of Down scroll three lines.
+#[trial]
+fn every_arrow_press_of_a_frame_turns_or_scrolls_the_view() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::key_press;
+    let presses = |key: Key, count: usize| -> Vec<egui::Event> {
+        (0..count).flat_map(|_| [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)]).collect()
+    };
+    let state = state_with(|s| s.fit = Fit::Page);
+    let Rig { mut fixture, state, .. } = rig_over(DemoPages::new(8), state, NavigationOptions::default(), true);
+    focus_canvas(&mut fixture);
+    fixture.frame(presses(Key::ArrowRight, 3)).idle(1);
+    assert_eq!(state.borrow().current, 3, "three presses of Right go three pages on");
+    let mut scrolled = |count| {
+        let before = state.borrow().offset.1;
+        fixture.frame(presses(Key::ArrowDown, count)).idle(1);
+        state.borrow().offset.1 - before
+    };
+    let line = scrolled(1);
+    assert!(line > 0.0, "Down scrolls forward: {line}");
+    let lines = scrolled(3);
+    assert!((lines - 3.0 * line).abs() < 0.01, "three presses scroll three lines: {lines} against {line}");
+}
+
 #[trial]
 fn zoom_in_zooms_a_focused_view_with_animated_zoom() {
     let (mut fixture, state, _) = layout_rig(3, PageViewState::default());
