@@ -1923,6 +1923,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 cx.commit();
             }
             cx.begin();
+            // A host that keeps fewer decimals than the step has rounds each step, which is no change from outside.
+            cx.follow_host();
         }
     }
 
@@ -2834,7 +2836,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 if first {
                     self.begin_arrow(cx, notches);
                 }
-                // Nothing began at an end of the range, and Escape or a change by the host ends the edit under the press.
+                // Nothing began at an end of the range, and Escape or a change from outside ends the edit under the press.
                 if !cx.recall::<ArrowEdit>().0 || !matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
                     continue;
                 }

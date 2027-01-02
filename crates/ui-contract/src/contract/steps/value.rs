@@ -93,7 +93,8 @@ fn unordered<V: PartialEq>(value: &V) -> bool {
 
 /// Step 4, value: the shown value is the running gesture's proposal, else the binding's value. The one shown copy is
 /// replaced only when the binding differs from it. A gesture ends here when `cancel_all` ran, or when the app changed the
-/// value under it. The rest of a wheel gesture whose run ends here changes nothing.
+/// value under it, unless the gesture follows the host (`Cx::follow_host`) and the value answers its last update. The
+/// rest of a wheel gesture whose run ends here changes nothing.
 pub(crate) fn value<C: Component>(comp: &mut C, stage: &mut MemoryStage, id: Id, command: Option<&ResolvedCommand>) -> ValueStep<ValueOf<C>> {
     resolve_value(comp, stage, id, command)
 }
@@ -114,6 +115,7 @@ fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStag
         // `(given, value)` of a binding the app owns; a kept binding reads none.
         let host = comp.binding().and_then(|bind| Some((bind.is_given(), bind.get()?)));
         let gesture = stage.shown::<Gesture<V>>(slot);
+        let answers = std::mem::take(&mut gesture.awaits_host) && gesture.follows_host;
         let reason = match all_reason.filter(|_| serial > gesture.cancel_seen) {
             _ if removed => Some(CancelReason::Removed),
             Some(reason) => Some(reason),
@@ -136,7 +138,16 @@ fn resolve_value<V: Value>(comp: &mut dyn ValueSource<V>, stage: &mut MemoryStag
                             _ => true,
                         })
                 });
-                changed.then_some(CancelReason::HostChanged)
+                match &host {
+                    // The first value read after an update is what the host made of it: the gesture goes on from there.
+                    Some((_, Mixed::Same(value))) if changed && answers => {
+                        gesture.proposal = Some(value.clone());
+                        gesture.reported = Some(value.clone());
+                        gesture.emitted = Some(Mixed::Same(value.clone()));
+                        None
+                    }
+                    _ => changed.then_some(CancelReason::HostChanged),
+                }
             }
         };
         if let (Some((true, value)), None) = (&host, reason) {

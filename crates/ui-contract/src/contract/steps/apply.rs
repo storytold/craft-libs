@@ -193,6 +193,7 @@ fn apply_binding<V: Value>(
         // A value the check replaced is the gesture's proposal, so the next pass shows it.
         if let Some(value) = last_update {
             gesture.proposal = Some(value);
+            gesture.awaits_host = true;
         }
     }
     // The owner's eviction while the gesture runs ends it as removed (7.2).

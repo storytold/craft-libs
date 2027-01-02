@@ -665,6 +665,16 @@ impl<C: Component> Cx<'_, C> {
         }
     }
 
+    /// Lets the running gesture go on from what the host makes of its updates: where the host stores another value than an
+    /// update proposed (a rounded one), that value is the gesture's from then on, so the next proposal counts from it and
+    /// the commit carries it. Without this such a value ends the gesture as a change from outside. Only the value of the
+    /// first pass after an update is the host's answer to it; a later change is from outside and ends the gesture. A host
+    /// that leaves its value as it was gives no answer: it may apply only commits.
+    pub fn follow_host(&mut self) {
+        let gesture = self.gesture_slot();
+        gesture.follows_host = gesture.is_running();
+    }
+
     /// Whether the gesture of this pass is a press's, for which keys and the wheel wait: one that runs, or that ended in
     /// this pass. A wheel run is none, also in the pass that ends it: a key or a new wheel gesture of that pass is an
     /// edit of its own.
