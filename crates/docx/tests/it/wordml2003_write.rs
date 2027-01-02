@@ -9,7 +9,7 @@ use craft_wordmodel::para::NoteKind;
 use craft_wordmodel::props::{Align, CharProps, NumRef, ParaProps, PropChange, Rgb, RowProps, TableProps, TextColor};
 use craft_wordmodel::section::SectionProps;
 use craft_wordmodel::table::{Cell, Table};
-use craft_wordmodel::{Block, Comment, Document, InlineObject, Paragraph, PartKind, Revision, RevisionKind, para_block};
+use craft_wordmodel::{Block, Comment, CustomProp, Document, InlineObject, Paragraph, PartKind, Revision, RevisionKind, para_block};
 
 fn tiny_png() -> Vec<u8> {
     let img = image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8 * 80, y as u8 * 120, 200, 255]));
@@ -171,6 +171,55 @@ fn round_trips_through_the_2003_reader() {
 }
 
 /// Features 2003 XML can't carry drop out without an error, and the text stays.
+/// storytold/wordcraft#7361: custom properties keep their names, types and values, both ways.
+#[test]
+fn custom_properties_survive_word_2003_xml() {
+    let prop = |name: &str, kind: &str, value: &str| CustomProp { name: name.into(), kind: kind.into(), value: value.into(), ..Default::default() };
+    let mut doc = sample();
+    doc.custom_props = vec![
+        prop("Checked by", "lpwstr", " Ada & <Bo> "),
+        prop("Passes", "i4", "-3"),
+        prop("Share", "r8", "0.25"),
+        prop("Approved", "bool", "true"),
+        prop("Published", "bool", "false"),
+        prop("Review", "filetime", "2024-02-29T23:00:00Z"),
+        prop("2. Größe: 😀", "lpwstr", "x"),
+        prop("a_x0020_b_c", "lpwstr", "literal"),
+        CustomProp { link_target: Some("client".into()), ..prop("Client", "lpwstr", "Ltd") },
+    ];
+    let xml = write_wordml2003(&doc).unwrap();
+    assert_eq!(read_xml(&xml).unwrap().custom_props, doc.custom_props);
+
+    // The names and types Word itself uses.
+    let text = String::from_utf8(xml).unwrap();
+    for word in [
+        r#"<o:Checked_x0020_by dt:dt="string">"#,
+        r#"<o:Passes dt:dt="float">-3</o:Passes>"#,
+        r#"<o:Approved dt:dt="boolean">1</o:Approved>"#,
+        r#"<o:Review dt:dt="dateTime.tz">2024-02-29T23:00:00Z</o:Review>"#,
+    ] {
+        assert!(text.contains(word), "{word}");
+    }
+    // And the other type the schemas' text gives for a date, with no time.
+    let date = text.replace(r#"dt:dt="dateTime.tz">2024-02-29T23:00:00Z"#, r#"dt:dt="date">2024-02-29"#);
+    let back = read_xml(date.as_bytes()).unwrap();
+    assert!(back.custom_props.contains(&prop("Review", "filetime", "2024-02-29T00:00:00Z")));
+}
+
+/// Names and values that are no such thing stay text, and the document opens again.
+#[test]
+fn odd_custom_properties_do_not_break_word_2003_xml() {
+    let mut doc = sample();
+    for (name, kind, value) in [("\u{1}", "i4", "many"), ("_x0000_", "filetime", ""), ("v", "raw", "<vt:vector/>"), ("é_x", "r8", "NaN")] {
+        doc.custom_props.push(CustomProp { name: name.into(), kind: kind.into(), value: value.into(), ..Default::default() });
+    }
+    let back = read_xml(&write_wordml2003(&doc).unwrap()).unwrap();
+    assert!(back.custom_props.iter().all(|p| p.kind == "lpwstr"), "{:?}", back.custom_props);
+    assert!(back.custom_props.iter().any(|p| p.name == "é_x" && p.value == "NaN"));
+    let docx = craft_docx::write(&back).unwrap();
+    assert_eq!(craft_docx::read(&docx).unwrap().custom_props.len(), back.custom_props.len());
+}
+
 #[test]
 fn control_characters_and_unsupported_content_do_not_break_the_file() {
     let mut d = Document::new();
