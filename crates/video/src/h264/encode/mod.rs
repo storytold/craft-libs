@@ -22,6 +22,7 @@
 
 use craft_media::{CodecId, CodecParams};
 
+mod buffer;
 mod cabac;
 mod cabac_mb;
 mod cavlc;
@@ -43,6 +44,7 @@ use std::collections::VecDeque;
 
 pub use ratecontrol::{FrameStat, PassStats};
 
+use buffer::Buffer;
 use cabac::CostTable;
 use deblock::{BandPlane, DeblockParams, deblock_band};
 use lookahead::{Complexity, LowRes};
@@ -105,9 +107,11 @@ pub enum Preset {
 pub enum RateControl {
     /// Constant quality; roughly the QP of P frames (0–51, lower is better).
     Crf(f32),
-    /// Constant bitrate target (1-pass ABR with a 1-second VBV at `kbps`).
+    /// Constant bitrate target (1-pass ABR with a 1-second VBV at `kbps`, or the one
+    /// [`EncoderConfig::vbv_buffer_bits`] asks for).
     Cbr { kbps: u32 },
-    /// Variable bitrate: average `target_kbps`, VBV-limited to `max_kbps`. Use [`Pass`] for 2-pass.
+    /// Variable bitrate: average `target_kbps`, VBV-limited to `max_kbps` (a buffer of 2 seconds at `max_kbps`, or
+    /// the one [`EncoderConfig::vbv_buffer_bits`] asks for). Use [`Pass`] for 2-pass.
     Vbr { target_kbps: u32, max_kbps: u32 },
     /// Constant QP (B frames use QP + 2).
     Qp(u8),
@@ -158,6 +162,18 @@ pub struct EncoderConfig {
     pub profile: Profile,
     pub preset: Preset,
     pub rate: RateControl,
+    /// VBV buffer size in bits, for [`RateControl::Cbr`] and [`RateControl::Vbr`]: the input buffer of the decoder the
+    /// stream is for. It fills at `kbps` or `max_kbps` and is full when the first picture is decoded; from then on
+    /// every picture, one picture interval after the one before it, is complete in it at its decoding time. A picture
+    /// that comes out too large for that is coded again with a coarser quantiser; only one that is too large at the
+    /// coarsest (a [`Packet::qp`] of 51) stays so. The decoder has to wait for that one, and the pictures after it are
+    /// in time from there on.
+    ///
+    /// `None` (the default): the encoder aims at a buffer of one (`Cbr`) or two (`Vbr`) seconds at that bitrate, and a
+    /// picture that comes out larger than expected can overrun it. The size is not
+    /// signalled to the decoder (no HRD parameters; the settings text in the encoder's SEI names it), and a first pass
+    /// does not use it.
+    pub vbv_buffer_bits: Option<u32>,
     /// Maximum distance between IDR frames.
     pub keyint: u32,
     /// Consecutive B-frames (0–3). Ignored for Baseline.
@@ -206,6 +222,7 @@ impl EncoderConfig {
             profile: Profile::High,
             preset: Preset::Balanced,
             rate: RateControl::Crf(23.0),
+            vbv_buffer_bits: None,
             keyint: 250,
             bframes: 2,
             color: ColorConfig::default(),
@@ -309,6 +326,21 @@ impl EncoderConfig {
                 (Some(*max_kbps), (Some(*max_kbps), Some(buffer)))
             }
         };
+        let (vbv, buffer) = match (self.vbv_buffer_bits, self.rate) {
+            (None, _) => (vbv, None),
+            (Some(bits), RateControl::Cbr { kbps } | RateControl::Vbr { max_kbps: kbps, .. }) => {
+                let interval = (u128::from(kbps) * 1000 * u128::from(self.fps_den)).div_ceil(u128::from(self.fps_num.max(1)));
+                if u128::from(bits) < interval {
+                    return Err(Error::InvalidConfig(format!(
+                        "a VBV buffer of {bits} bits holds less than one picture interval at {kbps} kbit/s ({interval} bits)"
+                    )));
+                }
+                ((None, None), (self.pass != Pass::First).then_some((bits, kbps)))
+            }
+            (Some(_), RateControl::Crf(_) | RateControl::Qp(_)) => {
+                return Err(Error::InvalidConfig("a VBV buffer needs a bitrate: Cbr or Vbr".into()));
+            }
+        };
         // cpbBrVclFactor / 1000 (Table A-2): MaxBR scales by 1.25 for High and 3 for High 10.
         let br_factor = match self.profile {
             Profile::Baseline | Profile::Main => 1000,
@@ -318,7 +350,7 @@ impl EncoderConfig {
         let auto = nal::pick_level(mbw as u32, mbh as u32, fps, max_refs as u32, kbps_for_level, br_factor)
             .ok_or_else(|| Error::InvalidConfig("configuration exceeds H.264 level 6.2 limits".into()))?;
         let level = self.level.map_or(auto, |l| nal::level_at_least(l, auto));
-        Ok(Plan { mbw, mbh, fps, max_refs, qp_min, vbv, level })
+        Ok(Plan { mbw, mbh, fps, max_refs, qp_min, vbv, buffer, level })
     }
 }
 
@@ -331,6 +363,8 @@ struct Plan {
     qp_min: f32,
     /// VBV maximum rate and buffer size, in kbit/s and kbit.
     vbv: (Option<u32>, Option<u32>),
+    /// The buffer of [`EncoderConfig::vbv_buffer_bits`], in bits, and the rate that fills it, in kbit/s: instead of `vbv`.
+    buffer: Option<(u32, u32)>,
     level: u8,
 }
 
@@ -466,6 +500,11 @@ struct Core<P> {
     cabac_i: Box<[(i8, i8); NUM_CTX]>,
     cabac_pb: Box<[(i8, i8); NUM_CTX]>,
     rc: ratecontrol::RateControl,
+    buffer: Option<Buffer>,
+    /// The QP of the last I or P frame.
+    anchor_qp: f64,
+    /// The place in coding order and the QP of the last picture of each type if it is coarser for the buffer's sake.
+    held_back: [Option<(u64, f64)>; 3],
     record_pass1: bool,
     pending: VecDeque<Input<P>>,
     prev_lowres: Option<LowRes>,
@@ -493,6 +532,18 @@ struct Core<P> {
     max_refs: usize,
     depth: Depth,
 }
+
+/// Times a picture too large for the decoder's buffer is coded again by its size, before it gets the coarsest quantiser.
+const RECODES: usize = 3;
+
+/// How much coarser than its P frame a B-frame may be to save bits for the pictures after it, in QP.
+const B_COARSER: f64 = 4.0;
+
+/// How much finer than the last one a picture may be after one that was held back, in QP.
+const FINER: f64 = 2.0;
+
+/// How much coarser than planned a picture that fits the buffer must have to be to be coded again, in QP.
+const REPLAN: f64 = 2.0;
 
 const LOG2_MAX_FRAME_NUM: u32 = 8;
 const LOG2_MAX_POC_LSB: u32 = 8;
@@ -537,10 +588,11 @@ impl<P: Pixel> Core<P> {
             Preset::Balanced => "balanced",
             Preset::Quality => "quality",
         };
+        let vbv = c.vbv_buffer_bits.map_or_else(String::new, |b| format!(" vbv_bufsize={}", b / 1000));
         let level = self.sps.level_idc;
         let depth = if self.depth.bits == 8 { String::new() } else { format!(" bitdepth={}", self.depth.bits) };
         format!(
-            "{rate}{pass} profile={profile} level={}.{}{depth} preset={preset} keyint={} bframes={} refs={} cabac={} 8x8dct={} slices={} aq={:.2} scenecut={}",
+            "{rate}{vbv}{pass} profile={profile} level={}.{}{depth} preset={preset} keyint={} bframes={} refs={} cabac={} 8x8dct={} slices={} aq={:.2} scenecut={}",
             level / 10,
             level % 10,
             c.keyint,
@@ -555,7 +607,7 @@ impl<P: Pixel> Core<P> {
     }
 
     fn new_with_extra_motion_search_starts(mut cfg: EncoderConfig, extra_motion_search_starts: bool) -> Result<Self, Error> {
-        let Plan { mbw, mbh, fps, max_refs, qp_min, vbv, level } = cfg.plan()?;
+        let Plan { mbw, mbh, fps, max_refs, qp_min, vbv, buffer, level } = cfg.plan()?;
         if cfg.profile == Profile::Baseline || cfg.intra_only {
             cfg.bframes = 0;
         }
@@ -696,6 +748,7 @@ impl<P: Pixel> Core<P> {
         let record_pass1 = cfg.pass == Pass::First;
         let mut rc = ratecontrol::RateControl::new(rc_kind, fps, vbv.0, vbv.1, cfg.keyint, cfg.bframes);
         rc.qp_min = f64::from(qp_min);
+        let buffer = buffer.map(|(bits, kbps)| Buffer::new(bits, kbps, (cfg.fps_num, cfg.fps_den), cfg.keyint));
         Ok(Core {
             params,
             sps,
@@ -707,6 +760,9 @@ impl<P: Pixel> Core<P> {
             cabac_i: Box::new(tables::cabac_init_i()),
             cabac_pb: Box::new(tables::cabac_init_pb0()),
             rc,
+            buffer,
+            anchor_qp: 51.0,
+            held_back: [None; 3],
             record_pass1,
             pending: VecDeque::new(),
             prev_lowres: None,
@@ -879,6 +935,15 @@ impl<P: Pixel> Core<P> {
     }
 
     fn flush_minigop(&mut self, out: &mut Vec<Packet>) {
+        if self.buffer.is_some() {
+            // The inter complexity is measured against the picture before, and next to nothing for one that is shown
+            // twice. But a P frame refers to the picture before its B-frames, so what is new in any of them it has to
+            // code as well: left at nothing, the rate model takes the pictures like it for far too dear.
+            let most = self.pending.iter().map(|input| input.cplx.inter).max().unwrap_or(0);
+            for input in &mut self.pending {
+                input.cplx.inter = most;
+            }
+        }
         let Some(p) = self.pending.pop_back() else { return };
         let bs: Vec<(Input<P>, SliceType, bool)> = self.pending.drain(..).map(|b| (b, SliceType::B, false)).collect();
         self.encode_batch(vec![(p, SliceType::P, false)], out);
@@ -979,7 +1044,8 @@ impl<P: Pixel> Core<P> {
         }
         self.encode_slices(&mut jobs);
         // ---- finalise each picture in coding order
-        for job in jobs {
+        for mut job in jobs {
+            self.keep_in_buffer(&mut job);
             self.finalise_job(job, out);
         }
     }
@@ -1017,17 +1083,21 @@ impl<P: Pixel> Core<P> {
             SliceType::I => input.cplx.intra,
             _ => input.cplx.inter,
         } as f64;
-        let qpf = self.rc.frame_qp(st, cplx, self.coded_count as usize + queued);
-        // Rate control works in QPY; the slice encoders in QP' = QPY + QpBdOffset (0..=51 + offset).
-        let off = self.depth.qp_offset;
-        let qp_lo = f64::from(-off);
-        let qpy = qpf.round().clamp(qp_lo, 51.0) as i32;
-        let qp = (qpy + off) as u8;
-        let aq: Vec<i8> = if input.aq.is_empty() {
-            Vec::new()
-        } else {
-            input.aq.iter().map(|&o| ((qpf + o as f64).round().clamp(qp_lo, 51.0) as i32 - qpy) as i8).collect()
-        };
+        let (to_idr, coarsest, finest) = (self.to_idr(queued), self.coarsest(st), self.finest(st));
+        if let Some(buffer) = &self.buffer {
+            self.rc.forget_simpler(input.cplx, &buffer.seen);
+        }
+        let asked = self.rc.frame_qp(st, cplx, self.coded_count as usize + queued);
+        let mut qpf = asked;
+        if let Some(buffer) = &mut self.buffer {
+            let cost = self.rc.costs(st, input.cplx);
+            let p_qscale = |qp| ratecontrol::RateControl::p_qscale(st, qp);
+            qpf = buffer.plan(asked.max(finest.min(coarsest))..=coarsest, &cost, to_idr, p_qscale);
+            buffer.queue(cost.next / p_qscale(qpf));
+            self.rc.requantise(queued, asked, qpf);
+        }
+        let (qpy, aq) = self.quantisers(qpf, &input.aq);
+        let qp = (qpy + self.depth.qp_offset) as u8;
         let nal_ref_idc = if idr {
             3
         } else if is_ref {
@@ -1055,7 +1125,110 @@ impl<P: Pixel> Core<P> {
         };
         let rec = self.new_frame();
         let mbs = self.new_mbs();
-        Job { input, st, idr, qpf, qp, cplx, aq, hdr, nal_ref_idc, l0, l1, poc, rec: Some(rec), mbs, results: Vec::new() }
+        Job { input, st, idr, asked, qpf, qp, cplx, aq, hdr, nal_ref_idc, l0, l1, poc, rec: Some(rec), mbs, results: Vec::new() }
+    }
+
+    /// With `queued` pictures planned and not coded yet: how many pictures after the one planned now the next IDR picture
+    /// comes at the latest, in coding order. An IDR picture has the same place in both orders, as no picture is moved across it.
+    fn to_idr(&self, queued: usize) -> u64 {
+        (self.last_idr + u64::from(self.cfg.keyint)).saturating_sub(self.coded_count + queued as u64).max(1)
+    }
+
+    /// The coarsest QP a picture of type `st` is given to save bits for the pictures after it. The B-frames come right
+    /// after their P frame, when the buffer is at its lowest: it is the P frame that has to leave them their share.
+    fn coarsest(&self, st: SliceType) -> f64 {
+        if st == SliceType::B { (self.anchor_qp + B_COARSER).min(51.0) } else { 51.0 }
+    }
+
+    /// The finest QP a picture of type `st` is given: after one that was held back, only a little finer than that. The
+    /// rate model takes the bits to go with the inverse of the quantiser, and a grainy picture takes far more than that
+    /// at a much finer one. A B-frame gets none finer than its P frame's: one that the P frame repeats takes no bits at
+    /// that, and at a finer one it takes a whole picture's to code what the P frame left out.
+    fn finest(&self, st: SliceType) -> f64 {
+        let after_p = if st == SliceType::B { self.anchor_qp } else { f64::MIN };
+        let held_back = match self.held_back[st as usize] {
+            Some((at, qp)) if self.coded_count - at <= 8 => qp - FINER,
+            _ => f64::MIN,
+        };
+        held_back.max(after_p)
+    }
+
+    /// The QPY of a picture planned at `qpf`, and the offset of each macroblock's from it (none without `aq`).
+    fn quantisers(&self, qpf: f64, aq: &[f32]) -> (i32, Vec<i8>) {
+        // Rate control works in QPY; the slice encoders in QP' = QPY + QpBdOffset (0..=51 + offset).
+        let qp_lo = f64::from(-self.depth.qp_offset);
+        let qpy = qpf.round().clamp(qp_lo, 51.0) as i32;
+        (qpy, aq.iter().map(|&o| ((qpf + o as f64).round().clamp(qp_lo, 51.0) as i32 - qpy) as i8).collect())
+    }
+
+    /// Code the picture of `job`, the next one in coding order, again while it takes more than the buffer of
+    /// [`EncoderConfig::vbv_buffer_bits`] holds, and once if it takes so much more than planned that the pictures after
+    /// it would have to pay for it.
+    fn keep_in_buffer(&mut self, job: &mut Job<P>) {
+        let mut tries = 0;
+        while let Some(buffer) = &self.buffer {
+            let (bits, max, was) = (self.packet_bits(job), buffer.max_bits(), job.qpf);
+            let qpf = if bits > max && tries < RECODES {
+                // the size goes roughly with the inverse of the quantiser; aim a little under
+                let q = ratecontrol::qp2qscale(was) * bits as f64 / max.max(1) as f64 * 1.1;
+                ratecontrol::qscale2qp(q).max(was + 1.0).min(51.0)
+            } else if bits > max {
+                51.0
+            } else if tries == 0 {
+                self.planned_again(buffer, job, bits)
+            } else {
+                was
+            };
+            if bits > max && was >= 51.0 && !job.input.aq.is_empty() {
+                // the last resort: no macroblock finer than the picture
+                job.input.aq.clear();
+            } else if qpf <= was {
+                break;
+            }
+            tries += 1;
+            self.rc.requantise(0, was, qpf);
+            self.recode(job, qpf);
+        }
+    }
+
+    /// The QP `job`'s picture of `bits`, which fits, should have had by what it really takes: its own, unless the rate
+    /// model expected far less.
+    fn planned_again(&self, buffer: &Buffer, job: &Job<P>, bits: u64) -> f64 {
+        let p_qscale = |qp| ratecontrol::RateControl::p_qscale(job.st, qp);
+        let mut cost = self.rc.costs(job.st, job.input.cplx);
+        let took = bits as f64 * p_qscale(job.qpf);
+        let off = took / cost.next;
+        if off <= 1.0 {
+            return job.qpf;
+        }
+        cost.next = took;
+        // so will the pictures like it
+        if job.st == SliceType::I {
+            cost.intra *= off;
+        } else {
+            cost.inter *= off;
+        }
+        let qpf = buffer.plan_again(job.qpf..=self.coarsest(job.st), &cost, self.to_idr(0), p_qscale);
+        // a small difference is left to the pictures after it
+        if qpf >= job.qpf + REPLAN { qpf } else { job.qpf }
+    }
+
+    /// Code the picture of `job` again at `qpf`.
+    fn recode(&mut self, job: &mut Job<P>, qpf: f64) {
+        let (qpy, aq) = self.quantisers(qpf, &job.input.aq);
+        job.qpf = qpf;
+        job.qp = (qpy + self.depth.qp_offset) as u8;
+        job.aq = aq;
+        job.hdr.slice_qp = qpy;
+        job.mbs.fill(MbInfo::default());
+        self.encode_slices(std::slice::from_mut(job));
+    }
+
+    /// The size of `job`'s packet.
+    fn packet_bits(&self, job: &Job<P>) -> u64 {
+        let head: usize = self.head_nals(job.st, job.idr).iter().map(|n| n.len() + 4).sum();
+        let slices: usize = job.results.iter().map(|r| r.nal.len() + 4).sum();
+        (head + slices) as u64 * 8
     }
 
     /// Encode all slices of the batch's pictures in parallel (with deblocking of each slice band), storing
@@ -1155,11 +1328,8 @@ impl<P: Pixel> Core<P> {
         }
     }
 
-    /// Assemble the packet of one coded picture, update rate control and the reference state.
-    fn finalise_job(&mut self, job: Job<P>, out: &mut Vec<Packet>) {
-        let Job { input, st, idr, qpf, qp, cplx, hdr: _, nal_ref_idc: _, l0: _, l1: _, poc, rec, mbs, results, aq: _ } = job;
-        let Some(mut rec) = rec else { return };
-        let is_ref = st != SliceType::B;
+    /// The NAL units before the slices of the next picture: the access unit delimiter, the parameter sets and the SEI.
+    fn head_nals(&self, st: SliceType, idr: bool) -> Vec<Vec<u8>> {
         let annexb = self.cfg.format == PacketFormat::AnnexB;
         let mut nals: Vec<Vec<u8>> = Vec::new();
         if annexb && self.cfg.aud {
@@ -1175,13 +1345,23 @@ impl<P: Pixel> Core<P> {
             nals.push(self.pps_nal.clone());
         }
         if !self.sei_sent {
-            self.sei_sent = true;
             let text = format!("{} - clean-room H.264 encoder - options: {}", self.cfg.writer, self.options());
             nals.push(nal::nal(0, NAL_SEI, &nal::sei_user_data_rbsp(&text)));
         }
         if idr && (self.cfg.mastering_display.is_some() || self.cfg.content_light.is_some()) {
             nals.push(nal::nal(0, NAL_SEI, &nal::sei_hdr_rbsp(self.cfg.mastering_display.as_ref(), self.cfg.content_light)));
         }
+        nals
+    }
+
+    /// Assemble the packet of one coded picture, update rate control and the reference state.
+    fn finalise_job(&mut self, job: Job<P>, out: &mut Vec<Packet>) {
+        let Job { input, st, idr, asked, qpf, qp, cplx, hdr: _, nal_ref_idc: _, l0: _, l1: _, poc, rec, mbs, results, aq: _ } = job;
+        let Some(mut rec) = rec else { return };
+        let is_ref = st != SliceType::B;
+        let annexb = self.cfg.format == PacketFormat::AnnexB;
+        let mut nals = self.head_nals(st, idr);
+        self.sei_sent = true;
         for r in results {
             nals.push(r.nal);
         }
@@ -1196,6 +1376,13 @@ impl<P: Pixel> Core<P> {
         }
         let total_bits = data.len() as u64 * 8;
         self.rc.update(st, qpf, cplx, total_bits);
+        if let Some(buffer) = &mut self.buffer {
+            buffer.remove(st, cplx, total_bits);
+        }
+        if is_ref {
+            self.anchor_qp = qpf;
+        }
+        self.held_back[st as usize] = (qpf > asked).then_some((self.coded_count, qpf));
         if self.record_pass1 {
             self.rc.record_pass1(st, qpf, cplx, total_bits);
         }
@@ -1273,6 +1460,8 @@ struct Job<P> {
     input: Input<P>,
     st: SliceType,
     idr: bool,
+    /// The QP rate control chose, and the one the picture has: coarser where the decoder's buffer asks for it.
+    asked: f64,
     qpf: f64,
     qp: u8,
     cplx: f64,
