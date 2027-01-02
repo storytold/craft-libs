@@ -76,6 +76,8 @@ struct Held {
     active: bool,
     /// The press draws a zoom rectangle (Cmd or Ctrl at the press).
     zoom: bool,
+    /// The drag-only proxy does not report clicks. Remember a rectangle even if the drag returns to its origin.
+    drew_rect: bool,
     /// The press started on the proxy: the view moves by the distance dragged.
     on_proxy: bool,
     from: Option<CanvasView>,
@@ -379,7 +381,7 @@ impl Component for Navigator<'_> {
         }
         let mut held = cx.memory::<Held>().clone();
         if let PressPhase::Down { start, .. } = press.phase {
-            held = Held { active: true, zoom: press.mods.cmd, on_proxy, from: Some(view) };
+            held = Held { active: true, zoom: press.mods.cmd, drew_rect: false, on_proxy, from: Some(view) };
             if !held.zoom {
                 cx.begin();
                 if !on_proxy {
@@ -403,6 +405,7 @@ impl Component for Navigator<'_> {
             };
             match press.phase {
                 PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } if zooming => {
+                    held.drew_rect |= pos != start.origin;
                     self.zoom_rect = Some(Rect::from_two_pos(start.origin, pos).intersect(fitted));
                 }
                 PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => cx.propose(at(pos, start.origin)),
@@ -411,7 +414,13 @@ impl Component for Navigator<'_> {
                     let to_doc = |p: Pos2| ((p.x - fitted.min.x) / scale as f32, (p.y - fitted.min.y) / scale as f32);
                     let ((x0, y0), (x1, y1)) = (to_doc(r.min), to_doc(r.max));
                     let mut next = view;
-                    if zoom_to_document_rect(
+                    if !held.drew_rect && pos == start.origin {
+                        next.center = view_center_for(fitted, document, pos);
+                        next.zoom = CanvasView::points_per_unit(scheme.max_device(), ppp);
+                        if next != view {
+                            boxed = Some(next);
+                        }
+                    } else if zoom_to_document_rect(
                         &mut next,
                         craft_behavior::kurbo::Rect::new(f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1)),
                         document,
