@@ -13,6 +13,10 @@
 //! Foundation resolved it to carries the file resource identifier the bookmark recorded for its file. A bookmark that
 //! records no identifier, or whose resolved file has none, is refused, because nothing then shows it is the same file.
 //!
+//! To inspect what a sender supplies, set `CRAFT_TRACE_APPLE_EVENTS=1` **at build time** for a debug build.
+//! Each document descriptor then writes its type and whether it contains a bookmark file identifier to stderr.
+//! No paths, identifier values or bookmark bytes are logged.
+//!
 //! Refusals are reported as follows. An open-documents event whose list is longer than [`MAX_ITEMS`] gets an error in its
 //! reply (`-50`, paramErr, with a message). An event with no direct object and a bookmark that cannot be matched to its
 //! recorded file are refused silently. The caller checks the resolved bookmark's path and decides which plain file
@@ -236,27 +240,45 @@ fn item(descriptor: &NSAppleEventDescriptor) -> OpenedItem {
     // SAFETY: descriptorType returns a DescType, a four-character code with a u32 ABI.
     let descriptor_type: u32 = unsafe { msg_send![descriptor, descriptorType] };
     let bookmark = descriptor_type == u32::from_be_bytes(*b"bmrk");
+    // Only tracing needs the stored identity when resolution fails. Share the lookup with the check below.
+    let recorded = std::cell::LazyCell::new(|| recorded_identifier(&descriptor.data()));
+    #[cfg(debug_assertions)]
+    if option_env!("CRAFT_TRACE_APPLE_EVENTS") == Some("1") {
+        use std::io::Write as _;
+
+        let stored = if !bookmark {
+            "n/a"
+        } else if recorded.is_some() {
+            "present"
+        } else {
+            "missing"
+        };
+        let _ = writeln!(std::io::stderr().lock(), "odoc type={descriptor_type:08x} stored_file_id={stored}");
+    }
     let path = descriptor
         .fileURLValue()
         .filter(|url| url.isFileURL())
-        .filter(|url| !bookmark || is_recorded_file(url, &descriptor.data()))
+        .filter(|url| !bookmark || recorded.as_deref().is_some_and(|id| is_recorded_file(url, id)))
         .and_then(|url| url.path())
         .map(|path| PathBuf::from(path.to_string()));
     OpenedItem { path, bookmark }
 }
 
-/// Whether `url` is the file that `bookmark` recorded: the file resource identifier the bookmark holds for its file is
-/// the identifier of `url`. The path is not compared, because Foundation resolves a bookmark whose file is gone to the
-/// path it recorded, which may now name another file. A bookmark that holds no identifier, or a `url` that has none, is
-/// not shown to be the recorded file, so it is refused.
-fn is_recorded_file(url: &NSURL, bookmark: &NSData) -> bool {
+fn file_identifier_key() -> &'static NSString {
     // SAFETY: NSURLFileResourceIdentifierKey is an immutable NSString constant that Foundation initializes before any
     // code of the app runs.
-    let key = unsafe { NSURLFileResourceIdentifierKey };
+    unsafe { NSURLFileResourceIdentifierKey }
+}
+
+fn recorded_identifier(bookmark: &NSData) -> Option<Retained<AnyObject>> {
+    let key = file_identifier_key();
     let keys = NSArray::from_slice(&[key]);
-    let Some(recorded) = NSURL::resourceValuesForKeys_fromBookmarkData(&keys, bookmark).and_then(|values| values.objectForKey(key)) else {
-        return false;
-    };
+    NSURL::resourceValuesForKeys_fromBookmarkData(&keys, bookmark)?.objectForKey(key)
+}
+
+/// Compare identities because Foundation may return a different file at the recorded path.
+fn is_recorded_file(url: &NSURL, recorded: &AnyObject) -> bool {
+    let key = file_identifier_key();
     let mut current: Option<Retained<AnyObject>> = None;
     // SAFETY: getResourceValue:forKey:error: takes an id out-pointer, an NSString key and a nullable NSError** out-pointer.
     // It writes the identifier (or nil) to `current`, and the error it may return is dropped, so it is not read.
@@ -268,7 +290,7 @@ fn is_recorded_file(url: &NSURL, bookmark: &NSData) -> bool {
     };
     // SAFETY: isEqual: takes one object and returns a BOOL, which objc2's `Bool` reads; both receiver and argument are
     // live objects held by this function.
-    let equal: Bool = unsafe { msg_send![&*recorded, isEqual: &*current] };
+    let equal: Bool = unsafe { msg_send![recorded, isEqual: &*current] };
     equal.as_bool()
 }
 
