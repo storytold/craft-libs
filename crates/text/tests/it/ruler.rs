@@ -719,7 +719,7 @@ fn the_corner_tab_selector_mark_stands_well_inside_its_box_and_differs_per_kind(
                     .scale(1.0)
                     .show_at(ui, top.union(corner));
             });
-            fixture.density(density);
+            fixture.rounded_theme().density(density);
             fixture.settle();
             let shapes = fixture.frame_shapes();
             let corner = corner_at.borrow().expect("the ruler showed");

@@ -12,7 +12,7 @@ fn surface(look: DocumentTabLook) -> SurfaceLook {
         let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
     });
     fixture.root_value(look);
-    fixture.room(egui::vec2(600.0, 100.0)).settle();
+    fixture.rounded_theme().room(egui::vec2(600.0, 100.0)).settle();
     let style = fixture.styles_of(std::any::type_name::<Tab<'static>>()).into_iter().next().expect("a tab resolved its style");
     style.looks.surface.clone().expect("a document tab has a surface")
 }

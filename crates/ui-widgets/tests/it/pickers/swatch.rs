@@ -14,7 +14,7 @@ use craft_ui::primitives::{MixedMark, StrokeWidth, TextRun};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::Direction;
 use craft_ui::style::{DataChannel, Flags, Ink, State, StateMix, StateSet, SurfaceKind, UiTokens, Variant, rgba_color};
-use craft_ui::testing::style::{paint_frame, tokens, with_cx};
+use craft_ui::testing::style::{paint_frame, tokens, tokens_named, with_cx};
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
 use egui::emath::GuiRounding as _;
 use egui::epaint::{ClippedShape, Primitive};
@@ -415,7 +415,7 @@ fn a_caption_across_a_square_rings_rounded_middle_keeps_the_panels_ink_inside_it
     }
     let mut root = craft_ui::runtime::env::RootEnv::default();
     root.sizes = std::sync::Arc::new(sizes);
-    fixture.root(root).theme(Mode::Light, Contrast::Standard).pixels_per_point(2.0).room(vec2(300.0, 100.0)).settle();
+    fixture.root(root).rounded_theme().theme(Mode::Light, Contrast::Standard).pixels_per_point(2.0).room(vec2(300.0, 100.0)).settle();
     let well = fixture.by_role(Role::COLOR_WELL).first().expect("the swatch").rect;
     let shapes = fixture.frame_clipped_shapes();
     let middles = shapes.iter().filter_map(|(_, shape)| match shape {
@@ -428,7 +428,7 @@ fn a_caption_across_a_square_rings_rounded_middle_keeps_the_panels_ink_inside_it
     // A hair under half its height: the rect of the corners' centers stays positive.
     let corner = corner.min(hole.height() / 2.0 - 0.01);
     assert!(corner > 3.0, "the open middle {hole:?} has round corners: {corner}");
-    let text = tokens(Mode::Light, Contrast::Standard).color.text.normal;
+    let text = tokens_named("pro", Mode::Light, Contrast::Standard).color.text.normal;
     let (mut on_panel, mut on_band) = (0, 0);
     for (clip, shape) in shapes {
         let Shape::Text(caption) = shape else { continue };
@@ -487,7 +487,10 @@ fn text_across_the_checker_half_of_a_ring_reads_on_both_halves() {
         (SwatchShape::Round, Mixed::Same(gray), "RGB", Some(gray)),
         (SwatchShape::Square, Mixed::Mixed, "", None),
     ];
-    let theme = tokens(Mode::Dark, Contrast::Standard).color;
+    // On Pro Medium Gray's panel the caption needs one ink in the middle and another on the band. On ArtCraft's darker
+    // panel one ink reads on both, and the caption is not split there.
+    let gray_theme = craft_theme::ThemeId::parse("craft.pro-medium-gray").expect("a theme id");
+    let theme = tokens_named("pro-medium-gray", Mode::Dark, Contrast::Standard).color;
     let checker = [theme.overlay.checker_light, theme.overlay.checker_dark];
     for (shape, color, caption, band) in cases {
         for direction in [Direction::Ltr, Direction::Rtl] {
@@ -495,7 +498,13 @@ fn text_across_the_checker_half_of_a_ring_reads_on_both_halves() {
                 let swatch = Swatch::new("Ink", color).shape(shape).stroke().mixed_mark(MixedMark::Question);
                 swatch.marks(CellMarks::default().transparent(true)).caption(caption).show(ui);
             });
-            fixture.theme(Mode::Dark, Contrast::Standard).direction(direction).pixels_per_point(2.0).room(vec2(300.0, 100.0)).settle();
+            fixture
+                .theme_id(gray_theme.clone())
+                .theme(Mode::Dark, Contrast::Standard)
+                .direction(direction)
+                .pixels_per_point(2.0)
+                .room(vec2(300.0, 100.0))
+                .settle();
             let well = fixture.by_role(Role::COLOR_WELL).first().expect("the swatch").rect;
             let shapes = fixture.frame_clipped_shapes();
             let inside = shapes.iter().filter_map(|(_, shape)| match shape {

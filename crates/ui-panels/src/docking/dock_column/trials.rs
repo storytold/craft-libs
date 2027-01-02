@@ -55,7 +55,7 @@ fn card_paint(look: PanelTabLook, scale: f32) -> (Vec<egui::epaint::RectShape>, 
         ui.advance_cursor_after_rect(Rect::from_min_size(Pos2::ZERO, Vec2::new(2.0 * size.x, size.y)));
         None
     });
-    fixture.scale(Scale::new(scale)).room(ROOM).settle();
+    fixture.rounded_theme().scale(Scale::new(scale)).room(ROOM).settle();
     let shapes = fixture.frame_shapes();
     let (cards, radius) = seen.borrow().clone();
     let rects = shapes

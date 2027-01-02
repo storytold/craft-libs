@@ -1,0 +1,141 @@
+{
+  "schema": "craft-design-theme",
+  "schema_version": 1,
+  "id": "craft.legacy",
+  "name": "Legacy",
+  "version": 1,
+  "description": "The ArtCraft Launcher's look before its redesign: warm off-white and near-black with a bright blue.",
+  "variants": "both",
+  "contrast_intent": "standard",
+  "seeds": {
+    "neutral": "#121316",
+    "accent": "#2d81ff",
+    "status": {
+      "good": "#3fd6b8",
+      "warn": "#ffc14d",
+      "bad": "#ff6259",
+      "info": "#2d81ff"
+    }
+  },
+  "shape": {
+    "radius": {
+      "control": 0,
+      "surface": 0,
+      "window": 0,
+      "panel": 0,
+      "button": 0,
+      "pill": 0
+    },
+    "edge": "flat"
+  },
+  "light": {
+    "accent.border": "#989797",
+    "accent.fill": "#1659c4",
+    "accent.indicator": "#1c6fe8",
+    "accent.soft": "#f2f1ee",
+    "accent.text": "#1659c4",
+    "caption.close_hover": "#c42b1c",
+    "caption.close_text": "#ffffff",
+    "line.border": "#cecdcb",
+    "line.button_edge": "#989797",
+    "line.control_edge": "#828181",
+    "line.divider": "#cecdcb",
+    "line.focus": "#1659c4",
+    "seeds": {
+      "neutral": "#f2f1ee",
+      "accent": "#2d81ff",
+      "status": {
+        "good": "#0a7563",
+        "warn": "#8a5800",
+        "bad": "#b3261e",
+        "info": "#2d81ff"
+      }
+    },
+    "state.hover": "#e9e8e4",
+    "state.pressed": "#e9e8e4",
+    "state.selected": "#e9e8e4",
+    "status.bad.border": "#d79994",
+    "status.bad.soft": "#ecdcd9",
+    "status.bad.text": "#b3261e",
+    "status.good.text": "#0a7563",
+    "status.warn.text": "#8a5800",
+    "surface.background": "#f2f1ee",
+    "surface.canvas": "#e9e8e4",
+    "surface.chrome": "#f2f1ee",
+    "surface.control": "#f2f1ee",
+    "surface.inverse": "#101014",
+    "surface.knob": "#ffffff",
+    "surface.panel": "#f2f1ee",
+    "surface.raised": "#f2f1ee",
+    "surface.sunken": "#e9e8e4",
+    "text.faint": "#676768",
+    "text.muted": "#555556",
+    "text.normal": "#101014",
+    "text.on_accent_indicator": "#ffffff",
+    "text.on_inverse": "#f2f1ee"
+  },
+  "dark": {
+    "accent.border": "#6c6c6c",
+    "accent.fill": "#1659c4",
+    "accent.indicator": "#1c6fe8",
+    "accent.indicator_hover": "#1762d2",
+    "accent.indicator_pressed": "#1356ba",
+    "accent.soft": "#121316",
+    "accent.text": "#74aaff",
+    "caption.close_hover": "#c42b1c",
+    "caption.close_text": "#ffffff",
+    "line.border": "#333436",
+    "line.button_edge": "#6c6c6c",
+    "line.control_edge": "#6c6c6c",
+    "line.divider": "#333436",
+    "line.focus": "#74aaff",
+    "state.hover": "#060607",
+    "state.pressed": "#060607",
+    "state.selected": "#060607",
+    "status.bad.border": "#783533",
+    "status.bad.soft": "#2a1b1d",
+    "status.bad.text": "#ff6259",
+    "status.good.text": "#3fd6b8",
+    "status.warn.text": "#ffc14d",
+    "surface.background": "#121316",
+    "surface.canvas": "#060607",
+    "surface.chrome": "#121316",
+    "surface.control": "#121316",
+    "surface.inverse": "#ffffff",
+    "surface.knob": "#f2f1ee",
+    "surface.panel": "#121316",
+    "surface.raised": "#121316",
+    "surface.sunken": "#060607",
+    "text.faint": "#7e7e7f",
+    "text.muted": "#989898",
+    "text.normal": "#f2f1ee",
+    "text.on_accent_indicator": "#ffffff",
+    "text.on_inverse": "#0b0b0c"
+  },
+  "apps": {
+    "photocraft": {
+      "light": {
+        "overlay.cursor": "#ffffff"
+      },
+      "dark": {
+        "overlay.cursor": "#ffffff"
+      }
+    },
+    "vectorcraft": {
+      "light": {
+        "state.text_selection": "#1c6fe88c"
+      },
+      "dark": {
+        "state.text_selection": "#1c6fe88c"
+      },
+      "high_contrast": {
+        "light": {
+          "state.text_selection": "#1c6fe860"
+        },
+        "dark": {
+          "state.text_selection": "#1c6fe860"
+        }
+      }
+    }
+  }
+}

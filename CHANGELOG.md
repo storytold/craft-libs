@@ -628,6 +628,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ppd_text` reads a file that states Windows ANSI and is not valid UTF-8 as Windows ANSI, so curly quotes and dashes
   in its names are kept.
 
+### craft-theme: `craft.artcraft` is the launcher's look, and PhotoCraft, VectorCraft, DesignCraft and MaterialCraft are on hold
+
+- The mid grey that `craft.artcraft` had is now `craft.pro-medium-gray`. `craft.legacy` and `craft.pro-classic` are new.
+- `repin-holds.toml` names those four apps. Their CI refuses a revision with this change until the app has moved its default
+  and its own saved choices to the id it wants, and names the test that shows it
+  ([Repin holds](docs/versioning.md#repin-holds)).
+
 ### craft-menu: closing the Keyboard Shortcuts dialog keeps a saved set, and hidden forms no longer take Escape
 
 - `HostedShortcuts` answers `Ok` with the set that the user saved also when Cancel and the closing of the dialog's parent

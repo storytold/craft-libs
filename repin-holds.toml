@@ -1,0 +1,9 @@
+# Holds on app repins. A change here that an app must prepare for adds a [[hold]] in the same pull
+# request, so every revision with the change has it. The CI of each app in `apps` then refuses the
+# revision until the app lifts the hold in its own Cargo.toml: docs/versioning.md, "Repin holds".
+
+[[hold]]
+id = "artcraft-theme-id"
+pr = 9481
+apps = ["photocraft", "vectorcraft", "designcraft", "materialcraft"]
+reason = "The theme craft.artcraft is now the ArtCraft Launcher's navy, square look. The mid grey it had is craft.pro-medium-gray. First move the app's default and its own saved choices to the id it wants."

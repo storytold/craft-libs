@@ -54,17 +54,23 @@ fn shows(fixture: &Fixture, color: Rgba) -> bool {
     [surface.panel, surface.raised].into_iter().all(|ground| contrast_ratio(color, ground) >= non_text_contrast_min(Contrast::High))
 }
 
+/// In Pro Medium Gray, whose panel is close to all three fills. On ArtCraft's darker panel the danger fill stands out by
+/// itself.
 #[trial]
 fn a_button_whose_fill_is_close_to_the_panel_has_an_edge() {
+    let gray = ThemeId::parse("craft.pro-medium-gray").expect("a theme id");
     for variant in [Variant::PRIMARY, Variant::DANGER, FILLED] {
         let mut high = button(variant, true, Mode::Dark, Contrast::High);
+        high.theme_id(gray.clone()).settle();
         let (rects_on, bounds) = rects(&mut high);
         let at = edge(&rects_on, bounds).unwrap_or_else(|| panic!("{variant:?}: an edge: {rects_on:?}"));
         assert!(shows(&high, Rgba::from(rects_on[at].stroke.color)), "{variant:?}: {:?}", rects_on[at]);
 
         // Disabled it has the broken outline alone, and at standard contrast the variant's own look.
         for (enabled, contrast) in [(false, Contrast::High), (true, Contrast::Standard)] {
-            let (rects, bounds) = rects(&mut button(variant, enabled, Mode::Dark, contrast));
+            let mut plain = button(variant, enabled, Mode::Dark, contrast);
+            plain.theme_id(gray.clone()).settle();
+            let (rects, bounds) = rects(&mut plain);
             assert_eq!(edge(&rects, bounds), None, "{variant:?} enabled {enabled} at {contrast:?}");
         }
     }

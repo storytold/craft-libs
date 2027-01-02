@@ -57,6 +57,28 @@ is 1.95. Compatible transitive updates still need validation and release-note co
 observable. Cargo's version-range rules do not select newer Git tags: changing a release pin
 is always an explicit manifest edit.
 
+### Repin holds
+
+When an app must change before it can take a revision, and nothing would fail without that change, add a hold to
+[`repin-holds.toml`](../repin-holds.toml) in the same pull request as the breaking change:
+
+- `id`: lowercase words joined by hyphens. Never use one again for another change.
+- `pr`: this pull request's number.
+- `apps`: the repository names of the apps that must change, in lowercase.
+- `reason`: what changes, and what the app must do first.
+
+A `[[hold]]` has exactly these four keys. The CI of a named app then fails on any craft-libs revision that has the hold
+(`actions/check-repin-holds` in storytold/craft-common-actions). The app lifts it in the pull request that moves its pin,
+by naming the test that shows it is ready:
+
+```toml
+# The app's root Cargo.toml
+[workspace.metadata.craft-libs.lifted-holds]
+artcraft-theme-id = "name_of_the_test"
+```
+
+Remove a hold only when `main` of every app it names has lifted it. The app can then remove its line.
+
 ## Support and scope
 
 The newest minor line receives routine fixes. Important fixes to older lines are considered

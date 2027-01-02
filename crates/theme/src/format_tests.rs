@@ -108,7 +108,7 @@ fn builtin(id: &str) -> &'static ThemeDef {
 }
 
 /// An app's own `shape` merges over the theme's field by field for that app only (WordCraft's rounded-rectangle
-/// buttons under ArtCraft's capsules), radius offsets tier by tier; it is written back and checked as a theme's.
+/// buttons under Pro Medium Gray's capsules), radius offsets tier by tier; it is written back and checked as a theme's.
 #[test]
 fn an_apps_shape_merges_over_the_themes_key_by_key() {
     let mut v = full();
@@ -127,9 +127,10 @@ fn an_apps_shape_merges_over_the_themes_key_by_key() {
     bad["apps"]["photocraft"]["shape"] = json!({ "radius": { "button": -1 } });
     assert!(!errors(&bad).is_empty(), "an app's shape is checked as a theme's");
 
-    let artcraft = builtin("craft.artcraft");
     let wordcraft = AppId::parse("wordcraft").unwrap();
-    assert_eq!(shape_at(artcraft, Some(&wordcraft), Size::Comfortable).radius.button, 4.0, "WordCraft keeps its buttons");
+    let button = |theme: &str| shape_at(builtin(theme), Some(&wordcraft), Size::Comfortable).radius.button;
+    assert_eq!(button("craft.artcraft"), 0.0, "ArtCraft is square in every app");
+    assert_eq!(button("craft.pro-medium-gray"), 4.0, "WordCraft keeps its buttons");
 }
 
 /// `radius_offset.panel` rounds docked panels at every Size, a tier left out is not set and not written, and Soft's

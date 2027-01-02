@@ -7,6 +7,7 @@ pub(crate) mod line_fill;
 pub(crate) mod memo_least;
 pub(crate) mod memory;
 pub(crate) mod overlay_bar;
+pub(crate) mod reach;
 pub(crate) mod rtl_least;
 pub(crate) mod short_view;
 pub(crate) mod stack_rank;

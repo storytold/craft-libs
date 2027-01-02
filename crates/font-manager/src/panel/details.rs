@@ -875,7 +875,7 @@ impl Sheet {
                 name(ui);
                 Stack::new().fill_width().id_salt("controls").show(ui, |ui, _| {
                     Row::new().wrap(true).show(ui, |ui, _| {
-                        self.lead(ui, env, words, cancel_focus, todo);
+                        self.lead(ui, env, words, place, cancel_focus, todo);
                         summary(ui);
                     });
                     self.more(ui, words, todo);
@@ -886,7 +886,7 @@ impl Sheet {
                     Grid::new(&HEAD_COLUMNS).fill_width().show(ui, |ui, _| {
                         name(ui);
                         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-                            self.lead(ui, env, words, cancel_focus, todo);
+                            self.lead(ui, env, words, place, cancel_focus, todo);
                             Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| summary(ui));
                         });
                     });
@@ -896,8 +896,9 @@ impl Sheet {
         }
     }
 
-    /// The family's main control: Install All, the running job with its Cancel, or that every style is installed.
-    fn lead(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, cancel_focus: &CancelFocus, todo: &mut Vec<Do>) {
+    /// The family's main control: Install All, the running job with its Cancel, or that every style is installed. In the
+    /// dialog Install All ends at the column's edge, as the summary under it does, which can be wider than the button.
+    fn lead(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, place: Place, cancel_focus: &CancelFocus, todo: &mut Vec<Do>) {
         if let Some(run) = &self.run {
             let what = match run.kind {
                 Kind::Install => &words.installing,
@@ -921,10 +922,18 @@ impl Sheet {
         if let Some(badge) = &self.badge {
             Badge::new(badge.clone()).variant(Variant::look(Emphasis::Soft, Tone::Good)).show(ui);
         }
-        if let Some(i) = self.install_all
-            && let Some(share) = self.install_button(ui, words)
-        {
-            todo.push(Do::Ask(Pending::Install(i, share)));
+        if let Some(i) = self.install_all {
+            let share = match place {
+                Place::Pane => self.install_button(ui, words),
+                Place::Dialog => {
+                    let mut share = None;
+                    Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| share = self.install_button(ui, words));
+                    share
+                }
+            };
+            if let Some(share) = share {
+                todo.push(Do::Ask(Pending::Install(i, share)));
+            }
         }
     }
 

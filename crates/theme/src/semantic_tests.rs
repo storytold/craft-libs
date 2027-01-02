@@ -470,7 +470,7 @@ fn a_bar_never_weakens_the_edges_of_distinct_controls() {
 
 #[test]
 fn contrast_reports_each_pair_once_at_its_strictest_minimum() {
-    let def = crate::builtins().iter().find(|def| def.id.as_str() == "craft.artcraft").unwrap();
+    let def = crate::builtins().iter().find(|def| def.id.as_str() == "craft.pro-medium-gray").unwrap();
     let deckcraft = AppId::parse("deckcraft").unwrap();
     assert_eq!(def.apps[&deckcraft].controls, crate::values::ControlDerivation::Distinct);
     for (app_id, contrast, minimum) in [

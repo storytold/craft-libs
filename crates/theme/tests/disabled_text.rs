@@ -6,9 +6,13 @@ use craft_theme::{Appearance, Contrast, Mode, Rgba, SUITE_DEFAULT, Size, TextSiz
 /// The least contrast of body text (WCAG 1.4.3), which disabled text is held to at high contrast.
 const READS: f64 = 4.5;
 
-/// The tokens of the suite's default theme.
-fn tokens(mode: Mode, contrast: Contrast) -> Tokens {
-    let theme = builtins().iter().find(|each| each.id.as_str() == SUITE_DEFAULT).expect("the default theme is built in");
+/// A theme whose own disabled gray is below [`READS`] on its panel in dark mode. The suite's default theme starts above
+/// it there, so it cannot show whether the gray was moved.
+const DIM_DISABLED: &str = "craft.pro-medium-gray";
+
+/// The tokens of the built-in theme `id`.
+fn tokens(id: &str, mode: Mode, contrast: Contrast) -> Tokens {
+    let theme = builtins().iter().find(|each| each.id.as_str() == id).expect("the theme is built in");
     let appearance = Appearance { mode, contrast, size: Size::Comfortable, text_size: TextSize::Small, reduced_motion: false };
     resolve(theme, appearance, None).tokens
 }
@@ -21,7 +25,7 @@ fn ratios(tokens: &Tokens, ground: Rgba) -> (f64, f64) {
 #[test]
 fn disabled_text_reads_at_high_contrast_and_stands_below_enabled_text() {
     for mode in [Mode::Dark, Mode::Light] {
-        let tokens = tokens(mode, Contrast::High);
+        let tokens = tokens(SUITE_DEFAULT, mode, Contrast::High);
         for (place, ground) in [("the panel", tokens.color.surface.panel), ("the disabled fill", tokens.color.state.disabled_fill)] {
             let (disabled, normal) = ratios(&tokens, ground);
             assert!(disabled >= READS, "{mode:?}: disabled text on {place} is {disabled:.2}:1");
@@ -32,7 +36,7 @@ fn disabled_text_reads_at_high_contrast_and_stands_below_enabled_text() {
 
 #[test]
 fn standard_contrast_keeps_the_themes_own_disabled_text() {
-    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let tokens = tokens(DIM_DISABLED, Mode::Dark, Contrast::Standard);
     let (disabled, _) = ratios(&tokens, tokens.color.surface.panel);
     assert!(disabled < READS, "the theme's gray is not moved to a text minimum: {disabled:.2}:1");
 }

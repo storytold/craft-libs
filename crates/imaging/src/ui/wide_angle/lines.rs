@@ -143,7 +143,7 @@ impl Component for ConstraintLines<'_> {
             free: cx.color(tokens.color.overlay.line),
             horizontal: cx.color(tokens.color.status.warn.text),
             vertical: cx.color(tokens.color.status.bad.text),
-            drawing: cx.color(tokens.color.accent.soft),
+            drawing: cx.color(tokens.color.overlay.ghost),
             halo: cx.color(tokens.color.surface.panel),
             end: tokens.size.handle.sm,
             focus: cx.focus_look(),

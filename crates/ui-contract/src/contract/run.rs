@@ -2157,7 +2157,19 @@ fn room_step(t: &mut dyn Erased, ui: &Ui, at: ShowAt, begun: &Begun) -> Room {
         && t.in_flow()
         && t.takes_given_width(&begun.place)
         && crate::layout::flow_room(ui, &begun.place).x.is_finite();
-    let shrink = env.shrink.filter(|_| in_flow && (shape == ShapeKind::Leaf || (shape == ShapeKind::Body && t.in_flow() && !fill_body)));
+    // In a row sized from its content a leaf that fills the width shows at its measured width (`ShapeHooks::sized`),
+    // so it narrows there as any other leaf does. Uncounted, it would keep that width and leave the leaves after it
+    // only the rest of the room: an eliding heading stayed whole while the button at the row's end was cut. A row that
+    // scrolls cuts no leaf: there it keeps its natural width and the row scrolls.
+    let fills_at_measure = shape == ShapeKind::Leaf
+        && matches!(at, ShowAt::Flow)
+        && t.fills() == Some(craft_behavior::Axis::X)
+        && begun.place.content.0
+        && crate::layout::view_room(ui, &begun.place, craft_behavior::Axis::X).is_none();
+    let shrink = env.shrink.filter(|shrink| {
+        (in_flow && (shape == ShapeKind::Leaf || (shape == ShapeKind::Body && t.in_flow() && !fill_body)))
+            || (fills_at_measure && *shrink != crate::layout::Shrink::Fit)
+    });
     let given = match shrink {
         Some(crate::layout::Shrink::Apply(row)) => crate::layout::shrink_cap(ctx, row, id),
         _ => None,
@@ -2276,6 +2288,12 @@ fn ideal_call(
     if !takes_room {
         return (call, asked);
     }
+    // One that fills still asks for the room: what the others need comes out of it first, as it is room beyond the
+    // leaf's content. Asking for its width in no room, a segmented strip would close up to its squares.
+    let asked = match t.fills() {
+        Some(craft_behavior::Axis::X) => asked.map(|asked| Asked { ideal: Vec2::new(call.took.x, asked.ideal.y), ..asked }),
+        _ => asked,
+    };
     let room = Some(ideal);
     let (took, inputs) = measured(t, &MeasureIn { ui, env, proposal, room }, style, resolved, extent);
     (Call { proposal, room, inputs, took }, asked)
@@ -2509,10 +2527,11 @@ fn measure_step(
     };
     // A leaf whose height follows its width and that fills the width its body gives it is as tall as its content at
     // that width (a square well), not at the width it measured at before the body knew its share. One that fills both
-    // axes takes its height from the fill.
+    // axes takes its height from the fill. The row's cap narrows the leaf as well, so the width it is compared with is
+    // the one it asked for before the cap.
     let fills_width_only = t.fills() == Some(craft_behavior::Axis::X) && begun.common.sizing != Some(super::Sizing::Fill);
     let follows = shape == ShapeKind::Leaf && fills_width_only && t.height_follows_width();
-    let size = if follows && size.x > 0.0 && (size.x - measured.x).abs() > 0.5 {
+    let size = if follows && size.x > 0.0 && (size.x - uncapped.x).abs() > 0.5 {
         Vec2::new(size.x, ask(&mut *t, Proposal::Width(size.x), room, extent).0.y)
     } else {
         size
