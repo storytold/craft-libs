@@ -414,6 +414,12 @@ enum Action {
 ///
 /// A pass applies only its own input: the edits, steps and picks it reports come from that pass's events, and what the
 /// automation surface queued (`set_json_field`) is reported once, by the first pass that runs after it.
+///
+/// The automation fields `scope` and `browse` take a part of the object the reply lists under their name: they change
+/// the keys given and keep the rest (the `filter` of `browse` is replaced whole), and a key the object does not have is
+/// refused by name (`scope.tone`) with nothing changed. `samplers` replaces the color samplers by a list of points, and
+/// `viewCenter` brings a point of the picture to the middle of the preview, where a pan could (a view that no pan moves
+/// refuses it); a point is `[x, y]` in picture pixels, as the reply lists it.
 #[derive(Pattern)]
 pub struct RawDevelopWorkspace {
     subject: String,
@@ -1060,6 +1066,49 @@ impl RawDevelopWorkspace {
             _ => Err(FieldRefusal::Rejects(value).message("view")),
         }
     }
+
+    /// Sets the place of the view the `viewCenter` field names: `[x, y]`, the point of the picture the middle of the
+    /// preview shows, in picture pixels. It moves the view as a pan does: the fit ends, and where the user's Overscroll
+    /// option is off the canvas keeps the picture in view. A view that no pan could move refuses the place: a fitted
+    /// one the window's first pass has not laid out yet, and, while Overscroll is off, one that shows the whole
+    /// picture, which the canvas keeps in the middle. A point that is not on the picture is refused.
+    fn set_view_center(&mut self, value: &serde_json::Value) -> Result<(), String> {
+        // The picture and the preview as the canvas last laid them out; none before the window's first pass.
+        let (shown, view) = (self.view.size(), self.view.view());
+        let laid_out = shown.width > 0.0;
+        let overflows = shown.width * view.zoom > f64::from(view.rect.width()) || shown.height * view.zoom > f64::from(view.rect.height());
+        let pans = if laid_out { self.navigation.overscroll || overflows } else { !self.view.is_fit() };
+        if !pans {
+            return Err(FieldRefusal::Inactive.message("viewCenter"));
+        }
+        // The window's own size is the one it opened with, which a raw shown later in its place need not have.
+        let (width, height) = if laid_out { (shown.width, shown.height) } else { (f64::from(self.size.width), f64::from(self.size.height)) };
+        let on_picture = |[x, y]: &[f64; 2]| (0.0..=width).contains(x) && (0.0..=height).contains(y);
+        let center = read_json::<[f64; 2]>(value).ok().filter(on_picture);
+        let [x, y] = center.ok_or_else(|| FieldRefusal::Rejects(value).message("viewCenter"))?;
+        let mut next = view;
+        (next.center.x, next.center.y) = (x, y);
+        self.view = self.view.took(next);
+        Ok(())
+    }
+
+    /// Replaces the color samplers by the points the `samplers` field lists, each `[x, y]` in picture pixels, numbered
+    /// in the list's order. A list the Color Sampler tool could not have made is refused and the samplers stay: one
+    /// with a point off the picture, or with more points than the samplers hold.
+    fn set_samplers(&mut self, ctx: &Context, value: &serde_json::Value) -> Result<(), String> {
+        let refusal = || FieldRefusal::Rejects(value).message("samplers");
+        let points: Vec<[f64; 2]> = read_json(value).map_err(|_| refusal())?;
+        let mut next = ColorSamplers::new();
+        for point in points {
+            next.add(point, [self.size.width, self.size.height]).map_err(|_| refusal())?;
+        }
+        // A point the Color Sampler tool is carrying is one of the old list: its drag ends here.
+        if self.tool == RawTool::Sampler && self.sampler_tool.carried().is_some() {
+            self.end_gesture(ctx, CancelReason::HostChanged);
+        }
+        self.samplers = next;
+        Ok(())
+    }
 }
 
 /// The clipping overlay an Alt-drag of a tone control shows: Exposure and Whites the highlights, Blacks the shadows.
@@ -1124,6 +1173,7 @@ struct Checkpoint {
     before: bool,
     view: FullWindowView,
     scope: Option<ScopePanelState>,
+    samplers: ColorSamplers,
     copied: Option<Copied>,
     picking: Option<sync::Picking>,
     saving: Option<save_images::SaveWindow>,
@@ -1147,6 +1197,7 @@ impl Checkpoint {
             before: w.before,
             view: w.view,
             scope: w.scope.clone(),
+            samplers: w.samplers.clone(),
             copied: w.copied.clone(),
             picking: w.picking.clone(),
             saving: w.saving.clone(),
@@ -1176,6 +1227,7 @@ impl Checkpoint {
         w.view = self.view;
         // The batch wrote no saved scope, so only the state goes back.
         w.scope = self.scope;
+        w.samplers = self.samplers;
         if w.copied != self.copied {
             set_run_value(ctx, &CLIPBOARD_KEY, self.copied.clone());
             w.copied = self.copied;
@@ -1186,6 +1238,17 @@ impl Checkpoint {
         w.queued.truncate(self.queued);
         w.requested = self.requested;
         w.diagnostic = self.diagnostic;
+    }
+}
+
+/// Refuses `given`, a part of the object the automation field `field` holds, when it names a key that `held`, the
+/// object as the reply lists it, does not have and `apart` does not name: the refusal names the key as `field.key`.
+/// Only an object has keys to refuse; the caller refuses any other value.
+fn refuse_unknown(field: &str, given: &serde_json::Value, held: &serde_json::Value, apart: &[&str]) -> Result<(), String> {
+    let unknown = |key: &&String| held.get(key.as_str()).is_none() && !apart.contains(&key.as_str());
+    match given.as_object().and_then(|given| given.keys().find(unknown)) {
+        Some(key) => Err(FieldRefusal::Unknown.message(&format!("{field}.{key}"))),
+        None => Ok(()),
     }
 }
 
@@ -1694,9 +1757,16 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             map.insert("demosaic".to_owned(), serde_json::to_value(self.demosaic).unwrap_or(serde_json::Value::Null));
             let view = if self.view.is_fit() { serde_json::Value::from("fit") } else { serde_json::Value::from(self.view.zoom_percent()) };
             map.insert("view".to_owned(), view);
+            // The point of the picture in the middle of the preview. A fitted view is centred on the picture, which is
+            // all a view no pass has laid out yet knows of its place.
+            let placed = self.view.size().width > 0.0 || !self.view.is_fit();
+            let center = self.view.view().center;
+            let center = if placed { [center.x, center.y] } else { [f64::from(self.size.width) / 2.0, f64::from(self.size.height) / 2.0] };
+            map.insert("viewCenter".to_owned(), serde_json::json!(center));
             let scope = self.scope.as_ref().map(|state| state.settings.clone()).unwrap_or_default();
             let lab = scope.lab_readouts;
             map.insert("scope".to_owned(), serde_json::to_value(scope).unwrap_or(serde_json::Value::Null));
+            map.insert("samplers".to_owned(), serde_json::json!(self.samplers.points()));
             let read = |at: [f64; 2]| preview::readout_json(source, at, self.shows_before(), lab);
             map.insert("pointerReadout".to_owned(), self.hover.map_or(serde_json::Value::Null, read));
             map.insert("samplerReadouts".to_owned(), self.samplers.points().iter().copied().map(read).collect());
@@ -1818,6 +1888,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Ok(())
             }
             "view" => self.set_view(&value),
+            "viewCenter" => self.set_view_center(&value),
+            "samplers" => self.set_samplers(ctx, &value),
             _ if SAVE_FIELDS.contains(&field) => self.set_save_field(ctx, field, value),
             _ if SETTINGS_FIELDS.iter().any(|(name, _)| *name == field) => {
                 let command = SETTINGS_FIELDS.iter().find(|(name, _)| *name == field).map(|(_, command)| *command);
@@ -1878,6 +1950,12 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 // The fields given replace those of the browse state; the rest stay.
                 let held = self.browse.clone().unwrap_or_default();
                 let mut merged = serde_json::to_value(&held).unwrap_or(serde_json::Value::Null);
+                // A key the browse state does not have is refused by name. Of the two the reply adds, `sorts` lists
+                // what Sort By offers, which nothing sets, and `filter` is read below.
+                if value.get("sorts").is_some() {
+                    return Err(FieldRefusal::ReadOnly.message("browse.sorts"));
+                }
+                refuse_unknown(field, &value, &merged, &["filter"])?;
                 let (serde_json::Value::Object(into), serde_json::Value::Object(given)) = (&mut merged, &value) else {
                     return Err(FieldRefusal::Rejects(&value).message(field));
                 };
@@ -1890,6 +1968,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
                 next.grid_size = next.grid_size.clamp(*grid::GRID_ZOOM.range().start(), *grid::GRID_ZOOM.range().end());
                 if let Some(filter) = value.get("filter") {
+                    refuse_unknown("browse.filter", filter, &serde_json::to_value(&next.filter).unwrap_or(serde_json::Value::Null), &[])?;
                     next.filter = read_json(filter).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                     next.filter.stars = next.filter.stars.min(5);
                 }
@@ -1899,7 +1978,18 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Ok(())
             }
             "scope" => {
-                let settings: ScopeSettings = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                // A request before the first pass merges into what was saved, not into the defaults.
+                self.open_scope(ctx, source);
+                // The settings given replace those of the scope; the rest stay. A key the scope does not have is
+                // refused by name.
+                let held = self.scope.as_ref().map(|state| state.settings.clone()).unwrap_or_default();
+                let mut merged = serde_json::to_value(&held).unwrap_or(serde_json::Value::Null);
+                refuse_unknown(field, &value, &merged, &[])?;
+                let (serde_json::Value::Object(into), serde_json::Value::Object(given)) = (&mut merged, &value) else {
+                    return Err(FieldRefusal::Rejects(&value).message(field));
+                };
+                into.extend(given.iter().map(|(key, v)| (key.clone(), v.clone())));
+                let settings: ScopeSettings = serde_json::from_value(merged).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                 self.scope.get_or_insert_with(ScopePanelState::default).settings = settings;
                 // In a batch the saved slot is written once the batch succeeds.
                 if self.batch.is_none() {
