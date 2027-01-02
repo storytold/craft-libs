@@ -404,6 +404,8 @@ pub enum Reason {
     NetworkPath,
     /// A component is a device name such as `NUL`, `COM1` or `CONIN$`. Refused before resolution.
     DeviceName,
+    /// A Windows name ends in a period or space. Other programs drop it, so they could not open or delete the file.
+    TrimmedName,
     /// A Windows path relies on a current drive or drive-specific working directory.
     DriveRelative,
     /// The volume is unavailable, remote, or does not support reliable hard-link checks.
@@ -439,6 +441,7 @@ impl fmt::Display for Reason {
             Self::OutsideRoots => f.write_str("the path is outside the roots that allow this access"),
             Self::NetworkPath => f.write_str("network and verbatim paths are refused"),
             Self::DeviceName => f.write_str("device names are refused"),
+            Self::TrimmedName => f.write_str("names ending in a period or space are refused"),
             Self::DriveRelative => f.write_str("drive-relative and current-drive paths are refused"),
             Self::UnsupportedVolume => f.write_str("the drive is unavailable, remote, or not an NTFS volume with hard links"),
             Self::Link => f.write_str("a link on the path leads outside the root or can't be followed"),

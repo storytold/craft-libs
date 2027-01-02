@@ -3,7 +3,8 @@
 //! check made before the open.
 //!
 //! Linux asks the kernel to resolve beneath the root (`openat2` with `RESOLVE_BENEATH`), and macOS and
-//! FreeBSD use their own beneath-root flags. Other Unix systems refuse the open (`Unsupported`).
+//! FreeBSD use their own beneath-root flags. A macOS kernel without that flag still has `O_NOFOLLOW_ANY`, which is
+//! enough for a name that holds no parent step. Other Unix systems refuse the open (`Unsupported`).
 //! The input to these opens has already had its links resolved by the policy layer.
 
 use std::fs::File;
@@ -79,8 +80,20 @@ const BENEATH: OFlags = OFlags::RESOLVE_BENEATH;
 #[cfg(target_os = "freebsd")]
 const NOT_CAPABLE: Errno = Errno::NOTCAPABLE;
 
+/// Requires the kernel to refuse a link anywhere on the path. `/etc` is a link on every macOS, so a kernel that
+/// doesn't know `O_NOFOLLOW_ANY` opens it. A kernel that ignores `O_RESOLVE_BENEATH` is still safe here, because
+/// [`open_relative`] passes only names without a parent step, and `O_NOFOLLOW_ANY` refuses every link in them.
+#[cfg(target_os = "macos")]
+pub(crate) fn check_available(root: &OwnedFd) -> Result<(), Reason> {
+    let probe = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW_ANY;
+    match openat(root, "/etc", probe, Mode::empty()) {
+        Err(Errno::LOOP) => Ok(()),
+        _ => Err(Reason::Unsupported),
+    }
+}
+
 /// Requires the kernel to reject an absolute directory lookup with the beneath-root flag.
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[cfg(target_os = "freebsd")]
 pub(crate) fn check_available(root: &OwnedFd) -> Result<(), Reason> {
     let probe = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | BENEATH;
     match openat(root, "/", probe, Mode::empty()) {
@@ -92,6 +105,9 @@ pub(crate) fn check_available(root: &OwnedFd) -> Result<(), Reason> {
 /// Opens a resolved path using the kernel's beneath-root and no-symlink checks.
 #[cfg(target_os = "macos")]
 fn open_relative(root: BorrowedFd<'_>, relative: &Path, access: Access) -> Result<OwnedFd, Reason> {
+    if !relative.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
+        return Err(Reason::OutsideRoots);
+    }
     let checks = BENEATH | OFlags::NOFOLLOW_ANY;
     openat(root, relative, flags(access) | checks, Mode::from_raw_mode(0o666)).map_err(to_reason)
 }

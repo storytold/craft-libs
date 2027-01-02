@@ -7,7 +7,8 @@ use std::path::{Component, Path};
 use crate::Reason;
 
 /// The refusal for a network or device-namespace path, or one with a device
-/// name in any component. `None` when the text is ordinary.
+/// name in any component, or on Windows a name ending in a period or space.
+/// `None` when the text is ordinary.
 pub(crate) fn refused_by_name(path: &Path) -> Option<Reason> {
     if is_network_text(&path.to_string_lossy()) {
         return Some(Reason::NetworkPath);
@@ -20,7 +21,16 @@ pub(crate) fn refused_by_name(path: &Path) -> Option<Reason> {
         Component::Normal(name) => is_device_name(&name.to_string_lossy()),
         _ => false,
     });
-    device.then_some(Reason::DeviceName)
+    if device {
+        return Some(Reason::DeviceName);
+    }
+    // Windows drops a trailing period or space from a name, so another program cannot open or delete the file.
+    let trimmed = cfg!(windows)
+        && path.components().any(|component| match component {
+            Component::Normal(name) => name.to_string_lossy().ends_with(['.', ' ']),
+            _ => false,
+        });
+    trimmed.then_some(Reason::TrimmedName)
 }
 
 /// `\\server\share`, `//server/share`, `\\host@SSL\share`, `\\.\`, `\??\`, and `\\?\` forms other

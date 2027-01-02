@@ -129,13 +129,15 @@ mod unix {
                 if let Some(reason) = text::refused_by_name(&target) {
                     return Err(reason);
                 }
-                let mut next = parent.join(target);
-                next.extend(components);
-                // The kernel resolves a `..` after a link against the link's target, not against the text, so a
-                // lexical collapse can name a different file. A link with a parent step is refused, not guessed at.
-                if next.components().any(|part| part == Component::ParentDir) {
+                // `parent` was walked and has no link left in its name, so the parent steps a target starts with go
+                // where the kernel goes. After a name that may itself be a link, the kernel resolves a `..` against
+                // that link's target, and a lexical collapse can name a different file: such a target is refused.
+                let named = target.components().skip_while(|part| matches!(part, Component::ParentDir | Component::CurDir));
+                if named.into_iter().any(|part| part == Component::ParentDir) {
                     return Err(Reason::Link);
                 }
+                let mut next = parent.join(target);
+                next.extend(components);
                 return Ok(Walk::Link(collapse(&next).ok_or(Reason::OutsideRoots)?));
             }
             parent.push(name);

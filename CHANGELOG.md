@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-confine: a shared check for confined file access
+
+- New crate for the RFC-0015 file access check, with RFC-0053 on network paths and exact names. `Confinement` takes read
+  and write roots; `open_read`, `open_write` and `create` return an `OpenFile` handle or a `Refusal` that names the path,
+  the access, the roots and the reason. Links, `..`, hard links, junctions and folder swaps are refused or kept inside
+  the roots. Linux, macOS, FreeBSD and Windows are supported; other Unix platforms refuse every open as unsupported.
+- Not in this version: rename, delete, folder creation and listing.
+
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 
 - `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They

@@ -6,9 +6,10 @@ use std::os::windows::fs::{symlink_dir, symlink_file};
 use std::os::windows::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Barrier, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use craft_confine::Reason;
 
@@ -88,6 +89,18 @@ fn alternate_spelling_uses_the_files_actual_name() {
     layout.confinement().open_read(requested).expect("read with the name in another case");
 }
 
+/// Other programs drop a period or space at the end of a name, so they could neither open nor delete such a file.
+#[test]
+fn a_name_that_windows_would_trim_is_refused_and_creates_nothing() {
+    let layout = Layout::new();
+    let confinement = layout.confinement();
+    for name in ["take.", "take ", "folder./take"] {
+        let error = refusal(confinement.create(name));
+        assert!(error.to_string().contains("period or space"), "{error}");
+    }
+    assert_eq!(fs::read_dir(&layout.write).expect("write root").count(), 0);
+}
+
 /// An existing dangling Windows symlink cannot stand in for the requested exclusive create.
 #[test]
 fn create_requires_the_requested_windows_leaf_to_be_new() {
@@ -101,14 +114,14 @@ fn create_requires_the_requested_windows_leaf_to_be_new() {
 }
 
 /// Opens and creates under a folder that another thread keeps swapping between a real folder and a
-/// junction to the outside folder. Both workers start together at a barrier, and the reader stops the
-/// swapper when it is done. Each attempt must either stay inside the write root or be refused: no outside
-/// bytes are read and no file is created outside. The test also requires that attempts ran while swapping
-/// was still active and while a junction was in place, so a race that never overlapped cannot pass.
+/// junction to the outside folder. The reader waits for a junction to be in place before its first attempt,
+/// and the swapper holds that junction until the attempt has started, so the first attempt overlaps a live
+/// junction. The swapper then keeps swapping while the reader makes the rest of its attempts. Each attempt must
+/// either stay inside the write root or be refused: no outside bytes are read and no file is created outside.
+/// The waits have a long bound only so that a worker which fails cannot leave the other one waiting forever.
 #[test]
 fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
     const ATTEMPTS: usize = 200;
-    const MAX_ATTEMPTS: usize = 1000;
     const MAX_SWAPS: usize = 400;
 
     let layout = Layout::new();
@@ -116,15 +129,16 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
     make_real_folder(&sub);
     let _link = Junction(sub.clone());
     let start = Barrier::new(2);
+    let race = Mutex::new(Race::default());
+    let moved = Condvar::new();
     let stop = AtomicBool::new(false);
     let swapping = AtomicBool::new(true);
-    let junction_live = AtomicBool::new(false);
     let junctions = AtomicUsize::new(0);
     let swapping_attempts = AtomicUsize::new(0);
-    let junction_attempts = AtomicUsize::new(0);
 
     thread::scope(|scope| {
         scope.spawn(|| {
+            let _done = Done { race: &race, moved: &moved, set: |r| r.swapper_done = true };
             start.wait();
             let mut junction = false;
             for _ in 0..MAX_SWAPS {
@@ -135,7 +149,7 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                     // Removes the link only. Only a successful removal lets the real folder come back.
                     if fs::remove_dir(&sub).is_ok() {
                         junction = false;
-                        junction_live.store(false, Ordering::SeqCst);
+                        lock(&race).junction_live = false;
                         make_real_folder(&sub);
                     }
                 } else {
@@ -150,8 +164,14 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                         let line = format!("/d /c mklink /J \"{}\" \"{}\"", sub.display(), layout.outside.display());
                         if Command::new("cmd").raw_arg(line).output().is_ok_and(|out| out.status.success()) {
                             junction = true;
-                            junction_live.store(true, Ordering::SeqCst);
-                            junctions.fetch_add(1, Ordering::SeqCst);
+                            let seen = {
+                                let mut state = lock(&race);
+                                state.junction_live = true;
+                                state.started_on_junction
+                            };
+                            moved.notify_all();
+                            // Hold the junction until the reader has started an attempt on it, or the reader has ended.
+                            wait_until(&race, &moved, |r| r.started_on_junction > seen || r.reader_done);
                         } else {
                             make_real_folder(&sub);
                         }
@@ -161,11 +181,21 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
             swapping.store(false, Ordering::SeqCst);
         });
         scope.spawn(|| {
+            let _done = Done { race: &race, moved: &moved, set: |r| r.reader_done = true };
             start.wait();
             let confinement = layout.confinement();
-            let mut attempt = 0;
-            while attempt < MAX_ATTEMPTS && (attempt < ATTEMPTS || junction_attempts.load(Ordering::SeqCst) == 0) {
-                let live = junction_live.load(Ordering::SeqCst);
+            for attempt in 0..ATTEMPTS {
+                {
+                    let mut state = if attempt == 0 {
+                        wait_until(&race, &moved, |r| r.junction_live || r.swapper_done)
+                    } else {
+                        lock(&race)
+                    };
+                    if state.junction_live {
+                        state.started_on_junction += 1;
+                    }
+                }
+                moved.notify_all();
                 let active = swapping.load(Ordering::SeqCst);
                 if let Ok(opened) = confinement.open_read("sub/secret.txt") {
                     let mut text = String::new();
@@ -175,21 +205,18 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                 }
                 let _ = confinement.create(format!("sub/new-{attempt}.txt"));
                 assert!(!layout.outside.join(format!("new-{attempt}.txt")).exists(), "attempt {attempt} created outside the root");
-                if live {
-                    junction_attempts.fetch_add(1, Ordering::SeqCst);
-                }
                 if active && swapping.load(Ordering::SeqCst) {
                     swapping_attempts.fetch_add(1, Ordering::SeqCst);
                 }
-                attempt += 1;
             }
             stop.store(true, Ordering::SeqCst);
         });
     });
 
+    let started_on_junction = lock(&race).started_on_junction;
     assert!(junctions.load(Ordering::SeqCst) > 0, "the swap never produced a junction, so the race did not run");
+    assert!(started_on_junction > 0, "no attempt started while a junction was in place");
     assert!(swapping_attempts.load(Ordering::SeqCst) > 0, "no attempt ran while swapping was active");
-    assert!(junction_attempts.load(Ordering::SeqCst) > 0, "no attempt started while a junction was in place");
     let mut outside: Vec<String> = fs::read_dir(&layout.outside)
         .expect("outside folder")
         .map(|entry| entry.expect("outside entry").file_name().to_string_lossy().into_owned())
@@ -197,6 +224,53 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
     outside.sort();
     assert_eq!(outside, ["secret.txt"], "the outside folder gained or lost a file");
     assert_eq!(fs::read_to_string(layout.marker()).expect("marker"), MARKER);
+}
+
+/// What the two workers of the junction race share.
+#[derive(Default)]
+struct Race {
+    junction_live: bool,
+    started_on_junction: usize,
+    reader_done: bool,
+    swapper_done: bool,
+}
+
+/// Bound on any wait in the junction race. It only stops a worker that failed from leaving the other one
+/// waiting forever; a run that hits it fails its assertions.
+const RACE_WAIT: Duration = Duration::from_secs(30);
+
+/// Locks the shared state. A poisoned lock is still read: the failed worker reports its own panic.
+fn lock(race: &Mutex<Race>) -> MutexGuard<'_, Race> {
+    race.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Waits until `ready` holds for the shared state, or until `RACE_WAIT` passes.
+fn wait_until<'a>(race: &'a Mutex<Race>, moved: &Condvar, ready: impl Fn(&Race) -> bool) -> MutexGuard<'a, Race> {
+    let deadline = Instant::now() + RACE_WAIT;
+    let mut state = lock(race);
+    while !ready(&state) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        state = moved.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
+    }
+    state
+}
+
+/// Marks a worker as done when it ends, also when it panics, and wakes the other worker.
+struct Done<'a> {
+    race: &'a Mutex<Race>,
+    moved: &'a Condvar,
+    set: fn(&mut Race),
+}
+
+impl Drop for Done<'_> {
+    /// Sets this worker's flag and wakes the other worker.
+    fn drop(&mut self) {
+        (self.set)(&mut lock(self.race));
+        self.moved.notify_all();
+    }
 }
 
 /// Creates a junction at `link` pointing at `target`, quoting each path so a `&` in a temporary folder

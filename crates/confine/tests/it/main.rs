@@ -1,9 +1,9 @@
 //! Escape tests for `craft-confine`, RFC-0015 section 5: the rows that run on this platform.
 //!
 //! A refusal passes a direct-access row only when the outside file's bytes are not in the error and
-//! the outside file is unchanged. Rows that need a Unix link are in `unix.rs`. The rows for
-//! junctions, 8.3 names, mapped drive letters, case folding, directory swaps and rename or delete are
-//! not here: the crate doesn't provide those calls yet, or the row needs a platform or race this
+//! the outside file is unchanged. Rows that need a Unix link are in `unix.rs`, and the Windows junction,
+//! case-fold and swap rows are in `windows.rs`. The rows for 8.3 names, mapped drive letters and rename or
+//! delete are not here: the crate doesn't provide those calls yet, or the row needs a platform or race this
 //! harness can't set up.
 
 use std::fs;

@@ -36,20 +36,44 @@ fn a_symlink_to_outside_is_refused_for_read_write_and_create_and_the_target_is_u
     assert_eq!(fs::read_to_string(layout.marker()).expect("marker"), MARKER);
 }
 
-/// A link whose target goes up a directory is refused rather than collapsed, because a lexical collapse of
-/// `..` after a link can name a different file than the kernel would reach. The target is not read.
+/// A `..` after a name that is a link goes up from that link's target, so its lexical collapse names another file:
+/// here `hop/../real.txt` is `deep/real.txt`, not `real.txt`. Such a link is refused, not guessed at.
 #[test]
-fn a_symlink_with_a_parent_step_is_refused_rather_than_collapsed() {
+fn a_symlink_with_a_parent_step_after_a_name_is_refused_rather_than_collapsed() {
     let layout = Layout::new();
-    let real = layout.write.join("real.txt");
-    fs::write(&real, "inside").expect("real file");
-    let link = layout.write.join("link.txt");
-    symlink("../write/real.txt", &link).expect("relative link with a parent step");
+    fs::create_dir_all(layout.write.join("deep/er")).expect("folders");
+    fs::write(layout.write.join("real.txt"), "other").expect("file the collapsed text names");
+    symlink("deep/er", layout.write.join("hop")).expect("folder link");
+    symlink("hop/../real.txt", layout.write.join("link.txt")).expect("link with a parent step after a link");
+
+    let read = refusal(layout.confinement().open_read("link.txt"));
+    assert!(matches!(read.reason(), Reason::Link), "{:?}", read.reason());
+}
+
+/// The parent steps a link starts with go up from the link's own folder. They may lead to another folder of the
+/// root, and a root may itself be such a link, but they can't lead out of the root.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn a_symlink_that_starts_with_parent_steps_is_followed_inside_the_root_only() {
+    let layout = Layout::new();
+    for folder in ["media", "scenes/one"] {
+        fs::create_dir_all(layout.write.join(folder)).expect("folder");
+    }
+    fs::write(layout.write.join("media/take.wav"), "inside").expect("file");
+    symlink("../../media", layout.write.join("scenes/one/media")).expect("link to a folder of the root");
+    symlink("../../../outside", layout.write.join("scenes/one/out")).expect("link out of the root");
     let confinement = layout.confinement();
 
-    let read = refusal(confinement.open_read(&link));
-    assert!(matches!(read.reason(), Reason::Link), "a link with a parent step was not refused: {:?}", read.reason());
-    assert_eq!(fs::read_to_string(&real).expect("real file"), "inside");
+    confinement.open_read("scenes/one/media/take.wav").expect("read through the link");
+    confinement.create("scenes/one/media/new.wav").expect("create through the link");
+    assert!(layout.write.join("media/new.wav").is_file());
+    assert!(is_outside(refusal(confinement.open_read("scenes/one/out/secret.txt")).reason()));
+    assert!(is_outside(refusal(confinement.create("scenes/one/out/new.txt")).reason()));
+    assert!(!layout.outside.join("new.txt").exists());
+
+    let root = layout.write.join("scenes/one/media");
+    let linked = craft_confine::Confinement::new(std::slice::from_ref(&root), &[]).expect("a root that is such a link");
+    linked.open_read(root.join("take.wav")).expect("read below the root's configured spelling");
 }
 
 /// A link in a read root cannot extend read access.
