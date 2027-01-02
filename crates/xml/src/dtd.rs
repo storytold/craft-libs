@@ -105,8 +105,6 @@ const MAX_RESOLVED_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Default)]
 struct Entities {
     values: HashMap<String, String>,
-    /// Whether a value holds `[`. Without one no value can produce a conditional section.
-    has_bracket: bool,
     /// The bytes that `resolve` has read, for `MAX_RESOLVED_BYTES`.
     resolved: std::cell::Cell<usize>,
 }
@@ -115,7 +113,6 @@ impl Entities {
     /// Keeps the value of an entity. The first declaration of a name counts.
     fn declare(&mut self, name: &str, value: String) {
         if !self.values.contains_key(name) {
-            self.has_bracket |= value.contains('[');
             self.values.insert(name.to_string(), value);
         }
     }
@@ -124,10 +121,33 @@ impl Entities {
         self.values.get(name).map(String::as_str)
     }
 
-    /// The text that takes the place of a reference to an entity with this value. When the value
-    /// produces a conditional section, its references are resolved; else it is `value` itself.
+    /// The entities whose values hold `[`, themselves or through the entities they refer to. No
+    /// other one can produce a conditional section. Each value is read once.
+    fn with_bracket(&self) -> HashSet<&str> {
+        let mut next = Vec::new();
+        let mut users: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (name, value) in &self.values {
+            if value.contains('[') {
+                next.push(name.as_str());
+            }
+            for reference in references(value) {
+                users.entry(reference).or_default().push(name);
+            }
+        }
+        let mut found = HashSet::new();
+        while let Some(name) = next.pop() {
+            if found.insert(name) {
+                next.extend(users.get(name).into_iter().flatten().copied());
+            }
+        }
+        found
+    }
+
+    /// The text that takes the place of a reference to an entity with this value, which can hold
+    /// `[` ([`Entities::with_bracket`]). When the value produces a conditional section, its
+    /// references are resolved; else it is `value` itself.
     fn replacement<'a>(&self, value: &'a str) -> Result<Cow<'a, str>, String> {
-        if self.has_bracket && value.contains('%') {
+        if value.contains('%') {
             let mut resolved = String::new();
             // The reference to this entity is the first level.
             self.append_resolved(&mut resolved, value, "", 1)?;
@@ -174,6 +194,12 @@ impl Entities {
         out.push_str(rest);
         Ok(())
     }
+}
+
+/// The names in the references that `text` holds, of declared and other entities.
+fn references(text: &str) -> impl Iterator<Item = &str> {
+    // A name holds no `%`.
+    text.split('%').skip(1).filter_map(|after| Some(after.split_once(';')?.0))
 }
 
 fn too_deep() -> String {
@@ -488,6 +514,7 @@ fn expand_parameter_entities(src: &str, entities: &Entities) -> Result<String, S
         Ok(())
     };
     let mut text = src.to_string();
+    let with_bracket = entities.with_bracket();
     let mut replacements = HashMap::new();
     // The round after the deepest level changes nothing, hence one more round than levels.
     for _ in 0..=MAX_PARAMETER_ENTITY_DEPTH {
@@ -572,7 +599,8 @@ fn expand_parameter_entities(src: &str, entities: &Entities) -> Result<String, S
                 }
                 let replacement = match replacements.entry(name.as_str()) {
                     Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => entry.insert(entities.replacement(value)?),
+                    Entry::Vacant(entry) if with_bracket.contains(name.as_str()) => entry.insert(entities.replacement(value)?),
+                    Entry::Vacant(entry) => entry.insert(Cow::Borrowed(value.as_str())),
                 };
                 append(&mut out, replacement.as_ref())?;
                 changed = true;
@@ -1523,6 +1551,9 @@ mod tests {
             "<!ENTITY % c \"it's\"><!ELEMENT r EMPTY><!ATTLIST r k CDATA '%c;'>",
             // A comment in the value names the entity.
             "<!ENTITY % a \"<!-- replaces %a; --><!ELEMENT r EMPTY>\">%a;",
+            // Another entity holds `[`, which `a` does not refer to.
+            "<!ENTITY % unused '['><!ENTITY % a \"<!-- replaces %a; --><!ELEMENT r EMPTY>\">%a;",
+            "<!ENTITY % a \"<!-- replaces %a; --><!ELEMENT r EMPTY>\"><!ENTITY % user '[%a;'>%a;",
             // The value's own reference is expanded where the entity is referenced.
             "<!ENTITY % model 'EMPTY'><!ENTITY % d \"<!-- d --><!ELEMENT r %model;>\">%d;",
         ] {
