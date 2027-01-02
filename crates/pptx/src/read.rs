@@ -586,6 +586,7 @@ fn read_presentation_settings(imp: &mut Imp, p: &mut Presentation, pres_part: &P
     }
     p.first_slide_number = pres_el.attr_local("firstSlideNum").and_then(value::to_u32_lossy).unwrap_or(1).min(9999);
     p.save_subset_fonts = pres_el.attr_local("saveSubsetFonts").and_then(value::to_bool).unwrap_or(false);
+    p.settings = SETTINGS.iter().filter_map(|k| Some((k.to_string(), pres_el.attr(k)?.to_string()))).collect();
     if let Some(dts) = pres_el.child(Local("defaultTextStyle")) {
         p.default_text_style = dml::list_style(&mut Src(imp, pres_part), dts);
     }
@@ -662,6 +663,18 @@ fn slide_notes(imp: &mut Imp, part: &Part, owned: &mut HashSet<String>) -> Optio
     let np = Part::new(pkg, &n.target, &nd);
     Some(read_notes(imp, &np, &nd.root))
 }
+
+/// The attributes of `p:presentation` that are kept as they are: see [`Presentation::settings`].
+pub(crate) const SETTINGS: [&str; 8] = [
+    "serverZoom",
+    "showSpecialPlsOnTitleSld",
+    "rtl",
+    "removePersonalInfoOnSave",
+    "compatMode",
+    "strictFirstAndLastChars",
+    "autoCompressPictures",
+    "bookmarkIdSeed",
+];
 
 /// Comments. A modern part and the legacy part can describe the same threads (PowerPoint
 /// writes both): the modern one wins, its flattened legacy copy is skipped.

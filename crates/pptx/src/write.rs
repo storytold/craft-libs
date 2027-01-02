@@ -1221,11 +1221,11 @@ fn presentation_xml(x: &mut Exp, o: &mut Out, masters: &[(u64, String)], notes: 
     let p = x.p;
     let mut w = Writer::document();
     let first = (p.first_slide_number != 1).then_some(p.first_slide_number.min(9999));
-    root_open(
-        &mut w,
-        "p:presentation",
-        A::new().t("saveSubsetFonts", p.save_subset_fonts).t("embedTrueTypeFonts", !fonts.is_empty()).o("firstSlideNum", first),
-    );
+    let mut a = A::new().t("saveSubsetFonts", p.save_subset_fonts).t("embedTrueTypeFonts", !fonts.is_empty()).o("firstSlideNum", first);
+    for name in crate::read::SETTINGS {
+        a = a.o(name, p.settings.iter().find(|(k, _)| k == name).map(|(_, v)| v));
+    }
+    root_open(&mut w, "p:presentation", a);
     w.open("p:sldMasterIdLst", &[]);
     for (id, rid) in masters {
         w.tag("p:sldMasterId").attr("id", id).attr("r:id", rid).empty();

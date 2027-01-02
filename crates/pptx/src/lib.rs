@@ -1163,6 +1163,9 @@ pub struct Presentation {
     /// Drawing guides (View › Guides), shared by every slide (`p:guideLst` in viewProps).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<DrawGuide>,
+    /// Settings of the presentation nothing here uses (`autoCompressPictures`, `rtl`…), as the file has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<(String, String)>,
     /// Unmodelled presentation-level XML kept for round-trip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
@@ -1203,6 +1206,7 @@ impl Default for Presentation {
             tags: vec![],
             kept_parts: vec![],
             guides: vec![],
+            settings: vec![],
             raw_ext: None,
         }
     }
