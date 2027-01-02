@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -16,8 +16,8 @@ use super::{LinkProblem, TokenStamp, check_token, fresh_token, retry_delay, stam
 use crate::agents::{
     Connection, TOKEN_FILE, publish_connection_if_absent, read_connection, remove_connection, replace_unreadable_connection, write_connection,
 };
-use crate::control::ControlRequest;
-use crate::server::{self, Listening, ServerLimits};
+use crate::control::{ConnectionId, ControlRequest};
+use crate::server::{self, Listening, ServeOptions, ServerLimits};
 
 /// [`WindowHost::repaint_in`]'s seconds for a frame now.
 const NOW: f64 = -1.0;
@@ -71,6 +71,8 @@ pub(super) struct Start {
     /// The problem the status shows, so the same failure again asks for no frame now.
     pub(super) shown: Option<LinkProblem>,
     pub(super) limits: ServerLimits,
+    /// Where the server reports an ended connection.
+    pub(super) disconnected: Option<Sender<ConnectionId>>,
     pub(super) host: WindowHost,
 }
 
@@ -282,8 +284,9 @@ impl Work {
     /// The link has then stopped the server and asked for its connection file's removal, or no
     /// server ever listened.
     fn start(&self, files: &mut Files, start: Start) -> Option<Result<(), LinkProblem>> {
-        let limits = start.limits;
-        let listen = |port, token, host| server::listen_with(port, token, host, limits);
+        let mut options = ServeOptions::from(start.limits);
+        options.disconnected.clone_from(&start.disconnected);
+        let listen = |port, token, host| server::listen_with(port, token, host, options);
         self.start_with(files, start, listen, write_connection, drop)
     }
 
@@ -466,6 +469,7 @@ pub(crate) mod tests {
             retry: Duration::ZERO,
             shown: None,
             limits: ServerLimits::default(),
+            disconnected: None,
             host: WindowHost::of(&egui::Context::default()),
         }
     }
