@@ -1627,6 +1627,7 @@ Where a collection's items come from: the data traits and the one way to show a 
   - `fn awaited_faces(&self, _at: usize) -> AwaitedFaces`. The faces on their way for the texts of entry `at` that have none, so that its height may be another one in a frame or some.
   - `fn has_painted(&self, _at: usize, _stamp: u64) -> bool`. Whether entry `at`, which shows something else by now, can still be painted as it was in the last frame, where [`ContentHash::stamp`] of what it showed was `stamp`.
   - `fn is_slow(&self, _at: usize) -> bool`. Whether entry `at` takes too long to measure in a frame, as a text of a megabyte does.
+  - `fn is_live(&self, _at: usize) -> Option<bool>`. Whether entry `at` is being written, or goes on by itself: an answer until its last word, also while it pauses, a line that says what runs, a tool that works.
   - `fn indexed_auto_rows(&self) -> bool`. Every row is auto-height, every key is unique, and `index_of` looks up a key without scanning the source.
   - `fn toggled(&self, _at: usize, _column: &ColumnKey) -> bool`. Whether the cell of entry `at` in the toggle column `column` is on.
   - `fn toggle_enabled(&self, _at: usize, _column: &ColumnKey) -> bool`. Whether the cell of entry `at` in the toggle column `column` can be flipped: a locked field's cell shows its value and takes neither a press, a sweep nor the Space key.
