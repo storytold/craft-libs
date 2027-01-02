@@ -166,6 +166,13 @@ fn a_pattern_in_another_file_is_reported_only_where_it_would_show() {
         assert_eq!(truncated(&format!("{select} q {page_clip} Q {ops}"), "", "0 0 1 1"), !collapsed, "{ops}");
     }
 
+    // Text that its own matrix or the page's collapses to a line still paints a thin band.
+    for flat_text in ["BT /T3 40 Tf 1 0 0 0 0 20 Tm (a) Tj ET", "1 0 0 0 0 20 cm BT /T3 40 Tf (a) Tj ET"] {
+        let glyph = "1 0 0 0 1 1 d1 0 0 1 1 re f";
+        assert!(truncated(&format!("{select} {flat_text}"), glyph, "0 0 1 1"), "{flat_text}");
+        assert!(!truncated(&format!("{select} {page_clip} {flat_text}"), glyph, "0 0 1 1"), "{flat_text}");
+    }
+
     // In an uncolored glyph, whose shapes have the pattern of the text.
     let glyph_clip = "0 0 .25 .25 re W n .5 .5 .25 .25 re W n";
     for font_bbox in ["0 0 1 1", "0 0 0 0", "0 0 0 1"] {

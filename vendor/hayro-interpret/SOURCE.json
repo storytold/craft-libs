@@ -332,7 +332,7 @@
       "path": "src/font/type3.rs",
       "source_sha256": "bc33784f0dd3e599028b28b3696b9e4380cbff08f4c4e6299dee51f8df5eb08f",
       "source_git_blob": "c0e0d0b2df8f38183b8e23e9e8f644c0b81d0529",
-      "sha256": "57b701dedb9ef1c0722607b9078a6dce53d974330947628d811bf3790ea2ef16"
+      "sha256": "16451020362e89a9a591b2462fb60cd579cfd65aacedbd49e40076875f3aeed7"
     },
     {
       "path": "src/function/mod.rs",

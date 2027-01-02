@@ -310,13 +310,18 @@ impl<'a> Type3<'a> {
         // Craft patch (glyph bounds): "If all four elements of the rectangle are zero, no assumptions
         // shall be made about glyph sizes based on the font bounding box" (ISO 32000-2 Table 110), so
         // such a glyph has the bounds of the clip where it was shown, moved to where it is drawn. So has
-        // one whose box has no area for another reason. Where that clip is empty, no glyph shows.
+        // one whose box has no area on the device for another reason: a path that is collapsed to a line
+        // is still painted. Where that clip is empty, no glyph shows.
+        let box_bounds = root_transform.transform_rect_bbox(self.font_bbox);
         let bounds = if has_no_area(glyph.clip_bounds) {
             Rect::ZERO
-        } else if self.font_bbox.area() == 0.0 {
-            (transform * glyph.state.ctm.inverse()).transform_rect_bbox(glyph.clip_bounds)
+        } else if !has_no_area(box_bounds) {
+            box_bounds
+        } else if glyph.state.ctm.determinant() == 0.0 {
+            // A matrix without an inverse: the clip can't be moved.
+            glyph.clip_bounds
         } else {
-            root_transform.transform_rect_bbox(self.font_bbox)
+            (transform * glyph.state.ctm.inverse()).transform_rect_bbox(glyph.clip_bounds)
         };
         let mut context = Context::new_with(
             state.ctm,
