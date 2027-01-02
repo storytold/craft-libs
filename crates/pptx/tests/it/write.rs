@@ -476,20 +476,43 @@ fn a_run_effect_list_with_effects_still_replaces_the_inherited_one() {
     assert!(runs[1].shadow.is_some() && runs[1].glow.is_none(), "{:?}", runs[1]);
 }
 
+/// A link set to keep the text's own colour (`ahyp:hlinkClr val="tx"`) stays so on a run and on a shape, on click and on
+/// mouse over, and the links beside it stay in the theme's hyperlink colour (storytold/craft-libs#9985).
+#[test]
+fn a_link_that_keeps_the_text_colour_survives_writing_and_reading() {
+    use craft_pptx::text::{Action, Hyperlink};
+    let link = |keep: bool| {
+        let mut h = Hyperlink::new(Action::Url { url: "https://example.com/".into() });
+        h.keep_text_color = keep;
+        Some(h)
+    };
+    let mut p = deck();
+    for (click, hover) in [(true, false), (false, true), (true, true), (false, false)] {
+        let mut text = TextBody::from_text("Linked");
+        text.paragraphs[0].runs[0].props.link = link(click);
+        text.paragraphs[0].runs[0].props.hover = link(hover);
+        add(&mut p, Shape { name: "Box".into(), click: link(hover), hover: link(click), text: Some(text), ..Default::default() });
+    }
+    let bytes = craft_pptx::export(&p, &Plain).unwrap();
+    let q = craft_pptx::import(&bytes, &Plain).unwrap();
+    for (before, after) in p.slides[0].shapes.iter().zip(&q.slides[0].shapes) {
+        assert_eq!((&after.click, &after.hover), (&before.click, &before.hover));
+        let run = |s: &Shape| s.text.as_ref().map(|t| t.paragraphs[0].runs[0].props.clone()).unwrap();
+        assert_eq!((run(after).link, run(after).hover), (run(before).link, run(before).hover));
+    }
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    let ns = "http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor";
+    assert_eq!(namespaces_of(&xml, "hlinkClr"), [ns; 8], "{xml}");
+    assert_eq!(part(&craft_pptx::export(&q, &Plain).unwrap(), "ppt/slides/slide1.xml"), xml, "a second save changes nothing");
+}
+
 /// A link to a place given only as a fragment (`Target="#_ftn1"`, internal) is saved as that
 /// fragment, still internal, not as an external link to the slide's folder; a web link stays
 /// external (storytold/deckcraft#2362).
 #[test]
 fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_external() {
     use craft_pptx::text::{Action, Hyperlink};
-    let link = |url: &str| Hyperlink {
-        action: Action::Url { url: url.into() },
-        tooltip: String::new(),
-        highlight_click: false,
-        sound: None,
-        stop_sound: false,
-        zoom_return: None,
-    };
+    let link = |url: &str| Hyperlink::new(Action::Url { url: url.into() });
     let mut text = TextBody::from_text("Note");
     text.paragraphs[0].runs[0].props.link = Some(link("https://example.org/stand-in"));
     let mut web = craft_pptx::Run::new(" web");
