@@ -106,7 +106,8 @@ pub struct GraphData {
     pub input_images_from_file: BTreeSet<String>,
     #[serde(default)]
     pub attributes: Attributes,
-    /// The id the next node, frame, comment or pin gets
+    /// The id the next node, frame, comment or pin gets. At `u64::MAX`, [`Graph::alloc_id`] looks for unused ids and
+    /// continues with those.
     pub next_id: u64,
 }
 
