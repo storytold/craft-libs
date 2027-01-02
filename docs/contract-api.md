@@ -4371,7 +4371,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn shapes(look: &ScrollBarLook, track: Rect, axis: Axis, rtl: bool, span: &ScrollSpan, state: &StateSet) -> Vec<Shape>`. The shapes of the bar in `track` along `axis` for `span`, in `state` (the bar's: hovered while the pointer is anywhere on it): the track and the fully round thumb, `look.thumb_width` thick along the track's outer edge (its bottom, or its end side in the reading direction).
 - `craft_ui::primitives::Serials`: `pub struct Serials`. The numbers that keep apart the textures one owner makes: a mask or preview made anew gets a number no earlier one of the same `Serials` had, so an entry kept under its key is never taken for the new one's.
   - `pub fn mint(&mut self) -> u64`. A new number: never one this `Serials` gave before.
-- `craft_ui::primitives::Span`: `pub struct Span<'a> { pub text: Cow<'a, str>, pub italic: bool, pub tabular: bool, pub mono: bool, pub role_size: bool, pub muted: bool, pub shortcut: bool, pub highlight: bool, pub underline: bool, pub strikethrough: bool, pub strong: bool, pub link: bool, pub flag: Option<Tone>, pub role: Option<TypeRole>, pub tone: Option<Tone> }`. One styled stretch of a run.
+- `craft_ui::primitives::Span`: `pub struct Span<'a> { pub text: Cow<'a, str>, pub italic: bool, pub tabular: bool, pub mono: bool, pub role_size: bool, pub muted: bool, pub shortcut: bool, pub highlight: bool, pub underline: bool, pub strikethrough: bool, pub strong: bool, pub link: bool, pub flag: Option<Tone>, pub role: Option<TypeRole>, pub tone: Option<Tone>, pub accent: bool }`. One styled stretch of a run.
   - `pub fn new(text: impl Into<Cow<'a, str>>) -> Self`. A plain span.
   - `pub fn role(mut self, role: TypeRole) -> Self`. Sets the span at the size and in the face of `role`: a smaller note in a line of body text.
   - `pub fn tone(mut self, tone: Tone) -> Self`. Draws the span in the ink of `tone`.
@@ -4387,7 +4387,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn underline(mut self) -> Self`. Underlined: a link, or the mnemonic letter of a menu title.
   - `pub fn strikethrough(mut self) -> Self`. Struck through: text that stands for something removed or done.
   - `pub fn strong(mut self) -> Self`. The role's semibold face: a short mark that stands out among the row's other text, such as a layer's `fx`.
-- `craft_ui::primitives::SpanPaint`: `pub struct SpanPaint { pub muted: bool, pub shortcut: bool, pub highlight: bool, pub underline: bool, pub strikethrough: bool, pub link: bool, pub flag: Option<Tone>, pub tone: Option<Tone>, pub background: Option<Tone>, pub dotted: Option<Tone> }`. How a stretch of a [`TextSpec`] is painted, where that changes no size: what a painter makes of a [`TextSpan::paint`].
+- `craft_ui::primitives::SpanPaint`: `pub struct SpanPaint { pub muted: bool, pub shortcut: bool, pub highlight: bool, pub underline: bool, pub strikethrough: bool, pub link: bool, pub flag: Option<Tone>, pub tone: Option<Tone>, pub accent: bool, pub background: Option<Tone>, pub dotted: Option<Tone> }`. How a stretch of a [`TextSpec`] is painted, where that changes no size: what a painter makes of a [`TextSpan::paint`].
   - `pub fn new() -> Self`. Text in the colour of the whole, with nothing added.
   - `pub fn muted(mut self) -> Self`. In the muted text colour.
   - `pub fn shortcut(mut self) -> Self`. As a shortcut hint.
@@ -4397,6 +4397,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn link(mut self) -> Self`. In the text's link colour.
   - `pub fn flag(mut self, tone: Tone) -> Self`. Underlined in the ink of `tone`.
   - `pub fn tone(mut self, tone: Tone) -> Self`. In the ink of `tone`.
+  - `pub fn accent(mut self) -> Self`. A sign in the accent: a bullet, a tick.
   - `pub fn background(mut self, tone: Tone) -> Self`. On the soft fill of `tone`.
   - `pub fn dotted(mut self, tone: Tone) -> Self`. With a dotted line under it in the ink of `tone`.
 - `craft_ui::primitives::StateLayer`: `pub struct StateLayer`. The state layer painter.
@@ -4813,7 +4814,7 @@ Per-pass and per-frame services and the one egui adapter.
 - `craft_ui::runtime::access::GridPlace`: `pub struct GridPlace { pub row_index: Option<usize>, pub row_count: Option<usize>, pub column_index: Option<usize>, pub column_count: Option<usize> }`. The indexes and counts of a grid, table, row or cell node (12.3).
   - `pub const fn grid(rows: usize, columns: usize) -> Self`. A grid of `rows` rows and `columns` columns.
   - `pub const fn cell(row: usize, column: usize) -> Self`. The cell at `row` and `column`.
-- `craft_ui::runtime::access::Name`: `pub enum Name { FromLabel, Text(String), Joined(Vec<String>), LabelledBy(Id), Decorative }`. How a node or sub-node is named.
+- `craft_ui::runtime::access::Name`: `pub enum Name { FromLabel, Text(String), Lines(String), Joined(Vec<String>), LabelledBy(Id), Decorative }`. How a node or sub-node is named.
 - `craft_ui::runtime::access::Numeric`: `pub struct Numeric { pub value: Option<f64>, pub range: RangeInclusive<f64>, pub step: Option<f64>, pub wraps: bool, pub text: Option<String>, pub settable: bool }`. A numeric value.
   - `pub fn new(value: f64, range: RangeInclusive<f64>) -> Self`. A value in a range, which assistive technology may set.
   - `pub fn empty(range: RangeInclusive<f64>) -> Self`. A range with no value, which assistive technology may set.
@@ -6307,7 +6308,7 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
   - `pub fn zoom_ends(mut self, tokens: &UiTokens, ends: super::ZoomEnds) -> Self`. This look with a round grip at each end of a thumb whose ends zoom, under [`ZoomEnds::Grips`](super::ZoomEnds).
 - `craft_ui::style::ScrollBarRest`: `pub enum ScrollBarRest { Thin, Solid }`. How a floating scroll bar ([`ScrollBarKind::Floating`](super::ScrollBarKind)), a scroll area's, shows while the pointer is away from it.
 - `craft_ui::style::ScrollBarSize`: `pub enum ScrollBarSize { Standard, Slim }`. How thick an app's docked scroll bars ([`ScrollBarKind::Docked`](super::ScrollBarKind)) are.
-- `craft_ui::style::Span`: `pub struct Span<'a> { pub text: Cow<'a, str>, pub italic: bool, pub tabular: bool, pub mono: bool, pub role_size: bool, pub muted: bool, pub shortcut: bool, pub highlight: bool, pub underline: bool, pub strikethrough: bool, pub strong: bool, pub link: bool, pub flag: Option<Tone>, pub role: Option<TypeRole>, pub tone: Option<Tone> }`. One styled stretch of a run.
+- `craft_ui::style::Span`: `pub struct Span<'a> { pub text: Cow<'a, str>, pub italic: bool, pub tabular: bool, pub mono: bool, pub role_size: bool, pub muted: bool, pub shortcut: bool, pub highlight: bool, pub underline: bool, pub strikethrough: bool, pub strong: bool, pub link: bool, pub flag: Option<Tone>, pub role: Option<TypeRole>, pub tone: Option<Tone>, pub accent: bool }`. One styled stretch of a run.
   - `pub fn new(text: impl Into<Cow<'a, str>>) -> Self`. A plain span.
   - `pub fn role(mut self, role: TypeRole) -> Self`. Sets the span at the size and in the face of `role`: a smaller note in a line of body text.
   - `pub fn tone(mut self, tone: Tone) -> Self`. Draws the span in the ink of `tone`.
