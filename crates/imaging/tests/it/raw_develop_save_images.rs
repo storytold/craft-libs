@@ -2,7 +2,7 @@
 //! rules of the options (file names, Begin Numbering, Resize to Fit) the app's writer shares.
 
 use craft_behavior::PixelSize;
-use craft_imaging::save_images::{ExtensionCase, NameCase, NameInput, NamePart, SaveFit, SaveFormat, SaveImagesOptions, SavePreset};
+use craft_imaging::save_images::{ExtensionCase, NameCase, NameInput, NamePart, SaveFit, SaveFormat, SaveImagesOptions, SavePreset, TiffCompression};
 use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawFilmItem, RawTarget, SaveProgress};
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::trial;
@@ -100,6 +100,115 @@ fn a_format_without_a_writer_is_refused_never_saved_as_done() {
     assert!(harness.set("saveOptions", json!({"format": "dng"})).is_err(), "the window refuses the format too");
     assert!(harness.set("saveOptions", json!({"qualty": 3})).is_err(), "an unknown option is refused, not ignored");
     assert!(saves(&harness.events()).is_empty());
+}
+
+/// The Save Options window over [`open`]'s raws with TIFF picked, in a room tall enough to show all of it. With
+/// `reads` the app has said that its writer reads TIFF's own options. Each trial over it takes seconds in a debug
+/// build: it runs the whole RAW Develop workspace with the window over it, and every pass lays both out.
+fn tiff_window(reads: bool) -> Harness {
+    let open = if reads { open().save_format_options(vec![SaveFormat::Tiff]) } else { open() };
+    let mut harness = Harness::new(open);
+    harness.fixture.room(egui::Vec2::new(1400.0, 3000.0));
+    harness.set("saveImages", json!(true)).expect("the window opens");
+    harness.set("saveOptions", json!({"format": "tiff"})).expect("the app writes TIFF");
+    harness
+}
+
+/// Whether the window shows the TIFF rows, Compression and Save Transparency: both or neither.
+fn shows_tiff_rows(harness: &Harness) -> bool {
+    let rows = [harness.named(Role::COMBO_BOX, "Compression").is_some(), harness.named(Role::CHECK_BOX, "Save Transparency").is_some()];
+    assert_eq!(rows[0], rows[1], "the two TIFF rows come together");
+    rows[0]
+}
+
+#[trial]
+fn a_tiff_compression_picked_in_the_window_is_what_the_save_reports() {
+    let mut harness = tiff_window(true);
+    let compression = |harness: &Harness| harness.fields()["saveImages"]["options"]["tiffCompression"].clone();
+    let before = compression(&harness);
+    harness.click(Role::COMBO_BOX, "Compression");
+    harness.click(Role::LIST_BOX_OPTION, "LZW");
+    assert_ne!(compression(&harness), before, "the pick changes the compression");
+    assert_eq!(compression(&harness), "lzw", "to LZW, under the name a TIFF writer's parameter has for it");
+    harness.events();
+    harness.click(Role::BUTTON, "Save");
+    let saved = saves(&harness.events());
+    assert_eq!(saved.len(), 1, "the window's Save saves with a compression picked");
+    assert_eq!((saved[0].1.format, saved[0].1.tiff_compression), (SaveFormat::Tiff, TiffCompression::Lzw));
+}
+
+#[trial]
+fn escape_in_the_open_tiff_compression_list_gives_back_the_compression_it_opened_with() {
+    let mut harness = tiff_window(true);
+    let compression = |harness: &Harness| harness.fields()["saveImages"]["options"]["tiffCompression"].clone();
+    let opened_with = compression(&harness);
+    let list = harness.named(Role::COMBO_BOX, "Compression").expect("the Compression list");
+    harness.fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &list).idle(2);
+    harness.fixture.key(egui::Key::Space, egui::Modifiers::NONE).idle(4);
+    assert!(!harness.fixture.by_role(Role::LIST_BOX_OPTION).is_empty(), "Space opens the list with the keyboard focus");
+    harness.fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).idle(4);
+    harness.fixture.key(egui::Key::Escape, egui::Modifiers::NONE).idle(4);
+    assert!(harness.fixture.by_role(Role::LIST_BOX_OPTION).is_empty(), "Escape closes the list");
+    assert_eq!(compression(&harness), opened_with, "and the row the arrow key reached is not picked");
+    assert_eq!(harness.fields()["saveImages"]["windowOpen"], true, "the window stays open");
+}
+
+#[trial]
+fn the_tiff_rows_show_for_tiff_alone_and_save_transparency_is_greyed_and_says_why() {
+    let mut harness = tiff_window(true);
+    assert!(shows_tiff_rows(&harness), "TIFF shows its rows");
+    let tree = harness.fixture.tree();
+    let transparency = harness.named(Role::CHECK_BOX, "Save Transparency").expect("Save Transparency");
+    assert!(tree.is_disabled_key(transparency.node), "no photo has empty areas yet, so the box can't be ticked");
+    let why = tree.description_of(transparency.node).expect("a greyed box says why").to_owned();
+    assert!(harness.shows(&why), "and the window shows the reason beside it");
+
+    harness.set("saveOptions", json!({"format": "png"})).expect("the app writes PNG");
+    assert!(!shows_tiff_rows(&harness), "another format shows none of them");
+}
+
+#[trial]
+fn an_app_whose_writer_does_not_read_tiffs_options_is_offered_none_of_them() {
+    let mut harness = tiff_window(false);
+    assert!(!shows_tiff_rows(&harness), "the window shows TIFF as before");
+    let before = harness.fields()["saveImages"]["options"].clone();
+    assert!(harness.set("saveOptions", json!({"tiffCompression": "zip"})).is_err(), "a compression the writer would not apply is refused");
+    assert_eq!(harness.fields()["saveImages"]["options"], before, "the draft is left as it was");
+}
+
+#[trial]
+fn the_automation_picks_a_tiff_compression_where_the_apps_writer_reads_it() {
+    let mut harness = tiff_window(true);
+    harness.set("saveOptions", json!({"tiffCompression": "zip"})).expect("the request an app that does not read the options refuses");
+    assert_eq!(harness.fields()["saveImages"]["options"]["tiffCompression"], "zip");
+    harness.events();
+    harness.set("saveImagesSave", json!(true)).expect("Save saves with it");
+    let saved = saves(&harness.events());
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.tiff_compression, TiffCompression::Zip, "the save reports the compression");
+}
+
+#[trial]
+fn a_tiff_compression_kept_from_a_writer_that_read_it_starts_again_for_one_that_does_not() {
+    let mut harness = tiff_window(true);
+    harness.set("saveOptions", json!({"tiffCompression": "lzw"})).expect("the window takes the compression");
+    harness.set("saveImagesSave", json!(true)).expect("the save keeps its options for the next window");
+    // The same settings, now read by an app whose writer does not read TIFF's options.
+    harness.with(|hosted| *hosted.workspace_mut() = craft_imaging::ui::raw_develop::RawDevelopWorkspace::new(open()));
+    harness.set("saveImages", json!(true)).expect("the window opens");
+    assert_eq!(harness.fields()["saveImages"]["options"]["format"], "tiff", "the format of the last save is remembered");
+    harness.events();
+    harness.set("saveImagesSave", json!(true)).expect("the window can save: it holds no option that none of its rows could take back");
+    let saved = saves(&harness.events());
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.problem(), None, "the save is one a writer that does not read the compression can be given");
+}
+
+#[trial]
+fn options_with_a_tiff_compression_are_a_problem_for_a_writer_that_does_not_read_it() {
+    let compressed = SaveImagesOptions { format: SaveFormat::Tiff, tiff_compression: TiffCompression::Zip, ..SaveImagesOptions::default() };
+    assert!(compressed.problem().is_some(), "a writer that reads no format's own options is not given one");
+    assert!(compressed.problem_for(&[SaveFormat::Png]).is_some(), "nor is one that reads another format's");
 }
 
 #[trial]

@@ -164,6 +164,10 @@ pub struct RawDevelopOpen {
     pub navigation: NavigationOptions,
     /// The user's transparency grid.
     pub checkerboard: Option<Checker>,
+    /// The formats whose own options the app's writer reads (so far TIFF's compression): only for these does the Save
+    /// Options window show a format's own rows, and the automation take its own options. Empty, none; the JPEG rows
+    /// show for every app.
+    pub save_format_options: Vec<SaveFormat>,
     /// The formats Save Images may write; empty, there is no Save Images (a filter).
     pub save_formats: Vec<SaveFormat>,
     /// What the file names of Save Images read from each filmstrip raw (from the shown raw without a filmstrip): its
@@ -187,6 +191,7 @@ impl RawDevelopOpen {
             current: 0,
             navigation: NavigationOptions::default(),
             checkerboard: None,
+            save_format_options: Vec::new(),
             save_formats: Vec::new(),
             save_inputs: Vec::new(),
         }
@@ -241,6 +246,15 @@ impl RawDevelopOpen {
     #[must_use]
     pub fn checkerboard(mut self, checker: Checker) -> Self {
         self.checkerboard = Some(checker);
+        self
+    }
+
+    /// Names the formats whose own options the app's writer reads, so the Save Options window shows their rows and the
+    /// automation takes them: for TIFF, `tiff_compression` of the options. The writer checks the options it is given
+    /// with [`SaveImagesOptions::problem_for`] and the same formats.
+    #[must_use]
+    pub fn save_format_options(mut self, formats: Vec<SaveFormat>) -> Self {
+        self.save_format_options = formats;
         self
     }
 }
@@ -448,6 +462,8 @@ pub struct RawDevelopWorkspace {
     save_formats: Vec<SaveFormat>,
     /// What the file names read from each raw, with empty slots for raws without a naming input.
     save_inputs: Vec<Option<NameInput>>,
+    /// The formats whose own options the app's writer reads.
+    save_format_options: Vec<SaveFormat>,
     /// The open Save Options window.
     saving: Option<save_images::SaveWindow>,
     /// How far the running Save Images has got.
@@ -517,6 +533,7 @@ impl RawDevelopWorkspace {
             copied: None,
             save_formats: open.save_formats,
             save_inputs: open.save_inputs.into_iter().map(Some).collect(),
+            save_format_options: open.save_format_options,
             saving: None,
             save_progress: None,
             batch: None,
@@ -1621,8 +1638,14 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 // The Save Options window, over the workspace.
                 let first = w.targets().first().and_then(|index| w.save_inputs.get(*index)?.as_ref()).cloned();
                 let formats = w.save_formats.clone();
+                let format_options = w.save_format_options.clone();
                 if let Some(window) = w.saving.as_mut() {
-                    let view = save_images::SaveView { formats: &formats, first: first.as_ref(), running: w.save_progress.is_some() };
+                    let view = save_images::SaveView {
+                        formats: &formats,
+                        format_options: &format_options,
+                        first: first.as_ref(),
+                        running: w.save_progress.is_some(),
+                    };
                     match save_images::show_window(ui, window, &view, &save_words, &common) {
                         Some(save_images::SaveOutcome::Save(options)) => {
                             actions.borrow_mut().push(Action::Saved(options));
@@ -2183,9 +2206,11 @@ impl RawDevelopWorkspace {
         Ok(())
     }
 
-    /// The options the next Save Options window starts from: those the last save used, Begin Numbering moved on.
-    fn remembered_options(ctx: &Context) -> SaveImagesOptions {
-        saved_value::<Option<SaveImagesOptions>>(ctx, &SAVE_OPTIONS_KEY).unwrap_or_default()
+    /// The options the next Save Options window starts from: those the last save used, Begin Numbering moved on. A
+    /// format's own option kept from a writer that read it starts again for one that does not: no row of the window
+    /// could take it back.
+    fn remembered_options(&self, ctx: &Context) -> SaveImagesOptions {
+        saved_value::<Option<SaveImagesOptions>>(ctx, &SAVE_OPTIONS_KEY).unwrap_or_default().without_unread_options(&self.save_format_options)
     }
 
     /// Whether the Save Images command `command` can run now: the app writes its format and no save is running.
@@ -2205,7 +2230,7 @@ impl RawDevelopWorkspace {
         if !self.save_enabled(command) {
             return;
         }
-        let remembered = Self::remembered_options(ctx);
+        let remembered = self.remembered_options(ctx);
         match command {
             RawDevelopCommands::SaveAsDng => self.start_save(ctx, remembered.with_preset(SavePreset::SaveAsDng), false),
             RawDevelopCommands::SaveAsJpeg => self.start_save(ctx, remembered.with_preset(SavePreset::SaveAsJpeg), false),
@@ -2221,7 +2246,7 @@ impl RawDevelopWorkspace {
             return;
         }
         let raws = self.targets();
-        let base = if keep { options.clone() } else { Self::remembered_options(ctx) };
+        let base = if keep { options.clone() } else { self.remembered_options(ctx) };
         let next = base.after_save(raws.len());
         // In a batch of automation fields the saved slot is written once the batch succeeds.
         match self.batch.as_mut() {
@@ -2295,6 +2320,11 @@ impl RawDevelopWorkspace {
                 if !self.save_formats.contains(&next.format) {
                     return Err(format!("{field}: there is no writer for {} files yet", next.format.id()));
                 }
+                // A format's own option is the app's writer's to read: set for a writer that does not read it, it is
+                // refused here, where the window has no row that could take it back.
+                if let Some(unread) = next.unread_options(&self.save_format_options) {
+                    return Err(format!("{field}: {unread}"));
+                }
                 window.draft = next;
                 Ok(())
             }
@@ -2321,7 +2351,7 @@ impl RawDevelopWorkspace {
                 if self.save_progress.is_some() {
                     return Err(format!("{field}: a save is still running"));
                 }
-                if let Some(problem) = window.draft.problem() {
+                if let Some(problem) = window.draft.problem_for(&self.save_format_options) {
                     return Err(format!("{field}: {problem}"));
                 }
                 if !self.save_formats.contains(&window.draft.format) {
