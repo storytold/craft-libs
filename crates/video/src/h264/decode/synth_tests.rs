@@ -4,6 +4,7 @@
 //! lossless, P_Skip copies the selected reference with a zero motion vector, and deblocking cannot
 //! modify samples at these QPs).
 
+use crate::Unsupported;
 use crate::frame::{Samples, VideoFrame};
 use crate::h264::decode::cabac::{Cabac, NEXT_STATE, RANGE_TAB_LPS};
 use crate::h264::decode::{ChromaFormat, DecodedPicture, Decoder, Plane};
@@ -1097,4 +1098,52 @@ fn recycled_buffers_follow_a_change_of_sample_type() {
         let (kept, left) = if wide { (wide_held, narrow_held) } else { (narrow_held, wide_held) };
         assert!(kept > 0 && left == 0, "period {i} (wide {wide}): {narrow_held} 8-bit and {wide_held} wide buffers held");
     }
+}
+
+/// An import tells apart the codings a camera or recorder can write that this decoder has none of,
+/// without reading the message itself.
+#[test]
+fn a_refused_coding_says_which() {
+    let sps = |profile: u32, chroma: u32, frame_only: bool| {
+        let mut w = BitWriter::new();
+        w.write_bits(profile, 8);
+        w.write_bits(0, 8);
+        w.write_bits(30, 8);
+        w.write_ue(0); // sps id
+        if profile != 66 {
+            w.write_ue(chroma);
+            if chroma == 3 {
+                w.write_bit(false); // separate_colour_plane
+            }
+            w.write_ue(0); // bit_depth_luma - 8
+            w.write_ue(0); // bit_depth_chroma - 8
+            w.write_bit(false); // qpprime_y_zero_transform_bypass
+            w.write_bit(false); // seq_scaling_matrix_present
+        }
+        w.write_ue(0); // log2_max_frame_num - 4
+        w.write_ue(2); // pic_order_cnt_type
+        w.write_ue(1); // max_num_ref_frames
+        w.write_bit(false); // gaps
+        w.write_ue(10);
+        w.write_ue(8);
+        w.write_bit(frame_only);
+        if !frame_only {
+            w.write_bit(false); // mb_adaptive_frame_field
+        }
+        w.write_bit(true); // direct_8x8_inference
+        w.write_bit(false); // cropping
+        w.write_bit(false); // vui
+        w.rbsp_trailing();
+        crate::h264::decode::params::Sps::parse(&w.finish()).unwrap()
+    };
+    for (sps, cause) in
+        [(sps(66, 1, false), Unsupported::Interlaced), (sps(244, 3, true), Unsupported::Chroma444), (sps(100, 0, true), Unsupported::Monochrome)]
+    {
+        let error = sps.check_supported().unwrap_err();
+        assert_eq!(error.unsupported_cause(), Some(cause), "{error}");
+        assert_eq!(crate::VideoError::from(error).unsupported_cause(), Some(cause));
+    }
+    let other = crate::h264::decode::Error::Unsupported("qpprime_y_zero_transform_bypass (lossless)".into());
+    assert_eq!(other.unsupported_cause(), None);
+    assert_eq!(crate::VideoError::Malformed("H.264: unsupported: interlaced (field / MBAFF) coding".into()).unsupported_cause(), None);
 }

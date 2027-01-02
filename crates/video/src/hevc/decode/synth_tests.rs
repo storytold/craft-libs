@@ -822,3 +822,16 @@ fn a_pps_scaling_sao_offsets_is_unsupported() {
         assert!(pps.check_supported().is_err(), "luma {luma}, chroma {chroma}");
     }
 }
+
+#[test]
+fn a_refused_chroma_sampling_says_which() {
+    let nal = sps(false);
+    let sps = crate::hevc::decode::params::Sps::parse(&craft_media::bitstream::unescape_rbsp(&nal[6..])).unwrap();
+    for (idc, cause) in [(0, crate::Unsupported::Monochrome), (3, crate::Unsupported::Chroma444)] {
+        let mut refused = sps.clone();
+        refused.chroma_format_idc = idc;
+        let error = refused.check_supported().unwrap_err();
+        assert_eq!(error.unsupported_cause(), Some(cause), "{error}");
+        assert_eq!(crate::VideoError::from(error).unsupported_cause(), Some(cause));
+    }
+}

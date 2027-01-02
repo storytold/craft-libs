@@ -9546,6 +9546,11 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-video: which coding a refusal is about
+
+- `VideoError::unsupported_cause` and the H.264 and HEVC decoders' `Error::unsupported_cause` (new) say whether a
+  refused stream is interlaced, 4:4:4 or grey (`craft_video::Unsupported`). The error texts are unchanged.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

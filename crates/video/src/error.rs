@@ -2,6 +2,33 @@
 
 use crate::frame::FrameError;
 
+/// A coding this build's decoders refuse that a user can do something about, told apart from the other refusals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unsupported {
+    /// Field or field/frame adaptive coding.
+    Interlaced,
+    /// 4:4:4 chroma sampling.
+    Chroma444,
+    /// A grey picture, with no chroma at all.
+    Monochrome,
+}
+
+impl VideoError {
+    /// Which of the codings of [`Unsupported`] this refusal is about.
+    pub fn unsupported_cause(&self) -> Option<Unsupported> {
+        let VideoError::Unsupported(message) = self else { return None };
+        // the message is the codec's name, then the codec's own error
+        match message.split_once(": unsupported: ")? {
+            #[cfg(feature = "h264-decode")]
+            ("H.264", refusal) => crate::h264::decode::Error::Unsupported(refusal.to_string()).unsupported_cause(),
+            #[cfg(feature = "hevc-decode")]
+            ("HEVC", refusal) => crate::hevc::decode::Error::Unsupported(refusal.to_string()).unsupported_cause(),
+            _ => None,
+        }
+    }
+}
+
 /// Errors from the codec-agnostic layer.
 ///
 /// Codec errors convert into it, so code mixing `TrackDecoder` with the codec modules can
