@@ -4,6 +4,7 @@ use super::*;
 use crate::DriverSettings;
 use crate::submission::NativeStatus;
 use craft_ui::testing::trial;
+use crate::windows_route::{COLOR_MODE_KEPT, COLOR_UNKNOWN, GREY_PAGES_COLOR_UNKNOWN, PAGES_IN_COLOR};
 
 const LETTER: (f64, f64) = (612.0, 792.0);
 
@@ -567,10 +568,29 @@ fn a_dropped_grayscale_request_is_refused_only_with_the_rewrites() {
 }
 
 #[trial]
-fn the_receipt_names_the_color_mode_the_job_started_with() {
-    let job = Job { grayscale: true, grey_pages: true, ..Job::default() };
-    // `dmColor` as the driver accepted it and as it completed it last, `None` when it left it out.
-    for (accepted, last, noted) in [(1, Some(2), true), (2, Some(1), false), (1, None, true), (1, Some(1), false), (2, Some(2), true)] {
+fn the_receipt_follows_the_colour_the_driver_printed() {
+    // The receipt's note is read from the DEVMODE the driver finally printed with, not the request.
+    // `accepted` is dmColor as the driver accepted it, `last` as it completed it (`None` when it left
+    // dmColor out). A refused row starts nothing. The tests build with the `pdf-rewrite` feature.
+    let gray = Job { grayscale: true, ..Job::default() };
+    let grey_pages = Job { grey_pages: true, ..gray.clone() };
+    let mut colour = Job::default();
+    colour.set_output_color(Some(OutputColor::Color));
+    let cases: [(&Job, i16, Option<i16>, Option<&str>); 11] = [
+        (&grey_pages, 1, Some(2), Some(COLOR_MODE_KEPT)),
+        (&grey_pages, 2, Some(1), Some("")),
+        (&grey_pages, 1, None, Some(GREY_PAGES_COLOR_UNKNOWN)),
+        (&grey_pages, 1, Some(1), Some("")),
+        (&grey_pages, 2, Some(2), Some(COLOR_MODE_KEPT)),
+        (&gray, 1, Some(1), Some("")),
+        (&gray, 1, Some(2), None),
+        (&gray, 1, None, None),
+        (&colour, 2, Some(2), Some("")),
+        (&colour, 2, Some(1), None),
+        (&colour, 2, None, None),
+    ];
+    let notes = [COLOR_MODE_KEPT, GREY_PAGES_COLOR_UNKNOWN, COLOR_UNKNOWN, PAGES_IN_COLOR];
+    for (job, accepted, last, expected) in cases {
         let mut log = Log::default();
         let document = Job7 { log: &mut log, fails_at: None, end_error: None };
         let driver = Engraver { forced: Some((0x800, 92, accepted)), ..ENGRAVER };
@@ -583,8 +603,18 @@ fn the_receipt_names_the_color_mode_the_job_started_with() {
             let settings = rgb::DevMode::from_bytes(bytes)?;
             check(&settings, &ENGRAVER.page(&settings)?).map(|()| document)
         };
-        let outcome = draw_on(&driver, "Engraver", &pdf(&[LETTER]), &job, &mut Painter(Ok(())), &Cancel::new(), start, &mut |_, _| {});
-        assert_eq!(outcome.unwrap().message.ends_with(COLOR_MODE_KEPT), noted, "{accepted} then {last:?}");
+        let outcome = draw_on(&driver, "Engraver", &pdf(&[LETTER]), job, &mut Painter(Ok(())), &Cancel::new(), start, &mut |_, _| {});
+        let case = format!("{accepted} then {last:?}");
+        match expected {
+            Some(note) => {
+                let message = outcome.unwrap_or_else(|e| panic!("{case}: refused: {e}")).message;
+                assert!(message.ends_with(note), "{case}: {message}");
+                if note.is_empty() {
+                    assert!(!notes.iter().any(|n| message.ends_with(n)), "{case}: no note expected: {message}");
+                }
+            }
+            None => assert!(outcome.is_err(), "{case}: the driver's colour is refused, not noted"),
+        }
     }
 }
 

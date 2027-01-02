@@ -13,6 +13,14 @@ pub(crate) const COLOR_MODE_KEPT: &str = " in grayscale; the driver kept color m
 /// `pdf-rewrite` feature, and whose driver kept color mode too (`ticket::GreyNote::ColorPages`).
 pub(crate) const PAGES_IN_COLOR: &str = " in color: this build does not convert the pages to grayscale, and the driver kept color mode";
 
+/// The receipt's end for a grayscale job whose pages were grey already, when the driver's final
+/// color mode cannot be read: the colour that printed is not claimed either way.
+pub(crate) const GREY_PAGES_COLOR_UNKNOWN: &str = " in grayscale: the pages were grey already, but the driver's final color mode could not be read, so the color that printed is unknown";
+
+/// The receipt's end for a grayscale job whose pages this build does not convert, when the driver's
+/// final color mode cannot be read: the colour that printed is not claimed either way.
+pub(crate) const COLOR_UNKNOWN: &str = " in grayscale: the driver's final color mode could not be read, so the color that printed is unknown";
+
 /// How an error names page `index` (counted from 0) of the file sent to Windows: the number, from
 /// 1, of the page in the caller's document of `pages` pages, and the text that goes before the
 /// message. The text names the copy when craft-print arranged the copies in the file (`repeat`),

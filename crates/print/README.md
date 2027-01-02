@@ -132,7 +132,7 @@ captured output.
 
 The PDF rewrites of the Windows path (the grayscale spool copy, the font renaming and the image tiling below) need
 the `pdf-rewrite` feature, which is off by default. Without it a Windows PDF job prints the PDF as it is: the driver's
-grayscale request still applies, the job is not refused, and the receipt says so when the driver's output names colour.
+grayscale request still applies, the job is not refused, and the receipt says so when the driver's output names colour, or says the colour is unknown when its output names neither.
 Direct `craft-print` consumers enable `pdf-rewrite` to keep the rewrites; the `craft` facade's `print` feature does.
 
 Windows PDF jobs briefly use a file in a private temporary folder (random name, this user's only),
@@ -153,7 +153,7 @@ and jobs beyond the preparation limits keep their original images.
 
 With the `pdf-rewrite` feature, a grayscale job on Windows can use a grayscale PDF spool copy
 prepared by craft-print. Without it there is no copy: the PDF prints as it is, and only the
-driver's monochrome request applies, so colour may remain; the receipt says so when it does.
+driver's monochrome request applies, so colour may remain; the receipt says so when the driver's output names colour, and says the colour is unknown when it names neither.
 The conversion covers device RGB and CMYK drawing operators, nested forms, and plain
 8-bit device RGB images in uncompressed or Flate streams. The job still requests grayscale
 from the driver. If a sheet uses paint the conversion cannot verify, such as a custom colour

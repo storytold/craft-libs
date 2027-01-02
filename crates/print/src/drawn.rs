@@ -20,7 +20,7 @@
 use crate::sheets::{self, Fit, Repeat, SAME};
 use crate::submission::{Failure, Outcome};
 #[cfg(any(test, windows))]
-use crate::windows_route::{COLOR_MODE_KEPT, GdiStage, gdi_failure, unnumbered_page};
+use crate::windows_route::{GdiStage, gdi_failure, unnumbered_page};
 use crate::{Cancel, Error, Job, rgb};
 #[cfg(any(test, windows))]
 use crate::{Duplex, OutputColor, Scaling, dev_mode, submission::JobId, submission::Receipt};
@@ -210,9 +210,9 @@ fn draw_on<P: Pages>(
     };
     let document = start(&ready, &check).map_err(not_sent)?;
     let mut receipt = send(document, &ready, painter, progress)?;
-    if job.grayscale && grey.get() != Some(true) {
-        receipt.message.push_str(COLOR_MODE_KEPT);
-    }
+    // The note follows the colour the final DEVMODE prints, not the request: a monochrome result is
+    // not noted, and a colour or unnamed one is.
+    receipt.message.push_str(crate::ticket::grey_receipt(job, grey.get(), cfg!(feature = "pdf-rewrite")).receipt());
     Ok(receipt)
 }
 
