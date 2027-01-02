@@ -252,3 +252,38 @@ fn indexed_raster_cannot_use_grayscale_fallback() {
 
     assert!(matches!(decode_as(Format::Pcx, &bytes), Err(CodecError::Malformed { .. })));
 }
+
+#[test]
+fn monochrome_ignores_absent_palette_but_preserves_explicit_black() {
+    // Original three-pixel stripe, including unused bits and nonzero row padding.
+    let mut b = header(1, 1, 3, 1, 2);
+    rle_row(&mut b, &[0x5f, 0xff]);
+    b[1] = 2;
+    assert_eq!(decode(&b).unwrap().data(), &[0; 9]);
+    for version in [3, 0] {
+        b[1] = version;
+        for unused in [0, 0x42] {
+            b[16..64].fill(unused);
+            assert_eq!(decode(&b).unwrap().data(), &[0, 0, 0, 255, 255, 255, 0, 0, 0]);
+        }
+    }
+    b[1] = 2;
+    b[19..22].copy_from_slice(&[3, 7, 11]);
+    assert_eq!(decode(&b).unwrap().data(), &[66, 66, 66, 3, 7, 11, 66, 66, 66]);
+}
+
+#[test]
+fn fixed_and_omitted_palettes_agree_across_plane_layouts() {
+    let mut b = header(1, 4, 4, 1, 2);
+    b[1] = 3;
+    rle_row(&mut b, &[0x90, 1, 0x50, 2, 0x50, 3, 0x30, 4]);
+    let a = decode(&b).unwrap();
+    b[16..64].fill(255);
+    b[129] = 0;
+    assert_eq!(decode(&b).unwrap().data(), a.data());
+    let mut packed = header(4, 1, 4, 1, 2);
+    packed[1] = 0;
+    rle_row(&mut packed, &[0x16, 0x8f]);
+    assert_eq!(decode(&packed).unwrap().data(), a.data());
+    assert_eq!(a.data(), &[0, 0, 170, 170, 85, 0, 85, 85, 85, 255, 255, 255]);
+}

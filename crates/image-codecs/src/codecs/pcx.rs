@@ -62,6 +62,23 @@ fn read_row(b: &[u8], pos: &mut usize, out: &mut [u8]) -> Result<(), CodecError>
     Ok(())
 }
 
+// Paintbrush 2.5 used fixed EGA colours. Version 2.8 could omit the
+// palette, so these are display defaults, not recovered RGB values.
+// See the ZSoft PCX manual (1988), File Header Format, and
+// https://www.fileformat.info/format/pcx/egff.htm (Version and Palette).
+fn default_palette(depth: usize) -> [[u8; 3]; 16] {
+    // Use the first four EGA colours when the CGA settings are unknown.
+    let mut palette = std::array::from_fn(|i| {
+        let bright = if i & 8 != 0 { 85 } else { 0 };
+        [4, 2, 1].map(|bit| bright + if i & bit != 0 { 170 } else { 0 })
+    });
+    palette[6][1] = 85; // EGA brown
+    if depth == 1 {
+        palette[1] = [255; 3];
+    }
+    palette
+}
+
 pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     if !looks_like_pcx(b) {
         return Err(bad("invalid PCX header or unsupported pixel layout"));
@@ -120,6 +137,9 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
             image_end = b.len();
         }
     }
+    // Version codes 0 and 3 have no custom header palette. Two black
+    // entries in an explicit palette are still valid colours.
+    let fallback = (bits < 8 && matches!(b[1], 0 | 3)).then(|| default_palette(bits * planes));
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(total).map_err(|_| bad("PCX pixel buffer is too large"))?;
     pixels.resize(total, 0);
@@ -150,6 +170,9 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
                 } else if bits == 8 {
                     let g = index as u8;
                     [g, g, g, 255] // palette-info 2: gray scale
+                } else if let Some(palette) = &fallback {
+                    let [r, g, b] = palette[index];
+                    [r, g, b, 255]
                 } else {
                     let o = 16 + index * 3;
                     [b[o], b[o + 1], b[o + 2], 255]
