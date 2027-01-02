@@ -177,9 +177,10 @@ impl Measure<'_> {
         }
     }
 
-    /// A number field `label` over the ruler unit showing `shown`, for lengths across `extent` pixels: the value the
-    /// user typed if it differs from the one shown (`Some(None)` is an emptied field).
-    fn input(&self, ui: &mut Ui, label: Label, shown: Option<f64>, extent: f64) -> Option<Option<f64>> {
+    /// A number field `label` over the ruler unit showing `shown`, for lengths across `extent` pixels: the value this
+    /// pass's edit leaves if it differs from the one shown. Empty text is `Some(None)`; in a `required` field it gives
+    /// the number back.
+    fn input(&self, ui: &mut Ui, label: Label, shown: Option<f64>, extent: f64, required: bool) -> Option<Option<f64>> {
         let ruler = self.units.ruler;
         let places = *ruler.decimals().end();
         let high = self.units.from_pixels(MAX_LAYOUT_PX, ruler, extent).filter(|v| v.is_finite()).unwrap_or(MAX_LAYOUT_PX).max(0.0);
@@ -187,7 +188,8 @@ impl Measure<'_> {
         let field = NumberField::new(label, Bind::given(shown)).codec(codec).range(0.0..=high).step(ruler.step()).unit(self.numbers.symbol(ruler));
         let field = field.show(ui);
         self.note(&field);
-        let typed = field.value().copied()?;
+        let events = &field.edit.events;
+        let typed = if required { Some(*events.landed_number()?) } else { *events.landed()? };
         match (typed, shown) {
             (Some(new), Some(old)) if rounded(new, places) == rounded(old, places) => None,
             (None, None) => None,
@@ -200,7 +202,7 @@ impl Measure<'_> {
         let ruler = self.units.ruler;
         let shown = self.units.to_pixels(*length, extent).and_then(|px| self.units.from_pixels(px, ruler, extent)).unwrap_or(length.value);
         Field::new(label.clone()).show(ui, |ui, _| {
-            if let Some(Some(value)) = self.input(ui, label.clone(), Some(shown), extent) {
+            if let Some(Some(value)) = self.input(ui, label.clone(), Some(shown), extent, true) {
                 *length = GuideLength::new(value, ruler);
             }
         });
@@ -557,14 +559,14 @@ fn group_box(ui: &mut Ui, measure: &Measure<'_>, group: &mut GuideGroup, kind: G
             let field = NumberField::new(words.number.clone(), Bind::given(number)).range(1.0..=f64::from(MAX_COUNT)).step(1.0).commit_decimals(0);
             let field = field.show(ui);
             measure.note(&field);
-            if let Some(Some(value)) = field.value().copied() {
+            if let Some(value) = field.edit.events.landed_number() {
                 group.number = (value.round() as u32).clamp(1, MAX_COUNT);
             }
         });
         let ruler = measure.units.ruler;
         let shown = group.size.and_then(|size| measure.units.to_pixels(size, extent)).and_then(|px| measure.units.from_pixels(px, ruler, extent));
         Field::new(size_label.clone()).enabled(on).tooltip(words.automatic_size.clone()).show(ui, |ui, _| {
-            if let Some(typed) = measure.input(ui, size_label.clone(), shown, extent) {
+            if let Some(typed) = measure.input(ui, size_label.clone(), shown, extent, false) {
                 group.size = typed.map(|value| GuideLength::new(value, ruler));
             }
         });

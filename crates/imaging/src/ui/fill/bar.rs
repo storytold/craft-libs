@@ -110,7 +110,7 @@ impl<'a> FillBar<'a> {
                         .range(0.0..=1000.0)
                         .unit_kind(UnitKind::Pixels)
                         .show(ui);
-                    if let Some(radius) = radius.edit.events.value().copied().flatten() {
+                    if let Some(&radius) = radius.edit.events.landed_number() {
                         edges.feather = radius;
                     }
                     let anti_alias = Checkbox::new(Bind::given(edges.anti_alias)).label(labels.anti_alias.clone()).show(ui);
@@ -138,9 +138,9 @@ impl<'a> FillBar<'a> {
     }
 }
 
-/// A whole-pixel number field over `value`; the value the user committed this pass, kept inside `range`.
+/// A whole-pixel number field over `value`; the number this pass's edit leaves, kept inside `range`.
 fn number(ui: &mut Ui, label: &craft_ui::runtime::env::Label, value: f64, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
     let (min, max) = (*range.start(), *range.end());
     let field = NumberField::new(label.clone(), Bind::given(Some(value))).range(range).unit_kind(UnitKind::Pixels).commit_decimals(0).show(ui);
-    field.edit.events.value().copied().flatten().map(|typed| typed.clamp(min, max))
+    field.edit.events.landed_number().map(|typed| typed.clamp(min, max))
 }

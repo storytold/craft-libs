@@ -133,9 +133,9 @@ impl<'a> ArtboardBar<'a> {
             Field::new(caption.clone())
                 .show(ui, |ui, _| {
                     let field = NumberField::new(name.clone(), Bind::given(Some(value))).range(SIDE).unit_kind(UnitKind::Pixels).show(ui);
-                    field.edit.events.map(|v| {
-                        if width { Size::new(v.unwrap_or(shown.width), shown.height) } else { Size::new(shown.width, v.unwrap_or(shown.height)) }
-                    })
+                    // A field left empty keeps its side.
+                    let typed = field.edit.events.filter_map_or_cancel(|number| number);
+                    typed.map(|v| if width { Size::new(v, shown.height) } else { Size::new(shown.width, v) })
                 })
                 .inner
                 .unwrap_or_default()

@@ -525,13 +525,8 @@ impl TabStopsDialog {
         let edit = Field::new(words.default_stops.clone())
             .show(ui, |ui, _| length_field(unit, words.default_stops.clone(), points, range.clone()).show(ui))
             .inner;
-        for event in edit.into_iter().flat_map(|out| out.edit.events) {
-            if !matches!(event, EditEvent::Update { .. } | EditEvent::Commit { .. } | EditEvent::Set { .. }) {
-                continue;
-            }
-            if let Some(Some(points)) = event.value() {
-                self.default_interval = *points as f32;
-            }
+        if let Some(points) = edit.and_then(|out| out.edit.events.landed_number().copied()) {
+            self.default_interval = points as f32;
         }
     }
 
@@ -629,7 +624,7 @@ impl TabStopsDialog {
     }
 
     /// An in-place position edit: rows keep their order until the edit ends. Escape restores the position the edit
-    /// began from.
+    /// began from. An edit that ends because something else changed the position leaves the position as it is.
     pub fn apply_position(&mut self, at: usize, event: EditEvent<Option<f32>>) {
         let Some(current) = self.stops.get(at).map(|stop| stop.position) else { return };
         match event {
@@ -643,9 +638,11 @@ impl TabStopsDialog {
                 self.edit_position(at, position);
                 self.normalize();
             }
-            EditEvent::Cancel { .. } => {
+            EditEvent::Cancel { reason, .. } => {
                 if let Some((row, start)) = self.draft.take() {
-                    self.edit_position(row, start);
+                    if !reason.document_moved() {
+                        self.edit_position(row, start);
+                    }
                     self.normalize();
                 }
             }

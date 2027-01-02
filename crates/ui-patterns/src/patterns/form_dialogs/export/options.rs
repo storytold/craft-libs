@@ -767,7 +767,7 @@ fn quality_rows(ui: &mut Ui, fields: &mut DialogFields, name: &Label, preset: &L
                     .commit_decimals(0)
                     .id_salt("field")
                     .show(ui);
-                if let Some(Some(value)) = typed.edit.value() {
+                if let Some(value) = typed.edit.events.landed_number() {
                     set = Some(value.round() as u8);
                 }
                 if let Some(picked) = Select::new(preset.clone(), Bind::given(current), &entries).id_salt("preset").show(ui).value() {

@@ -330,8 +330,8 @@ impl<'a> PaintList<'a> {
                     let field = NumberField::new(words.opacity.clone(), Bind::given(Some(percent))).range(0.0..=100.0).unit("%");
                     item = match solid {
                         Some(_) => item.trailing_field(field, move |shown| {
-                            for event in shown.edit.events.iter() {
-                                let event = event.clone().map(|percent| (percent.unwrap_or(100.0) / 100.0) as f32);
+                            // A field left empty keeps the color's opacity.
+                            for event in shown.edit.events.filter_map_or_cancel(|percent| percent.map(|percent| (percent / 100.0) as f32)) {
                                 acted.borrow_mut().push(PaintListEvent::Opacity { row, event });
                             }
                         }),

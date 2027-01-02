@@ -698,11 +698,8 @@ impl<M: Value> Pass<'_, M> {
         if live.is_some() {
             self.live_out_of_range = live;
         }
-        self.emit(events, move |v, shown: Option<f64>| {
-            if let Some(percent) = shown {
-                set(v, (percent / 100.0).clamp(low, high));
-            }
-        });
+        // A field left empty keeps its value.
+        self.emit(events.filter_map_or_cancel(|percent| percent), move |v, percent| set(v, (percent / 100.0).clamp(low, high)));
     }
 
     /// The brush tip's Angle: whole degrees in [`ANGLE_RANGE`] behind an angle icon, the caption its accessible name.
@@ -739,12 +736,13 @@ impl<M: Value> Pass<'_, M> {
         });
         let AngleCollected { events, alert, invalid, rejected } = collected.into_inner();
         let unparsed_end = checked && rejected;
-        // The Brush's Angle committed empty keeps the angle, with the range alert.
+        // An Angle left empty keeps the angle; the Brush's reports it with the range alert.
         let blank = |event: &EditEvent<Option<f64>>| matches!(event, EditEvent::Commit { after: None, .. } | EditEvent::Set { after: None, .. });
         let committed_blank = checked && events.iter().any(blank);
         // Only a proposed angle is made whole: a `before` keeps the host's angle, so a cancel or an undo restores it.
-        let whole = |shown: Option<f64>| shown.map(|degrees| degrees.round().clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end()));
-        let events: EditEvents<Option<f64>> = events
+        let whole = |degrees: f64| degrees.round().clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end());
+        let events: EditEvents<f64> = events
+            .filter_map_or_cancel(|degrees| degrees)
             .into_iter()
             .map(|event| match event {
                 EditEvent::Update { id, value, .. } => EditEvent::update(id, whole(value)),
@@ -753,11 +751,7 @@ impl<M: Value> Pass<'_, M> {
                 other => other,
             })
             .collect();
-        self.emit(events, |v, shown: Option<f64>| {
-            if let Some(degrees) = shown {
-                v.angle = degrees;
-            }
-        });
+        self.emit(events, |v, degrees| v.angle = degrees);
         // The alerts the field does not report name the angle kept once the events applied: a refused edit's cancel
         // restores the angle it started from, not a number typed before.
         let alert = alert.or_else(|| committed_blank.then(|| angle_alert(self.values.angle)));

@@ -8,6 +8,8 @@ use craft_theme::{Contrast, Mode};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::Direction;
 use craft_ui::style::DataChannel;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Room, style, trial};
 use egui::{Pos2, Vec2, pos2, vec2};
@@ -338,6 +340,94 @@ fn the_fields_and_the_hint_show_under_the_graph_inside_the_editor() {
     for (part, rect) in [("Input", input), ("hint", hint)] {
         assert!(shown.contains_rect(rect), "{part} {rect:?} lies inside the editor's area {shown:?}");
     }
+}
+
+/// In percent, one field value stands for several levels: the point at level 63 reads 25 percent, which alone means
+/// level 64. Deleting a typed number gives the point its own level back at once, and so does the end of the edit.
+#[trial]
+fn a_percent_field_gives_the_point_its_own_level_back() {
+    const POINTS: [[f32; 2]; 3] = [[0.0, 0.0], [63.0, 63.0], [255.0, 255.0]];
+    for end in [egui::Key::Enter, egui::Key::Escape] {
+        let curve = Rc::new(RefCell::new(Curve::smooth(POINTS.to_vec())));
+        let shared = curve.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = shared.borrow().clone();
+            let _ = CurveEditor::new("Curve", Bind::bound(&mut value)).percent().selection(Some(1)).show(ui);
+            *shared.borrow_mut() = value;
+        });
+        fixture.in_room(Room::Panel);
+        fixture.settle();
+        let points = || curve.borrow().points().map(<[[f32; 2]]>::to_vec);
+        let input = fixture.by_label("Input").expect("the Input field");
+        fixture.click(&input).settle();
+        fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text("40").settle();
+        assert_eq!(points(), Some(vec![POINTS[0], [102.0, 63.0], POINTS[2]]), "{end:?}: 40 percent of 255 levels is level 102");
+        fixture.key(egui::Key::A, egui::Modifiers::COMMAND).key(egui::Key::Backspace, egui::Modifiers::NONE).settle();
+        assert_eq!(points(), Some(POINTS.to_vec()), "{end:?}: the point has its own level while the field is empty");
+        fixture.key(end, egui::Modifiers::NONE).settle();
+        assert_eq!(points(), Some(POINTS.to_vec()), "{end:?}: and after the edit");
+    }
+}
+
+/// Shows the curve editor in percent with the point at input level 63 and level `output` selected, and types 40 percent,
+/// which is level 102, into Input.
+fn typed_percent(output: f32) -> (Fixture, Rc<RefCell<Curve>>) {
+    let curve = Rc::new(RefCell::new(Curve::smooth(vec![[0.0, 0.0], [63.0, output], [255.0, 255.0]])));
+    let shared = curve.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = CurveEditor::new("Curve", Bind::bound(&mut *shared.borrow_mut())).percent().selection(Some(1)).show(ui);
+    });
+    fixture.in_room(Room::Panel);
+    fixture.settle();
+    let input = fixture.by_label("Input").expect("the Input field");
+    fixture.click(&input).settle();
+    fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text("40").settle();
+    assert_eq!(curve.borrow().points().map(|points| points[1]), Some([102.0, output]), "only the input changes");
+    (fixture, curve)
+}
+
+/// Typing into Input and Escape leave an output between two levels exactly as it is.
+#[trial]
+fn an_output_between_levels_stays_exact_through_an_input_edit() {
+    let (mut fixture, curve) = typed_percent(63.25);
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert_eq!(curve.borrow().points().map(|points| points[1]), Some([63.0, 63.25]));
+}
+
+/// Assistive technology sets Input to the percent that the curve already shows, in the frame in which the typed number
+/// is deleted. The deletion first puts the point back, and the set then moves it.
+#[trial]
+fn a_number_set_after_a_deletion_in_one_frame_moves_the_point() {
+    let (mut fixture, curve) = typed_percent(63.0);
+    let input = fixture.by_label("Input").expect("the Input field");
+    fixture.key(egui::Key::A, egui::Modifiers::COMMAND);
+    let set = access_request_on(AccessActionKind::SetValue(40.0), &input);
+    fixture.frame(vec![key_press(egui::Key::Backspace, egui::Modifiers::NONE), set]).settle();
+    assert_eq!(curve.borrow().points().map(|points| points[1]), Some([102.0, 63.0]));
+}
+
+/// Escape in Input puts the point's input back and keeps the output that assistive technology set during the typing.
+#[trial]
+fn an_output_set_while_the_input_is_typed_stays() {
+    let (mut fixture, curve) = typed_percent(63.0);
+    let (input, output) = (fixture.by_label("Input").expect("the Input field"), fixture.by_label("Output").expect("the Output field"));
+    // Setting Output moves the focus to it. The focus returns to Input in the same frame, so the typing stays open.
+    let set = access_request_on(AccessActionKind::SetValue(80.0), &output);
+    fixture.frame(vec![set, access_request_on(AccessActionKind::Focus, &input)]).settle();
+    assert_eq!(curve.borrow().points().map(|points| points[1]), Some([102.0, 204.0]), "both numbers apply");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert_eq!(curve.borrow().points().map(|points| points[1]), Some([63.0, 204.0]));
+}
+
+/// Escape in Input puts the point right of its left neighbor when the app moved that neighbor past the point's old input
+/// during the typing.
+#[trial]
+fn a_point_goes_back_only_as_far_as_its_neighbor_allows() {
+    let (mut fixture, curve) = typed_percent(63.0);
+    *curve.borrow_mut() = Curve::smooth(vec![[80.0, 0.0], [102.0, 63.0], [255.0, 255.0]]);
+    fixture.settle();
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert_eq!(curve.borrow().points().map(<[_]>::to_vec), Some(vec![[80.0, 0.0], [81.0, 63.0], [255.0, 255.0]]));
 }
 
 /// Hue points can all be removed and the sampled curve joins at the periodic seam.

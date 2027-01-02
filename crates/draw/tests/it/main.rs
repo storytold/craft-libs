@@ -80,3 +80,4 @@ pub(crate) mod presets;
 
 // dialogs-w13
 pub(crate) mod pattern_fill;
+pub(crate) mod picture_fill;

@@ -14,7 +14,8 @@ use craft_ui::dialog::{DialogHost, DialogId, DialogResult, dialog_id};
 use craft_ui::patterns::presets::{DefaultOpen, PresetFns, PresetPicker, PresetRow, PresetSource};
 use craft_ui::runtime::measure;
 use craft_ui::testing::access::focused_key;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, Target, trial};
 use craft_ui::text::RangeAlert;
@@ -168,6 +169,27 @@ fn pattern_fill_angle_takes_a_typed_degree_and_keeps_the_dial_in_step() {
     assert_ne!(held.borrow().angle, 360.0, "the dial drag changed the angle");
     let field = named(&fixture, Role::SPIN_BUTTON, "Angle");
     assert_ne!(value_of(&fixture, &field), field_before, "the field follows the dial");
+}
+
+/// Link with Layer clicked in the pass in which a typed number is canceled stays, and the number is the one from before
+/// the typing.
+#[trial]
+fn a_link_clicked_while_a_typed_number_is_canceled_stays() {
+    for name in ["Angle", "Scale"] {
+        let start = PatternFillOptions::bitmap("bubbles");
+        let held = Rc::new(RefCell::new(start.clone()));
+        let (mut fixture, _) = editor(&held);
+        let field = named(&fixture, Role::SPIN_BUTTON, name);
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("70").settle();
+        assert_ne!(*held.borrow(), start, "{name}: the typed number applies");
+
+        let link = named(&fixture, Role::CHECK_BOX, "Link with Layer");
+        fixture.frame(vec![access_request_on(AccessActionKind::Click, &link), key_press(Key::Escape, Modifiers::NONE)]).settle();
+        let mut unlinked = start;
+        unlinked.link = false;
+        assert_eq!(*held.borrow(), unlinked, "{name}: the number is back and the link is off");
+    }
 }
 
 /// A value typed past a field's range, or a Scale with a fraction, inserts the closest value and is reported for the

@@ -189,6 +189,14 @@ impl ExportSize {
     pub fn pixels(width: u32, height: u32) -> Self {
         ExportSize::Pixels { width, height }
     }
+
+    /// The size in pixels for a document of size `source`.
+    fn output(self, source: PixelSize) -> PixelSize {
+        match self {
+            ExportSize::Scale(scale) => resize_from_scale_up_to(source, scale, EXPORT_MAX_SCALE).unwrap_or(source),
+            ExportSize::Pixels { width, height } => PixelSize::new(width, height),
+        }
+    }
 }
 
 /// What metadata goes into the file. `None` also drops the resolution.
@@ -508,10 +516,7 @@ impl ExportOptions {
 
     /// The output size in pixels for a document of size `source`.
     pub fn output_size(&self, source: PixelSize) -> PixelSize {
-        match self.size {
-            ExportSize::Scale(scale) => resize_from_scale_up_to(source, scale, EXPORT_MAX_SCALE).unwrap_or(source),
-            ExportSize::Pixels { width, height } => PixelSize::new(width, height),
-        }
+        self.size.output(source)
     }
 
     /// Scale All's rows: the set ones, or one 1x row with no suffix.

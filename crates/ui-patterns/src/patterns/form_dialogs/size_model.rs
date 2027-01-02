@@ -3,7 +3,7 @@
 //! `LinkedSize` through `UnitSelect` rows, one per field.
 
 use crate::runtime::env::{ColumnSize, UnitKind};
-use craft_behavior::PixelSize;
+use craft_behavior::{EditEvents, EditedPart, PixelSize};
 use std::ops::RangeInclusive;
 
 /// The engine's greatest document side, in pixels.
@@ -177,7 +177,103 @@ pub struct LinkedSize {
     fits_linked: bool,
 }
 
+/// The part of a [`LinkedSize`] that a typed width, height or resolution changes. The units, the link, Resample and
+/// Relative have controls of their own and are left out.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SizePart {
+    current: PixelSize,
+    ppi: f64,
+    typed: Option<Typed>,
+    edited_side: Option<Side>,
+    multiple_sides_edited: bool,
+}
+
+impl SizePart {
+    /// The pixel size of the part.
+    pub(super) fn pixels(&self) -> PixelSize {
+        self.current
+    }
+
+    /// The part `start` with what another control changed since the edit `left` the part, where `now` is the current part.
+    /// The flag `linked` is true when the sides were linked for that change.
+    pub(super) fn merged(start: &Self, left: &Self, now: &Self, linked: bool) -> Self {
+        let current = merged_pixels(start.current, left.current, now.current, linked);
+        let typed = if now.typed == left.typed { &start.typed } else { &now.typed };
+        // A side typed in the meantime describes the merged size too: only the other side differs.
+        let typed = typed.clone().map(|typed| if typed.size == now.current { Typed { size: current, ..typed } } else { typed });
+        SizePart {
+            current,
+            ppi: if now.ppi == left.ppi { start.ppi } else { now.ppi },
+            typed,
+            edited_side: if now.edited_side == left.edited_side { start.edited_side } else { now.edited_side },
+            multiple_sides_edited: if now.multiple_sides_edited == left.multiple_sides_edited {
+                start.multiple_sides_edited
+            } else {
+                now.multiple_sides_edited
+            },
+        }
+    }
+}
+
+/// The size `start` with the sides that differ between `left` and `now`. A change of `linked` sides sets both of them, also
+/// where one is rounded to the pixels that it had, so the result is then `now`.
+pub(super) fn merged_pixels(start: PixelSize, left: PixelSize, now: PixelSize, linked: bool) -> PixelSize {
+    if linked && now != left {
+        return now;
+    }
+    let width = if now.width == left.width { start.width } else { now.width };
+    let height = if now.height == left.height { start.height } else { now.height };
+    PixelSize::new(width, height)
+}
+
 impl LinkedSize {
+    /// The part that a typed width, height or resolution changes.
+    pub(super) fn part(&self) -> SizePart {
+        SizePart {
+            current: self.current,
+            ppi: self.ppi,
+            typed: self.typed.clone(),
+            edited_side: self.edited_side,
+            multiple_sides_edited: self.multiple_sides_edited,
+        }
+    }
+
+    /// Writes `part` as it is, without the limits and the link of a typed number. While Resample is off, the size keeps the
+    /// opening pixels.
+    pub(super) fn put(&mut self, part: SizePart) {
+        let SizePart { current, ppi, typed, edited_side, multiple_sides_edited } = part;
+        self.current = if self.resampling { current } else { self.original };
+        self.ppi = ppi;
+        self.typed = typed;
+        self.edited_side = edited_side;
+        self.multiple_sides_edited = multiple_sides_edited;
+    }
+
+    /// Applies the `events` of the width, height or resolution field whose running gesture is in `edited`. A typed number
+    /// goes through `set`. A canceled or empty edit puts back the exact size from before it, and keeps what another field
+    /// changed in the meantime.
+    pub(super) fn land(
+        &mut self,
+        edited: &mut EditedPart<SizePart>,
+        events: &EditEvents<Option<f64>>,
+        empty: bool,
+        set: impl Fn(&mut LinkedSize, f64),
+    ) {
+        let mut part = self.part();
+        let linked = self.is_linked();
+        edited.take_in(&part, |start, left, now| SizePart::merged(start, left, now, linked));
+        let base = self.clone();
+        let wrote = edited.land(events, empty, &mut part, |part, number| {
+            let mut size = base.clone();
+            size.put(part.clone());
+            set(&mut size, number);
+            *part = size.part();
+        });
+        if wrote {
+            self.put(part);
+        }
+    }
+
     /// The document's column size (the Units preference's column width and gutter), which lets the width be shown in
     /// [`UnitKind::Columns`]. Without it the width offers no Columns.
     #[must_use]

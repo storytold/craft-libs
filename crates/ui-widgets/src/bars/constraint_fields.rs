@@ -377,7 +377,7 @@ impl Cells<'_> {
                 };
             }
             let out = field.show(ui);
-            edited = out.value().copied().flatten();
+            edited = out.edit.events.landed_number().copied();
             if let Some(s) = units {
                 let unit = s.unit_of(cell.first);
                 // Text that names a unit of the menu ("3 in", "50%") switches the field to it, as a pick does.

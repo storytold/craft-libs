@@ -237,8 +237,13 @@ impl Sections<'_> {
                     .lengths(LengthUnits::new(UnitKind::Points, shown_unit, UnitKind::POINTS_PER_INCH))
                     .enabled(!use_document)
                     .show(ui);
-            if let Some([Mixed::Same(Some(top)), Mixed::Same(Some(bottom)), Mixed::Same(Some(left)), Mixed::Same(Some(right))]) =
-                sides.edit.value().copied()
+            let typed = sides.edit.events.filter_map_or_cancel(|sides| {
+                let [Mixed::Same(Some(top)), Mixed::Same(Some(bottom)), Mixed::Same(Some(left)), Mixed::Same(Some(right))] = sides else {
+                    return None;
+                };
+                Some([top, bottom, left, right])
+            });
+            if let Some(&[top, bottom, left, right]) = typed.landed()
                 && !use_document
             {
                 (bleed.top, bleed.bottom, bleed.left, bleed.right) = (top, bottom, left, right);
@@ -642,7 +647,7 @@ fn number_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut f64, set
 /// The field of a number of `kind`, without its row.
 fn number(ui: &mut Ui, label: &Label, value: &mut f64, kind: UnitKind, range: &RangeInclusive<f64>) {
     let number = NumberField::new(label.clone(), Bind::given(Some(*value))).unit_kind(kind).range(range.clone()).show(ui);
-    if let Some(typed) = number.edit.value().cloned().flatten() {
+    if let Some(&typed) = number.edit.events.landed_number() {
         *value = typed;
     }
 }

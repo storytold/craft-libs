@@ -144,3 +144,22 @@ pub use transform::{
     ControlZones, Interpolation, TransformBar, TransformBarOutput, TransformChoice, TransformEdit, TransformOverlay, TransformPhase, TransformPreset,
     TransformRequest, TransformResult, TransformSession, TransformSettings, TransformWarp,
 };
+
+/// Adds the `edits` of one row of an editor to the pass's `events`, as events of the editor's whole value. `whole` is the
+/// value that the earlier events of the pass left. Each event changes only the row's own part of it, which `set` writes.
+fn absorb<W: craft_behavior::Value, T>(
+    events: &mut craft_behavior::EditEvents<W>,
+    whole: &mut W,
+    edits: craft_behavior::EditEvents<T>,
+    set: impl Fn(&mut W, T),
+) {
+    for edit in edits {
+        let event = edit.map(|part| {
+            let mut next = whole.clone();
+            set(&mut next, part);
+            next
+        });
+        event.apply(whole);
+        events.push(event);
+    }
+}
