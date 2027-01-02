@@ -1986,6 +1986,11 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-color-ui: a gradient editor can fill the marker of an opaque stop black
+
+- `GradientEditor::opaque_in_black(true)` fills an opacity marker black when its stop is opaque and white when it is
+  clear, lighter as the opacity falls. It is off by default, when an opaque stop is white and a clear one black.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another

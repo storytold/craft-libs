@@ -16,6 +16,8 @@ use crate::gradient::{GradientStops, Sampler, StopRules};
 
 mod bar;
 mod fields;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod opacity_marker_tests;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -119,6 +121,7 @@ pub struct GradientEditor<'a, P: Clone + Send + Sync + 'static = ()> {
     midpoints: bool,
     opacity_midpoints: bool,
     sampler: Option<&'a Sampler>,
+    opaque_in_black: bool,
     location_decimals: usize,
     fields: bool,
     stop_fields: StopFields,
@@ -142,6 +145,7 @@ impl<'a> GradientEditor<'a> {
             midpoints: true,
             opacity_midpoints: true,
             sampler: None,
+            opaque_in_black: false,
             location_decimals: 0,
             fields: true,
             stop_fields: StopFields::Opacity,
@@ -179,6 +183,13 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
     /// Samples the gradient for the ramp and new stops instead of the default sampler.
     pub fn sampler(mut self, sampler: &'a Sampler) -> Self {
         self.sampler = Some(sampler);
+        self
+    }
+
+    /// Whether an opacity marker fills black when its stop is opaque and white when it is clear, lighter as the opacity
+    /// falls; off by default, when an opaque stop is white and a clear one black.
+    pub fn opaque_in_black(mut self, opaque_in_black: bool) -> Self {
+        self.opaque_in_black = opaque_in_black;
         self
     }
 
@@ -247,6 +258,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             midpoints,
             opacity_midpoints,
             sampler,
+            opaque_in_black,
             location_decimals,
             fields,
             stop_fields,
@@ -264,6 +276,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             midpoints,
             opacity_midpoints,
             sampler,
+            opaque_in_black,
             location_decimals,
             fields,
             stop_fields,
@@ -285,6 +298,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             midpoints,
             opacity_midpoints,
             sampler,
+            opaque_in_black,
             location_decimals,
             fields,
             stop_fields,
@@ -307,6 +321,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                 .rules(rules.clone())
                 .midpoints(midpoints)
                 .opacity_midpoints(opacity_midpoints)
+                .opaque_in_black(opaque_in_black)
                 .location_decimals(location_decimals)
                 .enabled(enabled);
             if let Some(held) = held {
