@@ -497,6 +497,15 @@ fn resync(block: &[u8], from: usize, packet_size: usize, sync_offset: usize, at_
     (i, true)
 }
 
+/// Whether a packet starts at `p`. While `hunting` for a lost sync, moves `p` to where packets line up again (see
+/// [`resync`]); false when the block ran out first, and the hunt goes on at `p` in the refill.
+fn in_sync(hunting: &mut bool, p: &mut usize, block: &[u8], packet_size: usize, sync_offset: usize, at_end: bool) -> bool {
+    if *hunting {
+        (*p, *hunting) = resync(block, *p, packet_size, sync_offset, at_end);
+    }
+    !*hunting
+}
+
 /// Register the elementary streams a (CRC-checked) PMT section announces and that are not yet known.
 /// For a `later` PMT version, returns whether it changed a known stream's type or left one out.
 fn add_pmt_streams(sec: &[u8], packet_size: usize, later: bool, es: &mut HashMap<u16, EsState>, order: &mut Vec<u16>) -> bool {
@@ -676,6 +685,7 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
     const BLOCK: usize = 4096;
     let mut block = vec![0u8; BLOCK * packet_size];
     let mut bad_adaptation = 0u64;
+    let mut hunting = false;
     while off + packet_size as u64 <= len {
         let got = read_some(src, off, &mut block)?;
         if got < packet_size {
@@ -685,8 +695,12 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
         // `p`: byte index of the next packet in `block`. Packets are parsed in place; a lost
         // sync is repaired inside the loaded block, and the block is refilled from the file
         // (at `off + p`) only when it is used up, so the bytes read stay close to the file size.
+        // `hunting`: the sync is lost, and the search goes on over the refill.
         let mut p = 0usize;
         while p + packet_size <= got {
+            if !in_sync(&mut hunting, &mut p, &block[..got], packet_size, sync_offset, at_end) {
+                break;
+            }
             let pos = off + p as u64;
             let raw = &block[p..p + packet_size];
             let (tei, is_scrambled) = skip_flags(&raw[sync_offset..]);
@@ -706,11 +720,8 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
                 }
                 Err(Bad::Sync) => {
                     lost_sync += 1;
-                    let (next, exhausted) = resync(&block[..got], p + 1, packet_size, sync_offset, at_end);
-                    p = next;
-                    if exhausted {
-                        break;
-                    }
+                    hunting = true;
+                    p += 1;
                     continue;
                 }
             };
@@ -812,7 +823,8 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
     Ok(File { format: Format::Ts { packet_size, sync_offset }, streams, program: pmt.program, pcr_range, warnings })
 }
 
-/// Collect unit `u` of stream `st`: from the packet at `u.pos`, the PID's elementary-stream bytes.
+/// Collect unit `u` of stream `st`: from the packet at `u.pos`, the PID's elementary-stream bytes. It passes over the
+/// packets [`scan`] passed over, a lost sync among them, so it finds the bytes `u.size` counts.
 pub(crate) fn read<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_offset: usize, st: &Stream, u: &Unit, out: &mut Vec<u8>) -> Result<()> {
     let StreamId::Pid(pid) = st.id else { return Err(Error::Invalid("not a TS stream".into())) };
     let need = u.size as usize;
@@ -821,21 +833,31 @@ pub(crate) fn read<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
     let mut asm = PesAsm::default();
     let mut dup = DupGuard::default();
     let mut first = true;
+    let mut hunting = false;
     let mut block = vec![0u8; 512 * packet_size];
     while out.len() < need {
         let got = read_some(src, off, &mut block)?;
-        let whole = got / packet_size;
-        if whole == 0 {
+        if got < packet_size {
             break;
         }
-        for k in 0..whole {
-            let raw = &block[k * packet_size..(k + 1) * packet_size];
+        let at_end = off + got as u64 >= src.len();
+        let mut p = 0usize;
+        while p + packet_size <= got {
+            if !in_sync(&mut hunting, &mut p, &block[..got], packet_size, sync_offset, at_end) {
+                break;
+            }
+            let raw = &block[p..p + packet_size];
+            p += packet_size;
             if skip_flags(&raw[sync_offset..]).0 {
                 continue;
             }
             let pk = match packet(&raw[sync_offset..]) {
                 Ok(pk) => pk,
-                Err(Bad::Sync) => return Ok(()),
+                Err(Bad::Sync) => {
+                    hunting = true;
+                    p -= packet_size - 1;
+                    continue;
+                }
                 Err(Bad::Adaptation) => continue,
             };
             if pk.pid != pid || skip_flags(&raw[sync_offset..]).1 || dup.is_dup(&pk) {
@@ -857,7 +879,7 @@ pub(crate) fn read<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
                 return Ok(());
             }
         }
-        off += (whole * packet_size) as u64;
+        off += p.max(1) as u64;
     }
     Ok(())
 }

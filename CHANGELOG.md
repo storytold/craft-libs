@@ -838,6 +838,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   them do.
 - The UV G-buffer reports memory that it cannot reserve as `GeomError::OutOfMemory`. Before, it was `Invalid`.
 
+### craft-media: a transport stream unit with a lost sync byte inside can be read
+
+- `mpegts::File::read_unit` gave up with "unit N truncated" at a packet whose sync byte was damaged, though the index had
+  passed over that packet and counted the rest of the unit. It now finds the next packets as the index does, and returns
+  the unit at its indexed size, for video and audio.
+- After a lost sync, the index asks for five packets in a row also where its read block ends.
+
 ### craft-media: an empty picture beyond the duration of an MXF track takes no frame
 
 - When a file with a damaged package link holds one picture with data for each frame of the track, extra elements
