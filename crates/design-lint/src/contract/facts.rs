@@ -68,6 +68,7 @@ pub(crate) fn build(index: &Index, rel: &dyn Fn(&Path) -> PathBuf) -> BTreeMap<P
             let impl_names = index.items(module).into_iter().filter_map(|i| if let Item::Impl(imp) = i { self_name(imp) } else { None });
             for name in module.names.keys().cloned().chain(impl_names) {
                 if let Some(facts) = key_of(index, krate, module, &name).and_then(|k| defs.get(&k)) {
+                    types.insert_holding(&module.inline, name.clone(), facts.holding.clone());
                     types.insert(name, facts.clone());
                 }
             }

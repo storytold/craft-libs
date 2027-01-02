@@ -463,6 +463,255 @@ fn inferred() -> bool {
     assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), marked_lines(src), "{found:?}");
 }
 
+/// Each name that hides the parameter `context` is reported, and the parameter itself passes again after it.
+#[test]
+fn a_new_binding_hides_a_parameter_of_the_type_cx() {
+    let src = r#"
+fn by_closure(context: &Cx<'_, Handle>, presses: &[PressState]) -> bool {
+    let any = presses.iter().any(|context| context.double_pressed()); // reported
+    any && context.double_pressed()
+}
+
+fn by_pattern(context: &Cx<'_, Handle>, press: Option<PressState>) -> bool {
+    if let Some(context) = press {
+        return context.double_pressed(); // reported
+    } else if context.double_pressed() {
+        return true;
+    }
+    while let Some(context) = next() {
+        context.double_pressed(); // reported
+    }
+    for context in presses() {
+        context.double_pressed(); // reported
+    }
+    let guarded = matches!(press, Some(context) if context.double_pressed()); // reported
+    let matched = match press {
+        Some(context) => context.double_pressed(), // reported
+        None => context.double_pressed(),
+    };
+    let passes = context.double_pressed();
+    let (context, _) = pair();
+    guarded && matched && passes && context.double_pressed() // reported
+}
+"#;
+    let found = found_by("contract/double-press", src, &scope(), false);
+    assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), marked_lines(src), "{found:?}");
+}
+
+/// A constant of an `impl` or a trait is test code by its own attribute, like a function.
+#[test]
+fn a_member_constant_of_test_code_is_checked_with_the_tests_alone() {
+    let press = "const F: fn(&PressState) -> bool = PressState::double_pressed;";
+    let rows = "const F: usize = {
+        enum Row { Leaf, Group(Vec<Row>), Keyed(Box<Row>) }
+        fn leaves(row: &Row) -> usize { match row { Row::Group(rows) => rows.iter().map(leaves).sum(), _ => 1 } }
+        0
+    };";
+    for (rule, member) in [("contract/double-press", press), ("contract/recursive-match", rows)] {
+        for owner in ["impl A", "trait A"] {
+            let found = |attr: &str, include_tests: bool| found_by(rule, &format!("{owner} {{ {attr} {member} }}"), &scope(), include_tests).len();
+            let counts = [found("", false), found("#[cfg(test)]", false), found("#[cfg(test)]", true)];
+            assert_eq!(counts, [1, 0, 1], "{rule} in {owner}");
+        }
+    }
+}
+
+/// Two modules of a file have an enum of one name, and each function is checked with the enum of its own module.
+#[test]
+fn a_recursive_match_goes_by_the_enum_of_its_own_module() {
+    let src = r#"
+mod rows {
+    enum Row {
+        Leaf,
+        Group(Vec<Row>),
+        Keyed(Box<crate::rows::Row>),
+    }
+
+    fn count(row: &Row) -> usize {
+        match row {
+            Row::Group(rows) => rows.iter().map(count).sum(),
+            _ => 1, // reported
+        }
+    }
+
+    mod inner {
+        use super::*;
+
+        fn count(row: &Row) -> usize {
+            match row {
+                Row::Group(rows) => rows.iter().map(count).sum(),
+                _ => 1, // reported
+            }
+        }
+    }
+}
+
+mod cells {
+    enum Row {
+        Leaf,
+        Group(Vec<Row>),
+        Keyed(u32),
+    }
+
+    fn count(row: &Row) -> usize {
+        match row {
+            Row::Group(rows) => rows.iter().map(count).sum(),
+            _ => 1,
+        }
+    }
+}
+"#;
+    let dir = craft_testkit::TempDir::new("recursive-match-modules").unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), src).unwrap();
+    let scope_of_crate = StaticScope::new().crate_tree(root, "fx", "src/lib.rs").unwrap();
+    let report = check_with_scope(&Config::new(["src"]), root, &scope_of_crate).unwrap();
+    let found: Vec<_> = report.findings.iter().filter(|f| f.rule == "contract/recursive-match").map(|f| f.line).collect();
+    assert_eq!(found, marked_lines(src), "{:?}", report.findings);
+
+    // Without the crate's modules, the file tells what a field holds when it names the enum alone.
+    let alone = src.replace("crate::rows::Row", "Row");
+    let found = found_by("contract/recursive-match", &alone, &scope(), false);
+    assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), marked_lines(&alone), "{found:?}");
+}
+
+#[test]
+fn a_recursive_match_is_found_by_every_form_of_a_wildcard_arm() {
+    for (arm, reported) in [("_", 1), ("&_", 1), ("rest @ _", 1), ("&(ref rest @ _)", 1), ("rest @ Row::Leaf", 0), ("&Row::Leaf", 0)] {
+        let src = format!(
+            "enum Row {{ Leaf, Group(Vec<Row>), Keyed(Box<Row>) }}\n\
+             fn count(row: &Row) -> usize {{ match row {{ Row::Keyed(child) => count(child), {arm} => 0 }} }}\n"
+        );
+        assert_eq!(found_by("contract/recursive-match", &src, &scope(), false).len(), reported, "{arm}");
+    }
+}
+
+/// A local with the name of the function is not the function.
+#[test]
+fn a_local_of_the_functions_name_is_no_recursive_call() {
+    let src = r#"
+enum Row {
+    Leaf,
+    Group(Vec<Row>),
+    Keyed(Box<Row>),
+}
+
+fn items(row: &Row) -> usize {
+    match row {
+        Row::Group(items) => items.len(),
+        _ => 0,
+    }
+}
+
+fn parameter(row: &Row, parameter: &[u32]) -> usize {
+    match row {
+        Row::Group(_) => parameter.len(),
+        _ => 0,
+    }
+}
+
+fn outer(row: &Row) -> usize {
+    let outer = 3;
+    match row {
+        Row::Group(_) => outer,
+        _ => 0,
+    }
+}
+
+fn passed(row: &Row) -> usize {
+    {
+        let passed = 3;
+        show(passed);
+    }
+    match row {
+        Row::Group(rows) => rows.iter().map(passed).sum(),
+        _ => 0, // reported
+    }
+}
+"#;
+    let found = found_by("contract/recursive-match", src, &scope(), false);
+    assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), marked_lines(src), "{found:?}");
+}
+
+/// The method of a number has the name of the method around it.
+#[test]
+fn a_recursive_match_tells_a_row_from_another_value_in_a_closure_or_a_local() {
+    let src = r#"
+enum Row {
+    Leaf,
+    Group(Vec<Row>),
+    Keyed(Box<Row>),
+    Read(Result<Box<Row>, u32>),
+}
+
+impl Row {
+    fn count_ones(&self) -> u32 {
+        match self {
+            Self::Group(rows) => rows.iter().fold(0_u32, |count, _| count.count_ones()),
+            _ => 0,
+        }
+    }
+
+    fn count_zeros(&self) -> u32 {
+        match self {
+            Self::Group(rows) => rows.iter().fold(0_u32, |count, row| count + row.count_zeros()),
+            _ => 0, // reported
+        }
+    }
+
+    fn leading_ones(&self) -> u32 {
+        match self {
+            Self::Read(row) => row.as_ref().map_or_else(|code| code.leading_ones(), |_| 0),
+            _ => 0,
+        }
+    }
+
+    fn leading_zeros(&self) -> u32 {
+        match self {
+            Self::Read(row) => row.as_ref().map_or_else(|_| 0, |row| row.leading_zeros()),
+            _ => 0, // reported
+        }
+    }
+
+    fn is_power_of_two(&self) -> bool {
+        match self {
+            Self::Keyed(child) => {
+                let child = 8_u32;
+                child.is_power_of_two()
+            }
+            _ => false,
+        }
+    }
+
+    fn trailing_ones(&self) -> u32 {
+        match self {
+            Self::Keyed(child) => {
+                let inner = {
+                    let child = 8_u32;
+                    child + 1
+                };
+                inner + child.trailing_ones()
+            }
+            _ => 0, // reported
+        }
+    }
+
+    fn trailing_zeros(&self) -> u32 {
+        match self {
+            Self::Keyed(child) => {
+                let child = child.as_ref();
+                child.trailing_zeros()
+            }
+            _ => 0, // reported
+        }
+    }
+}
+"#;
+    let found = found_by("contract/recursive-match", src, &scope(), false);
+    assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), marked_lines(src), "{found:?}");
+}
+
 #[test]
 fn a_double_click_by_the_click_count_alone_is_flagged() {
     const RULE: &str = "contract/double-press";

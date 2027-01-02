@@ -19,14 +19,18 @@
 //! name, with its type in front (`Rulers::update`).
 
 use syn::visit::{self, Visit};
-use syn::{Attribute, BinOp, Expr, ExprBinary, ExprLit, ExprMethodCall, ExprPath, Ident, Item, Lit, Macro, Member, Pat, PatType, Signature, Type};
+use syn::{
+    Attribute, BinOp, Expr, ExprBinary, ExprLit, ExprMatch, ExprMethodCall, ExprPath, Ident, ImplItem, Item, Lit, Macro, Member, Pat, PatType,
+    Signature, TraitItem, Type,
+};
 
 use crate::report::Finding;
 use crate::rules::{is_test_attr, last_two};
-use crate::test_lint::evaluated_macro_args;
-use crate::time_bounds::item_attrs;
+use crate::test_lint::bound_names;
+use crate::time_bounds::{impl_item_attrs, item_attrs, trait_item_attrs};
 
 use super::Cx;
+use super::bindings::{Scopes, Source, visit_evaluated, visit_match, visit_scopes};
 use super::types::self_name;
 
 /// A double click is read by the click count alone.
@@ -69,7 +73,14 @@ impl Reads<'_, '_> {
     fn note_type(&mut self, typed: &PatType) {
         if let Pat::Ident(name) = &*typed.pat {
             self.typed.push((name.ident.to_string(), Some(is_cx_type(&typed.ty))));
+        } else {
+            self.note_unknown(&typed.pat);
         }
+    }
+
+    /// Notes the names of `pat`, which hide the parameters and locals of these names.
+    fn note_unknown(&mut self, pat: &Pat) {
+        self.typed.extend(bound_names(pat).into_iter().map(|name| (name.to_string(), None)));
     }
 
     fn skipped(&self, attrs: &[Attribute]) -> bool {
@@ -99,7 +110,34 @@ impl Reads<'_, '_> {
     }
 }
 
+impl Scopes for Reads<'_, '_> {
+    fn bound(&self) -> usize {
+        self.typed.len()
+    }
+
+    fn release(&mut self, len: usize) {
+        self.typed.truncate(len);
+    }
+
+    fn enter(&mut self, pat: &Pat, source: Source<'_>) {
+        match (pat, source) {
+            (Pat::Type(typed), _) => self.note_type(typed),
+            (Pat::Ident(name), Source::Value(value)) => {
+                let known = self.known_cx(value);
+                self.typed.push((name.ident.to_string(), known));
+            }
+            _ => self.note_unknown(pat),
+        }
+    }
+}
+
 impl<'ast> Visit<'ast> for Reads<'_, '_> {
+    visit_scopes!('ast);
+
+    fn visit_expr_match(&mut self, e: &'ast ExprMatch) {
+        visit_match(self, e);
+    }
+
     fn visit_item(&mut self, item: &'ast Item) {
         if self.skipped(item_attrs(item)) {
             return;
@@ -118,46 +156,24 @@ impl<'ast> Visit<'ast> for Reads<'_, '_> {
         self.in_function(&function.sig, |walk| visit::visit_item_fn(walk, function));
     }
 
-    fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
-        if !self.skipped(&method.attrs) {
-            self.in_function(&method.sig, |walk| visit::visit_impl_item_fn(walk, method));
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        if !self.skipped(impl_item_attrs(item)) {
+            visit::visit_impl_item(self, item);
         }
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        if !self.skipped(trait_item_attrs(item)) {
+            visit::visit_trait_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
+        self.in_function(&method.sig, |walk| visit::visit_impl_item_fn(walk, method));
     }
 
     fn visit_trait_item_fn(&mut self, method: &'ast syn::TraitItemFn) {
-        if !self.skipped(&method.attrs) {
-            self.in_function(&method.sig, |walk| visit::visit_trait_item_fn(walk, method));
-        }
-    }
-
-    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
-        let around = self.typed.len();
-        for input in &closure.inputs {
-            if let Pat::Type(typed) = input {
-                self.note_type(typed);
-            }
-        }
-        visit::visit_expr_closure(self, closure);
-        self.typed.truncate(around);
-    }
-
-    fn visit_block(&mut self, block: &'ast syn::Block) {
-        let around = self.typed.len();
-        visit::visit_block(self, block);
-        self.typed.truncate(around);
-    }
-
-    fn visit_local(&mut self, local: &'ast syn::Local) {
-        visit::visit_local(self, local);
-        match &local.pat {
-            Pat::Type(typed) => self.note_type(typed),
-            // A new local is no longer the parameter of that name.
-            Pat::Ident(name) => {
-                let known = local.init.as_ref().and_then(|init| self.known_cx(&init.expr));
-                self.typed.push((name.ident.to_string(), known));
-            }
-            _ => {}
-        }
+        self.in_function(&method.sig, |walk| visit::visit_trait_item_fn(walk, method));
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
@@ -189,9 +205,7 @@ impl<'ast> Visit<'ast> for Reads<'_, '_> {
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        for arg in evaluated_macro_args(mac) {
-            Reads::visit_expr(self, &arg);
-        }
+        visit_evaluated(self, mac);
     }
 }
 

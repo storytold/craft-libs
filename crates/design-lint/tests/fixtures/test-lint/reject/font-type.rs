@@ -75,3 +75,27 @@ pub mod tables {
         Name::default()
     }
 }
+
+// The type is public under its own name, and the `pub use` names its module from the root of the crate.
+mod renamed {
+    pub struct Writer;
+
+    use self::Writer as Output;
+
+    impl Output {
+        pub fn write(font: &skrifa::FontRef) {} // reported
+    }
+}
+pub use crate::renamed::Writer;
+
+// The parameter has a name that no import has, and its bound names the import.
+pub fn held<Glyphs: OutlinePen>(pen: Glyphs, glyph: Glyph) {} // reported
+
+// The generic parameters of one type are not those of the function after it.
+pub struct Holder<T>(T);
+
+impl<Glyph> Holder<Glyph> {
+    pub fn kept(&self, glyph: Glyph) {}
+}
+
+pub fn after(glyph: Glyph) {} // reported

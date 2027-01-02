@@ -917,7 +917,7 @@ impl FileScan {
             outside_tests.extend(shipped_code_rules(src, tree));
         }
         if file.ships && !is_kit(path) && font_type::applies(src, path) {
-            outside_tests.extend(font_type::check(tree, path));
+            outside_tests.extend(font_type::check(tree, path, file.crate_root));
         }
         let cx = Cx { path, converts };
         let mut walk = Walk {

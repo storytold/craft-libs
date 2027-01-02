@@ -34,7 +34,7 @@ pub(crate) struct Module {
     pub(crate) path: Vec<String>,
     pub(crate) file: PathBuf,
     /// The inline `mod name { .. }` blocks, outermost first, that hold the module inside `file`; empty for the file's own.
-    inline: Vec<String>,
+    pub(crate) inline: Vec<String>,
     pub(crate) names: HashMap<String, Name>,
     globs: Vec<Vec<String>>,
 }

@@ -73,6 +73,40 @@ pub mod other {
     pub fn named(glyph: GlyphId) {}
 }
 
+// Other names and other modules lead to the private type.
+use self::Reader as Private;
+
+impl<'a> Private<'a> {
+    pub fn renamed(font: skrifa::FontRef<'a>) {}
+}
+
+pub mod beside {
+    use super::Private as Hidden;
+
+    impl<'a> Hidden<'a> {
+        pub fn renamed_again(font: skrifa::FontRef<'a>) {}
+    }
+
+    impl<'a> super::Reader<'a> {
+        pub fn by_path(font: skrifa::FontRef<'a>) {}
+    }
+}
+
+// A generic parameter hides the import of its name.
+pub fn drawn<OutlinePen>(pen: OutlinePen) {}
+
+pub struct Holder<T>(T);
+
+impl<GlyphId> Holder<GlyphId> {
+    pub fn glyph(&self) -> &GlyphId {
+        &self.0
+    }
+}
+
+pub trait Wraps<GlyphId> {
+    fn wrap(glyph: GlyphId) -> Self;
+}
+
 #[cfg(test)]
 mod tests {
     pub fn font() -> skrifa::FontRef<'static> {

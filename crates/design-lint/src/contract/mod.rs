@@ -5,6 +5,7 @@
 
 mod access;
 mod allocate;
+mod bindings;
 mod containers;
 mod dialog_id;
 mod double_press;

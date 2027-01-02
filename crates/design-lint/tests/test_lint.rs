@@ -1550,6 +1550,11 @@ fn a_public_function_with_a_type_of_a_font_crate_is_found() {
     assert_eq!(hits_at("crates/x/src/lib.rs", src), []);
     let on_two_lines = src.replace("pub fn", "#[inline]\npub\nfn");
     assert_eq!(hits_at("crates/x/src/lib.rs", &on_two_lines), []);
+
+    // `crate::` leads to this file's imports in the root of the crate alone.
+    let src = "use skrifa::FontRef;\npub mod api {\n    pub fn read(font: &crate::FontRef) {}\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(FONT_TYPE, 3)]);
+    assert_eq!(hits_at("crates/x/src/fonts.rs", src), []);
 }
 
 /// A listed function passes in its own file alone, and one that is gone has to leave the list.

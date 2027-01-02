@@ -71,6 +71,9 @@ impl Held {
 #[derive(Clone, Debug, Default)]
 pub struct Types {
     by_name: HashMap<String, TypeFacts>,
+    /// [`TypeFacts::holding`] of the types that each module of the file defines or imports, by the path of the module in the
+    /// file. Two modules can give one name to two types.
+    holding: HashMap<Vec<String>, HashMap<String, Vec<Holding>>>,
 }
 
 impl Types {
@@ -82,9 +85,20 @@ impl Types {
         self.by_name.insert(name, facts);
     }
 
+    /// The variants that hold their own enum, of the type that is `name` in the module at the path `module` in the file.
+    /// `None` when the crate's facts do not have the type.
+    pub(crate) fn holding(&self, module: &[String], name: &str) -> Option<&[Holding]> {
+        self.holding.get(module)?.get(name).map(Vec::as_slice)
+    }
+
+    pub(crate) fn insert_holding(&mut self, module: &[String], name: String, holding: Vec<Holding>) {
+        self.holding.entry(module.to_vec()).or_default().insert(name, holding);
+    }
+
     /// `self` with every entry of `over` replacing the entry of that name.
     pub(crate) fn overlaid(mut self, over: &Types) -> Self {
         self.by_name.extend(over.by_name.iter().map(|(k, v)| (k.clone(), v.clone())));
+        self.holding.extend(over.holding.iter().map(|(k, v)| (k.clone(), v.clone())));
         self
     }
 }
