@@ -520,11 +520,11 @@ impl Part {
         }
     }
 
-    /// Whether the field ended a gesture of its own in this pass with a value.
+    /// Returns whether the field commits or cancels a gesture of its own in this pass.
     fn ends_gesture(&self) -> bool {
         match self {
-            Part::Number(out) => out.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { .. })),
-            Part::Slider(out) => out.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { .. })),
+            Part::Number(out) => out.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })),
+            Part::Slider(out) => out.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })),
         }
     }
 }
@@ -735,8 +735,8 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         self.unparsed = children.iter().any(Part::unparsed);
         // The edit of another field in this pass is not the empty field's.
         self.empty_draft = children.iter().any(Part::empty_draft) && !children.iter().any(|child| child.edited() && !child.empty_draft());
-        // A field that the user leaves commits before the edit that another field starts in the same pass, and that edit
-        // is built on the committed value.
+        // The group adopts commits and cancels before edits that other fields start in the same pass.
+        // An accepted commit updates the base for those edits. A cancel leaves the base in place.
         let (ended, others): (Vec<_>, Vec<_>) = children.iter().enumerate().partition(|(_, child)| child.ends_gesture());
         let mut base = base;
         for (i, child) in ended.into_iter().chain(others) {

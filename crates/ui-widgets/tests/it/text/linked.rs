@@ -404,6 +404,40 @@ fn a_field_left_in_the_pass_of_a_step_keeps_what_it_was_left_with() {
     }
 }
 
+/// Escape restores the typed field before a step in another field in the same pass, regardless of field order.
+#[trial]
+fn a_step_in_the_pass_of_a_cancel_starts_from_the_value_before_the_typing() {
+    for (typed, stepped) in [(0, 1), (1, 0)] {
+        let start = same(50.0, 50.0);
+        let values: Values = Rc::new(Cell::new(start));
+        let events = Rc::new(RefCell::new(Vec::<EditEvent<Parts>>::new()));
+        let (shown, seen) = (values.clone(), events.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            let out = LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(false)).range(0.0..=100.0).show(ui);
+            shown.set(current);
+            seen.borrow_mut().extend(out.edit.events.iter().cloned());
+        });
+        fixture.settle();
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        fixture.click(&fields[typed]).key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+        assert_eq!(values.get()[typed], Mixed::Same(Some(5.0)), "field {typed} shows the typed value");
+        events.borrow_mut().clear();
+
+        let step = access_request_on(AccessActionKind::Increment, &fields[stepped]);
+        fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE), step]).settle();
+        let parts = values.get();
+        assert_eq!(parts[typed], Mixed::Same(Some(50.0)), "Escape restores field {typed}");
+        assert!(matches!(parts[stepped], Mixed::Same(Some(number)) if number > 50.0), "field {stepped} stepped: {parts:?}");
+        let events = events.borrow();
+        let before = events.iter().rev().find_map(|event| match event {
+            EditEvent::Set { before, .. } | EditEvent::Commit { before, .. } => Some(before),
+            _ => None,
+        });
+        assert_eq!(before, Some(&Mixed::Same(start)), "field {stepped} steps from the values before typing");
+    }
+}
+
 /// A number that the binding's check refuses when its field is left is not in the edit of another field that steps in the
 /// same pass.
 #[trial]
