@@ -334,6 +334,11 @@ fn choose<T: craft_behavior::Value + Copy>(ui: &mut Ui, name: &Label, value: &mu
     }
 }
 
+/// The list `list` draws, behind its visible label `name`.
+fn labelled(ui: &mut Ui, name: &Label, enabled: bool, salt: &str, mut list: impl FnMut(&mut Ui)) {
+    Field::new(name.clone()).id_salt(salt).enabled(enabled).show(ui, |ui, _| list(ui));
+}
+
 /// A whole-number field over `value` in `range`, named `name`.
 fn whole(ui: &mut Ui, name: &Label, value: &mut u32, range: std::ops::RangeInclusive<f64>, enabled: bool, salt: &str) {
     Field::new(name.clone()).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
@@ -388,13 +393,11 @@ pub(super) fn show_window(
         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
             preset_picked = preset_row(ui, draft, view, words);
             Section::new(words.destination.clone()).initially_open(true).show(ui, |ui, _| {
-                choose(
-                    ui,
-                    &words.destination,
-                    &mut draft.destination,
-                    &[(SaveDestination::SameLocation, words.same_location.clone()), (SaveDestination::NewLocation, words.new_location.clone())],
-                    "destination",
-                );
+                let places =
+                    [(SaveDestination::SameLocation, words.same_location.clone()), (SaveDestination::NewLocation, words.new_location.clone())];
+                labelled(ui, &words.destination, true, "destination-field", |ui| {
+                    choose(ui, &words.destination, &mut draft.destination, &places, "destination");
+                });
                 if draft.destination == SaveDestination::NewLocation {
                     Row::new().show(ui, |ui, _| {
                         if clicked(&Button::new(words.select_folder.clone()).id_salt("select-folder").show(ui)) {
@@ -448,9 +451,13 @@ fn preset_row(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, w
         format_entry(SavePreset::SaveAsDng, &words.save_as_dng, SaveFormat::Dng),
         format_entry(SavePreset::SaveAsJpeg, &words.save_as_jpeg, SaveFormat::Jpeg),
     ];
-    match Select::new(words.preset.clone(), Bind::given(Pick::Preset(draft.preset)), &entries).id_salt("preset").show(ui).value() {
+    let mut picked = None;
+    labelled(ui, &words.preset, true, "preset-field", |ui| {
+        picked = Select::new(words.preset.clone(), Bind::given(Pick::Preset(draft.preset)), &entries).id_salt("preset").show(ui).value().copied();
+    });
+    match picked {
         Some(Pick::Preset(preset)) => {
-            *draft = draft.clone().with_preset(*preset);
+            *draft = draft.clone().with_preset(preset);
             true
         }
         _ => false,
@@ -492,13 +499,11 @@ fn naming_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
         Text::new(Label::from(words.begin_shown.fill(&[("text", text.as_str())]))).role(TypeRole::Caption).show(ui);
     }
     let ext = draft.format.extension();
-    choose(
-        ui,
-        &words.file_extension,
-        &mut draft.extension,
-        &[(ExtensionCase::Lower, Label::from(format!(".{ext}"))), (ExtensionCase::Upper, Label::from(format!(".{}", ext.to_ascii_uppercase())))],
-        "extension",
-    );
+    let cases =
+        [(ExtensionCase::Lower, Label::from(format!(".{ext}"))), (ExtensionCase::Upper, Label::from(format!(".{}", ext.to_ascii_uppercase())))];
+    labelled(ui, &words.file_extension, true, "extension-field", |ui| {
+        choose(ui, &words.file_extension, &mut draft.extension, &cases, "extension");
+    });
 }
 
 /// Format: the list (formats without a writer disabled, with the reason) and the JPEG options.
@@ -510,9 +515,11 @@ fn format_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
             if view.formats.contains(format) { entry } else { entry.enabled(false).disabled_reason(words.format_missing.clone()) }
         })
         .collect();
-    if let Some(picked) = Select::new(words.format.clone(), Bind::given(draft.format), &entries).id_salt("format").show(ui).value() {
-        draft.format = *picked;
-    }
+    labelled(ui, &words.format, true, "format-field", |ui| {
+        if let Some(picked) = Select::new(words.format.clone(), Bind::given(draft.format), &entries).id_salt("format").show(ui).value() {
+            draft.format = *picked;
+        }
+    });
     if draft.format != SaveFormat::Jpeg {
         return;
     }
@@ -531,7 +538,9 @@ fn format_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, 
         .collect();
     let entries: Vec<Entry<SaveMetadata>> =
         metadata.iter().map(|(value, label)| Entry::new(*value, label.clone()).enabled(false).disabled_reason(words.metadata_note.clone())).collect();
-    Select::new(words.metadata.clone(), Bind::given(draft.metadata), &entries).id_salt("metadata").enabled(false).show(ui);
+    labelled(ui, &words.metadata, false, "metadata-field", |ui| {
+        Select::new(words.metadata.clone(), Bind::given(draft.metadata), &entries).id_salt("metadata").enabled(false).show(ui);
+    });
     check(ui, &words.remove_location, &mut draft.remove_location, false, "remove-location");
     Text::new(words.metadata_note.clone()).role(TypeRole::Caption).show(ui);
     Row::new().id_salt("quality").show(ui, |ui, _| {
@@ -576,13 +585,15 @@ fn color_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, words: &SaveImagesWord
             (*space, label.clone())
         })
         .collect();
-    choose(ui, &words.space, &mut draft.space, &spaces, "space");
+    labelled(ui, &words.space, true, "space-field", |ui| choose(ui, &words.space, &mut draft.space, &spaces, "space"));
     let eight = draft.format.eight_bit_only();
     let mut depth = draft.bits();
     let entries = [Entry::new(SaveDepth::Bits8, words.depth_8.clone()), Entry::new(SaveDepth::Bits16, words.depth_16.clone())];
-    if let Some(picked) = Select::new(words.depth.clone(), Bind::given(depth), &entries).id_salt("depth").enabled(!eight).show(ui).value() {
-        depth = *picked;
-    }
+    labelled(ui, &words.depth, !eight, "depth-field", |ui| {
+        if let Some(picked) = Select::new(words.depth.clone(), Bind::given(depth), &entries).id_salt("depth").enabled(!eight).show(ui).value() {
+            depth = *picked;
+        }
+    });
     if eight {
         Text::new(words.depth_note.clone()).role(TypeRole::Caption).show(ui);
     } else {
@@ -600,7 +611,7 @@ fn color_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, words: &SaveImagesWord
             (*intent, label.clone())
         })
         .collect();
-    choose(ui, &words.intent, &mut draft.intent, &intents, "intent");
+    labelled(ui, &words.intent, true, "intent-field", |ui| choose(ui, &words.intent, &mut draft.intent, &intents, "intent"));
 }
 
 /// Image Sizing: Resize to Fit, the fit and its sizes, Don't Enlarge and Resolution.
@@ -655,7 +666,7 @@ fn sharpening_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, words: &SaveImage
         (SharpenAmount::Standard, words.amount_standard.clone()),
         (SharpenAmount::High, words.amount_high.clone()),
     ];
-    choose(ui, &words.amount, &mut draft.amount, &amounts, "amount");
+    labelled(ui, &words.amount, true, "amount-field", |ui| choose(ui, &words.amount, &mut draft.amount, &amounts, "amount"));
 }
 
 /// The Save Image submenu of the filmstrip's right-click menu: Save Image…, Save as DNG and Save as JPEG.
