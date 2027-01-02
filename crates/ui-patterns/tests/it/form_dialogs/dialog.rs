@@ -3,7 +3,7 @@
 //! labels and shown states, reopening under the same key, the
 //! request slots, the rows an edit changed and the fields a set named, disabled options and the remembered values a row refuses.
 
-use super::preset_list::{delete, open_list, rename};
+use super::preset_list::{delete, open_list, open_row_menu, rename};
 use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
@@ -3525,7 +3525,7 @@ fn a_preset_row_fills_the_values_and_names_new_presets() {
 }
 
 // Rename… and Delete in the menu of a row of the open preset list report that preset by its key, and a listed name is
-// refused.
+// refused. Both are grayed for a group.
 #[trial]
 fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
     let run = |act: fn(&mut Fixture)| {
@@ -3533,7 +3533,11 @@ fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
         let mut fixture = host_fixture(&host, &twice);
         let ctx = fixture.ctx().clone();
         host.borrow_mut().open(HostedParamDialog::new(&ctx, "blur", DialogFields::new(), blur));
-        let rows = vec![PresetRow::item("soft".to_owned(), "Soft", 0), PresetRow::item("hard".to_owned(), "Hard", 0)];
+        let rows = vec![
+            PresetRow::item("soft".to_owned(), "Soft", 0),
+            PresetRow::item("hard".to_owned(), "Hard", 0),
+            PresetRow::group("group-1".to_owned(), "Nature", 0),
+        ];
         on_dialog(&host, |dialog| dialog.set_presets(rows, Vec::new(), vec!["soft".to_owned()]));
         fixture.idle(6);
         open_list(&mut fixture, "Preset");
@@ -3546,6 +3550,14 @@ fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
     assert!(taken.is_empty(), "{taken:?}");
     let deleted = run(|fixture| delete(fixture, "Hard"));
     assert!(matches!(deleted.as_slice(), [NamedPresetEvent::Delete(key)] if key == "hard"), "{deleted:?}");
+    let of_group = run(|fixture| {
+        open_row_menu(fixture, "Nature");
+        for name in ["Rename Group…", "Delete Group"] {
+            let item = fixture.by_label(name).expect("the item of the group's menu");
+            assert!(fixture.tree().is_disabled_key(item.node), "{name}");
+        }
+    });
+    assert!(of_group.is_empty(), "{of_group:?}");
 }
 
 // The heading of a group in the preset list is no preset's name: a preset takes it from the open list, from the Rename

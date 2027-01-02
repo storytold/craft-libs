@@ -255,7 +255,7 @@ fn a_refused_print_keeps_the_dialog_open_and_presets_are_named() {
 /// Rename… and Delete in the menu of a row of the open preset list reach the app by the preset's key. A listed name and
 /// one that the app's check refuses, another case of the preset's own name included, file nothing and show the reason,
 /// which goes with the row's next event. A preset can take the name of a group. Both items are grayed for a built-in
-/// preset, which the app names by its name.
+/// preset, which the app names by its name, and for a group.
 #[trial]
 fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
     use craft_ui::contract::Role;
@@ -327,11 +327,12 @@ fn the_open_preset_list_renames_and_deletes_a_saved_preset() {
         }
     }
 
-    for (preset, grayed) in [("Default", true), ("Proof", false)] {
+    let (of_preset, of_group) = (["Rename…", "Delete"], ["Rename Group…", "Delete Group"]);
+    for (row, names, grayed) in [("Default", of_preset, true), ("Proof", of_preset, false), ("Posters", of_group, true)] {
         let (mut fixture, _host) = open();
-        open_menu(&mut fixture, preset);
-        for name in ["Rename…", "Delete"] {
-            assert_eq!(fixture.tree().is_disabled_key(item(&fixture, name).node), grayed, "{preset}: {name}");
+        open_menu(&mut fixture, row);
+        for name in names {
+            assert_eq!(fixture.tree().is_disabled_key(item(&fixture, name).node), grayed, "{row}: {name}");
         }
     }
 }

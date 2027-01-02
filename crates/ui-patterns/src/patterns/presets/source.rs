@@ -172,9 +172,9 @@ impl<'a, K: Clone + PartialEq + MemoProps + Send + Sync + 'static> PresetSource<
     }
 
     /// The prebuilt `rows` of a [`NamedPresetRow`](super::NamedPresetRow), whose open list renames and deletes every
-    /// preset but the `built_in` ones. The list refuses a new name for which `check` gives an error, with the message of
-    /// `words`. `check` reads `inputs`, such as the names already taken. A preset can take its own name in another case,
-    /// unless another preset has that one.
+    /// preset but the `built_in` ones, and no group. The list refuses a new name for which `check` gives an error, with the
+    /// message of `words`. `check` reads `inputs`, such as the names already taken. A preset can take its own name in
+    /// another case, unless another preset has that one.
     pub fn named<I: MemoProps + Send + 'a>(
         rows: &'a [PresetRow<K>],
         built_in: &'a [K],
@@ -204,7 +204,7 @@ struct NamedRows<'a, K, I> {
 
 impl<K: PartialEq, I> NamedRows<'_, K, I> {
     fn editable(&self, key: &K) -> bool {
-        !self.built_in.contains(key)
+        !self.built_in.contains(key) && self.rows.0.iter().any(|row| !row.is_group() && row.key == *key)
     }
 
     fn problem(&self, key: &K, name: &str) -> Option<Label> {

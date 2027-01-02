@@ -1262,7 +1262,8 @@ fn show_presets(
         built_in: &'a [String],
         name_taken: Label,
     }
-    let editable = |listed: &Listed<'_>, key: &String| !listed.built_in.contains(key);
+    let editable =
+        |listed: &Listed<'_>, key: &String| !listed.built_in.contains(key) && listed.rows.iter().any(|row| !row.is_group() && row.key == *key);
     let rename_problem =
         |listed: &Listed<'_>, key: &String, name: &str| name_used(listed.rows, listed.built_in, key, name).then(|| listed.name_taken.clone());
     let source = PresetSource::new(

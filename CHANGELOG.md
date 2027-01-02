@@ -750,7 +750,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - In Save PDF, Save for Web, Export As and Print, Rename… and Delete in the menu of a row of the open preset list, and F2
   and Delete on it, report the same events as the commands of the closed field. Before, nothing happened. Both are grayed
-  for a built-in preset.
+  for a built-in preset and for a group.
 - The open list refuses a name that another preset has and shows the reason at the field. In Print, a new name from the
   list that the app's `check_name` refuses files no event, and the reason shows under the preset row.
 - The reason that a list's rename check gives for a refused name shows at the field while the name is typed and after
