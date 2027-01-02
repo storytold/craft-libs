@@ -6,7 +6,7 @@
 //! `CanvasOutput::space`.
 
 use super::{CoveredEdges, EaseToken, PasteboardColor};
-use crate::contract::{Component, Cx, Pointer as _};
+use crate::contract::{Component, Cx};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
 use crate::runtime::memory::{sub, with_session};
@@ -570,13 +570,10 @@ pub fn context_click(press: &PressState) -> Option<Pos2> {
     }
 }
 
-/// Where `part` of the component was asked for its context menu in this pass: a secondary click on it, one beside a
-/// press it holds (`context_click`), or what `Cx::part_context_menu` reads besides.
+/// Where `part` of the component was asked for its context menu in this pass (`Cx::part_context_menu`). Call it in every
+/// pass that shows the part: the call declares the menu the canvas answers, so the part offers it.
 pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<PartRef>) -> Option<Pos2> {
-    let part = part.into();
-    // `part_context_menu` runs in every pass: it declares the menu the canvas answers, so the part offers it.
-    let asked = cx.part_context_menu(part).map(|(at, _)| at);
-    cx.part_if_declared(part).and_then(|result| context_click(&result.press)).or(asked)
+    cx.part_context_menu(part).map(|(at, _)| at)
 }
 
 /// The env value that carries the space of the innermost canvas; `None` outside a canvas and inside a canvas that
