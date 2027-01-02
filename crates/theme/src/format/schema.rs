@@ -151,6 +151,7 @@ fn defs() -> Value {
             ShapeField::Edge => edge.clone(),
             ShapeField::Knob => names(&KNOB),
             ShapeField::Wells => names(&WELLS),
+            ShapeField::FieldLine => json!({ "type": "boolean" }),
         };
         shape.insert(key.to_owned(), nullable(schema));
     }

@@ -357,6 +357,7 @@ fn build(scheme: Scheme, brightness: Brightness) -> Arc<ThemeDef> {
             edge: Some(if is_quiet { EdgeSeed::Bevel { width: 0.5 } } else { EdgeSeed::Flat }),
             knob: None,
             wells: None,
+            field_line: None,
         }),
         variants: if dark { Variants::DarkOnly } else { Variants::LightOnly },
         pins: if dark { ModePins { dark: pins, ..Default::default() } } else { ModePins { light: pins, ..Default::default() } },

@@ -140,6 +140,7 @@ shape.radius.pill = 0
 shape.edge = bevel #ffffffff #d4d0c8ff #808080ff #404040ff 1
 shape.knob = tab
 shape.wells = square
+shape.field_line = false
 space.gap.tight = 2
 space.gap.inline = 4
 space.gap.row = 4

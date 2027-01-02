@@ -336,6 +336,9 @@ pub struct ShapeSeed {
     pub knob: Option<KnobShape>,
     /// The shape of colour wells that stand on their own; square when unset.
     pub wells: Option<WellShape>,
+    /// Text and value fields show a line along their bottom edge instead of a frame, and group boxes drop their outline;
+    /// framed when unset.
+    pub field_line: Option<bool>,
 }
 
 impl ShapeSeed {
@@ -351,7 +354,14 @@ impl ShapeSeed {
             (Some(own), Some(base)) => Some(own.over(base)),
             (own, base) => own.or(base),
         };
-        ShapeSeed { radius, radius_offset, edge: self.edge.or(base.edge), knob: self.knob.or(base.knob), wells: self.wells.or(base.wells) }
+        ShapeSeed {
+            radius,
+            radius_offset,
+            edge: self.edge.or(base.edge),
+            knob: self.knob.or(base.knob),
+            wells: self.wells.or(base.wells),
+            field_line: self.field_line.or(base.field_line),
+        }
     }
 }
 

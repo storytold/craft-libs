@@ -733,6 +733,16 @@ impl<'a> StyleCx<'a> {
     /// the focus colour on its edge and draws that line inside it, as an invalid field does.
     pub fn field(&self) -> SurfaceLook {
         let mut look = self.text_well();
+        if self.tokens.shape.field_line {
+            // A line under the field instead of a frame: quiet at rest, the focus colour (doubled by the inner line) while focused.
+            let colors = &self.tokens.color;
+            let (rest, off, focus) = (self.color(colors.text.muted), self.color(colors.line.divider), self.color(colors.line.focus));
+            let bad = self.tone(Tone::Bad);
+            look.border = Some(Stateful::new(rest).off(States::new(rest, rest, rest, off)).when(Flags::FOCUSED, focus).when(Flags::INVALID, bad));
+            look.inner = Some(Stateful::new(self.color(Rgba::TRANSPARENT)).when(Flags::FOCUSED, focus).when(Flags::INVALID, bad));
+            look.border_bottom_only = true;
+            return look;
+        }
         let bad = self.tone(Tone::Bad);
         if let Some(edge) = &mut look.border {
             edge.when.push((Flags::INVALID.into(), bad));

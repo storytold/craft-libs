@@ -1619,6 +1619,19 @@ pub(crate) fn surface_look_shapes(
         }
         None => super::StateLayer::shapes(super::StateLayerKind::Fill, fill, rect, radius, 0.0),
     };
+    if look.border_bottom_only {
+        let line = |color: StyleColor, inset: f32| {
+            let y = rect.bottom() - inset - look.border_width / 2.0;
+            egui::Shape::line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], egui::Stroke::new(look.border_width, color.egui()))
+        };
+        if let Some(border) = &look.border {
+            shapes.push(line(state.resolve(border), 0.0));
+        }
+        if let Some(inner) = look.inner.as_ref().map(|inner| state.resolve(inner)).filter(|inner| inner.egui().a() > 0) {
+            shapes.push(line(inner, look.border_width));
+        }
+        return shapes;
+    }
     if let Some(border) = &look.border {
         shapes.extend(super::StateLayer::shapes(super::StateLayerKind::Outline, state.resolve(border), rect, radius, border_width));
     }

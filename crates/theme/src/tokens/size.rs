@@ -88,6 +88,8 @@ pub struct ShapeTokens {
     pub knob: KnobShape,
     /// How colour wells that stand on their own are drawn.
     pub wells: WellShape,
+    /// Whether text and value fields show a line along the bottom edge instead of a frame.
+    pub field_line: bool,
 }
 
 /// Gaps between neighbouring elements, in logical pixels.

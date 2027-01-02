@@ -12,6 +12,7 @@ key apps.<app>.shape
 key apps.<app>.shape.edge
 key apps.<app>.shape.edge.bevel
 key apps.<app>.shape.edge.bevel.width
+key apps.<app>.shape.field_line
 key apps.<app>.shape.knob
 key apps.<app>.shape.radius
 key apps.<app>.shape.radius.button
@@ -73,6 +74,7 @@ key shape
 key shape.edge
 key shape.edge.bevel
 key shape.edge.bevel.width
+key shape.field_line
 key shape.knob
 key shape.radius
 key shape.radius.button

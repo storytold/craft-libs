@@ -142,6 +142,8 @@ pub enum ShapeValue {
     Knob(Option<KnobShape>),
     /// [`ShapeSeed::wells`].
     Wells(Option<WellShape>),
+    /// [`ShapeSeed::field_line`].
+    FieldLine(Option<bool>),
 }
 
 /// Which field of the shape a [`ShapeValue`] holds.
@@ -157,11 +159,14 @@ pub enum ShapeField {
     Knob,
     /// [`ShapeSeed::wells`].
     Wells,
+    /// [`ShapeSeed::field_line`].
+    FieldLine,
 }
 
 impl ShapeField {
     /// Every shape field, in the order a theme file lists them.
-    pub const ALL: [ShapeField; 5] = [ShapeField::Radius, ShapeField::RadiusOffset, ShapeField::Edge, ShapeField::Knob, ShapeField::Wells];
+    pub const ALL: [ShapeField; 6] =
+        [ShapeField::Radius, ShapeField::RadiusOffset, ShapeField::Edge, ShapeField::Knob, ShapeField::Wells, ShapeField::FieldLine];
 
     pub(crate) fn get(self, s: &ShapeSeed) -> ShapeValue {
         match self {
@@ -170,6 +175,7 @@ impl ShapeField {
             ShapeField::Edge => ShapeValue::Edge(s.edge),
             ShapeField::Knob => ShapeValue::Knob(s.knob),
             ShapeField::Wells => ShapeValue::Wells(s.wells),
+            ShapeField::FieldLine => ShapeValue::FieldLine(s.field_line),
         }
     }
 }
@@ -183,6 +189,7 @@ impl ShapeValue {
             ShapeValue::Edge(_) => ShapeField::Edge,
             ShapeValue::Knob(_) => ShapeField::Knob,
             ShapeValue::Wells(_) => ShapeField::Wells,
+            ShapeValue::FieldLine(_) => ShapeField::FieldLine,
         }
     }
 
@@ -194,6 +201,7 @@ impl ShapeValue {
             ShapeField::Edge => ShapeValue::Edge(None),
             ShapeField::Knob => ShapeValue::Knob(None),
             ShapeField::Wells => ShapeValue::Wells(None),
+            ShapeField::FieldLine => ShapeValue::FieldLine(None),
         }
     }
 
@@ -204,6 +212,7 @@ impl ShapeValue {
             ShapeValue::Edge(v) => v.is_some(),
             ShapeValue::Knob(v) => v.is_some(),
             ShapeValue::Wells(v) => v.is_some(),
+            ShapeValue::FieldLine(v) => v.is_some(),
         }
     }
 
@@ -214,11 +223,12 @@ impl ShapeValue {
             ShapeValue::Edge(v) => s.edge = v,
             ShapeValue::Knob(v) => s.knob = v,
             ShapeValue::Wells(v) => s.wells = v,
+            ShapeValue::FieldLine(v) => s.field_line = v,
         }
     }
 }
 
-pub(crate) const NO_SHAPE: ShapeSeed = ShapeSeed { radius: None, radius_offset: None, edge: None, knob: None, wells: None };
+pub(crate) const NO_SHAPE: ShapeSeed = ShapeSeed { radius: None, radius_offset: None, edge: None, knob: None, wells: None, field_line: None };
 
 /// A theme's name, variants, contrast intent, icon pack or app-icon set.
 #[derive(Clone, Debug, PartialEq)]

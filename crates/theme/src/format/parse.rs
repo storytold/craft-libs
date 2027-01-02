@@ -9,8 +9,8 @@ use super::keys::{
     SEED_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS, TOP_ORDER, VARIANTS, WELLS, WIDTH, lookup,
 };
 use super::{
-    APP_ICONS, EDGE, Embedded, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB_EXPECTED, LENGTH, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES,
-    OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile, UnknownKey, WELLS_EXPECTED,
+    APP_ICONS, EDGE, Embedded, ErrorKind, FIELD_LINE_EXPECTED, FormatError, FormatErrors, ICON_PACK, KNOB_EXPECTED, LENGTH, MAX_SHARED_THEME_BYTES,
+    MAX_THEME_BYTES, OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile, UnknownKey, WELLS_EXPECTED,
 };
 use crate::color::Rgba;
 use crate::edit::{NO_SHAPE, ShapeField, ShapeValue};
@@ -416,6 +416,13 @@ impl Parser {
                     self.fail(ErrorKind::BadValue { expected: WELLS_EXPECTED });
                 }
                 wells.map(|w| ShapeValue::Wells(Some(w)))
+            }
+            ShapeField::FieldLine => {
+                let on = v.as_bool();
+                if on.is_none() {
+                    self.fail(ErrorKind::BadValue { expected: FIELD_LINE_EXPECTED });
+                }
+                on.map(|b| ShapeValue::FieldLine(Some(b)))
             }
         }
     }
