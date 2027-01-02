@@ -14,3 +14,5 @@ mod robust;
 #[cfg(feature = "srw")]
 mod srw_corpus;
 mod vendor_robust;
+#[cfg(all(feature = "x3f", not(target_arch = "wasm32")))]
+mod x3f;

@@ -233,7 +233,7 @@ fn the_scan_budget_bounds_the_work_a_crafted_file_can_cause() {
     assert_eq!(scan_for_jpeg(&one).as_deref(), found.as_deref());
 }
 
-/// Containers whose structure we do not walk give up their largest colour JPEG, found by scanning.
+/// Preview scanning works even when a recognised container has no usable directory.
 #[test]
 fn scanned_containers_give_the_largest_colour_jpeg() {
     let (small, big, mosaic) = (scan_jpeg(3, 100), scan_jpeg(3, 900), scan_jpeg(1, 5000));
@@ -245,8 +245,7 @@ fn scanned_containers_give_the_largest_colour_jpeg() {
             f.extend_from_slice(part);
             f.extend_from_slice(&[0u8; 7]);
         }
-        // CRW and MRW decode; their previews are still found by the scan, the others stay preview-only containers
-        assert!(crate::probe(&f).is_some_and(|p| !p.is_supported() || p == crate::RawFormat::Crw || p == crate::RawFormat::Mrw), "{head:?}");
+        assert!(matches!(crate::probe(&f), Some(crate::RawFormat::Crw | crate::RawFormat::Mrw | crate::RawFormat::X3f)), "{head:?}");
         assert_eq!(embedded_preview(&f).as_deref(), Some(&big[..]), "{head:?}");
         for n in (0..f.len()).step_by(11) {
             let _ = embedded_preview(&f[..n]);

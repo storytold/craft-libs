@@ -94,30 +94,6 @@ pub(crate) fn raw_ifd(raw: &[u8]) -> Result<Ifd> {
     Ok(ifd)
 }
 
-/// IFD0 of the Exif block (APP1 `Exif\0\0`) of the embedded camera JPEG, where a RAF keeps its orientation, make
-/// and model. Walks the marker segments up to the start of scan; `None` when there is no readable Exif block.
-fn jpeg_exif_tiff(jpeg: &[u8]) -> Option<Tiff> {
-    let mut at = 2usize;
-    if !jpeg.starts_with(&[0xff, 0xd8]) {
-        return None;
-    }
-    // every segment moves `at` forward by at least 4 bytes, so the walk ends within the JPEG's length
-    while let (Some(&0xff), Some(&marker)) = (jpeg.get(at), jpeg.get(at + 1)) {
-        if marker == 0xda || marker == 0xd9 {
-            return None;
-        }
-        let len = usize::from(u16::from_be_bytes([*jpeg.get(at + 2)?, *jpeg.get(at + 3)?]));
-        let segment = jpeg.get(at + 4..(at + 2).checked_add(len)?)?;
-        if marker == 0xe1
-            && let Some(tiff) = segment.strip_prefix(b"Exif\0\0")
-        {
-            return Tiff::parse(tiff).ok();
-        }
-        at = at.checked_add(2 + len.max(2))?;
-    }
-    None
-}
-
 /// The camera name in the file header (bytes 28..60, NUL padded): the Exif `Model` of every sample.
 fn camera_name(b: &[u8]) -> String {
     let name = b.get(28..60).unwrap_or_default();
@@ -279,7 +255,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         ifd.f64s(0xf00e).filter(|v| v.len() >= 3 && v.iter().take(3).all(|x| *x > 0.0)).map(|v| [(v[1] / v[0]) as f32, 1.0, (v[2] / v[0]) as f32]);
     let (white, white_source) = white_from_data_sourced(&data, bits);
     let kelvin_presets = fuji_kelvin_presets(&ifd);
-    let exif = h.jpeg.and_then(jpeg_exif_tiff);
+    let exif = h.jpeg.and_then(crate::preview::jpeg_exif_tiff);
     let ifd0 = exif.as_ref().and_then(|t| t.ifds.first());
     let orientation = Orientation::from_exif(ifd0.and_then(|i| i.u16(craft_tiff::tags::ORIENTATION)).unwrap_or(1));
     let img = RawImage {

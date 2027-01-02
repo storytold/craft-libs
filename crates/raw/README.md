@@ -68,10 +68,11 @@ One module and one Cargo feature per maker or container family. All are on by de
 | `srw` | Samsung SRW | The uncompressed variants: 16-bit words (compression 32769) and 12 bits packed (32770 with exactly the packed size; the bit order is decided from the samples); levels and white balance from the keyed maker-note vectors; framing from `SensorAreas`. Compressed strips use V1 row offsets (32770), Huffman differences (32772) or V3 normal or lossless blocks (32773) |
 | `hasselblad` | Hasselblad 3FR and FFF, and other CFA TIFFs in the DNG layout without a DNG version tag (`RawFormat::CfaTiff`) | Uncompressed and Hasselblad's lossless JPEG (predictor selection value 8); RGGB from the sensor origin when the file states no `CFAPattern`; an FFF's colour matrix from the 3FR header it embeds; the 8-bit RGB preview handed on as a baseline TIFF. Implies `dng` |
 
+With the default `x3f` feature, Sigma X3F formats 6, 30, 35, 37 and 39 decode to three stacked channels. [Native layers and calibration](docs/x3f.md) are available through `x3f::decode_native`.
+
 Not decoded: GoPro VC-5 DNG (GPR), CFA with more than three colours, non-rectangular CFA layouts.
 `probe` names every container it can tell apart whatever the features (CR3, NEF, NRW, ARW,
-RAF, ORF, RW2, X3F, other TIFF-based raws);
-their decoders are still in the apps and move here one maker family at a time.
+RAF, ORF, RW2, X3F and other containers).
 `RawFormat::is_supported` says what this build decodes.
 
 For Samsung SRW the raw IFD row directory distinguishes V1 from packed 12-bit data even when their byte counts match.
