@@ -900,7 +900,24 @@ impl<'a> Canvas<'a> {
         let (line, os) = (self.navigation.wheel_line, cx.env.shell().os);
         let mut read = WheelRead::default();
         motion.wheel.note_pass(wheel, now);
-        if let Some(action) = motion.wheel.read_for_view(wheel, line, os, &self.navigation, view) {
+        let action = motion.wheel.read_for_view(wheel, line, os, &self.navigation, view);
+        // Only the option's own Alt + vertical wheel pan is remapped sideways; its glide follows that pan, not the
+        // device's vertical axis. Every other gesture, such as a touch pan, keeps gliding on its own `wheel.scroll`.
+        let remapped_alt = self.navigation.alt_wheel_sideways
+            && wheel.mods.alt
+            && !wheel.mods.cmd
+            && !wheel.mods.ctrl
+            && !wheel.mods.shift
+            && wheel.scroll.x.is_finite()
+            && wheel.scroll.y.is_finite()
+            && wheel.scroll.x == 0.0
+            && wheel.scroll.y != 0.0
+            && !(self.navigation.touch_gestures && wheel.touch_pan != Vec2::ZERO && wheel.touch_pan.is_finite());
+        let glide_delta = match action {
+            Some(WheelAction::Pan(delta)) if remapped_alt => delta,
+            _ => wheel.scroll,
+        };
+        if let Some(action) = action {
             let current = craft_behavior::canvas::zoom::device(view, pixels_per_point);
             let scheme = cx.env.get::<ZoomScheme>();
             // The factors from the view's zoom to the scheme's limits, so the zoom owed never passes one. A zoom that is
@@ -1000,7 +1017,7 @@ impl<'a> Canvas<'a> {
         if read.jumped && !read.zoomed {
             self.limit_scroll(view);
         }
-        motion.glide.read(wheel, now, !read.zoomed && self.navigation.touchpad_glide);
+        motion.glide.read(wheel, glide_delta, now, !read.zoomed && self.navigation.touchpad_glide);
         read
     }
 

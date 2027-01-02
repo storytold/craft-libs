@@ -648,6 +648,98 @@ fn ctrl_wheel_sideways_scrolls_whole_notches_sideways_and_a_trackpad_still_zooms
     }
 }
 
+#[trial]
+fn alt_wheel_sideways_pans_sideways_and_keeps_the_other_alt_gestures() {
+    let line = f64::from(NavigationOptions::default().wheel_line);
+    for os in [Platform::Mac, Platform::Windows, Platform::Linux] {
+        for scheme in [WheelScheme::Scroll, WheelScheme::Zoom, WheelScheme::Acrobat, WheelScheme::Document] {
+            let mut options = NavigationOptions::default();
+            options.wheel = scheme;
+            options.alt_wheel_sideways = true;
+            let (mut fixture, view, _, _) = wheel_rig(os, options);
+            let before = view.get();
+            wheel_line(&mut fixture, &view, -1.0, Modifiers::ALT);
+            let sideways = view.get();
+            assert_eq!(sideways.zoom, before.zoom, "{os:?} {scheme:?}: Alt + a wheel line does not zoom");
+            assert!(
+                (sideways.center.x - before.center.x - line).abs() < 1e-3 && sideways.center.y == before.center.y,
+                "{os:?} {scheme:?}: Alt + a vertical line scrolls one line sideways: {before:?} -> {sideways:?}"
+            );
+            // Ctrl/Cmd with Alt still zooms under the Photoshop scheme.
+            if scheme == WheelScheme::Scroll {
+                let at = view.get();
+                wheel_line(&mut fixture, &view, 1.0, Mods { alt: true, ..Mods::CTRL }.to_egui(os));
+                let zoomed = view.get();
+                assert!(
+                    (zoomed.zoom / at.zoom - WheelNavigation::NOTCH).abs() < 1e-3 && zoomed.center.x == at.center.x,
+                    "{os:?}: Ctrl + Alt still zooms: {at:?} -> {zoomed:?}"
+                );
+                let at = view.get();
+                wheel_line(&mut fixture, &view, 1.0, Mods { alt: true, ..Mods::SHIFT }.to_egui(os));
+                assert!(
+                    (view.get().zoom - 2.0).abs() < 1e-3 && view.get().center.x == at.center.x,
+                    "{os:?}: Shift + Alt still steps the zoom ladder to the next rung: {at:?} -> {:?}",
+                    view.get()
+                );
+            }
+        }
+        // With the option off Alt + wheel still zooms under the Photoshop scheme.
+        let (mut fixture, view, _, _) = wheel_rig(os, NavigationOptions::default());
+        let before = view.get();
+        wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+        assert!((view.get().zoom / before.zoom - WheelNavigation::NOTCH).abs() < 1e-3, "{os:?}: with the option off Alt still zooms");
+    }
+}
+
+/// A trackpad's vertical swipe with `modifiers`, in points a frame toward the document's lower edge over five
+/// frames, lifting `pause` seconds after the last motion.
+fn vertical_swipe(fixture: &mut Fixture, modifiers: Modifiers, per_frame: f32, pause: f64) {
+    let event = |phase: TouchPhase, dy: f32| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -dy),
+        phase,
+        modifiers,
+        source: egui::MouseWheelSource::Trackpad,
+    };
+    fixture.frame(vec![event(TouchPhase::Start, per_frame)]);
+    for _ in 0..4 {
+        fixture.frame(vec![event(TouchPhase::Move, per_frame)]);
+    }
+    if pause > 0.0 {
+        fixture.advance(pause);
+    }
+    fixture.frame(vec![event(TouchPhase::End, 0.0)]);
+}
+
+/// With Touchpad Glide on, an Alt + vertical trackpad swipe glides on the pan it was classified into: sideways when
+/// alt_wheel_sideways is on, while with the option off Alt still zooms and nothing glides sideways.
+#[trial]
+fn alt_wheel_sideways_touchpad_glide_follows_the_option() {
+    let mut off = NavigationOptions::default();
+    off.touchpad_glide = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Linux, off);
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    vertical_swipe(&mut fixture, Modifiers::ALT, 30.0, 0.0);
+    let lifted = view.get();
+    assert!((lifted.zoom - 1.0).abs() > 1e-3, "with the option off Alt + vertical swipe still zooms");
+    fixture.idle(1);
+    let after = view.get();
+    assert_eq!(after, lifted, "with the option off the lift does not glide sideways or vertically");
+
+    let mut on = NavigationOptions::default();
+    on.alt_wheel_sideways = true;
+    on.touchpad_glide = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Linux, on);
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    vertical_swipe(&mut fixture, Modifiers::ALT, 30.0, 0.0);
+    let lifted = view.get();
+    fixture.idle(1);
+    let gliding = view.get();
+    assert!(gliding.center.x > lifted.center.x + 1.0, "the sideways pan glides on sideways: {lifted:?} -> {gliding:?}");
+    assert!((gliding.center.y - lifted.center.y).abs() < 1e-3, "the glide does not run along the vertical axis: {lifted:?} -> {gliding:?}");
+    assert_eq!(gliding.zoom, lifted.zoom, "the glide does not zoom");
+}
+
 type LatchRig = (Fixture, Rc<Cell<CanvasView>>, Rc<Cell<Option<egui::Id>>>);
 
 /// A canvas over a large document whose middle button latches a scroll: the fixture, the view it shows and the

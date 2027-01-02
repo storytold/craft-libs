@@ -319,8 +319,10 @@ impl TouchpadGlide {
     }
 
     /// Reads the pass's wheel share at `now`; any wheel input stops a glide, a touchpad gesture's end may start one.
-    /// `glide` is false where the view must not glide this pass (Touchpad Glide off, a zoom, a dialog).
-    pub(crate) fn read(&mut self, wheel: &Wheel, now: f64, glide: bool) {
+    /// `delta` is the pan the pass classified `wheel` into (the same as `wheel.scroll` unless a rule remapped its
+    /// direction), so the glide follows the pan. `glide` is false where the view must not glide this pass (Touchpad
+    /// Glide off, a zoom, a dialog).
+    pub(crate) fn read(&mut self, wheel: &Wheel, delta: Vec2, now: f64, glide: bool) {
         self.velocity = Vec2::ZERO;
         // Zooming, a mouse wheel and sideways Shift scrolling never glide.
         if wheel.unit != WheelUnit::Point || wheel.mods.cmd || wheel.mods.ctrl || wheel.mods.shift || wheel.zoom != 1.0 {
@@ -330,9 +332,9 @@ impl TouchpadGlide {
         match wheel.phase {
             WheelPhase::Start => {
                 self.samples.clear();
-                self.push(now, wheel.scroll);
+                self.push(now, delta);
             }
-            WheelPhase::Move => self.push(now, wheel.scroll),
+            WheelPhase::Move => self.push(now, delta),
             WheelPhase::End => {
                 if glide {
                     self.velocity = self.lift_velocity(now);
