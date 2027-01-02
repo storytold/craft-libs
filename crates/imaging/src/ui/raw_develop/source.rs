@@ -35,9 +35,36 @@ impl RawPreviewRequest {
     }
 }
 
+/// The app can supply a framing tool for a raw file. The app keeps the original image and
+/// replaces the preview source after an edit. Filters that keep the layer size omit this tool.
+pub trait RawFraming: Send + Sync {
+    /// Show the commands for the current photo beside its settings.
+    fn toolbar(&self, ui: &mut egui::Ui, settings: &RawDevelopSettings);
+    /// Does the editor have an unconfirmed frame?
+    fn editing(&self) -> bool;
+    /// Show the crop editor in the workspace window.
+    fn editor(&self, ui: &mut egui::Ui);
+    /// Discard the pending frame when the user closes the editor.
+    fn cancel(&self);
+
+    /// Report the crop and geometry of the current file.
+    fn fields(&self) -> serde_json::Map<String, serde_json::Value>;
+    /// Apply the framing fields of a validated batch together. On error, keep the previous frame.
+    fn set(&self, fields: &[(String, serde_json::Value)]) -> Result<(), String>;
+    /// Would restoring the opening frame or the full image change the preview?
+    fn can_reset(&self, to_open: bool) -> bool;
+    /// Restore the opening frame when `to_open` is true. Otherwise restore the full image.
+    fn reset(&self, to_open: bool);
+}
+
 /// The app's develop: GPU or CPU passes, proxies, detail refinement, histograms, clipping masks and samples stay the
 /// app's.
 pub trait RawDevelopSource: Send + Sync {
+    /// The active file's crop tool, if the host can change the image dimensions.
+    fn framing(&self) -> Option<&dyn RawFraming> {
+        None
+    }
+
     /// The picture as developed with the settings.
     fn after(&self) -> &dyn RasterSource;
 

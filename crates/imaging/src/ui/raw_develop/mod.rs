@@ -63,7 +63,7 @@ pub use filmstrip::{RawFilmItem, RawFilmstrip, RawFilmstripOutput};
 pub use grid::{RatingCompare, RawBrowse, RawFilmMeta, RawFilter, RawLabel, RawSortBy, StripOrientation};
 pub use save_images::SaveImagesWords;
 pub use scopes::{RawFloatingScope, RawScopeStrip, RawScopeStripOutput};
-pub use source::{RawDevelopSource, RawPreviewRequest};
+pub use source::{RawDevelopSource, RawFraming, RawPreviewRequest};
 pub use sync::group_fields;
 pub use words::RawDevelopWords;
 
@@ -679,6 +679,17 @@ impl RawDevelopWorkspace {
         &self.settings
     }
 
+    /// A new frame changes the coordinates of the visible region and the samples.
+    pub fn reframe(&mut self, ctx: &Context, size: PixelSize) {
+        self.end_gesture(ctx, CancelReason::Removed);
+        self.size = size;
+        self.view = FullWindowView::new();
+        self.hover = None;
+        self.samplers = ColorSamplers::new();
+        self.sampler_cache = SamplerCache::default();
+        self.diagnostic = None;
+    }
+
     /// Loads `settings` as one history step, named by the words of the app's root.
     pub fn load(&mut self, ctx: &Context, settings: RawDevelopSettings) {
         let name = Arc::from(Env::of_root(ctx).words::<RawDevelopWords>().load_step.as_str());
@@ -1213,13 +1224,26 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         self.read_slots(&ctx);
         let settings_states: Vec<(RawDevelopCommands, bool)> = SETTINGS_FIELDS
             .iter()
-            .map(|(_, command)| (*command, self.settings_enabled(*command)))
+            .map(|(_, command)| (*command, self.menu_enabled(*command, source)))
             .chain(SAVE_COMMANDS.map(|command| (command, self.save_enabled(command))))
             .collect();
         self.open_browse(&ctx);
 
         let name = if self.target == RawTarget::OpenRaw { words.name.clone() } else { words.name_filter.clone() };
         let title: Label = FullWindowTitle::new(name).subject(self.subject_label(&env, &words)).zoom(self.view.zoom_percent()).label(&env);
+        // Keep the same native window. Escape cancels only the current framing edit.
+        if let Some(tool) = source.framing().filter(|tool| tool.editing()) {
+            let mut editing = true;
+            let shown = FullWindowDialog::new(title)
+                .own_window(WindowSpec::dialog().chrome(WindowChrome::Native))
+                .remember(SaveKey::new("craft_imaging.raw_develop.window"))
+                .opened(Bind::bound(&mut editing))
+                .show(ui, |ui, _| tool.editor(ui));
+            if shown.output.closed.is_some() {
+                tool.cancel();
+            }
+            return WorkspacePass::new(shown.output.response, Vec::new());
+        }
         // A held OK files its answer for the app and keeps the workspace open until the app answers; the buttons that finish wait meanwhile.
         let finishing = |button: FooterButton| button.stays_open(hold_ok).enabled(!ok_waits);
         let mut plan =
@@ -1260,6 +1284,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             actions.borrow_mut().push(Action::Save(RawDevelopCommands::SaveImages));
                         }
                         sync::settings_button(ui, &words);
+                        if let Some(tool) = source.framing().filter(|_| !ok_waits && w.picking.is_none() && w.saving.is_none()) {
+                            tool.toolbar(ui, &settings);
+                        }
                     });
                     if let Some(progress) = progress
                         && save_images::progress_row(ui, progress, &save_words)
@@ -1646,7 +1673,16 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 Action::Demosaic(demosaic) => events.extend(self.set_demosaic(demosaic)),
                 Action::Auto => self.run_auto(source, Arc::from(words.auto.as_str())),
                 Action::Show(index) => events.push(RawDevelopEvent::Show(index)),
-                Action::Settings(command) => self.run_settings(&ctx, command, &words),
+                Action::Settings(command) => {
+                    self.run_settings(&ctx, command, &words);
+                    if let Some(tool) = source.framing() {
+                        match command {
+                            RawDevelopCommands::ResetToOpen => tool.reset(true),
+                            RawDevelopCommands::ResetToDefault => tool.reset(false),
+                            _ => {}
+                        }
+                    }
+                }
                 Action::Picked(purpose, fields) => self.take_picked(&ctx, purpose, fields, &words),
                 Action::Save(command) => self.run_save(&ctx, command),
                 Action::Saved(options) => self.start_save(&ctx, options, true),
@@ -1687,6 +1723,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
     fn json_fields(&self, source: &Self::Source) -> Option<serde_json::Value> {
         let mut fields = serde_fields(&self.settings)?;
         if let serde_json::Value::Object(map) = &mut fields {
+            if let Some(tool) = source.framing() {
+                map.extend(tool.fields());
+            }
             // `before` is the picture the preview shows (Show Before on or Y held), which the scope and readouts follow;
             // `showBefore` is the Show Before toggle alone.
             map.insert("before".to_owned(), serde_json::Value::Bool(self.shows_before()));
@@ -1736,7 +1775,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
             let menu: serde_json::Map<String, serde_json::Value> = SETTINGS_FIELDS
                 .iter()
-                .map(|(field, command)| ((*field).to_owned(), serde_json::Value::Bool(self.settings_enabled(*command))))
+                .map(|(field, command)| ((*field).to_owned(), serde_json::Value::Bool(self.menu_enabled(*command, source))))
                 .collect();
             map.insert("settingsMenu".to_owned(), serde_json::Value::Object(menu));
             let copied = self.copied.as_ref().map_or(serde_json::Value::Null, |copied| serde_json::Value::from(sync::group_names(&copied.fields)));
@@ -1749,6 +1788,17 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
     }
 
     fn set_json_field(&mut self, ctx: &Context, source: &Self::Source, field: &str, value: serde_json::Value) -> Result<(), String> {
+        if source.framing().is_some_and(RawFraming::editing) {
+            return Err(FieldRefusal::Inactive.message(field));
+        }
+        if let Some(tool) = source.framing().filter(|_| self.batch.is_none()) {
+            if matches!(field, "crop" | "geometry") {
+                return tool.set(&[(field.to_owned(), value)]);
+            }
+            if matches!(field, "resetToOpen" | "resetToDefault") && value == true {
+                return self.set_json_fields(ctx, source, &[(field.to_owned(), value)]);
+            }
+        }
         let words = Env::of_root(ctx).words::<RawDevelopWords>();
         // The reply describes the settings menu: a request before the first pass reads the slots it depends on.
         self.read_slots(ctx);
@@ -1921,6 +1971,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
     }
 
     fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        if source.framing().is_some_and(RawFraming::editing)
+            && let Some((field, _)) = fields.first()
+        {
+            return Err(FieldRefusal::Inactive.message(field));
+        }
         // An edit with several raws selected, a settings command and a step change more than their own field, so a
         // refused batch puts the whole state back rather than replaying the fields (which would sync old values onto
         // the selection).
@@ -1929,11 +1984,21 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let checkpoint = Checkpoint::of(self);
         self.batch = Some(Batch::default());
         for (field, value) in fields {
+            if source.framing().is_some() && matches!(field.as_str(), "crop" | "geometry") {
+                continue;
+            }
             if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
                 self.batch = None;
                 checkpoint.restore(self, ctx);
                 return Err(refusal);
             }
+        }
+        if let Some(tool) = source.framing()
+            && let Err(refusal) = tool.set(fields)
+        {
+            self.batch = None;
+            checkpoint.restore(self, ctx);
+            return Err(refusal);
         }
         let batch = self.batch.take().unwrap_or_default();
         self.save_scope(ctx);
@@ -1948,7 +2013,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
     }
 
     fn confirm(&mut self, ctx: &Context, source: &Self::Source) -> Option<Self::Result> {
-        let _ = (ctx, source);
+        let _ = ctx;
+        if source.framing().is_some_and(RawFraming::editing) {
+            return None;
+        }
         // A curve passes as stored or as the shown raw opened with it (Reset to Open after an edit reached it beside
         // another raw), so an older curve stays confirmable.
         let opened = self.opened_of(self.current);
@@ -2080,6 +2148,15 @@ impl RawDevelopWorkspace {
         let reports: Vec<RawDevelopEvent> = others.into_iter().map(|index| self.item_event(index)).collect();
         self.queued.extend(reports);
         true
+    }
+
+    fn menu_enabled(&self, command: RawDevelopCommands, source: &dyn RawDevelopSource) -> bool {
+        self.settings_enabled(command)
+            || source.framing().is_some_and(|tool| match command {
+                RawDevelopCommands::ResetToOpen => tool.can_reset(true),
+                RawDevelopCommands::ResetToDefault => tool.can_reset(false),
+                _ => false,
+            })
     }
 
     /// Whether the settings menu's row of `command` would do something now.
