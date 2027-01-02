@@ -85,6 +85,8 @@ pub(in crate::text) struct FormsReader {
     form_sequence: u32,
     /// The control being read: its id, control, selected entries.
     open: Option<(String, ContentControl, Vec<String>)>,
+    /// The paragraphs of the text area being read.
+    area: AreaText,
     /// The controls read, by `form:id` (or `xml:id`).
     pub(in crate::text) controls: HashMap<String, Read>,
     /// Hidden controls (§13.5.15 `form:hidden`: a name and a value the form sends, not shown),
@@ -93,6 +95,68 @@ pub(in crate::text) struct FormsReader {
     /// A control WordCraft has no kind for being kept: its id, name, label, its XML so far (its
     /// id left out) and how many of its elements are open.
     kept: Option<Kept>,
+}
+
+/// The text of a text area's own paragraphs (§13.5.3), which hold its contents when it has no
+/// `form:current-value`. A control's text is plain: one line for each paragraph.
+#[derive(Default)]
+struct AreaText {
+    /// The text area has a `form:current-value`, which is then its text.
+    has_value: bool,
+    text: String,
+    chars: usize,
+    /// How many paragraphs the reader is inside, and how many it has started.
+    open: usize,
+    started: usize,
+}
+
+impl AreaText {
+    fn push(&mut self, c: char) {
+        if self.chars < MAX_VALUE {
+            self.text.push(c);
+            self.chars += 1;
+        }
+    }
+
+    fn start(&mut self, q: &str, a: &Attrs) {
+        match q {
+            "text:p" | "text:h" => {
+                if self.started > 0 {
+                    self.push('\n');
+                }
+                self.started += 1;
+                self.open += 1;
+            }
+            _ if self.open == 0 => {}
+            "text:s" => {
+                let n = get(a, "text:c").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1);
+                (0..n.min(MAX_VALUE.saturating_sub(self.chars))).for_each(|_| self.push(' '));
+            }
+            "text:tab" => self.push('\t'),
+            "text:line-break" => self.push('\n'),
+            _ => {}
+        }
+    }
+
+    fn end(&mut self, q: &str) {
+        if matches!(q, "text:p" | "text:h") {
+            self.open = self.open.saturating_sub(1);
+        }
+    }
+
+    /// Characters of a paragraph: white space collapses to one space, none at a line's start (§6.1.2).
+    fn text(&mut self, t: &str) {
+        if self.open == 0 {
+            return;
+        }
+        for c in t.chars() {
+            if !matches!(c, ' ' | '\t' | '\r' | '\n') {
+                self.push(c);
+            } else if !self.text.is_empty() && !self.text.ends_with([' ', '\n']) {
+                self.push(' ');
+            }
+        }
+    }
 }
 
 struct Kept {
@@ -143,6 +207,9 @@ impl FormsReader {
             k.foreign |= !declared(q, a);
             k.open += 1;
             return true;
+        }
+        if self.in_area() {
+            self.area.start(q, a);
         }
         if q == "form:form" && self.open.is_none() {
             self.form_sequence = self.form_sequence.saturating_add(1);
@@ -234,9 +301,23 @@ impl FormsReader {
             }
             c.tag = name;
             c.title = get(a, "form:label").map(capped).unwrap_or_default();
+            self.area = AreaText { has_value: get(a, "form:current-value").is_some_and(|v| !v.is_empty()), ..AreaText::default() };
             self.open = Some((id, c, vec![text]));
         }
         true
+    }
+
+    /// Whether the control being read is a text area.
+    fn in_area(&self) -> bool {
+        self.open.as_ref().is_some_and(|(_, c, _)| matches!(c.kind, ControlKind::Text { multi_line: true }))
+    }
+
+    /// Text `t`: whether it is part of `office:forms`.
+    pub(in crate::text) fn text(&mut self, t: &str) -> bool {
+        if self.kept.is_none() && self.in_area() {
+            self.area.text(t);
+        }
+        self.depth > 0
     }
 
     /// Element `q` ends: whether it was part of `office:forms`.
@@ -264,6 +345,7 @@ impl FormsReader {
             }
             return true;
         }
+        self.area.end(q);
         if q == "form:form" && self.form_stack.last().is_some_and(|(depth, _)| *depth == self.depth + 1) {
             self.form_stack.pop();
         }
@@ -284,6 +366,7 @@ impl FormsReader {
                     last_value.clone_from(&v);
                     v
                 }
+                ControlKind::Text { multi_line: true } if !self.area.has_value && !self.area.text.is_empty() => std::mem::take(&mut self.area).text,
                 _ => texts.first().cloned().unwrap_or_default(),
             };
             // An empty text control or list shows its placeholder.

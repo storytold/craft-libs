@@ -915,6 +915,7 @@ impl<'a> Body<'a> {
             // `office:forms` is read on its own; a `draw:control` (always empty) is its control.
             Ev::Start(q, a) if self.forms.start(&q, &a) => {}
             Ev::End(q) if self.forms.end(&q) => {}
+            Ev::Text(t) if self.forms.text(&t) => {}
             Ev::Start(q, a) if q == "draw:control" => self.place_control(&a),
             Ev::End(q) if q == "draw:control" => {}
             // Ruby (ODF 1.3 §6.4): its base and ruby text, read on their own.

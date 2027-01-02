@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf: a text area keeps the words in its paragraphs
+
+- A form's text area in an ODT file whose contents are paragraphs (`text:p`) instead of a `form:current-value` opens with
+  those words, one line for each paragraph. Before, it opened empty and the next save deleted them. Their character
+  formatting isn't kept, as the control holds plain text.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only

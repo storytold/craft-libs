@@ -146,6 +146,38 @@ fn content_controls_are_saved_as_form_controls() {
     assert_eq!(controls(&parse(&saved).unwrap()), controls(&parse(&package(&doc_xml(), None)).unwrap()));
 }
 
+/// storytold/wordcraft#7801: a text area may hold paragraphs instead of a value.
+#[test]
+fn a_text_area_keeps_the_words_in_its_paragraphs() {
+    let area = |id: &str, attrs: &str, kids: &str| format!(r#"<form:textarea form:name="{id}" form:id="{id}"{attrs}>{kids}</form:textarea>"#);
+    let paragraphs = r#"<form:properties><form:property form:property-name="x" office:value-type="string" office:string-value="y"/></form:properties>
+        <text:p>Rich
+            first</text:p>
+        <text:p>then <text:span text:style-name="T1">bold</text:span><text:s text:c="2"/>words</text:p>"#;
+    let forms = [
+        area("rich", "", paragraphs),
+        area("value", r#" form:current-value="Typed""#, paragraphs),
+        area("default", r#" form:value="Default""#, paragraphs),
+        area("blank", "", "<text:p/>"),
+    ]
+    .concat();
+    let anchors: String =
+        ["rich", "value", "default", "blank"].map(|id| format!(r#"<draw:control text:anchor-type="as-char" draw:control="{id}"/>"#)).concat();
+    let xml = format!(
+        r#"<office:document-content {NS_T} {NS_F}><office:body><office:text><office:forms><form:form>{forms}</form:form></office:forms><text:p>{anchors}</text:p></office:text></office:body></office:document-content>"#
+    );
+    let file = package(&xml, None);
+    let flow = parse(&file).unwrap();
+    let got = controls(&flow);
+    let texts: Vec<&str> = got.iter().map(|c| c.3.as_str()).collect();
+    assert_eq!(texts[..3], ["Rich first\nthen bold  words", "Typed", "Rich first\nthen bold  words"]);
+    assert!(got[3].4, "a text area with an empty paragraph shows its placeholder");
+
+    let saved = controls(&parse(&export(&import(&file).unwrap()).unwrap()).unwrap());
+    let words = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(words(&saved[0].3), words(texts[0]), "the words are saved");
+}
+
 #[test]
 fn hostile_forms_are_bounded() {
     let many: String = (0..20_000).map(|i| format!(r#"<form:text xml:id="c{i}" form:id="c{i}" form:current-value="v"/>"#)).collect();
