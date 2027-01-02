@@ -1691,14 +1691,33 @@ fn a_platform_verified_mouse_reaches_the_tool_press_drag_and_release() {
     };
     frames.idle(3, &mut show);
     let at = at.get();
-    for events in [vec![pointer::moved(at), pointer::press(at)], vec![pointer::moved(at + BY)], vec![pointer::release(at + BY)]] {
+    for events in [vec![pointer::moved(at), pointer::press(at)], vec![pointer::moved(at + BY)]] {
         source.set_with_verified_kind(None, Some(PointerKind::Mouse));
         frames.frame(events, &mut show);
     }
-    let probe = probe.borrow();
-    assert!(!probe.verified_kinds.is_empty());
-    assert!(probe.verified_kinds.iter().all(|kind| *kind == Some(PointerKind::Mouse)));
-    assert_eq!(probe.released_kind, Some(Some(PointerKind::Mouse)));
+    let before = probe.borrow().verified_kinds.len();
+    frames.frame(vec![key_press(Key::A, Modifiers::NONE)], &mut show);
+    assert_eq!(probe.borrow().verified_kinds.len(), before + 1);
+    assert!(probe.borrow().verified_kinds.iter().all(|kind| *kind == Some(PointerKind::Mouse)));
+
+    // A repeated position delivers no drag, but its missing platform fact still replaces the last one.
+    let before = probe.borrow().verified_kinds.len();
+    frames.frame(vec![pointer::moved(at + BY)], &mut show);
+    assert_eq!(probe.borrow().verified_kinds.len(), before);
+    frames.frame(vec![key_press(Key::C, Modifiers::NONE)], &mut show);
+    assert_eq!(probe.borrow().verified_kinds[before..], [None]);
+
+    // A new move with no platform fact replaces the earlier observation, even for the next still drag.
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    frames.frame(vec![pointer::moved(at + BY * 1.5)], &mut show);
+    assert_eq!(probe.borrow().verified_kinds.last(), Some(&Some(PointerKind::Mouse)));
+    let before = probe.borrow().verified_kinds.len();
+    frames.frame(vec![pointer::moved(at + BY * 2.0)], &mut show);
+    frames.frame(vec![key_press(Key::B, Modifiers::NONE)], &mut show);
+    assert_eq!(probe.borrow().verified_kinds[before..], [None, None]);
+    source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+    frames.frame(vec![pointer::release(at + BY * 2.0)], &mut show);
+    assert_eq!(probe.borrow().released_kind, Some(Some(PointerKind::Mouse)));
 }
 
 /// A pass whose only news is a key or a modifier change hovers a still pointer and drags a still press once, in the

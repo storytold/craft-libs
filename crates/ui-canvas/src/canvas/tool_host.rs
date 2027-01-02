@@ -990,6 +990,17 @@ impl<'m> ToolHost<'m> {
             let stand_ins = (alt_stand_in.as_deref(), command_stand_in.as_deref());
             note_navigation_holds(&ctx, rect, momentary_tool.is_some(), view_only, &*tool, stand_ins);
         }
+        // A key change or a scrolling view can drag a still pointer. Reuse the gesture's last observation
+        // only until another pointer event arrives, even if that event has no verified kind.
+        let mut verified_kind = input.verified_kind;
+        if let Some(active) = &mut state.gesture {
+            if pointer::with_pass_pointer(&ctx, |pass| pass.events.is_empty()) {
+                verified_kind = active.last.verified_kind;
+            } else {
+                // A repeated position can carry a new observation without delivering a drag.
+                active.last.verified_kind = verified_kind;
+            }
+        }
         let mut run = Run {
             selected: &mut *tool,
             temporary_tool,
@@ -1007,7 +1018,7 @@ impl<'m> ToolHost<'m> {
             navigation: pass.navigation,
             canvas: pass.id,
             kind: input.kind,
-            verified_kind: input.verified_kind,
+            verified_kind,
             slop: input.slop,
             down: &down,
             caps,
