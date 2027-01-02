@@ -22,6 +22,8 @@ mod font_names;
 mod grayscale;
 #[cfg(any(test, windows))]
 mod image_tiles;
+/// Shared n-up imposition geometry.
+pub mod impose;
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
 mod lookups;
 #[cfg(any(target_os = "macos", test))]
