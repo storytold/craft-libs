@@ -309,16 +309,39 @@ impl EncoderConfig {
                 (Some(*max_kbps), (Some(*max_kbps), Some(buffer)))
             }
         };
-        // cpbBrVclFactor / 1000 (Table A-2): MaxBR scales by 1.25 for High and 3 for High 10.
-        let br_factor = match self.profile {
-            Profile::Baseline | Profile::Main => 1000,
-            Profile::High => 1250,
-            Profile::High10 => 3000,
-        };
-        let auto = nal::pick_level(mbw as u32, mbh as u32, fps, max_refs as u32, kbps_for_level, br_factor)
+        let auto = nal::pick_level(mbw as u32, mbh as u32, fps, max_refs as u32, kbps_for_level, br_factor(self.profile))
             .ok_or_else(|| Error::InvalidConfig("configuration exceeds H.264 level 6.2 limits".into()))?;
         let level = self.level.map_or(auto, |l| nal::level_at_least(l, auto));
         Ok(Plan { mbw, mbh, fps, max_refs, qp_min, vbv, level })
+    }
+}
+
+/// cpbBrVclFactor / 1000 (Table A-2): MaxBR scales by 1.25 for High and 3 for High 10.
+fn br_factor(profile: Profile) -> u64 {
+    match profile {
+        Profile::Baseline | Profile::Main => 1000,
+        Profile::High => 1250,
+        Profile::High10 => 3000,
+    }
+}
+
+/// The bits of the last second of coded pictures, and the most any second held.
+#[derive(Default)]
+struct BusiestSecond {
+    window: VecDeque<u64>,
+    sum: u64,
+    most: u64,
+}
+
+impl BusiestSecond {
+    /// Take a picture of `bits`, where `frames` pictures make a second.
+    fn add(&mut self, bits: u64, frames: usize) {
+        self.window.push_back(bits);
+        self.sum += bits;
+        while self.window.len() > frames {
+            self.sum -= self.window.pop_front().unwrap_or(0);
+        }
+        self.most = self.most.max(self.sum);
     }
 }
 
@@ -459,6 +482,7 @@ struct Core<P> {
     params: EncParams,
     sps: Sps,
     sps_nal: Vec<u8>,
+    busiest: BusiestSecond,
     pps_nal: Vec<u8>,
     qt: QuantTables,
     cost_tab: CostTable,
@@ -700,6 +724,7 @@ impl<P: Pixel> Core<P> {
             params,
             sps,
             sps_nal,
+            busiest: BusiestSecond::default(),
             pps_nal,
             qt: QuantTables::new(),
             cost_tab: CostTable::new(),
@@ -750,6 +775,25 @@ impl<P: Pixel> Core<P> {
     /// The SPS and PPS NAL units (without start codes).
     pub fn sps_pps(&self) -> (Vec<u8>, Vec<u8>) {
         (self.sps_nal.clone(), self.pps_nal.clone())
+    }
+
+    fn raise_level_to_stream(&mut self) -> u8 {
+        let capless = matches!(self.cfg.rate, RateControl::Crf(_) | RateControl::Qp(_));
+        if !capless || self.cfg.format == PacketFormat::AnnexB {
+            return self.sps.level_idc;
+        }
+        let fps = f64::from(self.cfg.fps_num) / f64::from(self.cfg.fps_den);
+        // no second holds more pictures than the window, so its sum is the bits of a second as it
+        // stands: at a fractional rate, dividing by the window's duration would give an average
+        let kbps = (self.busiest.most as f64 / 1000.0).ceil() as u32;
+        // a float-to-int `as` saturates; a stream past the last level keeps the last level's number
+        let needed = nal::pick_level(self.sps.width_mbs, self.sps.height_mbs, fps, self.max_refs as u32, Some(kbps), br_factor(self.cfg.profile))
+            .unwrap_or(62);
+        if needed > self.sps.level_idc {
+            self.sps.level_idc = needed;
+            self.sps_nal = nal::nal(3, NAL_SPS, &self.sps.rbsp());
+        }
+        self.sps.level_idc
     }
 
     /// AVCDecoderConfigurationRecord (`avcC` box payload) for MP4 muxing (4-byte NAL lengths).
@@ -1195,6 +1239,8 @@ impl<P: Pixel> Core<P> {
             data.extend_from_slice(n);
         }
         let total_bits = data.len() as u64 * 8;
+        let fps = f64::from(self.cfg.fps_num) / f64::from(self.cfg.fps_den);
+        self.busiest.add(total_bits, fps.ceil().max(1.0) as usize);
         self.rc.update(st, qpf, cplx, total_bits);
         if self.record_pass1 {
             self.rc.record_pass1(st, qpf, cplx, total_bits);
@@ -1376,6 +1422,15 @@ impl Encoder {
     /// First-pass statistics (only when configured with [`Pass::First`]).
     pub fn pass_stats(&self) -> Option<PassStats> {
         core!(&self.core, c => c.pass_stats())
+    }
+
+    /// Call after [`Encoder::flush`] where the container writes its `avcC` box at the end. Constant quality and
+    /// constant quantizer have no bitrate cap, so the level chosen at the start is an estimate: this raises it to
+    /// what the busiest second written needs, in [`Encoder::sps_pps`] and [`Encoder::avcc`], and returns the
+    /// level_idc they now signal. With a bitrate, and with Annex B packets (their parameter sets are already out),
+    /// nothing changes.
+    pub fn raise_level_to_stream(&mut self) -> u8 {
+        core!(&mut self.core, c => c.raise_level_to_stream())
     }
 
     /// Encode one 8-bit picture (scaled up exactly at higher bit depths). Returns zero or more packets

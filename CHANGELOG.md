@@ -9546,6 +9546,11 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-video: the H.264 level can be raised to what an uncapped stream wrote
+
+- `h264::Encoder::raise_level_to_stream` (new): with constant quality or constant quantizer, call it after `flush` to
+  raise the signalled level to what the busiest second needs, where the container writes `avcC` at the end.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
