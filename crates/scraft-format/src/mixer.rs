@@ -456,6 +456,10 @@ pub struct Insert {
     /// The session audio source a sample-playing instrument (the built-in Sampler) plays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<SourceId>,
+    /// The bus the plugin's key (sidechain) input listens to. `None` leaves it to the track's own
+    /// signal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<BusId>,
 }
 
 fn yes() -> bool {
@@ -473,6 +477,7 @@ impl Insert {
             state: None,
             own_params: BTreeMap::new(),
             sample: None,
+            key: None,
         }
     }
 
