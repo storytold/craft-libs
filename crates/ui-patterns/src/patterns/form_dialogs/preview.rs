@@ -15,7 +15,8 @@ use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, DataColor, FocusLook, StyleCx};
 use crate::text::NumberField;
 use craft_behavior::{
-    AccessAction, AccessData, CanvasTransform, CursorIcon, CursorPriority, IconId, Metrics, NavMove, PartKey, PointerButton, PressPhase, Sense,
+    AccessAction, AccessData, CanvasTransform, CursorIcon, CursorPriority, EditedPart, IconId, Metrics, NavMove, PartKey, PointerButton, PressPhase,
+    Sense,
 };
 
 use egui::load::SizedTexture;
@@ -991,7 +992,8 @@ fn align_picture_origin(picture: Rect, clip: Rect, pixels_per_point: f32) -> Rec
 pub struct PreviewZoomOutput {
     /// The row's response.
     pub response: Response,
-    /// The view after a button of this pass, which no longer follows the well; `None` when none was pressed.
+    /// The view after a button or a typed zoom of this pass, which no longer follows the well, or the zoom and the fit
+    /// from before a typed zoom that was canceled or left empty; `None` when the row changed nothing.
     pub view: Option<PreviewView>,
 }
 
@@ -1004,7 +1006,8 @@ impl Outcome for PreviewZoomOutput {
 }
 
 /// The zoom row of a preview: a zoom-out button, the zoom as a percentage field and a zoom-in button. A typed zoom
-/// applies at once, kept inside the view's zoom range.
+/// applies at once, kept inside the view's zoom range. Escape, or a field left empty, puts back the zoom from before the
+/// typing, and a view that followed the well then follows it again.
 #[must_use = "show the zoom row with `show`"]
 #[derive(crate::contract::Pattern)]
 pub struct PreviewZoom {
@@ -1025,7 +1028,7 @@ impl PreviewZoom {
         let percent = |scale: f32| f64::from(scale) * 100.0;
         let range = percent(*self.view.range.start())..=percent(*self.view.range.end());
         let mut next = None;
-        let row = Row::new().show(ui, |ui, _| {
+        let row = Row::new().show(ui, |ui, cx| {
             let out = IconButton::new(IconId::new("minus")).label(words.zoom_out.clone()).enabled(self.view.can_zoom_out()).show(ui);
             let field = NumberField::new(words.zoom.clone(), Bind::given(Some(percent(self.view.transform.scale))))
                 .codec(env.units().zoom_codec())
@@ -1033,8 +1036,16 @@ impl PreviewZoom {
                 .range(range.clone())
                 .enabled(!self.view.fixed)
                 .show(ui);
-            if let Some(typed) = field.edit.events.landed_number() {
-                next = Some(self.view.zoomed_to((typed / 100.0) as f32));
+            // The zoom and whether the view follows the well. The range is for a new number only.
+            let mut zoom = (self.view.transform.scale, self.view.fit);
+            let set = |zoom: &mut (f32, bool), typed: f64| {
+                *zoom = (((typed / 100.0) as f32).clamp(*self.view.range.start(), *self.view.range.end()), false);
+            };
+            let edited = cx.memory::<EditedPart<(f32, bool)>>();
+            if edited.land_whole(&field.edit.events, field.empty_draft, &mut zoom, set) {
+                let (scale, fit) = zoom;
+                let transform = PreviewPane::rescaled(self.view.transform, scale, &(scale..=scale), Vec2::ZERO);
+                next = Some(PreviewView { transform, fit, ..self.view.clone() });
             }
             let into = IconButton::new(IconId::new("plus")).label(words.zoom_in.clone()).enabled(self.view.can_zoom_in()).show(ui);
             if crate::contract::clicked(&out) {

@@ -1339,7 +1339,7 @@ impl WebSize {
     /// follows its width.
     fn merged(start: &Self, left: &Self, now: &Self, sides: &LinkedSize) -> Self {
         let original = sides.original();
-        let link = SizePart::merged(&start.link, &left.link, &now.link, left.linked && now.linked);
+        let link = SizePart::merged(&start.link, &left.link, &now.link, (left.linked, now.linked));
         let pixels = link.pixels();
         // Two percents can give the same pixels, so a stored size that nothing else changed comes back as it was.
         let (size, percent) = if (now.size, now.percent) == (left.size, left.percent) {

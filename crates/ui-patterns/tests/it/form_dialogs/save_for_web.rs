@@ -150,24 +150,28 @@ fn a_linked_web_width_set_while_the_height_ends_empty_keeps_its_height() {
     assert_eq!(current(&host).size, Some(PixelSize::new(152, 51)));
 }
 
-/// Constrain proportions checked while a typed width is open still holds when the width is left empty: the height follows
-/// the restored width.
+/// Constrain proportions checked while a typed width, height or percent is open still holds when that field is left empty:
+/// the height follows the restored width.
 #[trial]
-fn a_web_size_linked_during_a_width_edit_keeps_its_proportions() {
-    let mut options = SaveForWebOptions::default();
-    options.constrain_proportions = false;
-    options.size = Some(PixelSize::new(150, 50));
-    options.percent = 75.0;
-    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
-    let [constrain, width] = ["Constrain proportions", "Width"].map(|label| fixture.by_label(label).expect("the control"));
-    fixture.click(&width).idle(2);
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("60").idle(4);
-    fixture.frame(vec![access_request_on(AccessActionKind::Click, &constrain), access_request_on(AccessActionKind::Focus, &width)]).idle(4);
-    assert_eq!(current(&host).size, Some(PixelSize::new(60, 30)), "the height follows the typed width");
-    fixture.key(Key::A, Modifiers::COMMAND);
-    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(4);
-    let now = current(&host);
-    assert_eq!((now.size, now.percent, now.constrain_proportions), (Some(PixelSize::new(150, 75)), 75.0, true));
+fn a_web_size_linked_during_a_size_edit_keeps_its_proportions() {
+    for (label, typed, linked) in
+        [("Width", "60", PixelSize::new(60, 30)), ("Height", "60", PixelSize::new(150, 75)), ("Percent", "50", PixelSize::new(100, 50))]
+    {
+        let mut options = SaveForWebOptions::default();
+        options.constrain_proportions = false;
+        options.size = Some(PixelSize::new(150, 50));
+        options.percent = 75.0;
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+        let [constrain, field] = ["Constrain proportions", label].map(|label| fixture.by_label(label).expect("the control"));
+        fixture.click(&field).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).idle(4);
+        fixture.frame(vec![access_request_on(AccessActionKind::Click, &constrain), access_request_on(AccessActionKind::Focus, &field)]).idle(4);
+        assert_eq!(current(&host).size, Some(linked), "{label}: the height follows the width of the typed size");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(4);
+        let now = current(&host);
+        assert_eq!((now.size, now.percent, now.constrain_proportions), (Some(PixelSize::new(150, 75)), 75.0, true), "{label}");
+    }
 }
 
 /// A percent that is left empty is the one from before the typing, also where the typed percent makes the same pixels and

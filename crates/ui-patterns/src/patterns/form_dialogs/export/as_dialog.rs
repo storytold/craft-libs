@@ -167,13 +167,24 @@ struct SizeEdit {
     /// See [`Held::inexact`].
     inexact: bool,
     error: Option<SizeError>,
+    /// See [`Held::edited`].
+    edited: Option<SizeField>,
     /// Whether the sides are linked. Constrain Proportions sets it, and the size fields read it.
     lock: bool,
 }
 
+/// A field that edits the output size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SizeField {
+    Scale,
+    Width,
+    Height,
+}
+
 impl SizeEdit {
     /// The size `start` with what another control changed since the edit `left` the size, where `now` is the current size.
-    /// When the sides were linked in the meantime, the height follows the width.
+    /// When the sides were linked in the meantime, the height follows the width. The warning and the error of an edit that
+    /// another field made in the meantime stay, also where that edit is rounded to the size that the sides had.
     fn merged(start: &Self, left: &Self, now: &Self, source: PixelSize) -> Self {
         let current = now.size.output(source);
         let opening = start.size.output(source);
@@ -183,12 +194,16 @@ impl SizeEdit {
         if merged == current && !is_unchanged {
             return *now;
         }
+        let is_linked_since = now.lock && !left.lock;
         let mut next = if is_unchanged || merged == opening {
-            SizeEdit { lock: now.lock, ..*start }
+            // Linking the sides can change the warning too. It belongs to the size that the edit left.
+            let is_edited_since = !is_linked_since && (now.edited, now.inexact, now.error) != (left.edited, left.inexact, left.error);
+            let last = if is_edited_since { now } else { start };
+            SizeEdit { size: start.size, lock: now.lock, ..*last }
         } else {
             SizeEdit { size: ExportSize::pixels(merged.width, merged.height), ..*now }
         };
-        if now.lock && !left.lock && matches!(next.size, ExportSize::Pixels { .. }) {
+        if is_linked_since && matches!(next.size, ExportSize::Pixels { .. }) {
             next.constrain(source);
         }
         next
@@ -196,6 +211,7 @@ impl SizeEdit {
 
     /// Sets the size to `scale` percent of `source`. The flag `held` is true when the scale was held to its limits.
     fn set_scale(&mut self, source: PixelSize, scale: f64, held: bool) {
+        self.edited = Some(SizeField::Scale);
         match resize_from_scale_up_to(source, scale, EXPORT_MAX_SCALE) {
             Ok(_) => *self = SizeEdit { size: ExportSize::Scale(scale), inexact: held || inexact_scale(source, scale), error: None, ..*self },
             Err(error) => self.error = Some(error),
@@ -219,7 +235,8 @@ impl SizeEdit {
         let ratio = f64::from(other.max(1)) / f64::from(own.max(1));
         let inexact = held || typed.round() > max || rounded(typed) || (lock && rounded(side * ratio));
         let PixelSize { width, height, .. } = linked.pixels();
-        *self = SizeEdit { size: ExportSize::pixels(width, height), inexact, error: None, lock };
+        let edited = Some(if is_width { SizeField::Width } else { SizeField::Height });
+        *self = SizeEdit { size: ExportSize::pixels(width, height), inexact, error: None, edited, lock };
     }
 
     /// Links the sides again: the height follows the width.
@@ -232,7 +249,7 @@ impl SizeEdit {
         // The linked height is also held back when it had to be cut to the limit.
         let wanted = width * f64::from(source.height.max(1)) / f64::from(source.width.max(1));
         let inexact = rounded(wanted) || wanted.round() != f64::from(pixels.height);
-        *self = SizeEdit { size: ExportSize::pixels(pixels.width, pixels.height), inexact, error: None, lock: true };
+        *self = SizeEdit { size: ExportSize::pixels(pixels.width, pixels.height), inexact, error: None, lock: true, ..*self };
     }
 }
 
@@ -244,6 +261,22 @@ fn linked_at(source: PixelSize, size: PixelSize, lock: bool) -> LinkedSize {
     linked.set_height(f64::from(size.height));
     linked.lock(lock);
     linked
+}
+
+/// What the running edits of the settings keep between passes. They belong to the row whose settings the dialog shows: when
+/// another row is selected, they start anew, so a cancel never puts a setting of one row into another.
+#[derive(Clone, Default)]
+struct RowEdits {
+    /// The size from before a running edit of the Scale, the Width and the Height field, which a cancel puts back.
+    size: [EditedPart<SizeEdit>; 3],
+    /// For the Width and the Height field, the number of a running edit and the output size that it gave. The field shows
+    /// that number until the edit ends, also where the linked limit gives a smaller side.
+    side_typed: [Option<(ExportSize, f64)>; 2],
+    /// The format, the quality and Lossless from before a pick in the Format list.
+    format: EditedPart<(String, u8, bool)>,
+    quality: EditedPart<u8>,
+    bits: EditedPart<u8>,
+    resample: EditedPart<Resample>,
 }
 
 /// What the dialog keeps while it is open besides the settings: the preview request it has numbered, the answer the app
@@ -260,14 +293,12 @@ struct Held {
     /// The last size edit was rounded to whole pixels or held to the limits: the warning shows until the next exact
     /// edit.
     inexact: bool,
+    /// The field of the last size edit, which `inexact` and `error` describe. `None` while no field has set the size.
+    edited: Option<SizeField>,
     /// The size the last pass ended with: a different one at the next pass came from Reset or a preset, which are
     /// exact sizes, so the warning of the earlier edit no longer applies.
     size_seen: Option<ExportSize>,
-    /// The size from before a running edit of the Scale, the Width and the Height field, which a cancel puts back.
-    size_edits: [EditedPart<SizeEdit>; 3],
-    /// For the Width and the Height field, the number of a running edit and the output size that it gave. The field shows
-    /// that number until the edit ends, also where the linked limit gives a smaller side.
-    side_typed: [Option<(ExportSize, f64)>; 2],
+    edits: RowEdits,
     /// The view of the preset picker.
     picker: PresetState<String>,
     /// Which row's settings the form's value holds, counted from 0; unused without an asset list.
@@ -288,9 +319,9 @@ impl Default for Held {
             actual_pixels: false,
             error: None,
             inexact: false,
+            edited: None,
             size_seen: None,
-            size_edits: Default::default(),
-            side_typed: [None; 2],
+            edits: RowEdits::default(),
             picker: PresetState::default(),
             value_row: 0,
             opened_assets: None,
@@ -652,9 +683,13 @@ impl<'a> ExportAsDialog<'a> {
                     if !first && held.value_row != at {
                         // Another asset is selected: the picture and estimate shown belong to the one before, and the
                         // app is asked for this one's even when its settings equal the other's. The size error a
-                        // rejected edit left belongs to that one before too: the new row's own settings are valid.
+                        // rejected edit left, the size warning and the running edits belong to that one before too:
+                        // the new row's own settings are valid, and a cancel leaves them as they are.
                         held.shown = None;
                         held.error = None;
+                        held.inexact = false;
+                        held.edited = None;
+                        held.edits = RowEdits::default();
                         held.revisions.renew();
                     }
                     held.value_row = at;
@@ -1609,7 +1644,7 @@ impl Pass<'_> {
     fn settings(&self, ui: &mut Ui, options: &mut ExportOptions, held: &mut Held) {
         let words = self.words;
         let mut format = None;
-        Section::fixed(words.file_settings.clone()).id_salt("file").show(ui, |ui, _| format = self.file_settings(ui, options));
+        Section::fixed(words.file_settings.clone()).id_salt("file").show(ui, |ui, _| format = self.file_settings(ui, options, &mut held.edits));
         let Some(format) = format else { return };
         Section::fixed(words.color_space.clone()).id_salt("color-space").show(ui, |ui, _| {
             let mut srgb = options.profile == ExportProfile::Srgb;
@@ -1626,15 +1661,15 @@ impl Pass<'_> {
     }
 
     /// File Settings: the format, its options and the metadata; the format shown, `None` when the list has none.
-    fn file_settings(&self, ui: &mut Ui, options: &mut ExportOptions) -> Option<&ExportFormat> {
+    fn file_settings(&self, ui: &mut Ui, options: &mut ExportOptions, edits: &mut RowEdits) -> Option<&ExportFormat> {
         let words = self.words;
         let chosen = self.formats.iter().position(|format| format.id == options.format).unwrap_or(0);
         let entries: Vec<Entry<usize>> = self.formats.iter().enumerate().map(|(at, format)| Entry::new(at, format.name)).collect();
-        Field::new(words.format.clone()).id_salt("format").show(ui, |ui, cx| {
+        Field::new(words.format.clone()).id_salt("format").show(ui, |ui, _| {
             let picked = Select::new(words.format.clone(), Bind::given(chosen), &entries).show(ui);
             // A format sets the quality and Lossless too. Escape puts all three back, except what the app set since.
             let mut part = (options.format.clone(), options.quality, options.lossless);
-            let edited = cx.memory::<EditedPart<(String, u8, bool)>>();
+            let edited = &mut edits.format;
             edited.take_in(&part, |start, left, now| {
                 let format = newer_or_start(&start.0, &left.0, &now.0);
                 let mut quality = newer_or_start(&start.1, &left.1, &now.1);
@@ -1674,16 +1709,15 @@ impl Pass<'_> {
                 let marks = quality_marks(format, words);
                 let field = if marks.is_empty() { field } else { field.marks_labelled(marks) };
                 let field = field.show(ui);
-                if let Some(value) = field.edit.events.landed() {
-                    options.quality = value.round().clamp(*range.start(), *range.end()) as u8;
-                }
+                let set = |quality: &mut u8, value: f64| *quality = value.round().clamp(*range.start(), *range.end()) as u8;
+                edits.quality.land_entry(&field.edit.events, &mut options.quality, newer_or_start, set);
             });
         }
         if !format.bits.is_empty() {
             let entries: Vec<Entry<u8>> = std::iter::once(Entry::new(0, words.auto.clone()))
                 .chain(format.bits.iter().map(|bits| Entry::new(*bits, bits.to_string())))
                 .collect();
-            choose(ui, &words.bits, "bits", &entries, &mut options.bits);
+            choose(ui, &words.bits, "bits", &entries, &mut edits.bits, &mut options.bits);
         }
         if format.transparency {
             check(ui, &words.transparency, "transparency", &mut options.transparency);
@@ -1729,6 +1763,7 @@ impl Pass<'_> {
                         *options = item.value.clone().fitted(self.formats, self.methods, self.source.get());
                         held.error = None;
                         held.inexact = false;
+                        held.edited = None;
                     }
                 }
                 NamedPresetEvent::Create { name } => {
@@ -1831,6 +1866,7 @@ impl Pass<'_> {
         let source = self.source.get();
         if held.size_seen.is_some_and(|seen| seen != options.size) {
             held.inexact = false;
+            held.edited = None;
         }
         let size = options.output_size(source);
         let scale = match options.size {
@@ -1838,11 +1874,10 @@ impl Pass<'_> {
             ExportSize::Pixels { width, .. } => f64::from(width) / f64::from(source.width.max(1)) * PERCENT,
         };
         let top_scale = max_scale(source);
-        let mut edit = SizeEdit { size: options.size, inexact: held.inexact, error: held.error, lock: options.lock_aspect };
+        let mut edit = SizeEdit { size: options.size, inexact: held.inexact, error: held.error, edited: held.edited, lock: options.lock_aspect };
         // Each field takes in what the fields before it changed in this pass.
         let merged = |start: &SizeEdit, left: &SizeEdit, now: &SizeEdit| SizeEdit::merged(start, left, now, source);
-        let [scale_edit, width_edit, height_edit] = &mut held.size_edits;
-        let [width_typed, height_typed] = &mut held.side_typed;
+        let RowEdits { size: [scale_edit, width_edit, height_edit], side_typed: [width_typed, height_typed], .. } = &mut held.edits;
         let presets: Vec<Entry<NumberPick>> =
             SCALE_PRESETS.iter().map(|&scale| Entry::new(NumberPick::Number(scale), format!("{}%", self.units.number(scale, 0..=0)))).collect();
         row(ui, &words.scale, "scale", |ui| {
@@ -1906,13 +1941,10 @@ impl Pass<'_> {
         options.size = edit.size;
         held.inexact = edit.inexact;
         held.error = edit.error;
+        held.edited = edit.edited;
         held.size_seen = Some(options.size);
-        row(ui, &self.sizing.resample, "resample", |ui| {
-            let entries = Resample::entries(&self.sizing, self.methods);
-            if let Some(method) = Select::new(self.sizing.resample.clone(), Bind::given(options.resample), &entries).show(ui).landed().copied() {
-                options.resample = method;
-            }
-        });
+        let methods = Resample::entries(&self.sizing, self.methods);
+        choose(ui, &self.sizing.resample, "resample", &methods, &mut held.edits.resample, &mut options.resample);
 
         let size = options.output_size(source);
         let dimensions = words.dimensions.fill(&[
@@ -2030,12 +2062,11 @@ fn check(ui: &mut Ui, name: &Label, salt: &str, value: &mut bool) {
     }
 }
 
-/// A select of `entries` in a field named `name`, over `value`.
-fn choose<T: craft_behavior::Value>(ui: &mut Ui, name: &Label, salt: &str, entries: &[Entry<T>], value: &mut T) {
+/// A select of `entries` in a field named `name`, over `value`, whose running gesture is in `edited`.
+fn choose<T: craft_behavior::Value + Copy>(ui: &mut Ui, name: &Label, salt: &str, entries: &[Entry<T>], edited: &mut EditedPart<T>, value: &mut T) {
     row(ui, name, salt, |ui| {
-        if let Some(picked) = Select::new(name.clone(), Bind::given(value.clone()), entries).show(ui).landed().cloned() {
-            *value = picked;
-        }
+        let picked = Select::new(name.clone(), Bind::given(*value), entries).show(ui);
+        edited.land_entry(&picked.events, value, newer_or_start, |value, picked| *value = picked);
     });
 }
 
