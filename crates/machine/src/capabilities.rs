@@ -21,6 +21,8 @@ pub enum ProtocolId {
     Hpgl,
     /// Houston Instrument DMPL (`;:` … `@`, 0.001 in units). Unverified.
     Dmpl,
+    /// DM/PL as Summa cutters take it (`;:` … `e`, 0.025 mm units, feed axis first).
+    SummaDmpl,
     /// Grbl-style G-code (lasers, knife/pen CNCs) over USB-CDC serial.
     Gcode,
     /// No documented protocol: export SVG/DXF and use the vendor's software.
@@ -41,6 +43,7 @@ impl ProtocolId {
             ProtocolId::Gpgl => "gpgl",
             ProtocolId::Hpgl => "hpgl",
             ProtocolId::Dmpl => "dmpl",
+            ProtocolId::SummaDmpl => "summa-dmpl",
             ProtocolId::Gcode => "gcode",
             ProtocolId::ExportOnly => "export-only",
             ProtocolId::Unsupported => "unsupported",

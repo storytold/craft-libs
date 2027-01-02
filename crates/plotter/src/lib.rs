@@ -50,6 +50,8 @@ pub enum Error {
     Overcut(f64),
     #[error("a coordinate, offset or setting is not finite")]
     NotFinite,
+    #[error("pen and blade operations in one job: this dialect selects no tool")]
+    MixedTools,
     #[error("acceleration {0} outside 1..={MAX_ACCELERATION}")]
     Acceleration(u32),
     #[error("blade offset {0} mm outside 0..={max}", max = hpgl::MAX_BLADE_OFFSET_MM)]
@@ -148,7 +150,7 @@ pub struct Job {
     pub operations: Vec<Operation>,
     /// Offset of the job origin from the media's top-left corner, mm. HP-GL and DMPL, whose y
     /// points up from a bottom-left origin, put the design's lowest point `origin_down_mm` above
-    /// that origin.
+    /// that origin. [`dmpl::summa`] adds it along the feed, as GP-GL does.
     pub origin_down_mm: f64,
     pub origin_right_mm: f64,
     /// Extra feed after the last cut (GP-GL park position), mm.

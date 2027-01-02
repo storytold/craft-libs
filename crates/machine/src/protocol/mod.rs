@@ -22,7 +22,7 @@ pub use craft_plotter::hpgl::UNITS_PER_MM as HPGL_PER_MM;
 pub use gcode::{GcodeProtocol, parse_grbl_status};
 pub use gpgl::SilhouetteProtocol;
 pub(crate) use gpgl::setup as gpgl_setup;
-pub use plotter::{DmplProtocol, GpglProtocol, HpglProtocol};
+pub use plotter::{DmplProtocol, GpglProtocol, HpglProtocol, SummaDmplProtocol};
 
 /// A job the encoder's own limits refuse (`validate` normally catches it first).
 fn refused(e: impl core::fmt::Display) -> MachineError {
@@ -156,6 +156,7 @@ pub fn protocol_for(id: ProtocolId) -> Box<dyn Protocol> {
         ProtocolId::Gpgl => Box::new(GpglProtocol),
         ProtocolId::Hpgl => Box::new(HpglProtocol),
         ProtocolId::Dmpl => Box::new(DmplProtocol),
+        ProtocolId::SummaDmpl => Box::new(SummaDmplProtocol),
         ProtocolId::Gcode => Box::new(GcodeProtocol),
         ProtocolId::ExportOnly | ProtocolId::Unsupported => Box::new(UnsupportedProtocol(id)),
     }

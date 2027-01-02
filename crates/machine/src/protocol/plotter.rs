@@ -31,6 +31,19 @@ impl Protocol for DmplProtocol {
     }
 }
 
+/// DM/PL for Summa cutters: feed axis first (down, right).
+pub struct SummaDmplProtocol;
+
+impl Protocol for SummaDmplProtocol {
+    fn id(&self) -> ProtocolId {
+        ProtocolId::SummaDmpl
+    }
+
+    fn encode(&self, _caps: &Capabilities, job: &CutJob) -> Result<CutProgram, MachineError> {
+        craft_plotter::dmpl::summa::encode(&job.neutral()).map_err(refused)
+    }
+}
+
 /// Plain GP-GL: same axis order as the Silhouette dialect (down, right).
 pub struct GpglProtocol;
 

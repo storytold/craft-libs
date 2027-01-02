@@ -7,8 +7,11 @@
 //! force and speed are not addressed.
 //!
 //! See Summa's programmer's guide, section 2.1, for addressing and vector commands.
+//! Summa cutters take the axes the other way round: see [`summa`].
 
 use crate::{Command, Error, Framing, Job, Program, y_up};
+
+pub mod summa;
 
 /// Device units per mm under `EC1`: 0.001 in.
 pub const UNITS_PER_MM: f64 = 1.0 / 0.0254;
