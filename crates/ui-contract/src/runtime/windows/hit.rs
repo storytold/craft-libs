@@ -36,6 +36,13 @@ pub enum ResizeEdge {
     BottomRight,
 }
 
+impl ResizeEdge {
+    /// Whether this is a corner, which resizes the window along both of its edges.
+    pub fn is_corner(self) -> bool {
+        matches!(self, ResizeEdge::TopLeft | ResizeEdge::TopRight | ResizeEdge::BottomLeft | ResizeEdge::BottomRight)
+    }
+}
+
 crate::stays!(WindowHit);
 
 /// What a part of the window does for the operating system: a press on it moves the window, resizes it from an edge,
@@ -71,16 +78,18 @@ pub struct CaptionRegions {
 }
 
 impl CaptionRegions {
-    /// What lies at `point`: a button wins over an edge, and an edge over a drag area. A drag area answers only where
-    /// none of its covers lies, so its band is the top in-app hit there.
+    /// What lies at `point`: a corner wins over a button, as a system frame's corner does over the caption button in
+    /// it, a button over an edge, and an edge over a drag area. A drag area answers only where none of its covers
+    /// lies, so its band is the top in-app hit there.
     pub fn hit(&self, point: Pos2) -> Option<WindowHit> {
+        let edge = |corner: bool| {
+            self.edges.iter().find(|(edge, rect)| edge.is_corner() == corner && rect.contains(point)).map(|(edge, _)| WindowHit::Resize(*edge))
+        };
         let moves =
             || self.moves.iter().zip(&self.covers).any(|(rect, covers)| rect.contains(point) && !covers.iter().any(|cover| cover.contains(point)));
-        self.buttons
-            .iter()
-            .find(|(_, rect)| rect.contains(point))
-            .map(|(button, _)| WindowHit::Caption(*button))
-            .or_else(|| self.edges.iter().find(|(_, rect)| rect.contains(point)).map(|(edge, _)| WindowHit::Resize(*edge)))
+        edge(true)
+            .or_else(|| self.buttons.iter().find(|(_, rect)| rect.contains(point)).map(|(button, _)| WindowHit::Caption(*button)))
+            .or_else(|| edge(false))
             .or_else(|| moves().then_some(WindowHit::Move))
     }
 }
