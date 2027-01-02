@@ -787,6 +787,7 @@ pub(crate) struct RowOptions {
     whole_only_inline_range: bool,
     /// A range row writes a positive value with its plus sign ([`Param::explicit_plus`]).
     explicit_plus: bool,
+    leading_plus_absolute: bool,
     /// A number or range row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
     numeric_only: bool,
@@ -939,6 +940,10 @@ impl RowOptions {
     /// Whether an inline range row takes whole numbers only.
     pub(crate) fn whole_only_inline_range(&self) -> bool {
         self.whole_only_inline_range
+    }
+
+    pub(crate) fn leading_plus_absolute(&self) -> bool {
+        self.leading_plus_absolute
     }
 
     /// Whether a range row writes a positive value with its plus sign.
@@ -1749,6 +1754,14 @@ impl Param {
         let options = self.options.get_or_insert_default();
         options.whole_only = true;
         options.whole_only_inline_range = true;
+        self
+    }
+
+    /// Reads a leading plus in a range row as a sign. With a current value of 33, typing `+5` sets 5.
+    /// By default the row adds 5. This leaves the display of positive values unchanged.
+    #[must_use]
+    pub fn leading_plus_absolute(mut self) -> Self {
+        self.options.get_or_insert_default().leading_plus_absolute = true;
         self
     }
 

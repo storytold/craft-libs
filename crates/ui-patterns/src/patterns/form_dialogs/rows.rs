@@ -1641,6 +1641,9 @@ impl<'p> Pass<'p> {
             if option.whole_only_inline_range() {
                 slider = slider.whole_only();
             }
+            if option.leading_plus_absolute() {
+                slider = slider.leading_plus_absolute();
+            }
             if option.explicit_plus() {
                 slider = slider.explicit_plus();
             }
@@ -1779,6 +1782,9 @@ impl<'p> Pass<'p> {
                 .scrub_by_label();
                 if whole {
                     field = field.whole_only(true);
+                }
+                if option.leading_plus_absolute() {
+                    field = field.leading_plus_absolute(true);
                 }
                 if option.explicit_plus() {
                     field = field.explicit_plus();
