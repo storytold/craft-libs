@@ -58,6 +58,14 @@ pub(crate) fn scrub_drag_started(scrub: Option<&ScrubSources<'_>>, core: &CxCore
         .is_some_and(|(press, _)| matches!(press.phase, craft_behavior::PressPhase::DragStart { .. }) && !scrub_press_blocked(core, press))
 }
 
+/// Whether a press on the handle of a stepped drag went down in this pass, or its drag starts in it: the typed draft
+/// applies then, so the drag counts from the typed value. A drag starts in a later pass than its press goes down.
+pub(crate) fn handle_pressed(scrub: Option<&ScrubSources<'_>>, core: &CxCore<'_>) -> bool {
+    scrub.and_then(|scrub| press_of(scrub, core)).is_some_and(|(press, drag)| {
+        drag.is_stepped() && matches!(press.phase, PressPhase::Down { .. } | PressPhase::DragStart { .. }) && !scrub_press_blocked(core, press)
+    })
+}
+
 /// The value a label scrub started from.
 #[derive(Clone, Default)]
 struct ScrubStart(f64);
@@ -217,6 +225,20 @@ fn press_key(seen: &ScrubSeen, press: craft_behavior::PressState) -> Option<Pres
 /// The modifier segments of the running label scrub: Shift or Alt pressed mid-scrub scales only the travel after it.
 #[derive(Clone, Default)]
 struct ScrubSegments(DragSegments);
+
+/// The value the segments of a stepped drag's press within slop began at.
+#[derive(Clone, Default)]
+struct HeldStart(f64);
+
+/// Drops the segments of a stepped drag that began at another value than `start`: the value changed under the press, and
+/// the drag counts its whole travel from the value it finds.
+fn drop_stale_segments(core: &mut CxCore<'_>, start: f64) {
+    let id = core.id;
+    let held = &mut core.memory.shown::<HeldStart>(sub(id, "scrub_held_start")).0;
+    if std::mem::replace(held, start) != start {
+        *core.memory.shown::<ScrubSegments>(sub(id, "scrub_segments")) = ScrubSegments::default();
+    }
+}
 
 /// Clears the segments of an ended press so a new press that skips `Down` starts fresh.
 fn clear_ended_scrub_segments(core: &mut CxCore<'_>, phase: PressPhase) {
@@ -406,11 +428,17 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
         PressPhase::Held { .. } => {
             let start = v.scrub_start();
             let core = v.core();
+            if stepped {
+                drop_stale_segments(core, start);
+            }
             drag.hold_segments(start, &press, rtl, &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0);
         }
         PressPhase::DragStart { .. } => {
             let start = v.scrub_start();
             let core = v.core();
+            if stepped {
+                drop_stale_segments(core, start);
+            }
             core.memory.shown::<ScrubStart>(start_id).0 = start;
             if drag.holds_pointer() {
                 hold_pointer(&core.ctx);
