@@ -17,7 +17,7 @@ workspace = true
 [features]
 default = ["isobmff"]
 bitstream = []
-isobmff = ["bitstream", "dep:thiserror"]
+isobmff = ["bitstream", "dep:thiserror", "dep:craft-xml"]
 matroska = []
 # AVI (RIFF) and OpenDML demuxer and muxer (`craft_media::avi`).
 avi = []
@@ -37,6 +37,7 @@ ogg = []
 serde = ["dep:serde"]
 
 [dependencies]
+craft-xml = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 jiff = { workspace = true, optional = true }

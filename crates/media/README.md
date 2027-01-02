@@ -332,6 +332,14 @@ lost. A whole fragmented file lasts as long as the summed durations of its sampl
 ends cannot be told from a whole one and is read the same way. Samples listed in `moov` (all of a progressive file's) are kept as listed: `read_sample` of
 one the cut lost fails with `Truncated`.
 
+### Camera data
+
+`camera_meta::read` reports what a camera wrote about its own picture in an MP4 / MOV file: the log curve and gamut
+(stream tags have no log curves), other curves the file names beside them, and the captured and stored frame rates.
+It reads box headers and the two places cameras use, a top-level `meta` box with XML and the named keys of
+`moov/meta` or `moov/udta/meta`, each box at most 1 MiB; `camera_meta::from_xml` reads the same XML from a side file. A damaged file
+gives an empty result.
+
 ### Muxing
 
 ```rust

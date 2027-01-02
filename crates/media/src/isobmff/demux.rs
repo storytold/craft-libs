@@ -1014,7 +1014,8 @@ mod metadata;
 mod moof;
 mod stbl;
 
-use metadata::{parse_meta, parse_udta};
+pub(crate) use metadata::parse_meta;
+use metadata::parse_udta;
 use moof::{Moof, parse_moof};
 use stbl::parse_stbl;
 
