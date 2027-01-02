@@ -7340,6 +7340,13 @@ default, and without them everything is drawn as before.
 - Gain and fade handles, line keys, bends, levels and strokes commit the edit at the release, so a last move in the
   release's own frame counts. A handle, key, bend or level dragged by a single move used to commit no change.
 
+### craft-audio: the AAC encoder keeps short high tones at their level
+
+- A 20 ms tone of 2 to 5 kHz, such as a beep or a click track, no longer comes out up to 15 dB too loud. Temporal
+  noise shaping is left out where a short tone starts or stops, and where it stays in such a block the allowed noise
+  is lower. A steady sound, a low note included, is coded as before. Up to 1.6 dB over the source can
+  remain.
+
 ### craft-audio: a key, pad or clip slot releases what it struck
 
 - `PianoKeys`, `PadGrid` and `ClipLauncher` release the key the pointer struck. A press on a piano key that came up over

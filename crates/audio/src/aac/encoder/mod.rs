@@ -501,7 +501,35 @@ impl Encoder {
         spec
     }
 
-    fn tns_analyse(&self, spec: &mut [f32], info: &IcsInfo) -> Option<TnsData> {
+    /// Whether the samples a long block of `ch` covers start or stop within it: four eighths of them
+    /// in a row each hold less than a tenth of the energy of the loudest one.
+    fn starts_or_stops(&self, ch: usize) -> bool {
+        Self::uneven(&self.hist[ch][HISTORY - FRAME_LEN..HISTORY + FRAME_LEN])
+    }
+
+    /// The same for the block and its neighbours: from the block before to the start of the one
+    /// after (no further than the input a packet waits for, so chunked input gives the same bytes).
+    fn starts_or_stops_nearby(&self, ch: usize) -> bool {
+        Self::uneven(&self.hist[ch][..(HISTORY + FRAME_LEN + 640).min(self.hist[ch].len())])
+    }
+
+    /// Four quiet pieces in a row (half a long block): a steady low note has a quiet piece now and
+    /// then between its peaks.
+    fn uneven(samples: &[f32]) -> bool {
+        let energy: Vec<f32> = samples.as_chunks::<{ FRAME_LEN / 4 }>().0.iter().map(|c| c.iter().map(|v| v * v).sum()).collect();
+        let loudest = energy.iter().copied().fold(0f32, f32::max);
+        energy.windows(4).any(|run| run.iter().all(|e| *e < 0.1 * loudest))
+    }
+
+    /// Filter `spec` for temporal noise shaping where that pays. Also the filtered scalefactor
+    /// bands and how many times the filter took energy out of the filtered lines: the decoder's
+    /// filter puts that back on whatever was quantised, noise included.
+    ///
+    /// `edge`: the sound starts or stops in or beside this block. Then there is no filter if the
+    /// lines it would take hold more than a tenth of the energy: the noise the decoder's filter
+    /// spreads is heard (a short tone came out up to 8 dB too loud). A filter over the little
+    /// that a low sound spills above 1.4 kHz when it is cut off stays.
+    fn tns_analyse(&self, spec: &mut [f32], info: &IcsInfo, edge: bool) -> Option<(TnsData, std::ops::Range<usize>, f32)> {
         let swb = swb_offsets_long(self.sf_index);
         let lim = tns_max_bands(self.sf_index, false).min(info.max_sfb);
         let hz = self.cfg.sample_rate as f64 / 2048.0;
@@ -511,6 +539,10 @@ impl Encoder {
         }
         let (lo, hi) = (swb[start] as usize, swb[lim] as usize);
         let x = &spec[lo..hi];
+        let power = |lines: &[f32]| lines.iter().map(|v| v * v).sum::<f32>();
+        if edge && power(x) > 0.1 * power(spec) {
+            return None;
+        }
         const ORDER: usize = 8;
         let mut r = [0f64; ORDER + 1];
         for (lag, rv) in r.iter_mut().enumerate() {
@@ -543,8 +575,11 @@ impl Encoder {
         t.windows[0].n_filt = 1;
         t.windows[0].coef_res = true;
         t.windows[0].filt[0] = TnsFilter { length: (swb.len() - 1 - start) as u8, order: order as u8, direction: false, coef_compress: false, coef };
+        let energy = |spec: &[f32]| spec[lo..hi].iter().map(|v| v * v).sum::<f32>();
+        let before = energy(spec);
         tns::apply_encoder(spec, info, self.sf_index, &t);
-        Some(t)
+        let gain = (before / energy(spec).max(before * 1e-6)).max(1.0);
+        Some((t, start..lim, gain))
     }
 
     fn analyse_element(&mut self, ei: usize, t: i64) -> (ElementFrame, f32) {
@@ -612,11 +647,21 @@ impl Encoder {
                     thr_g[g][sfb] = m * gl as f32;
                 }
             }
-            thrs.push(thr_g);
-            let tns = if self.cfg.tns && !short && !lfe { self.tns_analyse(spec, &info) } else { None };
-            if let Some(t) = &tns {
+            let tns = if self.cfg.tns && !short && !lfe { self.tns_analyse(spec, &info, self.starts_or_stops_nearby(first + i)) } else { None };
+            let tns = tns.map(|(t, bands, gain)| {
+                // Where the sound starts or stops within the block, the noise the filter adds is
+                // heard: the allowed noise in the filtered lines is that much less, with 9 dB to
+                // spare (the margin the short-tone test needs). Without this a 20 ms tone came out
+                // up to 15 dB too loud. A steady sound keeps its thresholds.
+                if self.starts_or_stops(first + i) {
+                    for thr in thr_g.iter_mut().flat_map(|g| g.iter_mut().take(bands.end).skip(bands.start)) {
+                        *thr /= 8.0 * gain;
+                    }
+                }
                 self.stats.tns_filters += t.windows[0].n_filt as u64;
-            }
+                t
+            });
+            thrs.push(thr_g);
             tnss.push(tns);
         }
         let swb = info.swb_offsets(self.sf_index);
