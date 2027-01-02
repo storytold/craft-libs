@@ -594,7 +594,7 @@ impl<V: NumberValue> Ruled<V> {
         Ok((Some(number), note))
     }
 
-    /// Whether `text` is a plain number in an f32 field that takes whole numbers only: its fraction counts as typed,
+    /// Whether `own` is a plain number in an f32 field that takes whole numbers only: its fraction counts as typed,
     /// also where the nearest f32 is a whole number (50.0000001). An expression counts by its f32, since it can carry
     /// the rounding error of its parts and of the value it starts from, and so does a share of that value (`50%`). So
     /// does text that only a parser of the host's own reads, such as a word.
