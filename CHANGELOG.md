@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: the clippy template lists the remaining colour constructors and the code editor
+
+- `clippy.template.toml` gains `egui::Color32::from_rgba_unmultiplied_const` and `from_additive_luminance`, the
+  `egui::Rgba` constructors `from_rgba_premultiplied`, `from_srgba_premultiplied`, `from_srgba_unmultiplied`,
+  `from_gray`, `from_luminance_alpha`, `from_black_alpha` and `from_white_alpha`, and `egui::Ui::code_editor` and
+  `egui::TextEdit::code_editor`. Each did what an entry already listed does (#13522).
+- An app picks them up with `craft-design-lint clippy --write` after it repins. Its own entries for these paths are
+  replaced by the template's, and a call the app still makes becomes a clippy error.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
