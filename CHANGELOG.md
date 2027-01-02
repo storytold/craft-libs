@@ -59,6 +59,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `PanelRow::Tinted` or `PanelRow::Hidden` too. Before, only a bare one or one in a submenu was found, and picking a
   wrapped one did nothing. Give the menu a command row instead.
 
+### craft-ui-patterns: the preset manager deselects a preset that becomes a group
+
+- `HostedPresetManager::rows` deselects a preset whose row is now a group of the same name, and takes it out of the
+  presses of Rename…, Delete and the item actions that the app has not taken yet. An event not yet taken that names the
+  preset, such as a Delete of its row menu, is dropped. Before, Delete could report the index of the group. The other
+  selected presets stay selected, and a Shift range starts at one of them.
+
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
