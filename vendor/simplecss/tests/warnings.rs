@@ -3,41 +3,52 @@
 
 //! Warnings
 
-fn run_process(input: &str) -> String {
-    use std::io::Write;
-    use std::process::Stdio;
+use std::cell::RefCell;
+use std::fmt::Write;
+use std::sync::Once;
 
-    let mut child = std::process::Command::new("target/debug/examples/parse")
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+// Craft patch (warnings read in the test): Capture parser warnings on each test's thread.
+thread_local! {
+    static MESSAGES: RefCell<String> = const { RefCell::new(String::new()) };
+}
 
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+struct WarningLogger;
 
-    let output = child.wait_with_output().expect("Failed to read stdout");
-    String::from_utf8(output.stderr).unwrap()
+impl log::Log for WarningLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Warn && metadata.target().starts_with("simplecss")
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            MESSAGES.with(|messages| {
+                writeln!(messages.borrow_mut(), "{}: {}", record.level(), record.args()).unwrap();
+            });
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn warnings(input: &str) -> String {
+    static LOGGER: WarningLogger = WarningLogger;
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        log::set_logger(&LOGGER).unwrap();
+        log::set_max_level(log::LevelFilter::Warn);
+    });
+
+    MESSAGES.with(|messages| messages.borrow_mut().clear());
+    simplecss::StyleSheet::parse(input);
+    MESSAGES.with(RefCell::take)
 }
 
 #[test]
 fn style_01() {
-    assert_eq!(
-        run_process("> {}"),
-        "WARN: Selector parsing failed cause unexpected combinator.\n"
-    );
+    assert_eq!(warnings("> {}"), "WARN: Selector parsing failed cause unexpected combinator.\n");
 }
 
 #[test]
 fn style_02() {
-    assert_eq!(
-        run_process("@import 'subs.css';"),
-        "WARN: The @import rule is not supported. Skipped.\n"
-    );
+    assert_eq!(warnings("@import 'subs.css';"), "WARN: The @import rule is not supported. Skipped.\n");
 }

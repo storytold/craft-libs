@@ -62,7 +62,11 @@ crates.io. `vendor/krilla-svg`, which craft-pdf draws SVG with, uses 0.48 and so
 ## Tests
 
 The package leaves out upstream's `tests` directory, so `src/craft_tests.rs`, `loops.rs` and
-`styles.rs` hold the only tests here. No workflow runs them or clippy on this copy. Run them from this directory:
+`styles.rs` hold the only tests here. The `svg` part of `scripts/test-pdf-backends.sh` runs them on a
+copy of this directory, with `vendor/kurbo` and `vendor/skrifa` in place of the crates.io packages, and
+checks that the copy builds without its default features. `pdf.yml` runs the script for a pull request
+that changes files here. No workflow runs clippy on this copy. The commands below, run from this
+directory, use the crates.io packages of kurbo and skrifa:
 
 ```sh
 cargo test --locked

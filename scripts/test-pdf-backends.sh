@@ -7,7 +7,7 @@
 # Runs the named parts, or every part without an argument. pdf.yml has a job for each group of parts
 # (scripts/test-split-jobs.py checks that they name every part once).
 set -euo pipefail
-parts=(hayro krilla linesweeper linesweeper-slow-asserts linesweeper-lint kurbo)
+parts=(hayro hayro-32-bit krilla svg linesweeper linesweeper-slow-asserts linesweeper-lint kurbo)
 if [[ "$#" -eq 0 ]]; then set -- "${parts[@]}"; fi
 for part; do
   known=
@@ -25,7 +25,7 @@ test_root=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/craft-pdf-backends.XXXXXX")" && pwd
 trap 'rm -rf "$test_root"' EXIT
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
 patches=()
-for backend in hayro hayro-interpret hayro-syntax hayro-jbig2 hayro-cmap hayro-postscript vello_common vello_cpu kurbo; do
+for backend in hayro hayro-interpret hayro-syntax hayro-jbig2 hayro-cmap hayro-postscript vello_common vello_cpu kurbo skrifa; do
   cp -R "$root/vendor/$backend" "$test_root/$backend"
   patches+=(--config "patch.crates-io.$backend.path=\"$test_root/$backend\"")
 done
@@ -42,18 +42,24 @@ for package in json.load(sys.stdin)["packages"]:
         print("patch.crates-io." + name + ".path=\"" + test_root + "/" + name + "\"")
 ' "$test_root" || { cat "$test_root/metadata.log" >&2; return 1; }
 }
-# Run `cargo test` for backend $1 with its patches; the other arguments follow.
-test_backend() {
-  local backend=$1 list config used=()
-  shift
-  list=$(patches_for "$backend")
+# Put the arguments that give backend $1 its patches into the array `used` of the caller.
+find_patches() {
+  local list config
+  used=()
+  list=$(patches_for "$1")
   while IFS= read -r config; do
     if [[ -n "$config" ]]; then used+=(--config "$config"); fi
   done <<<"$list"
   if [[ "${#used[@]}" -eq 0 ]]; then
-    echo "test-pdf-backends.sh: cargo metadata lists none of the vendored backends for $backend" >&2
+    echo "test-pdf-backends.sh: cargo metadata lists none of the vendored backends for $1" >&2
     return 1
   fi
+}
+# Run `cargo test` for backend $1 with its patches; the other arguments follow.
+test_backend() {
+  local backend=$1 used
+  shift
+  find_patches "$backend"
   # gate-profiles: allow(a copy of a vendored crate, outside this workspace)
   cargo test --manifest-path "$test_root/$backend/Cargo.toml" "$@" "${used[@]}"
 }
@@ -64,8 +70,20 @@ test_locked() {
   # gate-profiles: allow(a copy of a vendored crate, outside this workspace)
   cargo test --manifest-path "$test_root/$copy/Cargo.toml" --locked "$@"
 }
+# Build hayro-syntax without its `std` feature, which no crate of the workspace does, and fail on a function of the
+# standard library that is newer than the `rust-version` in its manifest. Clippy sees only the code of the chosen
+# features, so it runs without `std`, without `images` and with every feature. Its other warnings are not shown.
+check_hayro_syntax() {
+  local manifest="$test_root/hayro-syntax/Cargo.toml" used only_msrv=(-A warnings -D clippy::incompatible_msrv)
+  find_patches hayro-syntax
+  cargo build --manifest-path "$manifest" --no-default-features --features images "${used[@]}"
+  cargo clippy --manifest-path "$manifest" --no-default-features --features images "${used[@]}" -- "${only_msrv[@]}"
+  cargo clippy --manifest-path "$manifest" --no-default-features --features std "${used[@]}" -- "${only_msrv[@]}"
+  cargo clippy --manifest-path "$manifest" --all-features "${used[@]}" -- "${only_msrv[@]}"
+}
 run_hayro() {
   local backend
+  check_hayro_syntax
   for backend in hayro-syntax hayro-interpret hayro hayro-jbig2 hayro-cmap hayro-postscript; do
     test_backend "$backend" --lib
   done
@@ -74,8 +92,30 @@ run_hayro() {
   test_backend hayro-syntax --doc
   test_backend hayro-syntax --lib --no-default-features --features std
 }
+# Compile the unit tests of hayro-syntax for a target with 32-bit pointers, which has tests and values of its own. The
+# tests are not run. Needs `rustup target add wasm32-unknown-unknown`.
+run_hayro-32-bit() {
+  local used
+  find_patches hayro-syntax
+  cargo check --manifest-path "$test_root/hayro-syntax/Cargo.toml" --target wasm32-unknown-unknown --tests "${used[@]}"
+}
+# Test the style sheet parser and the SVG parser that krilla-svg draws with.
+run_svg() {
+  # The copies are placed as in the repository: usvg names ../simplecss, and one of its tests reads a font in crates/.
+  rm -rf "$test_root/vendor"
+  mkdir -p "$test_root/vendor" "$test_root/crates/font-subset/tests/data/abel"
+  cp -R "$root/vendor/simplecss" "$test_root/vendor/simplecss"
+  cp -R "$root/vendor/usvg" "$test_root/vendor/usvg"
+  cp "$root/crates/font-subset/tests/data/abel/Abel-Regular.ttf" "$test_root/crates/font-subset/tests/data/abel/"
+  test_locked vendor/simplecss
+  cargo check --manifest-path "$test_root/vendor/simplecss/Cargo.toml" --locked --no-default-features
+  # The patches change the lock file of the copy, so the check with `--locked` comes first.
+  cargo check --manifest-path "$test_root/vendor/usvg/Cargo.toml" --locked --no-default-features
+  test_backend vendor/usvg
+}
 run_krilla() {
   local backend krilla_patches=()
+  rm -rf "$test_root/krilla"
   cp -R "$root/vendor/krilla" "$test_root/krilla"
   # Only an example uses the dev-dependency parley, which needs the system's fontconfig, so the copy leaves it out.
   sed '/^\[dev-dependencies\.parley\]$/,/^$/d' "$root/vendor/krilla/Cargo.toml" >"$test_root/krilla/Cargo.toml"
