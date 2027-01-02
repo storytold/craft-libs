@@ -178,8 +178,8 @@ fn inline_cost(i: &Inline) -> CopyCost {
         Inline::Text(t, fmt) => one.text(t).add(fmt_cost(fmt)),
         Inline::Anchor(s) | Inline::AnchorEnd(s) | Inline::Figure(s) | Inline::FieldStart(s) => one.text(s),
         Inline::FieldEnd | Inline::CommentEnd(_) => one,
-        Inline::Image(img) => one.text(&img.ext).text(&img.alt).opt_text(img.link.as_deref()),
-        Inline::Chart(c) => one.text(&c.alt),
+        Inline::Image(img) => one.text(&img.ext).text(&img.alt).opt_text(img.link.as_deref()).add(float_cost(img.float.as_deref())),
+        Inline::Chart(c) => one.text(&c.alt).add(float_cost(c.float.as_deref())),
         Inline::Control { control, text, fmt } => one.text(text).add(control_cost(control)).add(fmt_cost(fmt)),
         Inline::Equation { linear, .. } => one.text(linear),
         Inline::Ruby { base, ruby, fmt } => one.text(base).text(ruby).add(fmt_cost(fmt)),
@@ -195,6 +195,12 @@ fn inline_cost(i: &Inline) -> CopyCost {
             cost
         }
     }
+}
+
+/// What copying a picture's or chart's float costs: its title and description, the owned text it
+/// holds (its wrap outline is shared).
+fn float_cost(float: Option<&craft_wordmodel::para::Float>) -> CopyCost {
+    float.map_or(CopyCost::default(), |f| CopyCost::default().text(&f.alt.title).text(&f.alt.text))
 }
 
 /// What copying a text box's or shape's look costs: its chained box names, the only owned text it
@@ -369,6 +375,12 @@ pub(super) struct Body<'a> {
     /// keeps it as its replacement.
     frame_unread: Option<Vec<u8>>,
     in_desc: bool,
+    /// The open `svg:title` or `svg:desc` is a title: its text is the frame's title, not its
+    /// description.
+    in_title: bool,
+    /// How many more characters the open title may take, counted once when it opens instead of
+    /// on each run of its text.
+    title_room: usize,
     /// The master pages' page setups.
     pages: &'a Pages,
     /// The current master page's setup (a column section's page, without its columns).
@@ -520,6 +532,8 @@ impl<'a> Body<'a> {
             frame: None,
             frame_unread: None,
             in_desc: false,
+            in_title: false,
+            title_room: 0,
             pages,
             sec: page.clone(),
             page,
@@ -1358,7 +1372,15 @@ impl Body<'_> {
             return;
         }
         if self.in_desc {
-            if let Some(fr) = &mut self.frame {
+            // A frame's title is kept apart from its description, with its float until the
+            // frame ends (see `end_frame`).
+            if self.in_title {
+                if let Some(f) = self.frame_float.as_mut().filter(|_| self.frame.is_some()) {
+                    let mut room = self.title_room;
+                    f.alt.title.extend(t.chars().take(room).inspect(|_| room -= 1));
+                    self.title_room = room;
+                }
+            } else if let Some(fr) = &mut self.frame {
                 fr.3.push_str(t);
             }
             return;
@@ -1821,7 +1843,14 @@ impl Body<'_> {
                     self.read_object(href, local(q) == "object-ole");
                 }
             }
-            "desc" | "title" if self.frame.is_some() => self.in_desc = true,
+            "desc" | "title" if self.frame.is_some() => {
+                self.in_desc = true;
+                self.in_title = local(q) == "title";
+                if self.in_title {
+                    let held = self.frame_float.as_ref().map_or(0, |f| f.alt.title.chars().count());
+                    self.title_room = craft_wordmodel::para::MAX_ALT_TEXT.saturating_sub(held);
+                }
+            }
             // The outline a frame's tight or through wrapping follows.
             "contour-polygon" if self.frame.is_some() => {
                 if let Some(f) = &mut self.frame_float {
@@ -2191,7 +2220,10 @@ impl Body<'_> {
                     self.container().push(FBlock::Table(t.finish()));
                 }
             }
-            "desc" | "title" => self.in_desc = false,
+            "desc" | "title" => {
+                self.in_desc = false;
+                self.in_title = false;
+            }
             "section" if q.starts_with("text:") && self.cols_at == Some(self.depth + 1) => {
                 self.end_para();
                 self.cols_at = None;

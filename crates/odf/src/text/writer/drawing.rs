@@ -66,6 +66,20 @@ pub(in crate::text) fn fill_attrs(
     }
 }
 
+/// A picture's or chart's title and description (`svg:title`, then `svg:desc`, the order a
+/// frame's schema gives them): the title is its float's, `desc` its alt text. A decorative one
+/// has no title to read out, as it has no description.
+pub(in crate::text) fn alt_text(float: Option<&craft_wordmodel::para::Float>, desc: &str) -> String {
+    let mut out = String::new();
+    if let Some(title) = float.filter(|f| !f.alt.decorative).map(|f| f.alt.title.as_str()).filter(|t| !t.is_empty()) {
+        out.push_str(&format!("<svg:title>{}</svg:title>", x(title)));
+    }
+    if !desc.is_empty() {
+        out.push_str(&format!("<svg:desc>{}</svg:desc>", x(desc)));
+    }
+    out
+}
+
 /// Where a frame or shape is written.
 #[derive(Clone, Copy)]
 pub(in crate::text) enum Place<'a> {
@@ -338,9 +352,7 @@ impl Writer {
             pt(img.w),
             pt(img.h)
         ));
-        if !img.alt.is_empty() {
-            out.push_str(&format!("<svg:desc>{}</svg:desc>", x(&img.alt)));
-        }
+        out.push_str(&alt_text(img.float.as_deref(), &img.alt));
         // The outline tight or through wrapping follows, last (§10.4.2).
         if let Some(p) = img
             .float
