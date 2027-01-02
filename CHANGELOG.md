@@ -2842,6 +2842,15 @@ Each is off, or as before, unless the app sets it.
 - `aaf::write` writes a marker that several sources of a media item have only once, also when another marker with the same
   place and name comes between. Such markers used to be written once for each source.
 
+### craft-imaging, craft-ui-canvas: RAW Develop shows before and after side by side or split
+
+- Q, the button under the preview and the menu beside it go through five before and after views. The automation field is
+  `beforeAfter`.
+- Where the preview is too narrow for two pictures, the one after the settings shows alone.
+- A drag on the preview ends when Grid View opens over it. Its start no longer comes back over a later zoom.
+- New `FullWindowCanvas::ease_waits` and `share_ease` let two canvases that show one `FullWindowView` zoom together while
+  a zoom eases. New `FullWindowCanvas::take_cancelled_view` gives a workspace the view an ended drag puts back at once.
+
 ### craft-aaf: lengths stay exact with very long items, and repeated names take limited memory
 
 - `aaf::read` gives a nested composition its true length when very long items and transitions cancel out. The sum used to

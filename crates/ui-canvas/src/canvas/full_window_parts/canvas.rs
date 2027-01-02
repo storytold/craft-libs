@@ -3,6 +3,7 @@
 use super::view::FullWindowView;
 use crate::canvas::{
     Canvas, CanvasTool, HandTool, Momentary, NavigationOptions, PixelRect, RasterDisplay, RasterSource, ToolHost, ToolHostResponse, tool_pass,
+    zoom_motion,
 };
 use crate::contract::{Bind, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::DialogWords;
@@ -13,7 +14,7 @@ use crate::runtime::measure;
 use crate::runtime::memory::{global, with_session};
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::{Point, Rect as Rect64};
-use craft_behavior::{CancelReason, EditEvent, Mixed, PixelSize};
+use craft_behavior::{CancelReason, CanvasView, EditEvent, Mixed, PixelSize};
 use egui::{Color32, ColorImage, Context, Id, Rect, Response, Ui};
 use std::sync::Arc;
 
@@ -218,6 +219,28 @@ impl<'a> FullWindowCanvas<'a> {
                 }
             }
         })
+    }
+
+    /// Takes the view the gesture that [`cancel`](Self::cancel) ended puts back, for a workspace that may not show the
+    /// canvas in its next pass. Left there, the canvas reports it in the next pass that shows it, however late.
+    pub fn take_cancelled_view(ctx: &Context, canvas: Id) -> Option<CanvasView> {
+        ToolHost::take_cancelled_view(ctx, canvas)
+    }
+
+    /// Whether the tool of the canvas `canvas` (the id of its response) zoomed in its last pass with a zoom that eases
+    /// from the next pass on: the canvas still shows the view before it. A canvas shown beside it, on the same
+    /// [`FullWindowView`], shows that one too in this pass, and then takes the ease with [`share_ease`](Self::share_ease).
+    pub fn ease_waits(ctx: &Context, canvas: Id) -> bool {
+        zoom_motion::ease_waits(ctx, canvas)
+    }
+
+    /// Moves the canvas `to` as the canvas `from` (the ids of their responses), where both show one [`FullWindowView`]
+    /// side by side: a zoom that eases on `from` from the next pass on does so on `to`, and an ease still running on `to`
+    /// ends when `from` runs none. Call it after `from` has shown.
+    pub fn share_ease(ctx: &Context, from: Id, to: Id) {
+        let middle = |canvas| ToolHost::shown_space(ctx, canvas).map(|space| space.view.rect.center());
+        let by = middle(from).zip(middle(to)).map_or(egui::Vec2::ZERO, |(from, to)| to - from);
+        zoom_motion::share_ease(ctx, from, to, by);
     }
 
     /// Shows the canvas in the rest of `ui`.

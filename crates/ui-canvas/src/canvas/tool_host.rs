@@ -1346,6 +1346,12 @@ impl<'m> ToolHost<'m> {
         crate::primitives::hand_over_press(ctx, canvas, super::BACKGROUND.into(), origin);
     }
 
+    /// Takes the view a tool put back when a cancel outside a pass ended its gesture, which the canvas's next pass would
+    /// report.
+    pub(crate) fn take_cancelled_view(ctx: &Context, canvas: Id) -> Option<CanvasView> {
+        with_session(ctx, state_id(canvas), |state: &mut HostState| state.cancelled_view.take())
+    }
+
     /// The canvas space the host of `canvas` used in its last pass, `None` before its first.
     pub fn shown_space(ctx: &Context, canvas: Id) -> Option<CanvasSpace> {
         with_session(ctx, state_id(canvas), |state: &mut HostState| state.space)

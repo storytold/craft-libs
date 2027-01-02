@@ -77,6 +77,16 @@ impl Source {
         Arc::new(Source { after: Grey::new(0x80), before: Grey::new(0x40), develops: AtomicUsize::new(0), histogram: false })
     }
 
+    /// How often the before picture was read.
+    pub(crate) fn before_reads(&self) -> usize {
+        self.before.reads.load(Ordering::Relaxed)
+    }
+
+    /// How often the picture after the settings was read.
+    pub(crate) fn after_reads(&self) -> usize {
+        self.after.reads.load(Ordering::Relaxed)
+    }
+
     /// A source whose scope shows a flat histogram, so the plot and its tone zones show.
     fn with_histogram() -> Arc<Self> {
         Arc::new(Source { after: Grey::new(0x80), before: Grey::new(0x40), develops: AtomicUsize::new(0), histogram: true })
@@ -167,7 +177,7 @@ fn slider(fixture: &Fixture, name: &str) -> Target {
 }
 
 /// A click to the right of the named slider's middle: it sets a positive value.
-fn nudge(fixture: &mut Fixture, name: &str) {
+pub(crate) fn nudge(fixture: &mut Fixture, name: &str) {
     let slider = slider(fixture, name);
     fixture.click_at(slider.center() + Vec2::new(40.0, 0.0)).idle(4);
 }
@@ -373,6 +383,21 @@ fn before_shows_the_before_picture_and_edits_nothing() {
     assert!(events.iter().all(|event| !matches!(event, RawDevelopEvent::Settings(_))), "Before edits nothing: {events:?}");
     fixture.key(Key::Z, Modifiers::COMMAND).idle(4);
     assert_eq!(exposure(&host), 0.0, "Before records no history step");
+}
+
+#[trial]
+fn the_preview_says_before_only_while_the_before_picture_shows() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::new()));
+    fixture.idle(10);
+    focus_canvas(&mut fixture);
+    let badge = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == "Before");
+    assert!(!badge(&fixture));
+    fixture.frame(vec![key_event(Key::Y, true)]).idle(4);
+    assert!(badge(&fixture), "Y held: the preview is labelled");
+    fixture.frame(vec![key_event(Key::Y, false)]).idle(4);
+    assert!(!badge(&fixture), "Y released: the label goes");
 }
 
 /// photocraft#23834: the Show Before button under the preview, and \, keep the before picture shown until pressed again.
