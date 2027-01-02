@@ -660,13 +660,13 @@ pub(crate) fn layer_rect(ctx: &Context, id: Id) -> Option<Rect> {
 
 /// The viewport's safe rect: the room overlays must stay inside, the part of the content rect the user can see on
 /// the monitor and above its taskbar. Without a known monitor size it is the whole content rect. A tracked input
-/// (`Input::Shell`), which the frame's root env observes.
+/// (`Input::SafeRect`), which the frame's root env observes.
 pub(crate) fn safe_rect(ctx: &Context) -> Rect {
-    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Shell);
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::SafeRect);
     safe_rect_raw(ctx)
 }
 
-/// `safe_rect` without noting the read: for the root env, which moves `Input::Shell` by it.
+/// `safe_rect` without noting the read: for the root env, which moves `Input::SafeRect` by it.
 pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     let content = ctx.content_rect();
     let (size, inner, state) = ctx.input(|input| {
@@ -684,6 +684,7 @@ pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     {
         return visible;
     }
+
     craft_window::desktop::visible_part(content, size, inner, state)
 }
 

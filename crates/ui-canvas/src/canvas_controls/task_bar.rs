@@ -70,9 +70,9 @@ impl TaskBarPlace {
 ///
 /// - Place: on `side` of the anchor's bounds on screen (below, centred, by default), a section gap away (or as far as
 ///   [`hang_gap`](Self::hang_gap) says), following the anchor each pass; it flips to the other side when there is no
-///   room. Dragged by its grip (any free point of the bar), it keeps its offset from that place while the anchor moves
-///   or the bar grows; a press with no drag changes nothing. A moved bar whose offset place would cover the `keep_clear` point shows at its unmoved place and keeps
-///   its offset. Pinned, it stays where it shows.
+///   room, and back once there is. Dragged by its grip (any free point of the bar), it keeps its offset from that place
+///   while the anchor moves or the bar grows; a press with no drag changes nothing. A moved bar whose offset place would
+///   cover the `keep_clear` point shows at its unmoved place and keeps its offset. Pinned, it stays where it shows.
 /// - Area: the bar shows inside `area` (the canvas rect): a move stays inside it, and a stored place outside it comes
 ///   back inside, its left and top edges winning where the bar does not fit. An anchor that leaves no room on either
 ///   side (a crop frame larger than the view) has the bar over it, on its side's edge of the area, with all its
@@ -574,7 +574,9 @@ fn selection_overlay(hang: Option<&Hung>, area: Rect, dismiss: TaskBarDismiss) -
     };
     let overlay = Overlay::floating().modeless().body_scroll(false).dismiss(Dismiss::new().outside(outside));
     match hang {
-        Some(hang) => overlay.bounds(area).place(Place::anchored(Anchor::Rect(hang.rect), hang.side, hang.align).covering_anchor()),
+        Some(hang) => {
+            overlay.bounds(area).place(Place::anchored(Anchor::Rect(hang.rect), hang.side, hang.align).covering_anchor().following_anchor())
+        }
         None => overlay,
     }
 }
@@ -590,8 +592,9 @@ fn layer_overlay(held: &TaskBarPlace, hang: Option<&Hung>, area: Rect, movable: 
         return overlay.placed_at(at);
     }
     // An anchor that fills the area (a crop frame larger than the view) leaves no room on either side: the bar keeps
-    // its members and slides over the anchor, inside the area, instead of showing an empty surface.
-    let mut hung = Place::anchored(Anchor::Rect(hang.rect), hang.side, hang.align).flipping_across().covering_anchor();
+    // its members and slides over the anchor, inside the area, instead of showing an empty surface. The side follows the
+    // anchor of this pass, as `Hung::unmoved` takes it, which a drag's offset counts from.
+    let mut hung = Place::anchored(Anchor::Rect(hang.rect), hang.side, hang.align).flipping_across().covering_anchor().following_anchor();
     if movable {
         // The offset, zero before a move, keeps the move here: the layer follows its anchor instead of staying where it
         // was dropped.

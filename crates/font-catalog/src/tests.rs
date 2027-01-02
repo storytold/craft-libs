@@ -2594,6 +2594,22 @@ fn a_language_that_names_the_family_as_english_does_is_listed() {
     assert_eq!(tagged_names(&font), names.map(|(language, name)| (language.to_owned(), name.to_owned())));
 }
 
+/// A name under a Windows language ID that skrifa has no tag for has the language published for the ID. The language ID
+/// of a Macintosh record is not a Windows one, and 0x0FFF is not published.
+#[test]
+fn published_windows_language_ids_supply_missing_tags() {
+    let font = raw_name_font(&[
+        (3, 1, 0x0409, 1, utf16("Test Family")),
+        (3, 1, 0x043D, 1, utf16("טעסט")),
+        (3, 1, 0x0455, 1, utf16("စမ်းသပ်")),
+        (3, 1, 0x0460, 1, utf16("آزمایش")),
+        (1, 0, 0x0455, 1, b"Macintosh Name".to_vec()),
+        (3, 1, 0x0FFF, 1, utf16("Unknown Language")),
+    ]);
+    let names = [("yi-001", "טעסט"), ("my-MM", "စမ်းသပ်"), ("ks-Arab", "آزمایش"), ("", "Macintosh Name"), ("", "Unknown Language")];
+    assert_eq!(tagged_names(&font), names.map(|(language, name)| (language.to_owned(), name.to_owned())));
+}
+
 /// The legacy name of one weight stays out where the typographic records name the family in the same language under
 /// another region (`de-AT` beside `de-DE`). Chinese in the other characters is another language: `zh-TW` keeps its
 /// legacy name beside a Simplified typographic one.
@@ -2613,7 +2629,8 @@ fn a_typographic_family_name_covers_every_region_of_its_language() {
 }
 
 /// A legacy name in another script than the typographic one of its language stays, whichever tags the font writes in its
-/// name table: a private-use subtag is no script, and a region can name one.
+/// name table: a private-use subtag is no script, and a region can name one. `no` and `nb` are one language, and `nn` is
+/// another. `ckb` is `ku` in Arabic script.
 #[test]
 fn a_legacy_family_name_in_another_script_is_listed() {
     let listed = |typographic: (&str, &str), legacy: (&str, &str)| {
@@ -2635,6 +2652,11 @@ fn a_legacy_family_name_in_another_script_is_listed() {
     assert_eq!(listed(("zh-Hani-CN", "测试黑体"), ("zh-Hani-TW", "測試黑體")), ["测试黑体", "測試黑體"], "Han without its forms");
     assert_eq!(listed(("zh-Hani-TW", "測試黑體"), ("zh-Hant", "測試黑體 Light")), ["測試黑體"], "Han in a Traditional region");
     assert_eq!(listed(("iu", "ᐆᒃᑑᑎ"), ("iu-Latn-CA", "Uuktuuti")), ["ᐆᒃᑑᑎ", "Uuktuuti"], "Inuktitut in syllabics and in Latin letters");
+    assert_eq!(listed(("nb-NO", "Testfamilie"), ("no", "Testfamilie Light")), ["Testfamilie"], "a legacy name tagged no");
+    assert_eq!(listed(("no", "Testfamilie"), ("nb-NO", "Testfamilie Light")), ["Testfamilie"], "a typographic name tagged no");
+    assert_eq!(listed(("nb-NO", "Testfamilie"), ("nn", "Testfamilien")), ["Testfamilie", "Testfamilien"], "Nynorsk beside Bokmål");
+    assert_eq!(listed(("ku-Arab-IQ", "تاقیکردنەوە"), ("ckb", "تاقیکردنەوە Light")), ["تاقیکردنەوە"], "a legacy name tagged ckb");
+    assert_eq!(listed(("ku-Arab-IQ", "تاقیکردنەوە"), ("ku", "Ceribandin")), ["تاقیکردنەوە", "Ceribandin"], "Kurdish in Latin letters");
 }
 
 /// The script the catalog reads from a language tag without one is the one craft-i18n gives the tag, which the font

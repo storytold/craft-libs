@@ -93,6 +93,7 @@ pub use container::{
 pub use container_style::ContainerStyle;
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
+pub(crate) use cx::KeptMeasures;
 pub use cx::{
     Accessible, Activation, BodyCx, Cx, CxCore, DragEnd, Edit, Focus, ItemCx, ItemOpener, MeasureCx, PartBuilder, PartsCx, Pointer, Styled, WordSetCx,
 };

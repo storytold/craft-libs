@@ -28,6 +28,8 @@ pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::n
 #[doc(hidden)]
 pub use claims::capture;
 #[doc(hidden)]
+pub use claims::capture_unless_tabbed;
+#[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
 pub use claims::take_claimed_press;
@@ -546,6 +548,9 @@ pub(crate) struct Stage {
     /// Chords a container holds for itself while focus is anywhere in the viewport (a window mode), from the
     /// pass that registered them.
     captures: Vec<(Id, Chord)>,
+    /// The captures among `captures` that a Tab press earlier in the same input batch, or a focus request waiting for
+    /// the next pass, releases to the control the focus lands on (`capture_unless_tabbed`).
+    tab_captures: Vec<(Id, Chord)>,
     menu: Vec<MenuKey>,
     layout: Layout,
     nodes: HashMap<u64, Node>,

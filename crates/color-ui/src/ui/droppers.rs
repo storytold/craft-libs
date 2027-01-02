@@ -184,7 +184,8 @@ impl<'a> DropperTool<'a> {
         self.mode == DropperMode::Pick && self.ended
     }
 
-    /// Whether the user cancelled since the last call: Escape, or a pick-mode secondary or off-document press.
+    /// Whether the user cancelled since the last call: Escape, or a pick-mode secondary or off-document press. An Escape
+    /// pressed while a modal dialog covers the canvas is the dialog's and does not count, unless it ends a press.
     pub fn cancelled(&mut self) -> bool {
         std::mem::take(&mut self.cancelled)
     }

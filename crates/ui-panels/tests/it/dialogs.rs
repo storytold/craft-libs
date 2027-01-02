@@ -12,7 +12,7 @@ use craft_ui::dialog::{
     HostedUnsavedChangesDialog, JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice,
     RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
-use craft_ui::display::Text;
+use craft_ui::display::{IconExtent, Text};
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
@@ -522,6 +522,135 @@ fn a_hosted_alert_answers_ok_however_it_closes_and_opens_again() {
     }
 }
 
+/// The alert reserves the requested room for a warning icon beside its accessible message.
+#[trial]
+fn an_alert_can_show_a_large_warning_icon_beside_its_message() {
+    let offset = |size: IconExtent| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ =
+                Alert::new("Invalid entry", "Use a number.").icon(craft_behavior::IconId::new("info")).icon_tone(Tone::Warn).icon_size(size).show(ui);
+        });
+        fixture.settle();
+        let at = |text: &str| fixture.texts().iter().find(|run| run.text == text).expect("painted text").rect.left();
+        assert!(fixture.by_label("Use a number.").is_some());
+        at("Use a number.") - at("Invalid entry")
+    };
+    assert!(offset(IconExtent::Message) > offset(IconExtent::Control), "the large step gives the icon more room than the default");
+}
+
+/// With plain dismissal keys, Enter on a focused control that takes it acts on that control and does not accept the
+/// alert.
+#[trial]
+fn an_alert_with_plain_dismissal_keys_leaves_enter_to_a_focused_control() {
+    use egui::Key;
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    host.borrow_mut()
+        .open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").details("More", "The field holds text.").plain_dismissal_keys(true)));
+    fixture.idle(6);
+    assert!(fixture.by_label("The field holds text.").is_none(), "the details start closed");
+    let on_header = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()) == Some("More");
+    for _ in 0..6 {
+        if on_header(&fixture) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert!(on_header(&fixture), "Tab reaches the details header");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(!host.borrow().is_empty(), "Enter on the header leaves the alert open");
+    assert!(fixture.by_label("The field holds text.").is_some(), "Enter opens the details");
+}
+
+/// With plain dismissal keys, a Tab and the Enter after it in one input batch reach the control Tab focused.
+#[trial]
+fn an_alert_with_plain_dismissal_keys_gives_enter_after_tab_in_one_batch_to_the_focused_control() {
+    use egui::{Event, Key};
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    host.borrow_mut()
+        .open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").details("More", "The field holds text.").plain_dismissal_keys(true)));
+    fixture.idle(6);
+    assert!(fixture.by_label("The field holds text.").is_none(), "the details start closed");
+    let press = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    // Shift+Tab takes focus from OK back to the details header.
+    let shifted = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::SHIFT };
+    fixture.frame(vec![shifted(Key::Tab, true), shifted(Key::Tab, false), press(Key::Enter, true), press(Key::Enter, false)]);
+    fixture.idle(4);
+    assert!(!host.borrow().is_empty(), "Enter after Tab leaves the alert open");
+    assert!(fixture.by_label("The field holds text.").is_some(), "Enter after Tab in the same batch opens the details");
+}
+
+/// With plain dismissal keys, a plain Enter read in the frame that applies a focus request made between passes reaches
+/// the control the request focuses.
+#[trial]
+fn an_alert_with_plain_dismissal_keys_gives_enter_after_a_pending_focus_request_to_the_focused_control() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use egui::{Event, Key};
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    host.borrow_mut()
+        .open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").details("More", "The field holds text.").plain_dismissal_keys(true)));
+    fixture.idle(6);
+    assert!(fixture.by_label("The field holds text.").is_none(), "the details start closed");
+    let on_header = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()) == Some("More");
+    for _ in 0..6 {
+        if on_header(&fixture) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert!(on_header(&fixture), "Tab reaches the details header");
+    let (header, part) = fixture.focused_stop().expect("the header holds focus");
+    let target = part.map_or(FocusTarget::Id(header), |part| FocusTarget::Part(header, part));
+    // Focus leaves the header, then a request between passes brings it back in the frame that reads the Enter.
+    for _ in 0..6 {
+        if !on_header(&fixture) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert!(!on_header(&fixture), "focus has left the details header");
+    request(fixture.ctx(), target);
+    let press = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    fixture.frame(vec![press(true), press(false)]);
+    fixture.idle(4);
+    assert!(!host.borrow().is_empty(), "Enter after the request leaves the alert open");
+    assert!(fixture.by_label("The field holds text.").is_some(), "Enter after the request opens the details");
+}
+
+/// An alert opened by a keyboard action can wait for a new, plain Enter press.
+#[trial]
+fn an_alert_can_require_plain_dismissal_keys() {
+    use egui::{Event, Key, Modifiers};
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    for accept in [Key::Enter, Key::Escape, Key::Space] {
+        host.borrow_mut().open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").plain_dismissal_keys(true)));
+        fixture.idle(6);
+        for key in [Key::Enter, Key::Escape] {
+            for modifiers in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL, Modifiers::COMMAND] {
+                fixture.key(key, modifiers).idle(2);
+                assert!(!host.borrow().is_empty(), "modified {key:?} leaves the alert open: {modifiers:?}");
+            }
+            let held = |pressed| Event::Key { key, physical_key: None, pressed, repeat: pressed, modifiers: Modifiers::NONE };
+            fixture.frame(vec![held(true), held(false)]);
+            fixture.idle(2);
+            assert!(!host.borrow().is_empty(), "a held {key:?} does not acknowledge a new alert");
+        }
+        fixture.key(accept, Modifiers::NONE).idle(3);
+        assert_eq!(host.borrow_mut().take::<HostedAlert>(), Some(DialogResult::Ok(())), "plain {accept:?} acknowledges it");
+    }
+}
+
 /// A hosted dialog that leaves its open state to the dialog shell (no `opened` binding); its OK closes it.
 struct SelfClosing;
 
@@ -553,6 +682,23 @@ fn a_dialog_that_closed_itself_shows_when_opened_again() {
         assert!(host.borrow().is_empty(), "open {round}: OK closes the dialog");
         assert_eq!(host.borrow_mut().take::<SelfClosing>(), Some(DialogResult::Ok(())), "open {round}: OK answers");
         assert!(fixture.by_label("Reopen probe").is_none(), "open {round}: the closed dialog is gone");
+    }
+}
+
+/// The same for a dialog in a window of its own: the host forgets the open state that the dialog wrote there.
+#[trial]
+fn a_dialog_that_closed_itself_in_its_own_window_shows_when_opened_again() {
+    use craft_ui::testing::input::key_press;
+
+    let windows = dialog_windows();
+    let mut host = DialogHost::new();
+    for round in 0..2 {
+        host.open(SelfClosing);
+        let window = dialog_window(&windows, &mut host).expect("the dialog shows in its own window each time it opens");
+        windows.focus(window);
+        windows.frame(vec![], vec![key_press(egui::Key::Enter, Modifiers::NONE)], |ui| host.run(ui));
+        assert_eq!(dialog_window(&windows, &mut host), None, "open {round}: OK closes the dialog with its window");
+        assert_eq!(host.take::<SelfClosing>(), Some(DialogResult::Ok(())), "open {round}: OK answers");
     }
 }
 
@@ -3153,6 +3299,84 @@ fn escape_closes_a_modeless_dialog_only_while_the_focus_is_in_it() {
     assert_eq!(window_cancels.get(), 0, "the dialog takes the Escape that closes it");
 }
 
+/// Where a list that selects several rows stands in [`one_escape_closes_the_layer_over_a_list_that_selects_several_rows`].
+#[derive(Clone, Copy, Debug)]
+enum Around {
+    Popover { cancel: craft_behavior::CancelRule },
+    Modal,
+    Modeless { holds_edits: bool },
+    Window,
+}
+
+/// One Escape closes a popover, a modal dialog or a modeless dialog that holds its edits until OK while a list that
+/// selects several rows has the focus in it, and the selected row stays selected. In a popover with `ClearThenClose`,
+/// in another modeless dialog, and outside a layer, the first Escape empties the selection and closes nothing.
+#[trial]
+fn one_escape_closes_the_layer_over_a_list_that_selects_several_rows() {
+    use craft_behavior::{CancelRule, Selection, SelectionModel as _, keyed};
+    use craft_ui::contract::{CollectionEvent, SelectMode, ShowCollection as _};
+    use craft_ui::list::{List, ListRow};
+    const ROWS: [&str; 3] = ["Red", "Green", "Blue"];
+    let held = |selection: &Selection<usize>| (0..ROWS.len()).filter(|key| selection.contains(key)).collect::<Vec<_>>();
+    let cases: [(Around, bool, &[usize]); _] = [
+        (Around::Popover { cancel: CancelRule::Close }, false, &[1]),
+        (Around::Popover { cancel: CancelRule::ClearThenClose }, true, &[]),
+        (Around::Modal, false, &[1]),
+        (Around::Modeless { holds_edits: true }, false, &[1]),
+        (Around::Modeless { holds_edits: false }, true, &[]),
+        (Around::Window, true, &[]),
+    ];
+    for (around, stays_open, still_selected) in cases {
+        let open = Rc::new(Cell::new(true));
+        let selection = Rc::new(RefCell::new(Selection::<usize>::default()));
+        let (shown, kept) = (Rc::clone(&open), Rc::clone(&selection));
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = |ui: &mut Ui| {
+                let keys = [0_usize, 1, 2];
+                let source = keyed(&keys, |key: &usize| *key);
+                let given = kept.borrow().clone();
+                let list = List::new("Swatches").select(SelectMode::Multi).selection(Bind::given(given));
+                let out = list.show_items(ui, &source, &mut |key, _| ListRow::new(ROWS[*key]));
+                for event in out.events {
+                    if let CollectionEvent::Selection { change, .. } = event {
+                        kept.borrow_mut().apply(change);
+                    }
+                }
+            };
+            let mut now = shown.get();
+            match around {
+                Around::Popover { cancel } => {
+                    Popover::new("Colors", Bind::bound(&mut now))
+                        .at_point(Pos2::new(40.0, 40.0))
+                        .overlay(|mut overlay| {
+                            overlay.focus = overlay.focus.cancel(cancel);
+                            overlay
+                        })
+                        .show(ui, |ui, _| rows(ui));
+                }
+                Around::Modal => {
+                    Dialog::new("Colors").opened(Bind::bound(&mut now)).show(ui, |ui, _| rows(ui));
+                }
+                Around::Modeless { holds_edits } => {
+                    let cancel = FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel);
+                    let dialog = Dialog::new("Colors").opened(Bind::bound(&mut now)).buttons([cancel]).modeless();
+                    dialog.holds_edits(holds_edits).show(ui, |ui, _| rows(ui));
+                }
+                Around::Window => rows(ui),
+            }
+            shown.set(now);
+        });
+        fixture.room(vec2(600.0, 400.0)).settle();
+        let row = fixture.by_label(ROWS[1]).expect("the list shows its second row");
+        fixture.click(&row).settle();
+        assert_eq!(held(&selection.borrow()), [1], "{around:?}: a click selects the row");
+
+        fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(open.get(), stays_open, "{around:?}: whether the layer stays open");
+        assert_eq!(held(&selection.borrow()), still_selected, "{around:?}: the rows that stay selected");
+    }
+}
+
 /// What an Escape pressed while nothing has the focus does under a modeless dialog with a footer whose unfocused Escape
 /// is `escape`, in a window whose command bound to Escape reads the window's Escape before the dialog runs in the pass,
 /// as an app's own UI runs before its framework dialogs: whether the dialog is still open, and how often the command ran.
@@ -4033,6 +4257,15 @@ fn dialog_windows() -> craft_ui_test_kit::windows::Windows {
     windows
 }
 
+/// The window other than the root's that shows a dialog once `host` ran for a few frames.
+fn dialog_window(windows: &craft_ui_test_kit::windows::Windows, host: &mut DialogHost) -> Option<ViewportId> {
+    for _ in 0..4 {
+        windows.frame(vec![], vec![], |ui| host.run(ui));
+    }
+    let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+    out.trees.iter().map(|(window, _)| *window).find(|window| *window != ViewportId::ROOT)
+}
+
 /// The scope that shows a dialog decides its placement, even when another scope measured it first.
 #[trial]
 fn measuring_a_dialog_does_not_choose_its_window() {
@@ -4682,6 +4915,49 @@ fn focus_return_skips_a_parent_dialog_that_closed_under_its_question() {
     assert_eq!(fixture.tree().focused_key(), opener.node, "the focus goes back to the window's opener of the closed dialog");
 }
 
+/// A dialog that replaces an open one gives the focus back to the control that opened the first, whether the focus stood
+/// in the replaced dialog or nowhere.
+#[trial]
+fn a_replacement_dialog_returns_the_focus_to_the_opener_of_the_first() {
+    use craft_ui::testing::focus::AccessActionKind;
+
+    fn parent(close: &Arc<AtomicBool>) -> Parent {
+        Parent { ask: Arc::new(AtomicBool::new(false)), close: Arc::clone(close) }
+    }
+
+    for focused in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let close = Arc::new(AtomicBool::new(false));
+        let (shown, closing) = (Rc::clone(&host), Arc::clone(&close));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut host = shown.borrow_mut();
+            if craft_ui::contract::clicked(&Button::new("Settings").show(ui)) {
+                host.open(parent(&closing));
+            }
+            host.run(ui);
+        });
+        fixture.settle();
+        let opener = fixture.by_label("Settings").expect("the opener shows");
+        fixture.access(AccessActionKind::Focus, &opener).idle(2);
+        fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
+        let ask = fixture.by_label("Ask").expect("the first dialog shows");
+        fixture.access(AccessActionKind::Focus, &ask).idle(2);
+        if !focused {
+            let held = fixture.focused().expect("the dialog's button has the focus");
+            fixture.ctx().memory_mut(|memory| memory.surrender_focus(held));
+            fixture.idle(2);
+        }
+        assert_eq!(fixture.focused().is_some(), focused, "precondition: the focus stands in the dialog or nowhere");
+        host.borrow_mut().open(parent(&close));
+        fixture.settle();
+        assert!(host.borrow().is_open::<Parent>(), "focus in the first dialog {focused}: the replacement shows");
+        close.store(true, Ordering::Relaxed);
+        fixture.settle();
+        assert!(!host.borrow().is_open::<Parent>(), "focus in the first dialog {focused}: the replacement closed");
+        assert_eq!(fixture.tree().focused_key(), opener.node, "focus in the first dialog {focused}: the focus is back on its opener");
+    }
+}
+
 /// A dialog opens with the focus on its default button, in the footer: the page keys scroll its body from there.
 #[trial]
 fn page_keys_on_a_footer_button_scroll_the_dialogs_body() {
@@ -4707,6 +4983,152 @@ fn page_keys_on_a_footer_button_scroll_the_dialogs_body() {
     fixture.key(egui::Key::Tab, Modifiers::NONE).settle();
     assert_ne!(fixture.tree().focused_key(), done, "Tab moves on to the header's Close");
     assert_eq!(press(&mut fixture, egui::Key::PageDown), [false, false], "Page Down on the header's button scrolls the body too");
+}
+
+/// A dialog whose rows do not fit in its greatest height.
+struct LongDialog;
+
+impl StackDialog for LongDialog {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id("long-list")
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        use craft_ui::contract::overlay::SizeLimits;
+
+        let dialog = Dialog::new("Long list").overlay(|layer| layer.size_limits(SizeLimits::at_most(vec2(500.0, 300.0))));
+        let buttons = [FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("Done", DialogRole::Accept)];
+        let shown = dialog.buttons(buttons).show(ui, |ui, _| {
+            for row in 0..80 {
+                Text::new(format!("Row {row}")).show(ui);
+            }
+        });
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+}
+
+/// A hosted dialog that replaces an open dialog starts with its body scrolled to the top.
+#[trial]
+fn a_replacement_dialog_starts_at_the_top_of_its_body() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    host.borrow_mut().open(LongDialog);
+    fixture.window(vec2(500.0, 400.0)).settle();
+    let visible = |fixture: &Fixture, label: &str| fixture.by_label(label).is_some_and(|text| !fixture.tree().clipped(text.node));
+    assert!(visible(&fixture, "Row 0"), "the first dialog starts at the top");
+    fixture.key(egui::Key::End, Modifiers::NONE).settle();
+    assert!(visible(&fixture, "Row 79") && !visible(&fixture, "Row 0"), "the first dialog is scrolled to the bottom");
+
+    host.borrow_mut().open(LongDialog);
+    fixture.settle();
+    assert!(visible(&fixture, "Row 0") && !visible(&fixture, "Row 79"), "the replacement starts at the top");
+}
+
+/// A dialog in a window of its own starts at the top of its body each time it opens: one that replaces an open dialog, and
+/// one opened again after it closed.
+#[trial]
+fn a_dialog_in_its_own_window_starts_at_the_top_each_time_it_opens() {
+    use craft_ui::testing::input::key_press;
+
+    for reopened in [false, true] {
+        let windows = dialog_windows();
+        windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(500.0, 300.0))));
+        // Whether the dialog's window shows its first and its last row once `keys` had their effect.
+        let rows = |host: &mut DialogHost, keys: Vec<egui::Event>| {
+            let mut out = windows.frame(vec![], keys, |ui| host.run(ui));
+            for _ in 0..30 {
+                out = windows.frame(vec![], vec![], |ui| host.run(ui));
+            }
+            let painted: Vec<_> = out.texts.iter().filter(|(window, _)| *window != ViewportId::ROOT).flat_map(|(_, texts)| texts).collect();
+            ["Row 0", "Row 79"].map(|row| painted.iter().any(|text| text.text == row && text.visible_bounds.is_positive()))
+        };
+        let mut host = DialogHost::new();
+        host.open(LongDialog);
+        let window = dialog_window(&windows, &mut host).expect("the dialog shows in its own window");
+        windows.focus(window);
+        assert_eq!(rows(&mut host, vec![]), [true, false], "reopened {reopened}: the first dialog starts at the top");
+        let end = vec![key_press(egui::Key::End, Modifiers::NONE)];
+        assert_eq!(rows(&mut host, end), [false, true], "reopened {reopened}: End scrolls it to the bottom");
+        if reopened {
+            assert!(host.cancel::<LongDialog>(&windows.ctx), "the open dialog cancels");
+            assert_eq!(rows(&mut host, vec![]), [false, false], "the closed dialog is gone");
+        }
+        host.open(LongDialog);
+        assert_eq!(rows(&mut host, vec![]), [true, false], "reopened {reopened}: the next dialog starts at the top");
+    }
+}
+
+/// A dialog that replaces an open one in a window of its own takes its first focus there, as a newly opened one does.
+#[trial]
+fn a_replacement_dialog_in_its_own_window_takes_its_first_focus() {
+    use craft_ui::testing::input::key_press;
+
+    let windows = dialog_windows();
+    let mut host = DialogHost::new();
+    host.open(LongDialog);
+    let window = dialog_window(&windows, &mut host).expect("the dialog shows in its own window");
+    windows.focus(window);
+    let focused = |host: &mut DialogHost, keys: Vec<egui::Event>| {
+        windows.frame(vec![], keys, |ui| host.run(ui));
+        for _ in 0..4 {
+            windows.frame(vec![], vec![], |ui| host.run(ui));
+        }
+        let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+        let (_, tree) = out.trees.iter().find(|(shown, _)| *shown == window).expect("the dialog keeps its window");
+        tree.name_of(tree.focused_key()).map(str::to_owned)
+    };
+    let first = focused(&mut host, vec![]);
+    assert_eq!(first.as_deref(), Some("Done"), "a dialog opens on its default button");
+    let moved = focused(&mut host, vec![key_press(egui::Key::Tab, Modifiers::NONE)]);
+    assert!(moved.is_some() && moved != first, "Tab moves the focus to another button: {moved:?}");
+    host.open(LongDialog);
+    assert_eq!(focused(&mut host, vec![]), first, "the replacement opens on its default button too");
+}
+
+/// A hosted dialog that replaces an open one of its type opens anew, in a layer of the host's window and in a window of
+/// its own: what its body resets as it opens is reset again, and only once while the dialog stays open.
+#[trial]
+fn a_replacement_dialog_opens_anew_in_a_layer_and_in_its_own_window() {
+    use craft_ui::runtime::overlay;
+
+    struct Watched(Arc<AtomicBool>);
+
+    impl StackDialog for Watched {
+        type Result = ();
+
+        fn id(&self) -> DialogId {
+            dialog_id("watched")
+        }
+
+        fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+            let opening = &self.0;
+            let shown = Dialog::new("Watched").buttons([FooterButton::new("Done", DialogRole::Accept)]).show(ui, |ui, _| {
+                if overlay::drawing_parent(ui.ctx()).is_some_and(|layer| overlay::opening(ui.ctx(), layer)) {
+                    opening.store(true, Ordering::Relaxed);
+                }
+                Text::new("Row").show(ui);
+            });
+            shown.output.closed.map(|_| DialogResult::Cancel)
+        }
+    }
+
+    for own_window in [false, true] {
+        let windows = if own_window { dialog_windows() } else { craft_ui_test_kit::windows::Windows::new() };
+        let opening = Arc::new(AtomicBool::new(false));
+        let mut host = DialogHost::new();
+        for turn in 1..=3 {
+            host.open(Watched(Arc::clone(&opening)));
+            for _ in 0..4 {
+                windows.frame(vec![], vec![], |ui| host.run(ui));
+            }
+            assert!(opening.swap(false, Ordering::Relaxed), "dialog {turn} opens anew, in its own window: {own_window}");
+            let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+            assert!(!opening.load(Ordering::Relaxed), "dialog {turn} stays open, in its own window: {own_window}");
+            assert_eq!(out.trees.iter().any(|(window, _)| *window != ViewportId::ROOT), own_window, "dialog {turn}");
+        }
+    }
 }
 
 /// An explicit window spec keeps the dialog's natural opening and minimum size, even without a preceding viewport request.

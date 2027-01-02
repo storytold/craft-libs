@@ -848,12 +848,16 @@ impl WindowHost {
         if super::lies_over_desktop(&self.ctx, viewport) {
             return Frame::Native;
         }
+
         let frame = match shared(&self.ctx, |shared| shared.root_frame.clone()) {
             Some(frame) if viewport == ViewportId::ROOT => frame,
             _ => frame_in(&self.ctx, viewport),
         };
+
         match frame {
             Frame::Inset(inset) => {
+                // Inset controls follow the window edge even when the safe rect stays fixed
+                replay::note_input(&self.ctx, inputs::Input::SafeRect);
                 let measured = PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.lights.lights_right()).unwrap_or(false);
                 Frame::Inset(inset.with_lights_right(inset.lights_right || measured).at_zoom(self.ctx.zoom_factor()))
             }

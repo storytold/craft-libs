@@ -37,6 +37,127 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CharacterControlsOutput`, `TypeBarOutput` and `TextStyleOptionsOutput` report the key of a picked host row as
   `host_picked`. Before, they dropped it, so an app could not run a row that it had added to their font list.
 
+### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
+
+- A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
+  held, the Done button reads "Remember" (new word `saveForWeb.remember`). Picking it reports the current settings and
+  keeps the dialog open; it writes no file. Hosts that do not opt in see no change: Done keeps its label and Alt + Done
+  closes the dialog as before.
+- `HostedSaveForWeb::take_remembered` hands the reported settings to the host once, and `SaveForWebOutput::remembered`
+  carries them for a host that shows `SaveForWebDialog` itself. Both are a `SaveForWebResult` with no path, so the host
+  stores them as it does Done's result.
+- After Remember, Reset returns to the remembered settings instead of the opening ones, and is enabled only while the
+  settings differ from them.
+- New `FormDialog::edited_with` lets the body's owner decide whether the values count as edited, in place of the
+  comparison with the opening values. Without it nothing changes.
+- The automation field `remember` (`true`) does what the button does; a dialog without `remember_button` refuses it as an
+  unknown field.
+
+### craft-theme, craft-ui-widgets, craft-ui-panels: a large warning icon beside an alert's message
+
+- `Alert::icon` shows a catalog icon beside the message. `Alert::icon_size(IconExtent::Message)`, and the same on
+  `Prompt`, draws it large. `Icon::extent` takes the same value.
+- The side is the new token `size.dialog.message_icon`: 36 points in the comfortable size set and 32 in compact. A size
+  set file without it loads with 36.
+- `DialogSizes` has the new public field `message_icon`, so code that builds or destructures it field by field must
+  name it. No consumer that could be searched uses `DialogSizes`.
+
+### craft-font-info: a name in a language without a region gets the Windows ID of the main region
+
+- `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
+  numeric ID of `ja-JP`, `de-DE` or `zh-CN`. A tag that leaves out or adds a script, such as `sr-RS` or `zh-Hant-TW`,
+  takes the ID of the published tag. Before, these names had a language tag alone, and a program on Windows that looks a
+  name up by the ID of a language in a region showed the English name.
+- A name tagged `zh-Hant` has the ID of `zh-TW`, and a name tagged `sr` that of `sr-Cyrl-RS`. Before, they had the IDs
+  0x7c04 and 0x7c1a, which Windows takes for Hong Kong and for Serbian in Latin script. A program that asks for the name
+  for Hong Kong no longer finds one tagged `zh-Hant`, so tag a name `zh-HK` for it.
+- `no`, `ckb`, `qu` and `tl` take the IDs that are published for `nb`, `ku`, `quz` and `fil`.
+  `authored_names::published_language` gives that other language subtag.
+- A name keeps its language tag, or the ID of its own tag, when another name of the same field has the ID of the main
+  region, as `fr` does beside `fr-FR`. `en` keeps its tag, because the default names are in US English.
+- `authored_names::record_language_ids` gives the numeric ID under which each name of a list is stored.
+  `windows_language_id` still gives the ID of a tag itself. It is `None` for `ja`, whose ID 0x0011 names no region.
+- `az-Cyrl-AZ`, `uz-Cyrl-UZ` and `mn-Mong-CN` have the numeric IDs 0x082c, 0x0843 and 0x0850, in both directions.
+
+### craft-font-catalog: localized family names include more Windows languages
+
+- A name under a Windows ID that skrifa has no tag for, such as 0x0455 for `my-MM`, has its language in
+  `FaceInfo::localized_families`, so the font picker can show it.
+- `no` and `nb` are one language there, so a legacy name tagged `no` is left out beside a typographic one tagged `nb-NO`.
+  The same goes for `ckb` and `ku` in Arabic script, `qu` and `quz`, and `tl` and `fil`.
+
+### craft-font-manager: the font picker finds family names under another code of the interface language
+
+- The font picker takes `no` and `nb` as one language when it looks for the name of a family, and likewise `ckb` and
+  `ku`, `qu` and `quz`, and `tl` and `fil`. An interface in `ckb` shows the name under the Windows ID of Central Kurdish.
+- Of several names in one script, none of them under the interface's own tag, the picker shows the one of the interface's
+  region, also when only one of the two tags names the script, such as `zh-SG` for an interface in `zh-Hans-SG`.
+
+### craft-design-lint: `test-lint` compares the files of vendored copies with their recorded hashes
+
+- New rule `vendor/stale-hash`: a file of a copy in `vendor` whose SHA-256 is not the `sha256` that the copy's
+  `SOURCE.json` records. A repository with such a copy records the hash of its file when it changes the file.
+- Git keeps the line endings of the files in `vendor` as committed on every system.
+
+### craft-ui: one Escape closes the layer over a list that selects several rows
+
+- Escape in a list, a table or a tile grid that selects several items closes the popover, flyout, menu or modal dialog
+  around it, and the selection stays. A modeless dialog that holds its edits until OK (`Dialog::holds_edits`, as a
+  hosted form does) closes the same way. Before, that Escape only emptied the selection and left the layer open. In other
+  modeless dialogs, in a layer with `CancelRule::ClearThenClose`, and where no layer is open, Escape still empties the
+  selection.
+
+### craft-ui: Escape in a rename field gives the list the focus back
+
+- Where Escape leaves a text field (`RootEnv::escape_leaves_fields`), Escape in the rename field of a list, a table or a
+  tile grid now gives the focus back to the collection. Before, nothing had the focus after it, so F2 and the arrow keys
+  did not reach the collection until the next click.
+
+### craft-ui: a middle click on a tab's close button closes the tab
+
+- A middle click on the close button of a tab reports `CollectionEvent::MiddleClick`, as one on the rest of the tab does.
+  Before, it did nothing.
+
+### craft-ui: a task bar goes back to its side once that side has room
+
+- A `TaskBar` takes its side by the anchor of each pass. A bar that hung above an anchor with no room below it, such as an
+  artboard that reaches the bottom of the canvas, hangs under the next selection when there is room. Before, it stayed
+  above every later selection that had room above it, until the bar closed. `Place::following_anchor` sets the same for
+  other layers.
+
+### craft-ui: Enter and Escape reach a dialog while nothing has the focus
+
+- While a modal dialog covers a canvas and nothing in the window has the focus, Enter and Escape go to the dialog: Enter
+  presses its default button where `Dialog::close_on_enter` is set, and Escape closes it. The canvas's tool, its session
+  control and the inline containers that close on Escape (`CancelRule::Close`) get neither key. Before, they took the
+  key first: an eyedropper on a canvas took the Escape, and the dialog over it stayed open. A canvas inside the dialog
+  still gets both keys.
+
+### craft-color-ui: a Color Picker that opens again at once starts anew
+
+- A Color Picker whose dialog or popover opens again right after it closed has the focus in its hex field, and its
+  compare swatch holds the color of this opening. The same happens when a Color Picker dialog replaces one of the same
+  key. Before, the picker kept the state of the last opening, which could leave the hex field without focus and make
+  "Restore current color" give back the earlier color.
+
+### craft-ui: a dialog that replaces an open one opens anew
+
+- A dialog that replaces an open one of its type in a `DialogHost` counts as opened anew, also in a window of its own. Its
+  lists start on the row they open on, its body starts at the top, and it takes its first focus. Before, it kept the state
+  of the dialog that was replaced.
+- When the new dialog closes, the focus goes back to the control that opened the first one. Before, nothing had the focus.
+
+### craft-ui: a dialog in a window of its own opens anew each time
+
+- A dialog in a window of its own that closed itself, as one does when its OK is pressed, shows again when a `DialogHost`
+  opens it again. Before, the host listed it as open and no window showed.
+- Its body starts at the top each time it opens. Before, it opened where it was scrolled to when it closed.
+
+### craft-ui: a layer that fades out keeps its scroll position
+
+- The body of a popover or a dialog stays where it is scrolled to while the layer fades out. Before, it went to the top
+  during the fade.
+
 ### craft-draw: artboard Size preset groups and the stored preset
 
 - `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
@@ -57,6 +178,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Cancel`, and the `before` of every event of the pick is the size (the rect) the pick began at, so an app that
   applied the preview gets its old size back. A commit of Custom, which has no size, ends the pick with a `Cancel`
   (`Unchanged`); it reported no event before.
+
+### craft-ui-widgets: a panel menu row can have its own label and its own shortcut text
+
+- New `PanelRow::LabelledShortcut(label, command, keys)`: a command row under the caller's label that shows the caller's
+  shortcut text in place of the command's chord. Before, a row could have one of the two. Existing rows are unchanged.
 
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
@@ -145,6 +271,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An image pasted while the window of a popover or a dialog above a palette has the focus reaches the window that opened
   it, as pasted text does.
 
+### craft-pathops: the outlines of many strokes that lie over each other are united in less time
+
+- `stroke_region` unites the contours of an outline a few at a time also when the outline has slivers that are wound the
+  other way than the rest, as it has where a line turns tightly. Before, one such sliver made it sweep every contour at
+  once. Slivers no wider than 0.02 point can now count as covered where they lie over another part of the outline. Before,
+  each left a gap of its own width there.
+- Small contours that lie next to each other share a sweep. Before, each had a sweep of its own first.
+- A sweep finds the place of a height on a curve in fewer steps, and looks for each such place once. Coordinates of
+  results can change by rounding.
+- The outline of a hatch of 393 lines (2,093 contours with 25,491 segments) is united in 0.29 s instead of 0.81 s, and
+  that of a denser hatch of 776 lines (1,895 contours with 19,590 segments) in 0.25 s instead of 1.12 s.
+
 ### craft-ui: an app can underline its links only under the pointer
 
 - `LinkLook::Hovered` underlines a `Link` that stands alone only while the pointer is over it or it shows the focus
@@ -152,6 +290,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkLabelLook::Hovered` does the same for the links that label a control and open its options: a `Link` with the new
   `as_label`, and a field's label shown as a link (`SideLabel::link`), which takes no keyboard focus.
 - A hidden line keeps its room, so nothing moves when it appears. Apps that set neither value look as before.
+
+### craft-platform: a single document opened from Finder reaches the app
+
+- On macOS the `apple-events` listener now accepts a single file sent directly as well as a list of files.
+  The listener is built on `craft-appkit`'s handlers, not on `fmv-macos-events`; its public API is unchanged.
+- The listener no longer registers for GetURL, so it no longer discards links. An app with its own URL schemes
+  registers its own GetURL handler; before, the listener took those links from it.
+- A bookmark in an open request opens only at the path Foundation resolves it to, and only when that is an existing
+  file. A bookmark Foundation cannot resolve is refused, and the path it recorded is no longer used in its place.
+  The bookmark's recorded spelling of a file name is not kept; Foundation's path is used.
+- A bookmark also opens only when the file Foundation resolved it to matches the identity recorded in the bookmark.
+  Bookmarks that explicitly record `NSURLFileResourceIdentifierKey` are verified against that identifier; standard
+  Finder, Dock, and LaunchServices bookmarks omit that key and are verified by matching volume UUID, creation date,
+  and refusing stale path fallbacks. A bookmark recording no verifiable identity is refused.
+- An open request naming more than 4096 items is refused whole, with an error (`-50`) in its Apple event reply. Other
+  refusals are silent and send no reply error.
+- A second listener in one process hears nothing and reports no error; the first keeps its events.
+- Dropping the listener removes the process's open-documents and quit handlers even if another handler has since set
+  them. macOS offers no way to check which handler is set, so hold the listener until the event loop returns.
 
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 
@@ -5833,8 +5990,44 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - With `DockConfig::tab_context_menu`, a right click on the front tab of a group in a row under the canvas opens the
   short tab menu, as in a dock column, without Collapse to Icons. Before, it opened the group's panel menu, which the
   panel menu button still opens. Groups beside or above the canvas are unchanged.
-- `dock_states` disables Minimize for a tab group of the split tree, which has no minimized state. It was enabled there,
+- `dock_states` disables Minimize for a tab group of the split tree that has no minimized state. It was enabled there,
   and the action was refused.
+
+### craft-ui-panels, craft-ui-patterns, craft-ui-contract: a double click on a panel tab minimizes its group
+
+- `DockConfig::tab_double_click_minimizes` (off by default): a double click on a panel's tab minimizes its group to its
+  tab row and a second one restores it, in dock columns, their flyouts and floating windows, as a double click on the
+  strip's empty room does. With many tabs the strip has no empty room left, so the tab is the only place to
+  double-click. A double click on a tab behind the front one in a minimized group restores the group and shows that tab.
+  Both clicks must land on the same tab with no other press between them, of any button and in any of the app's windows:
+  a click on a tab that slid under the pointer after a close only shows it. So does the first click on a tab of a
+  workspace that replaced another. A double click with Shift, Cmd/Ctrl or Alt does not minimize. A double press that
+  turns into a drag also drags the tab, as on the empty room.
+- `PanelSpec::tab_double_click_minimizes(false)` keeps a panel's tab out of it. Documents' tabs, the titles in a
+  titled header (`DockConfig::titled_headers`) and Enter on a tab never minimize, so keys keep the paths they had, such
+  as the group menu's Minimize row (`DockConfig::group_order_items`). `DockGroup::tab_double_click_minimizes` and
+  `PanelTitle::tab_double_click_minimizes` carry the same choice for a host that shows `DockGroup` itself.
+- craft-ui-contract: `Fixture::latched` sets the modifiers the app latches for every following press, as
+  `Frames::latched` does. `CollectionResponse::pressed` gives the row a primary press went down on and the press,
+  `CollectionResponse::picked_by` the plain press whose release as a click picked its row, and
+  `runtime::pointer::taken_press` the press's modifiers and its number among the presses of any button the app's windows
+  took, so a component can tell whether two presses came one right after the other.
+
+### craft-behavior, craft-ui-panels, craft-ui-patterns: a row under the canvas minimizes to its tab strip
+
+- `Action::SetMinimized` takes a tab group in a row under the canvas that has another row below it. The row shows only
+  its tab strip, the canvas takes the height it gives up and the other rows keep theirs. The layout keeps the split
+  sizes of the open row, so it opens again at the height it had. The lowest row and every other group of the split tree
+  still refuse it. The Minimize command and menu row, and a double click on the tab strip (or on a tab, with
+  `DockConfig::tab_double_click_minimizes`), do the same, and do nothing where the action is refused.
+- `Node::Tabs` has the state as `minimized`, which a saved layout holds only while it is set.
+  `Layout::minimized` says whether a panel's group is minimized, `Layout::minimizes` whether it can be.
+- A minimized row moved to another row position stays minimized; moved or split to where it is no row, it opens. A
+  group moved from a column or floating window into the split tree lands open.
+- `Permissions::locked` makes no canvas: `Permissions::is_protected` of its result answers as before the lock. So a
+  panel that takes no tabs is not taken for a canvas while the workspace is locked.
+- `tree::drag_sizes` names no split that the drag leaves as it was, so a size held at a limit on screen stays as stored.
+- `tree::frames`, `drag_sizes`, `drag_range` and `frees` need `P: Clone`.
 
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
