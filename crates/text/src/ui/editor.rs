@@ -34,8 +34,8 @@ use craft_behavior::{
 };
 use craft_ui::canvas::{canvas_space, context_click};
 use craft_ui::contract::{
-    Animate as _, Bind, BindMut, CommandSet as _, Commands as _, Common, Component, Cx, Edit as _, EditResponse, FacesCx, Focus as _, MeasureCx,
-    Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
+    Access, Animate as _, Bind, BindMut, CommandSet as _, Commands as _, Common, Component, Cx, Edit as _, EditResponse, FacesCx, Focus as _,
+    MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
 };
 use craft_ui::fonts::{FaceBytes, FaceState};
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState, PaintShape, StrokeWidth};
@@ -965,6 +965,8 @@ fn pasted_text(cx: &mut Cx<'_, TextEditor<'_>>, steps: &[Step]) -> Option<std::s
 
 impl Component for TextEditor<'_> {
     const ROLE: Role = Role::MULTILINE_TEXT_INPUT;
+    /// A one-line form field.
+    const ALT_ROLES: &'static [Role] = &[Role::TEXT_INPUT];
     const INPUT: craft_ui::contract::Input = craft_ui::contract::Input::Editor;
     /// Escape always ends the session, so the editor keeps it from its row and from the shortcuts while focused.
     const KEYS: KeyUse = KeyUse::CODE.with_claims(&[ESCAPE]).with_holds_drafts();
@@ -1251,6 +1253,12 @@ impl Component for TextEditor<'_> {
             (text_pos(&host_lines, selection.anchor.min(chars), CaretAffinity::Downstream), text_pos(&host_lines, caret_at, selection.affinity))
         });
         cx.editor_state(state);
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        if !self.mode.multiline() {
+            access.role(Role::TEXT_INPUT);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TextEditorOutput {
