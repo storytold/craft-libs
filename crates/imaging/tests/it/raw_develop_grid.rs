@@ -102,15 +102,15 @@ fn sort_by_offers_only_what_there_is_data_for_and_orders_the_strip() {
     assert_eq!(order(&host), json!([1, 0, 2]));
     set(&host, &mut fixture, "browse", json!({"reverse": true}));
     assert_eq!(order(&host), json!([2, 0, 1]), "Reverse Order turns the sort around and keeps it");
-    let above = |fixture: &Fixture, a: &str, b: &str| {
+    let before = |fixture: &Fixture, a: &str, b: &str| {
         let tree = fixture.tree();
         let top = |name: &str| {
             let key = tree.keys().into_iter().find(|key| tree.name_of(*key).is_some_and(|text| text.starts_with(name)))?;
-            tree.bounds_of(key).map(|rect| rect.min.y)
+            tree.bounds_of(key).map(|rect| rect.min.x)
         };
         top(a).zip(top(b)).is_some_and(|(a, b)| a < b)
     };
-    assert!(above(&fixture, "c.CR3", "b.CR3") && above(&fixture, "b.CR3", "a.NEF"), "the strip shows its tiles in that order");
+    assert!(before(&fixture, "c.CR3", "b.CR3") && before(&fixture, "b.CR3", "a.NEF"), "the strip shows its tiles in that order");
 }
 
 #[trial]
@@ -134,9 +134,11 @@ fn the_filter_shows_only_the_photos_that_pass_and_the_bar_reaches_it() {
 }
 
 #[trial]
-fn the_strip_turns_horizontal_and_its_tiles_hide_names_and_marks() {
+fn the_strip_turns_vertical_and_back_and_its_tiles_hide_names_and_marks() {
     let (host, mut fixture) = opened();
     focus_canvas(&mut fixture);
+    fixture.key(Key::F, Modifiers::COMMAND | Modifiers::SHIFT).idle(6);
+    assert_eq!(fields(&host)["browse"]["orientation"], json!("vertical"));
     let canvas = fixture.by_role(Role::CANVAS).into_iter().next().expect("the preview");
     let tile = fixture.by_label("b.CR3").expect("a tile");
     assert!(tile.rect.max.x <= canvas.rect.min.x + 1.0, "vertical: the strip is at the start edge");

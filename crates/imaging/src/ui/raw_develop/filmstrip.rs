@@ -185,7 +185,7 @@ pub struct RawFilmstripOutput {
     pub rated: Option<(Vec<usize>, u8)>,
 }
 
-/// The tiles of the raws at the start edge (or under the preview, horizontal), shown for more than one raw: the
+/// The tiles of the raws under the preview (or at the start edge, vertical), shown for more than one raw: the
 /// edited dot, the stars, the colour label, the reject and delete marks and the current frame. A click on a tile
 /// writes its index to `current`; a right-click opens the menu of the workspace's commands (Copy Edit Settings, Copy
 /// Selected Edit Settings, Paste Edit Settings, Sync Settings, Save Image with [`save_rows`](Self::save_rows), Set
@@ -221,7 +221,7 @@ impl<'a> RawFilmstrip<'a> {
             current,
             selected: None,
             order: None,
-            orientation: StripOrientation::Vertical,
+            orientation: StripOrientation::Horizontal,
             show_names: true,
             show_marks: true,
             save_rows: false,
@@ -240,7 +240,7 @@ impl<'a> RawFilmstrip<'a> {
         self
     }
 
-    /// Runs the strip as a row under the preview instead of a column at the start edge.
+    /// Runs the strip as a row under the preview (the default) or as a column at the start edge.
     pub fn orientation(mut self, orientation: StripOrientation) -> Self {
         self.orientation = orientation;
         self
