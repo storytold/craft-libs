@@ -26,7 +26,7 @@ use super::{
     PRESET_DECIMALS, SIZE_PRESETS, TRACKING_RANGE,
 };
 #[cfg(feature = "font-picker")]
-use craft_font_manager::picker::FontPicker;
+use craft_font_manager::picker::{FontPick, FontPicker};
 
 /// The unit the length fields of a pattern show their numbers in.
 pub(crate) struct Lengths<'u> {
@@ -933,6 +933,9 @@ pub(crate) struct FamilyField {
     pub picker: Option<egui::Id>,
     /// The key of the host row run in the open list; a host pick is never a family edit.
     pub host_picked: Option<String>,
+    /// How the picker picked the family or the host row in this pass.
+    #[cfg(feature = "font-picker")]
+    pub picked_by: Option<FontPick>,
 }
 
 /// The family field of the character controls, the style options and the type bar: the font picker in a
@@ -1024,6 +1027,7 @@ pub(crate) fn family_field_keyed(
             rested: out.rested,
             picker: Some(id),
             host_picked: out.host_picked,
+            picked_by: out.picked_by,
         };
     }
     let entries = string_entries(families.iter().map(|name| (name.clone(), name.clone())));

@@ -393,7 +393,7 @@ fn ragged(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMove) 
         NavMove::Up => toward((0..row).rev().collect()),
         NavMove::Down => toward((row + 1..rows).collect()),
         NavMove::PageUp => toward((0..=row.saturating_sub(state.page)).rev().collect()),
-        NavMove::PageDown => toward(((row + state.page).min(rows - 1)..rows).collect()),
+        NavMove::PageDown => toward((row.saturating_add(state.page).min(rows - 1)..rows).collect()),
         NavMove::Start => moved(first_enabled(outline)),
         NavMove::End => moved(last_enabled(outline)),
     }
@@ -549,7 +549,7 @@ fn grid(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMove, mo
     // Members sit after `blanks` blank cells of the first row.
     let column = lead.saturating_add(blanks) % columns;
     let vertical = |down: bool, rows: usize| {
-        let delta = columns * rows;
+        let delta = columns.saturating_mul(rows);
         let to = if down { lead.checked_add(delta).filter(|&at| at < len) } else { lead.checked_sub(delta) };
         // A step past the last row's end lands on the last position of a shorter row only for pages.
         to.filter(|&at| selectable(outline, at))

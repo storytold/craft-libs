@@ -780,6 +780,29 @@ fn the_select_bar_starts_with_the_stacking_buttons() {
     assert_eq!(names[..expected.len()], expected, "the stacking buttons come first, named by their tooltips: {names:?}");
 }
 
+/// A slice's accessible name says what its badge's icons say: "image" for the image icon and "linked" for the link
+/// icon, on a user slice as on an auto slice, and neither word without the icon.
+#[trial]
+fn a_slice_name_says_what_its_badge_icons_say() {
+    for origin in [SliceOrigin::User, SliceOrigin::Auto] {
+        for (image, link) in [(false, false), (true, false), (false, true), (true, true)] {
+            let id = (origin != SliceOrigin::Auto).then_some(1);
+            let slices = vec![SliceItem::new(1, id, Rect::new(40.0, 40.0, 140.0, 120.0), origin).image_icon(image).link_icon(link)];
+            let mut tool = SliceTool::new();
+            tool.mode(SliceMode::Select).items(&slices);
+            let mut board = ToolFixture::with_view("Slices", tool, view, move |ui, body| {
+                SliceOverlay::new("Slices", &slices).pick(true).show_at(ui, body.rect);
+            });
+            let fixture = board.fixture();
+            let tree = fixture.tree();
+            let names: Vec<_> = fixture.by_role(Role::BUTTON).iter().filter_map(|target| access::name(tree, target.node)).collect();
+            let [name] = names[..] else { panic!("{origin:?}: one slice, one button: {names:?}") };
+            let says = |word: &str| name.split(", ").any(|part| part == word);
+            assert_eq!((says("image"), says("linked")), (image, link), "{origin:?}: {name}");
+        }
+    }
+}
+
 /// The names a screen reader reads for the nodes of `role` in the shown Divide Slice dialog, in tree order.
 fn divide_names(divide: DivideSlices, role: Role) -> Vec<String> {
     let host = Rc::new(RefCell::new(DialogHost::new()));

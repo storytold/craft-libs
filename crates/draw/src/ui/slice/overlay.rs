@@ -45,6 +45,31 @@ const HANDLE_PARTS: [PartKey; 8] = [
 /// A layer slice's mark after its number, as a share of the number's height.
 const LAYER_MARK: f32 = 0.45;
 
+/// A badge icon's side, as a share of the number's height.
+const ICON_SIDE: f32 = 0.7;
+
+/// The space before a badge icon, as a share of the number's height.
+const ICON_GAP: f32 = 0.3;
+
+/// The image icon in `room`: a frame around a hill and a dot above its slope.
+fn image_icon(draw: &Draw<'_>, room: Rect, color: StyleColor) {
+    let frame = Rect::from_center_size(room.center(), Vec2::new(room.width(), room.height() * 0.8));
+    draw.stroke(&PaintShape::Rect(frame, CornerRadius::ZERO), StrokeWidth::Hairline, color);
+    let at = |x: f32, y: f32| frame.min + Vec2::new(frame.width() * x, frame.height() * y);
+    draw.fill(&PaintShape::Polygon(vec![at(0.15, 0.85), at(0.45, 0.35), at(0.85, 0.85)]), color);
+    draw.fill(&PaintShape::Circle(at(0.72, 0.3), room.width() * 0.09), color);
+}
+
+/// The link icon in `room`: two rounded links, one caught in the other.
+fn link_icon(draw: &Draw<'_>, room: Rect, color: StyleColor) {
+    let size = Vec2::new(room.width() * 0.62, room.height() * 0.44);
+    let radius = CornerRadius::same((size.y / 2.0) as u8);
+    for x in [room.left(), room.right() - size.x] {
+        let link = Rect::from_min_size(Pos2::new(x, room.center().y - size.y / 2.0), size);
+        draw.stroke(&PaintShape::Rect(link, radius), StrokeWidth::Hairline, color);
+    }
+}
+
 /// Dash only the visible part of each edge. Keep axis-aligned dots on fixed screen pixels,
 /// and preserve the perimeter phase on rotated outlines when they are partly clipped.
 fn dotted_outline(draw: &Draw<'_>, quad: &[Pos2], clip: Rect, pixels_per_point: f32, color: DataColor) {
@@ -216,7 +241,9 @@ fn slice_badge(screen: Rect, size: Vec2, inset: f32) -> Option<Rect> {
 /// - Every slice is painted: a line inside the edge in the slice colour, each selected slice in the selected colour,
 ///   auto slices dashed at a share of the slice colour (under [`hide_auto`](Self::hide_auto) only the selected one).
 ///   A badge with the slice's two-digit number sits at the top left corner of every slice that holds it on screen; a
-///   layer slice's badge carries a small square after the number.
+///   layer slice's badge carries a small square after the number, and a slice that asks for them
+///   ([`SliceItem::image_icon`], [`SliceItem::link_icon`]) an image icon and a link icon, which count in the room the
+///   badge needs; a slice too small for them leaves out the link icon, then the image icon, before the badge.
 /// - With [`pick`](Self::pick) each pickable slice is a part: stored slices over auto slices, the latest on top,
 ///   hidden auto slices none. The slices are one Tab stop. A click selects the slice (Shift adds or removes it under
 ///   [`SliceRules::multi_select`]); a drag on a user slice moves the whole slice, also when the press hit a covered
@@ -654,11 +681,28 @@ impl Component for SliceOverlay<'_> {
                 let text = number_text(format, item.number);
                 let run = TextRun::new(text).role(TypeRole::Caption).color(style.text);
                 let layout = draw.layout(&run, f32::INFINITY);
+                let height = layout.size().y;
                 let layer = item.origin == SliceOrigin::Layer;
-                let mark = if layer { layout.size().y * LAYER_MARK } else { 0.0 };
-                let gap = mark;
-                let size = Vec2::new(layout.size().x + gap + mark, layout.size().y) + Vec2::splat(style.gap) * 2.0;
-                let Some(badge) = slice_badge(screen, size, style.gap) else { continue };
+                // What follows the number, each as (the space before it, its width): the layer mark, then the icons.
+                let mark = height * LAYER_MARK;
+                let icon = (height * ICON_GAP, height * ICON_SIDE);
+                let mut marks = [(layer, (mark, mark)), (item.image_icon, icon), (item.link_icon, icon)];
+                // The badge with what its slice holds: an icon is left out, the last one first, before the number is.
+                let fit = loop {
+                    let after: f32 = marks.iter().filter(|(shown, _)| *shown).map(|(_, (gap, width))| gap + width).sum();
+                    let size = Vec2::new(layout.size().x + after, height) + Vec2::splat(style.gap) * 2.0;
+                    if let Some(badge) = slice_badge(screen, size, style.gap) {
+                        break Some(badge);
+                    }
+                    let [_, (image, _), (link, _)] = &mut marks;
+                    if !std::mem::take(link) && !std::mem::take(image) {
+                        break None;
+                    }
+                };
+                let Some(badge) = fit else {
+                    continue;
+                };
+                let [(_, layer_mark), (image, _), (link, _)] = marks;
                 let fill = if auto {
                     style.auto_fill.egui()
                 } else if selected {
@@ -669,9 +713,19 @@ impl Component for SliceOverlay<'_> {
                 draw.data_fill(&PaintShape::Rect(badge, CornerRadius::same(style.radius as u8)), DataColor::new(fill));
                 let origin = badge.min + Vec2::splat(style.gap);
                 draw.galley(origin, &layout);
+                let mut x = origin.x + layout.size().x;
+                let mut room = |(gap, width): (f32, f32)| {
+                    x += gap + width;
+                    Rect::from_center_size(Pos2::new(x - width / 2.0, origin.y + height / 2.0), Vec2::splat(width))
+                };
                 if layer {
-                    let centre = Pos2::new(origin.x + layout.size().x + gap + mark / 2.0, origin.y + layout.size().y / 2.0);
-                    draw.fill(&PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(mark)), CornerRadius::ZERO), style.text);
+                    draw.fill(&PaintShape::Rect(room(layer_mark), CornerRadius::ZERO), style.text);
+                }
+                if image {
+                    image_icon(&draw, room(icon), style.text);
+                }
+                if link {
+                    link_icon(&draw, room(icon), style.text);
                 }
             }
         }
@@ -705,7 +759,13 @@ impl Component for SliceOverlay<'_> {
                 SliceOrigin::Auto => &words.auto,
                 SliceOrigin::Layer => &words.layer,
             };
-            let name = words.slice.fill(&[
+            let template = match (item.image_icon, item.link_icon) {
+                (false, false) => &words.slice,
+                (true, false) => &words.image_slice,
+                (false, true) => &words.linked_slice,
+                (true, true) => &words.linked_image_slice,
+            };
+            let name = template.fill(&[
                 ("number", &number_text(format, item.number)),
                 ("origin", origin.as_str()),
                 ("width", &count(item.rect.width())),

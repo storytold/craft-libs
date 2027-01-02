@@ -195,13 +195,11 @@ pub(crate) struct Memory {
     /// The latest press of any button, until it moves past slop: where, when, its place in the click run and the
     /// modifiers held with it.
     last_press: Option<(Pos2, f64, u32, Mods)>,
-    /// The latest primary press, kept also once it moves past slop: where it went down in the viewport, and when
-    /// ([`press_viewport_origin`]).
-    latest_press: Option<(Pos2, f64)>,
     /// The number of the running click run, which the next press of any button that starts a run raises by one.
     click_run: u64,
-    /// The primary presses of the running pass and the two before them. A press can report its `Down` a pass late, when
-    /// another button may have started a new run: a press keeps the run it went down in.
+    /// The primary presses of the running pass and the two before them, kept also once they move past slop. A press can
+    /// report its `Down` a pass late, when another button may have started a new run elsewhere: a press keeps the run it
+    /// went down in, and egui's widgets there.
     primary_presses: SmallVec<[PrimaryPress; 4]>,
     /// The latest press on each target that acts on double clicks ([`presses_on`]), for the runs of `primary_presses`.
     /// One press can count for several targets: a container's surface and that of one inside it.
@@ -503,6 +501,11 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     if drag::runs_elsewhere(ctx, viewport) {
         read.pos = drag::cross_window_pointer(ctx, viewport);
     }
+    // Where a popup window opened from this one lies over it, the pointer is the popup's, also when the window system
+    // reports its moves here. A press stays with the window it began in until its button is up.
+    if read.buttons.is_empty() && read.releases.is_empty() && read.hover.is_some_and(|at| crate::runtime::windows::under_popup(ctx, viewport, at)) {
+        read.hover = None;
+    }
     let wheel = input::wheel_read(ctx, WHEEL_LINE_POINTS, WHEEL_PAGE_POINTS);
     let hits = input::hit_targets(ctx);
     let (any_pressed, egui_origin) = input::held_press_read(ctx);
@@ -534,6 +537,9 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
             }
         }
         memory.position_changed = position_changed.then_some(pass_nr);
+        if read.primary_pressed || other_pressed {
+            memory.press_targets = PressTargets { click: hits.0, drag: hits.1 };
+        }
         let mut events = read.events.clone();
         // Every button's press runs on the click run, as a click of any button did in the old apps: a middle-button pan
         // click between two clicks makes the second a triple click. Only a primary press carries its count.
@@ -552,8 +558,8 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                         memory.secondary_origin = Some(*pos);
                     }
                     if *button == PointerButton::Primary {
-                        memory.primary_presses.push(PrimaryPress { time: *time, clicks: counted, run: memory.click_run });
-                        memory.latest_press = Some((*pos, *time));
+                        let (run, targets) = (memory.click_run, memory.press_targets);
+                        memory.primary_presses.push(PrimaryPress { at: *pos, time: *time, clicks: counted, run, targets });
                         // H0 ends this pass's input at its first press, so no later button can replace this down's modifiers.
                         memory.primary_press_mods = Some(press_mods);
                         *clicks = counted;
@@ -578,9 +584,6 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                 }
                 _ => {}
             }
-        }
-        if read.primary_pressed || other_pressed {
-            memory.press_targets = PressTargets { click: hits.0, drag: hits.1 };
         }
         for released in &read.releases {
             memory.release_mods.keep(*released);
@@ -831,13 +834,15 @@ struct TargetPress {
     run: u64,
 }
 
-/// A primary press as the pointer read it: when it went down, its place in its click run, and the run's number
-/// ([`Memory::click_run`]).
+/// A primary press as the pointer read it: where it went down in the viewport, when, its place in its click run, the
+/// run's number ([`Memory::click_run`]), and egui's widgets there.
 #[derive(Clone, Copy)]
 struct PrimaryPress {
+    at: Pos2,
     time: f64,
     clicks: u32,
     run: u64,
+    targets: PressTargets,
 }
 
 impl Memory {
@@ -850,10 +855,16 @@ impl Memory {
         target_presses.retain(|before| primary_presses.iter().any(|press| press.run == before.run));
     }
 
+    /// The primary press `start` as the pointer read it, while `primary_presses` holds it. A press that another target
+    /// handed over counts as one click, so only its time tells it.
+    fn primary_press(&self, start: &PressStart) -> Option<&PrimaryPress> {
+        let is = |press: &&PrimaryPress| press.time == start.time && (start.handed || press.clicks == start.clicks);
+        self.primary_presses.iter().rfind(is).filter(|_| start.button == PointerButton::Primary)
+    }
+
     /// The click run the primary press `start` went down in.
     fn run_of(&self, start: &PressStart) -> u64 {
-        let read = self.primary_presses.iter().rfind(|press| press.time == start.time && press.clicks == start.clicks);
-        read.map_or(self.click_run, |press| press.run)
+        self.primary_press(start).map_or(self.click_run, |press| press.run)
     }
 }
 
@@ -928,11 +939,22 @@ fn hovers_part(ctx: &Context, root: Id, part: PartRef, at: Pos2) -> bool {
     hover_at(ctx, root, at).is_some_and(|hit| hit.owner == root && hit.part == Some(part))
 }
 
+/// [`Memory::primary_press`] in the running viewport. A press that comes in one frame with the release before it reports
+/// its `Down` a frame later, when a press of another button can have followed.
+fn primary_press_of(ctx: &Context, start: PressStart) -> Option<PrimaryPress> {
+    PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.primary_press(&start).copied())
+}
+
 /// Where `start` went down in the running viewport's coordinates. A member of a transformed body reads its press in the
-/// body's own coordinates. A press that is not the viewport's latest primary one gives its `origin` as it is.
+/// body's own coordinates. A press that is not one of the viewport's latest primary ones gives its `origin` as it is.
 pub(crate) fn press_viewport_origin(ctx: &Context, start: PressStart) -> Pos2 {
-    let latest = PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.latest_press);
-    latest.filter(|(_, time)| *time == start.time).map_or(start.origin, |(at, _)| at)
+    primary_press_of(ctx, start).map_or(start.origin, |press| press.at)
+}
+
+/// egui's click and drag widgets where `start` went down. A press that is not one of the viewport's latest primary ones
+/// gives those of the latest press of any button.
+pub(crate) fn targets_of(ctx: &Context, start: PressStart) -> PressTargets {
+    primary_press_of(ctx, start).map_or_else(|| pass_pointer(ctx).press_targets, |press| press.targets)
 }
 
 /// Whether `press` is the second press of a double click on `target`: it goes down there, and so did the press before it
@@ -954,7 +976,7 @@ pub(crate) fn second_press_on(ctx: &Context, target: Id, start: PressStart) -> b
     if start.button != PointerButton::Primary {
         return false;
     }
-    let targets = pass_pointer(ctx).press_targets;
+    let targets = targets_of(ctx, start);
     if foreign_drag_only(ctx, targets) {
         return false;
     }
@@ -1482,9 +1504,10 @@ fn layer_at_in(ctx: &Context, viewport: ViewportId, at: Pos2) -> Option<Layer> {
 }
 
 /// Whether a pointer move from `from` to `to` in `viewport`, with no button held, needs a pass, judged on the last
-/// finished pass: when the pointer comes in, a drag runs, either point lies in a rect that follows the pointer, or the
-/// layer, egui's widgets or the component shapes under the two points differ. Equal answers mean no hover, cursor or
-/// part under the pointer changes, so the frame would look the same; the move stays in egui's input for the next pass.
+/// finished pass: when the pointer comes in, a drag runs, either point lies in a rect that follows the pointer, a popup
+/// window opened from this one lies over one of the points only, or the layer, egui's widgets or the component shapes
+/// under the two points differ. Equal answers mean no hover, cursor or part under the pointer changes, so the frame would
+/// look the same; the move stays in egui's input for the next pass.
 pub fn move_needs_pass(ctx: &Context, viewport: ViewportId, from: Option<Pos2>, to: Pos2) -> bool {
     let Some(from) = from else { return true };
 
@@ -1500,7 +1523,8 @@ pub fn move_needs_pass(ctx: &Context, viewport: ViewportId, from: Option<Pos2>, 
             return follows;
         }
 
-        ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to) || shapes_changed(ctx, viewport, from, to)
+        let covered = |at: Pos2| crate::runtime::windows::under_popup(ctx, viewport, at);
+        covered(from) != covered(to) || ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to) || shapes_changed(ctx, viewport, from, to)
     })
 }
 

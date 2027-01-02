@@ -6,7 +6,7 @@ use craft_ui::contract::{Entry, Role, Show as _};
 use craft_ui::pickers::ComboBox;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
-use egui::{Key, Modifiers, Pos2, Ui};
+use egui::{Event, Key, Modifiers, Pos2, Ui};
 
 const FAMILIES: [&str; 3] = ["Garamond", "Georgia", "Arial"];
 
@@ -16,9 +16,11 @@ fn combo(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// The combo box that stores the last preview change it reported and how many passes reported one; with `twice` set,
-/// every frame runs two passes.
+/// every frame runs two passes. The option Garamond has the text `label` as its label.
 fn previewing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let options: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), *family)).collect();
+    let garamond = data.value("label", "Garamond".to_owned()).clone();
+    let label = |family: &str| if family == "Garamond" { garamond.clone() } else { family.to_owned() };
+    let options: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), label(family))).collect();
     let shown = ComboBox::new("Font", data.bind("font", "Arial".to_owned()), &options).show(ui);
     if shown.preview != Preview::Unchanged {
         *data.value("reports", 0_u32) += 1;
@@ -146,6 +148,99 @@ fn keys_in_the_open_list_put_the_option_in_and_escape_puts_the_typed_text_back()
     fixture.settle();
     assert!(!list_open(&mut fixture), "Escape closes the list");
     assert_eq!(font(&mut fixture), "G", "and puts back the typed text");
+}
+
+/// An option the pointer went to leaves the field's text alone when the app takes it out of the open list. The option now
+/// under the pointer previews, and its preview ends when the pointer leaves the rows. An option the keys put in the field
+/// gives way there to the one in its place.
+#[trial]
+fn an_option_that_leaves_the_open_list_puts_no_other_in_the_field() {
+    fn shrinking(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        let gone = data.value("gone", String::new()).clone();
+        let options = FAMILIES.iter().filter(|family| **family != gone).map(|family| Entry::new((*family).to_owned(), *family));
+        let options: Vec<Entry<String>> = options.collect();
+        let shown = ComboBox::new("Font", data.bind("font", "Garamond".to_owned()), &options).show(ui);
+        if shown.preview != Preview::Unchanged {
+            *data.value("preview", Preview::<String>::Unchanged) = shown.preview.clone();
+        }
+        shown.edit.into()
+    }
+
+    let mut fixture = Fixture::story(&Story::new("combo_shrinking", shrinking));
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    let point_at = |fixture: &mut Fixture, family: &str| {
+        let row = fixture.by_label(family).expect("the option's row").center();
+        fixture.frame(vec![moved(row)]);
+        fixture.settle();
+        assert_eq!(preview(fixture), Preview::Shows(family.to_owned()), "the pointer is on {family}");
+    };
+    let leaves = |fixture: &mut Fixture, family: &str| {
+        *fixture.data().value("gone", String::new()) = family.to_owned();
+        fixture.settle();
+        assert!(list_open(fixture) && fixture.by_label(family).is_none(), "{family} left the open list");
+    };
+    let comes_back = |fixture: &mut Fixture| {
+        fixture.data().value("gone", String::new()).clear();
+        fixture.settle();
+    };
+    let pointer_leaves = |fixture: &mut Fixture| {
+        fixture.frame(vec![Event::PointerGone]);
+        fixture.settle();
+        assert_eq!(preview(fixture), Preview::Ended, "a preview of the pointer's ends with it");
+    };
+    point_at(&mut fixture, "Georgia");
+    leaves(&mut fixture, "Georgia");
+    assert_eq!(preview(&mut fixture), Preview::Shows("Arial".to_owned()), "the pointer is on Arial now");
+    pointer_leaves(&mut fixture);
+    comes_back(&mut fixture);
+
+    point_at(&mut fixture, "Arial");
+    pointer_leaves(&mut fixture);
+    leaves(&mut fixture, "Arial");
+    assert_eq!(font(&mut fixture), "Garamond", "the last option leaves, and the field keeps its text");
+    assert_eq!(preview(&mut fixture), Preview::Ended, "no pointer and no key is on an option");
+    comes_back(&mut fixture);
+
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(font(&mut fixture), "Arial", "the key puts the option it reaches in the field");
+    leaves(&mut fixture, "Arial");
+    assert_eq!(font(&mut fixture), "Georgia", "the keys' option gives way to the one in its place");
+}
+
+/// The combo box of `previewing` with "G" typed, whose open list shows Garamond and Georgia.
+fn with_g_typed() -> Fixture {
+    let mut fixture = Fixture::story(&Story::new("combo_left_out", previewing));
+    fixture.settle().key(Key::Tab, Modifiers::NONE).key(Key::A, Modifiers::COMMAND).type_text("G").settle();
+    fixture
+}
+
+/// The preview of an option that an arrow key reached ends when the text typed over it leaves the option out of the list.
+#[trial]
+fn text_typed_over_an_option_the_keys_reached_ends_its_preview() {
+    let mut fixture = with_g_typed();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(preview(&mut fixture), Preview::Shows("Georgia".to_owned()), "the key reaches Georgia");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("Ga").settle();
+    assert!(list_open(&mut fixture) && fixture.by_label("Georgia").is_none(), "Georgia left the open list");
+    assert_eq!((preview(&mut fixture), font(&mut fixture)), (Preview::Ended, "Ga".to_owned()), "the typed text stays");
+}
+
+/// The option under the pointer leaves the list with a new label that the typed text does not match. The option that takes
+/// its place there is previewed, and the field keeps the typed text.
+#[trial]
+fn an_option_that_leaves_with_a_new_label_gives_its_preview_to_the_one_in_its_place() {
+    let mut fixture = with_g_typed();
+    let garamond = fixture.by_label("Garamond").expect("the Garamond row").center();
+    fixture.frame(vec![moved(garamond)]).settle();
+    assert_eq!(preview(&mut fixture), Preview::Shows("Garamond".to_owned()), "the pointer is on Garamond");
+    *fixture.data().value("label", String::new()) = "Arno".to_owned();
+    fixture.settle();
+    assert!(list_open(&mut fixture) && fixture.by_label("Arno").is_none(), "the option left the open list");
+    assert_eq!((preview(&mut fixture), font(&mut fixture)), (Preview::Shows("Georgia".to_owned()), "G".to_owned()), "Georgia is there now");
 }
 
 /// One Enter picks the option the keys put in the field and closes the list, whether the text before it was typed or not.

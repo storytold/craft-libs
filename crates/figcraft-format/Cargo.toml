@@ -16,3 +16,6 @@ serde_json = { workspace = true }
 craft-zip = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+craft-zip = { workspace = true, features = ["test-support"] }
