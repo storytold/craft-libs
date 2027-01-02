@@ -49,6 +49,24 @@ pub(crate) enum Route {
     Gdi,
 }
 
+/// Whether the installed driver of the queue `name` renders XPS itself, as `read` answers for that
+/// name. `read` gives `None` when the queue's driver is not installed on this computer. The answer
+/// is `None` then, when `read` fails, and when `name` is not one of `queues`, which is settled
+/// without calling `read`.
+pub(crate) fn installed_xps_driver<'a>(
+    name: &str,
+    queues: impl IntoIterator<Item = &'a str>,
+    read: impl FnOnce(&str) -> std::io::Result<Option<bool>>,
+) -> Option<bool> {
+    if !queues.into_iter().any(|queue| queue == name) {
+        return None;
+    }
+    read(name).unwrap_or_else(|error| {
+        log::debug!("printing: the driver of {name} can't be read: {error}");
+        None
+    })
+}
+
 /// The path for `requested` on a queue whose driver renders XPS itself (`Some(true)`), does not
 /// (`Some(false)`), or could not be asked (`None`). [`WindowsRoute::GdiRaster`] is refused, with
 /// nothing sent, unless the driver is known not to render XPS.
@@ -117,6 +135,30 @@ pub(crate) mod tests {
         for xps_driver in [Some(true), Some(false), None] {
             assert_eq!(route(WindowsRoute::Xps, xps_driver), Ok(Route::Xps), "{xps_driver:?}");
         }
+    }
+
+    /// A driver that is not installed has no answer, and a name that is not listed exactly is not
+    /// asked about.
+    #[trial]
+    fn only_the_installed_driver_of_a_listed_queue_is_read() {
+        let queues = ["Office", r"\\server\Büro 2"];
+        let unreadable = || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        for name in queues {
+            for (read, expected) in [(Ok(Some(true)), Some(true)), (Ok(Some(false)), Some(false)), (Ok(None), None), (unreadable(), None)] {
+                let text = format!("{name}: {read:?}");
+                let mut asked = Vec::new();
+                let answer = installed_xps_driver(name, queues, |name| {
+                    asked.push(name.to_owned());
+                    read
+                });
+                assert_eq!(answer, expected, "{text}");
+                assert_eq!(asked, [name], "{text}");
+            }
+        }
+        for name in ["", " ", "office", "Office ", r"\\server\Other"] {
+            assert_eq!(installed_xps_driver(name, queues, |name| panic!("{name:?} was asked about")), None, "{name:?}");
+        }
+        assert_eq!(installed_xps_driver("Office", [], |name| panic!("{name:?} was asked about")), None);
     }
 
     #[trial]
