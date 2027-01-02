@@ -1,0 +1,14 @@
+[package]
+name = "craft-live-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "A durable relay behind craft-live's Session: a versioned wire envelope for Command, Crdt and Frame, a journal, and the replay tail a reconnecting peer receives"
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-live = { path = "../live" }

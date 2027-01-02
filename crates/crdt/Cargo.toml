@@ -1,0 +1,14 @@
+[package]
+name = "craft-crdt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "RGA text behind craft-live's Texts boundary: ordered concurrent inserts, tombstones and idempotent replay"
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-live = { path = "../live" }

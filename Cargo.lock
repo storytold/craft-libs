@@ -2996,6 +2996,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-crdt"
+version = "0.1.0"
+dependencies = [
+ "craft-live",
+]
+
+[[package]]
 name = "craft-crw"
 version = "0.1.0"
 dependencies = [
@@ -4396,6 +4403,17 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "serde_json",
+]
+
+[[package]]
+name = "craft-live"
+version = "0.1.0"
+
+[[package]]
+name = "craft-live-relay"
+version = "0.1.0"
+dependencies = [
+ "craft-live",
 ]
 
 [[package]]
