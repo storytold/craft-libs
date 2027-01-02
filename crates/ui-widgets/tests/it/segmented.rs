@@ -550,3 +550,62 @@ fn only_the_accent_look_at_high_contrast_changes_a_picked_segments_edge() {
     let own_pressed = edges(picked_row(ActiveLook::Accent, Some(ActiveLook::Pressed), false), Mode::Dark, Contrast::High);
     assert_eq!(own_pressed.picked, [own_pressed.control], "a text segment whose own look is the pressed one");
 }
+
+/// A framed strip's segments touch, so one line can go round them all; an unframed one keeps the item gap.
+#[trial]
+fn a_framed_strips_segments_touch() {
+    for framed in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let entries = [Entry::new(0_u8, "One"), Entry::new(1_u8, "Two")];
+            let strip = Segmented::new("Pick", Bind::given(0_u8), &entries);
+            let _ = if framed { strip.framed() } else { strip }.show(ui);
+        });
+        fixture.room(Vec2::new(300.0, 80.0)).settle();
+        let rect = |name: &str| fixture.by_label(name).expect("a segment").rect;
+        let apart = rect("Two").left() - rect("One").right();
+        assert_eq!(apart < 0.5, framed, "framed {framed}: {apart} apart");
+    }
+}
+
+/// The solid outlines among `shapes`.
+fn solid_outlines(shapes: &[egui::Shape]) -> Vec<Rect> {
+    shapes
+        .iter()
+        .flat_map(|shape| match shape {
+            egui::Shape::Vec(inner) => solid_outlines(inner),
+            egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => vec![rect.rect],
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// A framed strip that wraps has a line round each of its rows, none round the room beside a shorter one.
+#[trial]
+fn a_wrapped_framed_strip_outlines_each_row() {
+    let mut fixture = Fixture::new(|ui| {
+        let entries: Vec<Entry<u8>> = (0..).zip(NAMES).map(|(at, name)| Entry::new(at, name)).collect();
+        let _ = Segmented::new("Mode", Bind::given(0u8), &entries).framed().show(ui);
+    });
+    fixture.room(Vec2::new(ROOM, 200.0)).settle();
+    let rects: Vec<Rect> = NAMES.iter().map(|name| fixture.by_label(name).expect("a segment").rect).collect();
+    let (first, last) = (rects[0], rects[rects.len() - 1]);
+    let right = rects.iter().map(|rect| rect.right()).fold(0.0, f32::max);
+    assert!(last.top() > first.top() && last.right() < right - 4.0, "premise: it wraps and the last row is the shorter: {rects:?}");
+    let beside = Pos2::new(right - 2.0, last.center().y);
+    let outlines = solid_outlines(&fixture.frame_shapes());
+    assert!(!outlines.iter().any(|line| line.contains(beside)), "{beside:?} is inside a line: {outlines:?}");
+}
+
+/// At high contrast the line of a disabled framed strip is broken, as the edges of disabled controls are.
+#[trial]
+fn a_disabled_framed_strip_has_no_solid_line_at_high_contrast() {
+    let mut fixture = Fixture::new(|ui| {
+        let entries = [Entry::new(0_u8, "One"), Entry::new(1_u8, "Two")];
+        let _ = Segmented::new("Pick", Bind::given(0_u8), &entries).framed().enabled(false).show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 80.0)).theme(craft_theme::Mode::Dark, craft_theme::Contrast::High).settle();
+    let rect = |name: &str| fixture.by_label(name).expect("a segment").rect;
+    let whole = rect("One").union(rect("Two")).shrink(1.0);
+    let outlines = solid_outlines(&fixture.frame_shapes());
+    assert!(!outlines.iter().any(|line| line.contains_rect(whole)), "a solid line goes round the strip: {outlines:?}");
+}
