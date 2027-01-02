@@ -25,6 +25,8 @@ ui = ["dep:craft-behavior", "dep:craft-theme", "dep:craft-ui", "dep:egui"]
 screen-testing = ["ui", "craft-ui/testing"]
 
 [dependencies]
+# Inflating the print-ready PDF's cross-reference and object streams (src/sheets.rs).
+miniz_oxide = "0.9"
 craft-behavior = { workspace = true, optional = true }
 # The Windows ANSI letters in a PPD's names (src/ppd_names.rs).
 craft-codepage = { workspace = true }
@@ -90,8 +92,6 @@ winsafe = { version = "0.0.29", default-features = false, features = ["winspool"
 tempfile = "3"
 # Reading the PrintTicket and PrintCapabilities the driver hands back.
 roxmltree = "0.21"
-# Inflating the print-ready PDF's cross-reference and object streams (src/sheets.rs).
-miniz_oxide = "0.9"
 
 [target.'cfg(unix)'.dependencies]
 # Structured CUPS ipptool output, including IPP media collections.

@@ -5107,6 +5107,17 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   that glyph instead of drawing the letters apart. The app supplies the font's ToUnicode entries and ranges.
 - Moved from PdfCraft's text editing (pdfcraft#2509, pdfcraft#10910).
 
+### craft-print: a recording target for print tests without a printer
+
+- New `record::Recorder`, a `spool::SpoolBackend` that keeps each submitted job instead of sending it:
+  the PDF, the job settings, the page sizes and the sheet plan (collation, and the blank back an odd
+  two-sided set ends on). A recording is what the application submitted, not what a driver or a printer
+  did. It keeps no queue name, job title or driver-dialog bytes, and only page-layout option values.
+  A job the recorder has no room for (256 jobs or 512 MiB) is refused before its PDF is copied or read.
+  Each receipt names its recording (`submission::JobId::Recorded`, read back with `Recorder::recording`),
+  and reads share the kept recordings (`Arc<Recording>`) instead of copying their PDFs.
+  Additive; the page reader and `miniz_oxide` now build on every platform.
+
 ### craft-ui: a right click on a dock tab behind the shown one keeps the shown panel
 
 - With `DockConfig::tab_context_menu`, a right click on a docked or floating tab that is not the shown one opens that panel's menu,
