@@ -289,7 +289,7 @@ is removed when `duplex` is `Some`, and its color when grayscale is on. A graysc
 opens on grey (the grey option the driver lists, and a monochrome DEVMODE), and its settings
 are converted with their public color (`dmColor`) set to monochrome, so a vendor's own color
 mode kept in them cannot print the job in color; with the `pdf-rewrite` feature a driver that offers
-grey and still returns the job's ticket in color is refused, even when the pages were already made
+grey and still returns the job's ticket in color is refused, unless the pages were already made
 grey (`grey_pages`). Without the feature the job prints in the colour the driver keeps, and the
 receipt says so.
 The dialog does not open on the job's two-sided choice, so when the job later leaves that choice

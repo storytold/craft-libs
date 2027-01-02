@@ -586,18 +586,46 @@ fn a_driver_that_keeps_color_can_only_print_grayscale_when_the_pages_are_gray() 
     let color = asked.replace("psk:Monochrome", "psk:Color");
     let dropped = without(&asked, "PageOutputColor");
     let offers_grey = capabilities_xml(true, COLOR, COLLATE);
-    assert!(!verify_chosen_grey(&asked, &offers_grey, &gray).unwrap());
-    assert!(!verify_chosen_grey(&asked.replace("psk:Monochrome", "psk:Grayscale"), &offers_grey, &gray).unwrap());
+    assert!(!verify_chosen_grey(&asked, &offers_grey, &gray, true).unwrap());
+    assert!(!verify_chosen_grey(&asked.replace("psk:Monochrome", "psk:Grayscale"), &offers_grey, &gray, true).unwrap());
     for xml in [&color, &dropped] {
-        assert!(verify_chosen_grey(xml, &offers_grey, &gray).unwrap());
-        let refused = verify_chosen_grey(xml, &offers_grey, &unprepared);
+        assert!(verify_chosen_grey(xml, &offers_grey, &gray, true).unwrap());
+        let refused = verify_chosen_grey(xml, &offers_grey, &unprepared, true);
         assert!(matches!(&refused, Err(Error::Spool(m)) if m.contains("nothing was sent")), "{refused:?}");
         assert!(verify_job_options(xml, &gray, 3, offered(&offers_grey)).is_ok());
         assert!(verify_job_options(xml, &unprepared, 3, offered(&offers_grey)).is_err());
-        assert!(!verify_chosen_grey(xml, &capabilities_xml(true, &["psk:Color"], COLLATE), &gray).unwrap());
-        assert!(!verify_chosen_grey(xml, &offers_grey, &Job::default()).unwrap());
+        assert!(!verify_chosen_grey(xml, &capabilities_xml(true, &["psk:Color"], COLLATE), &gray, true).unwrap());
+        assert!(!verify_chosen_grey(xml, &offers_grey, &Job::default(), true).unwrap());
+        // Without the rewrites nothing is refused for the dropped request: the job prints in the
+        // colour the driver kept and says nothing was made grey.
+        assert!(!verify_chosen_grey(xml, &offers_grey, &unprepared, false).unwrap());
+        assert!(grey_note(xml, &offers_grey, &unprepared, false).is_ok());
+        assert!(grey_note(xml, &offers_grey, &unprepared, true).is_err(), "with the rewrites it is refused");
     }
 }
+
+/// Without the `pdf-rewrite` feature a grayscale job is never refused for the colour its driver
+/// keeps, whether or not it has saved driver settings and whether or not it asks for grey. Only a
+/// ticket that names colour gets the colour note; a job that asks for no grey gets none.
+#[trial]
+fn without_the_rewrites_a_grayscale_job_is_never_refused_for_its_colour() {
+    let gray = Job { grayscale: true, ..Job::default() };
+    let offers_grey = capabilities_xml(true, COLOR, COLLATE);
+    let color = ticket_xml(&gray, false).replace("psk:Monochrome", "psk:Color");
+    let dropped = without(&ticket_xml(&gray, false), "PageOutputColor");
+    // Saved settings that keep colour, the request for grey dropped: noted, not refused.
+    assert_eq!(grey_note(&color, &offers_grey, &gray, false).unwrap(), GreyNote::ColorPages);
+    assert!(verify_job_options_for(&color, &gray, 1, Offered::default(), false).is_ok());
+    // A driver ticket that names no colour is not refused and makes no colour claim.
+    assert_eq!(grey_note(&dropped, &offers_grey, &gray, false).unwrap(), GreyNote::Quiet);
+    assert!(verify_job_options_for(&dropped, &gray, 1, offered(&offers_grey), false).is_ok());
+    // No grey request (saved settings only): nothing is refused and nothing is noted.
+    let plain = Job::default();
+    assert_eq!(grey_note(&color, &offers_grey, &plain, false).unwrap(), GreyNote::Quiet);
+    assert!(verify_job_options_for(&color, &plain, 1, Offered::default(), false).is_ok());
+    assert!(verify_job_options_for(&color, &plain, 1, Offered::default(), true).is_ok());
+}
+
 
 /// A `name` with more than 255 spaces around its `=`, and an `xsi` attribute with a name over
 /// 64 KiB, are respelled where their values are, not where roxmltree's `range_value` says.

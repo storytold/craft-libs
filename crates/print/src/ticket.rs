@@ -270,17 +270,21 @@ pub(crate) fn ticket_is_grey(xml: &str) -> Result<bool, Error> {
 
 /// A checked grayscale request can rely on page content only when the caller supplied gray pages
 /// and the driver won't retain its grayscale setting. Report that case to the caller, since the
-/// driver still controls toner and accounting. Otherwise dropping a supported request is an error.
-pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &Job) -> Result<bool, Error> {
+/// driver still controls toner and accounting. Otherwise, with the `rewrites` (the `pdf-rewrite`
+/// feature), dropping a supported request is an error; without them the pages are not converted,
+/// so the job prints in the colour the driver kept and `false` says nothing was made grey.
+pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &Job, rewrites: bool) -> Result<bool, Error> {
     if !job.grayscale || offered(capabilities_xml).grey != Some(true) || ticket_is_grey(validated)? {
         return Ok(false);
     }
     if job.grey_pages {
         Ok(true)
-    } else {
+    } else if rewrites {
         Err(spool_error(
             "the printer's driver kept the colour chosen in its dialog over this job's grayscale; nothing was sent (choose grey in the printer's Properties, or turn grayscale off)",
         ))
+    } else {
+        Ok(false)
     }
 }
 
@@ -316,12 +320,7 @@ pub(crate) fn grey_note(validated: &str, capabilities_xml: &str, job: &Job, rewr
     if let Some(note) = unconverted_colour(validated, job, rewrites, offered)? {
         return Ok(note);
     }
-    // Without the rewrites a monochrome-only printer that omitted its colour prints grey, so it is
-    // neither noted nor refused: the check below would refuse it, which this build does not do.
-    if !rewrites && job.grayscale && !job.grey_pages && offered.color == Some(false) {
-        return Ok(GreyNote::Quiet);
-    }
-    Ok(if verify_chosen_grey(validated, capabilities_xml, job)? { GreyNote::GreyPagesColorMode } else { GreyNote::Quiet })
+    Ok(if verify_chosen_grey(validated, capabilities_xml, job, rewrites)? { GreyNote::GreyPagesColorMode } else { GreyNote::Quiet })
 }
 
 /// The note for a job whose colour pages this build does not convert: a grayscale job, without

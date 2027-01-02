@@ -194,7 +194,7 @@ fn draw_on<P: Pages>(
     let grey = std::cell::Cell::new(dev_mode::grey(&ready.settings));
     let check = |settings: &rgb::DevMode, page: &rgb::Page| {
         let refused = |message: &str| rgb::PrintError::Invalid(message.to_owned());
-        keeps(job, settings).map_err(refused)?;
+        keeps(job, settings, cfg!(feature = "pdf-rewrite")).map_err(refused)?;
         // A shrunk sheet was placed inside the margins.
         let (now, then) = (page.printable, ready.page.printable);
         let margins = job.scaling == Scaling::Exact || same_paper((now.0, now.1), (then.0, then.1)) && same_paper((now.2, now.3), (then.2, then.3));
@@ -245,7 +245,7 @@ fn copy_sides(job: &Job, settings: &rgb::DevMode, driver: &impl Driver) -> Resul
 /// Whether the driver's `settings` keep what `job` asks for: its sides and color, at full size.
 /// The error says what they do not keep.
 #[cfg(any(test, windows))]
-fn keeps(job: &Job, settings: &rgb::DevMode) -> Result<(), &'static str> {
+fn keeps(job: &Job, settings: &rgb::DevMode, rewrites: bool) -> Result<(), &'static str> {
     // A driver without two-sided printing leaves the setting out.
     let kept = match (job.duplex, dev_mode::declared_duplex(settings)) {
         (_, Err(_)) => false,
@@ -257,8 +257,10 @@ fn keeps(job: &Job, settings: &rgb::DevMode) -> Result<(), &'static str> {
         return Err("the printer's driver did not keep the job's two-sided setting; nothing was sent");
     }
     let grey = dev_mode::grey(settings);
+    // Without the `pdf-rewrite` feature the pages are not converted: a driver that keeps colour
+    // prints the job in colour, which the receipt reports, rather than refusing it.
     match job.output_color() {
-        Some(OutputColor::Monochrome) if !job.grey_pages && grey != Some(true) => {
+        Some(OutputColor::Monochrome) if rewrites && !job.grey_pages && grey != Some(true) => {
             Err("the printer's driver did not keep the job's grayscale setting; nothing was sent")
         }
         Some(OutputColor::Color) if grey != Some(false) => Err("the printer's driver did not keep the job's color setting; nothing was sent"),
@@ -407,7 +409,7 @@ fn on_paper(settings: &rgb::DevMode, size: (f64, f64), job: &Job, driver: &impl 
                 if !same && !users {
                     continue;
                 }
-                if let Err(message) = keeps(job, &merged) {
+                if let Err(message) = keeps(job, &merged, cfg!(feature = "pdf-rewrite")) {
                     dropped = dropped.or(Some(message));
                 } else if same {
                     return Ok((merged, page));

@@ -552,6 +552,21 @@ fn grey_pages_in_a_drivers_color_mode_say_so_in_the_receipt() {
 }
 
 #[trial]
+fn a_dropped_grayscale_request_is_refused_only_with_the_rewrites() {
+    let gray = Job { grayscale: true, ..Job::default() };
+    let colour = settings(0x800, &[(92, 2)]);
+    let mono = settings(0x800, &[(92, 1)]);
+    // Without the `pdf-rewrite` feature the colour the driver keeps prints and the receipt says so.
+    assert!(keeps(&gray, &colour, false).is_ok(), "no rewrites: the job is not refused for its colour");
+    assert!(keeps(&gray, &colour, true).is_err(), "with the rewrites a colour that stays is refused");
+    assert!(keeps(&gray, &mono, true).is_ok(), "a driver that keeps grey");
+    // Grey pages are grey already, and a job with no grey request is not refused for colour either.
+    let grey_pages = Job { grey_pages: true, ..gray.clone() };
+    assert!(keeps(&grey_pages, &colour, true).is_ok(), "grey pages");
+    assert!(keeps(&Job::default(), &colour, true).is_ok(), "no grey request");
+}
+
+#[trial]
 fn the_receipt_names_the_color_mode_the_job_started_with() {
     let job = Job { grayscale: true, grey_pages: true, ..Job::default() };
     // `dmColor` as the driver accepted it and as it completed it last, `None` when it left it out.
