@@ -2,9 +2,11 @@
 
 use craft_wordmodel::Rgb;
 use craft_wordmodel::props::{
-    Align, Border, BorderStyle, Borders, CharProps, Highlight, LineSpacing, ParaProps, TabAlign, TabLeader, TabStop, TextColor, Underline, VertAlign,
+    Align, Border, BorderStyle, Borders, CharProps, Highlight, LineSpacing, ParaProps, TabAlign, TabLeader, TabStop, TextColor, TextFrame, Underline,
+    VertAlign,
 };
 use craft_wordmodel::styles::{Style, StyleKind, StyleSheet};
+use std::collections::HashMap;
 
 use crate::sprm::{self, Prl, Toggle};
 
@@ -53,6 +55,17 @@ const P_KEEP: u16 = 0x2405; // keep lines together
 const P_KEEP_FOLLOW: u16 = 0x2406; // keep with next
 const P_PAGE_BREAK_BEFORE: u16 = 0x2407;
 const P_OUTLVL: u16 = 0x2640;
+// Frames and drop caps ([MS-DOC] §2.6.2): the anchors, position, size, wrapping, distances from
+// the text, and the drop cap.
+const P_PC: u16 = 0x261B;
+const P_DXA_ABS: u16 = 0x8418;
+const P_DYA_ABS: u16 = 0x8419;
+const P_DXA_WIDTH: u16 = 0x841A;
+const P_WR: u16 = 0x2423;
+const P_W_HEIGHT_ABS: u16 = 0x442B;
+const P_DCS: u16 = 0x442C;
+const P_DYA_FROM_TEXT: u16 = 0x842E;
+const P_DXA_FROM_TEXT: u16 = 0x842F;
 const P_SHD80: u16 = 0x442D;
 const P_SHD: u16 = 0xC64D;
 // Paragraph borders ([MS-DOC] §2.6.2). The 80 forms carry a Brc80 (palette colour), the
@@ -524,12 +537,177 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
                 set_border(p, prl.op, b);
             }
         }
+        P_PC | P_DXA_ABS | P_DYA_ABS | P_DXA_WIDTH | P_WR | P_W_HEIGHT_ABS | P_DYA_FROM_TEXT | P_DXA_FROM_TEXT => apply_frame(p, prl),
+        // DCS: bits 0-2 the kind (1 dropped, 2 in the margin), bits 3-7 the lines.
+        P_DCS => {
+            if let Some(&b) = prl.operand.first() {
+                let (kind, lines) = (b & 7, (b >> 3) & 31);
+                if matches!(kind, 1 | 2) && lines > 0 {
+                    p.drop_cap = Some(lines.min(10));
+                    // Always set, so that a dropped cap replaces a style's one in the margin.
+                    p.drop_cap_margin = Some(kind == 2);
+                } else if kind == 0 {
+                    p.drop_cap = Some(0);
+                    p.drop_cap_margin = None;
+                    p.drop_cap_distance = None;
+                }
+            }
+        }
         _ => {}
     }
 }
 
+/// Whether `op` is a frame sprm or the drop cap's.
+fn is_frame_or_drop_cap_sprm(op: u16) -> bool {
+    matches!(op, P_PC | P_DXA_ABS | P_DYA_ABS | P_DXA_WIDTH | P_WR | P_W_HEIGHT_ABS | P_DYA_FROM_TEXT | P_DXA_FROM_TEXT | P_DCS)
+}
+
+/// Before a paragraph's own grpprl: when that changes a part of the frame or the drop cap, start
+/// from those of the paragraph's (unsettled) style, so that it keeps the rest of them.
+pub(crate) fn inherit_frame(p: &mut ParaProps, style: Option<&ParaProps>, grpprl: &[u8]) {
+    if let Some(s) = style
+        && sprm::iter(grpprl).any(|prl| is_frame_or_drop_cap_sprm(prl.op))
+    {
+        p.frame.clone_from(&s.frame);
+        p.drop_cap = s.drop_cap;
+        p.drop_cap_margin = s.drop_cap_margin;
+    }
+}
+
+/// A frame sprm changes the paragraph's frame, making one with Word's defaults (anchored to the
+/// margin and the column, wrapping automatically) when it has none.
+fn apply_frame(p: &mut ParaProps, prl: &Prl) {
+    let len = |v: i16| (f32::from(v) / 20.0).clamp(-1584.0, 1584.0);
+    let Some(v) = u16_of(prl) else {
+        // sprmPPc and sprmPWr have one-byte operands; a two-byte sprm cut short makes no frame.
+        let (Some(&b), P_PC | P_WR) = (prl.operand.first(), prl.op) else { return };
+        if prl.op == P_WR {
+            let wrap = match b {
+                0 => "auto",
+                1 => "notBeside",
+                2 => "around",
+                3 => "none",
+                4 => "tight",
+                5 => "through",
+                _ => return,
+            };
+            p.frame.get_or_insert_with(default_frame).wrap = wrap.into();
+            return;
+        }
+        // PositionCodeOperand ([MS-DOC] §2.9.208): 3 is no anchor. It changes nothing, and two of
+        // them make no frame.
+        let v_anchor = match (b >> 4) & 3 {
+            0 => Some("margin"),
+            1 => Some("page"),
+            2 => Some("text"),
+            _ => None,
+        };
+        let h_anchor = match b >> 6 {
+            0 => Some("text"),
+            1 => Some("margin"),
+            2 => Some("page"),
+            _ => None,
+        };
+        if v_anchor.is_none() && h_anchor.is_none() {
+            return;
+        }
+        let f = p.frame.get_or_insert_with(default_frame);
+        if let Some(a) = v_anchor {
+            f.v_anchor = a.into();
+        }
+        if let Some(a) = h_anchor {
+            f.h_anchor = a.into();
+        }
+        return;
+    };
+    // XAS_plusOne and YAS_plusOne ([MS-DOC] §2.9.351, §2.9.357): a distance is stored one twip
+    // larger, as 0 itself means left, or in line. Word 6's sprms are read the same way.
+    let position = |v: i16| if v == 0 { 0.0 } else { len(v.saturating_sub(1)) };
+    let f = p.frame.get_or_insert_with(default_frame);
+    match prl.op {
+        P_DXA_ABS => match v as i16 {
+            -4 => (f.x_align, f.x) = (Some("center".into()), 0.0),
+            -8 => (f.x_align, f.x) = (Some("right".into()), 0.0),
+            -12 => (f.x_align, f.x) = (Some("inside".into()), 0.0),
+            -16 => (f.x_align, f.x) = (Some("outside".into()), 0.0),
+            x => (f.x_align, f.x) = (None, position(x)),
+        },
+        P_DYA_ABS => match v as i16 {
+            -4 => (f.y_align, f.y) = (Some("top".into()), 0.0),
+            -8 => (f.y_align, f.y) = (Some("center".into()), 0.0),
+            -12 => (f.y_align, f.y) = (Some("bottom".into()), 0.0),
+            -16 => (f.y_align, f.y) = (Some("inside".into()), 0.0),
+            -20 => (f.y_align, f.y) = (Some("outside".into()), 0.0),
+            y => (f.y_align, f.y) = (None, position(y)),
+        },
+        // 0 fits the text.
+        P_DXA_WIDTH => f.w = (v != 0).then(|| len((v as i16).saturating_abs())),
+        // Bit 15: at least, else exact; 0 fits the text.
+        P_W_HEIGHT_ABS => {
+            f.h = (v & 0x7FFF != 0).then(|| len((v & 0x7FFF) as i16));
+            f.h_exact = f.h.is_some() && v & 0x8000 == 0;
+        }
+        P_DYA_FROM_TEXT => f.v_space = len(v as i16).max(0.0),
+        P_DXA_FROM_TEXT => f.h_space = len(v as i16).max(0.0),
+        _ => {}
+    }
+}
+
+/// A frame before any sprm sets its parts.
+fn default_frame() -> TextFrame {
+    TextFrame { v_anchor: "margin".into(), h_anchor: "text".into(), wrap: "auto".into(), ..Default::default() }
+}
+
+/// After all the grpprls: a paragraph that is a drop cap has no frame, and keeps the frame's
+/// distance from the text as the drop cap's (as the `.docx` reader reads a `w:framePr` with
+/// `w:dropCap`). A distance of 0 is kept too, to replace a style's.
+fn settle_drop_cap(p: &mut ParaProps) {
+    if p.drop_cap.is_some_and(|n| n > 0)
+        && let Some(f) = p.frame.take()
+    {
+        p.drop_cap_distance = Some(f.h_space.min(craft_wordmodel::resolve::MAX_DROP_CAP_DISTANCE));
+    }
+}
+
+/// [`settle_drop_cap`] for a paragraph of the (unsettled) `style`. In a table, the frame sprms of
+/// the cells' paragraphs position the table, not the paragraph: Word gives such a paragraph no
+/// frame, not even its style's.
+pub(crate) fn settle_paragraph(p: &mut ParaProps, style: Option<&ParaProps>, in_table: bool) {
+    settle_drop_cap(p);
+    if in_table {
+        let drop_cap = p.drop_cap.or(style.and_then(|s| s.drop_cap)).unwrap_or(0);
+        let inherited = drop_cap == 0 && style.is_some_and(|s| s.frame.is_some());
+        p.frame = inherited.then(no_frame);
+    }
+}
+
+/// The frame that cancels a style's: Word's defaults with a width and height of zero, as
+/// `StyleSheet::resolve_para` and `.docx` files have it.
+fn no_frame() -> TextFrame {
+    TextFrame { w: Some(0.0), h: Some(0.0), h_exact: true, x_align: Some("left".into()), ..default_frame() }
+}
+
+/// The styles of `sheet` by id, built once per document so that each paragraph mark finds its style
+/// without scanning the sheet. Of styles that share an id, the first is kept, as `StyleSheet::get`
+/// finds it.
+pub(crate) fn index(sheet: &StyleSheet) -> HashMap<&str, &Style> {
+    let mut by_id = HashMap::with_capacity(sheet.styles.len());
+    for s in &sheet.styles {
+        by_id.entry(s.id.as_str()).or_insert(s);
+    }
+    by_id
+}
+
+/// The stylesheet as the document keeps it, each style's drop cap settled. Paragraphs are read
+/// with the unsettled one, as they can change any part of their style's frame.
+pub(crate) fn settled(sheet: &StyleSheet) -> StyleSheet {
+    let mut out = sheet.clone();
+    out.styles.iter_mut().for_each(|s| settle_drop_cap(&mut s.para));
+    out
+}
+
 /// Build the model stylesheet: resolve each raw style's chain (base → this) and the ids we
-/// reference from paragraphs.
+/// reference from paragraphs. Drop caps are not settled yet: see [`settled`].
 pub(crate) fn stylesheet(raw: &[crate::stsh::RawStyle], fonts: &[String], standard: crate::stsh::StandardFonts) -> StyleSheet {
     let mut sheet = StyleSheet::empty();
     // Word's base character properties: the stylesheet's standard fonts (Aptos in a Word 365

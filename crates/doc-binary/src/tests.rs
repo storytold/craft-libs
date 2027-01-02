@@ -1048,6 +1048,255 @@ fn paragraph_props_and_heading_style() {
     assert_eq!(p1.props.style.as_deref(), Some("Normal"));
 }
 
+/// Frames and drop caps (storytold/craft-libs#1821): a footer's page number set right in a frame,
+/// and a drop cap, are not text in the flow.
+#[test]
+fn frames_and_drop_caps_are_read() {
+    let frame = grpprl(&[
+        (0x261B, &[0x50]),
+        (0x8418, &(-8i16).to_le_bytes()),
+        (0x8419, &(-4i16).to_le_bytes()),
+        (0x841A, &1600i16.to_le_bytes()),
+        (0x2423, &[0x02]),
+        (0x442B, &0x812Cu16.to_le_bytes()),
+        (0x842E, &40i16.to_le_bytes()),
+        (0x842F, &20i16.to_le_bytes()),
+    ]);
+    let spec = RichSpec {
+        text: "12\rHi\rT\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 0, frame), (3, 0, Vec::new()), (6, 0, grpprl(&[(0x442C, &[0x19, 0x00])]))],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    let f = ps[0].props.frame.as_ref().expect("the page number is in a frame");
+    assert_eq!((f.v_anchor.as_str(), f.h_anchor.as_str(), f.wrap.as_str()), ("page", "margin", "around"));
+    assert_eq!((f.x_align.as_deref(), f.y_align.as_deref()), (Some("right"), Some("top")));
+    assert_eq!((f.w, f.h, f.h_exact), (Some(80.0), Some(15.0), false));
+    assert_eq!((f.v_space, f.h_space), (2.0, 1.0));
+    assert_eq!(ps[1].props.frame, None, "a paragraph with no frame sprm is not framed");
+    assert_eq!((ps[2].props.drop_cap, ps[2].props.frame.as_ref()), (Some(3), None));
+}
+
+/// A paragraph that changes part of its style's frame keeps the rest of it; a drop cap in the
+/// margin keeps its distance from the text, and its frame is none.
+#[test]
+fn a_paragraph_changes_only_part_of_its_styles_frame() {
+    let style_frame = grpprl(&[
+        (0x261B, &[0x50]),
+        (0x8418, &721i16.to_le_bytes()),
+        (0x8419, &1441i16.to_le_bytes()),
+        (0x841A, &2880i16.to_le_bytes()),
+        (0x442B, &0x0258u16.to_le_bytes()),
+    ]);
+    let spec = RichSpec {
+        text: "a\rb\rc\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new()), (1, 0, "Boxed", style_frame, Vec::new())],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![
+            (0, 1, grpprl(&[(0x8418, &(-4i16).to_le_bytes())])),
+            (2, 1, Vec::new()),
+            (4, 0, grpprl(&[(0x442C, &[0x12, 0x00]), (0x842F, &40i16.to_le_bytes())])),
+        ],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let ps: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    let f = ps[0].props.frame.as_ref().expect("framed");
+    assert_eq!(f.x_align.as_deref(), Some("center"));
+    assert_eq!((f.y, f.w, f.h, f.h_exact), (72.0, Some(144.0), Some(30.0), true), "the rest is the style's");
+    assert_eq!((f.v_anchor.as_str(), f.h_anchor.as_str()), ("page", "margin"));
+    assert_eq!(ps[1].props.frame, None, "a paragraph that says nothing of it inherits the style's frame");
+    let p = &ps[2].props;
+    assert_eq!((p.drop_cap, p.drop_cap_margin, p.drop_cap_distance, &p.frame), (Some(2), Some(true), Some(2.0), &None));
+}
+
+/// Styles whose names give one id ("boxed", "Boxed"): a paragraph of either takes the first's
+/// formatting, as the document's `StyleSheet::get` finds it.
+#[test]
+fn styles_that_share_an_id_resolve_to_the_first() {
+    let width = |twips: i16| grpprl(&[(0x841A, &twips.to_le_bytes())]);
+    let centred = grpprl(&[(0x8418, &(-4i16).to_le_bytes())]);
+    let spec = RichSpec {
+        text: "a\rb\r",
+        styles: vec![
+            (1, 0x0FFF, "Normal", Vec::new(), Vec::new()),
+            (1, 0, "boxed", width(1440), Vec::new()),
+            (1, 0, "Boxed", width(2880), Vec::new()),
+        ],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 1, centred.clone()), (2, 2, centred)],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let first = doc.styles.get("Boxed").and_then(|s| s.para.frame.as_ref()).and_then(|f| f.w);
+    assert_eq!(first, Some(72.0));
+    for p in doc.body.iter().filter_map(|b| b.as_para()) {
+        let f = p.props.frame.as_ref().expect("framed");
+        assert_eq!((f.x_align.as_deref(), f.w), (Some("center"), first), "{}", p.text);
+    }
+}
+
+/// A document of paragraphs "a", each of the given style (1 and up; 0 is Normal) and grpprl.
+/// Styles are (istdBase, grpprl), based on one another or on none (0x0FFF).
+fn framed_doc(styles: &[(u16, Vec<u8>)], paras: &[(u16, Vec<u8>)]) -> craft_wordmodel::Document {
+    const NAMES: [&str; 3] = ["One", "Two", "Three"];
+    let normal = (1, 0x0FFF, "Normal", Vec::new(), Vec::new());
+    let spec = RichSpec {
+        text: &"a\ra\ra\ra\ra\ra\ra\ra\r"[..paras.len() * 2],
+        styles: std::iter::once(normal)
+            .chain(styles.iter().zip(NAMES).map(|((base, papx), name)| (1, *base, name, papx.clone(), Vec::new())))
+            .collect(),
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: paras.iter().enumerate().map(|(i, (istd, papx))| (2 * i as u32, *istd, papx.clone())).collect(),
+    };
+    read(&rich_doc(&spec)).expect("opens")
+}
+
+/// Each paragraph with its style's formatting.
+fn resolved(doc: &craft_wordmodel::Document) -> Vec<craft_wordmodel::resolve::ResolvedPara> {
+    doc.body.iter().filter_map(|b| b.as_para()).map(|p| doc.styles.resolve_para(&p.props)).collect()
+}
+
+/// A frame's distances are stored one twip larger (`XAS_plusOne`, `YAS_plusOne`), as 0 and some
+/// negative values name an alignment.
+#[test]
+fn frame_positions_are_stored_one_twip_larger() {
+    let read_at = |op: u16, stored: &[i16]| {
+        let paras: Vec<_> = stored.iter().map(|v| (0, grpprl(&[(op, &v.to_le_bytes())]))).collect();
+        resolved(&framed_doc(&[], &paras)).into_iter().map(|p| p.frame.expect("framed")).collect::<Vec<_>>()
+    };
+    let at: Vec<_> = read_at(0x8418, &[0, 1, 721, -719, -3, -5]).iter().map(|f| (f.x_align.clone(), (f.x * 20.0).round())).collect();
+    assert_eq!(at, [0.0, 0.0, 720.0, -720.0, -4.0, -6.0].map(|x| (None, x)));
+    let at: Vec<_> = read_at(0x8419, &[0, 1, 721, -719, -19, -21]).iter().map(|f| (f.y_align.clone(), (f.y * 20.0).round())).collect();
+    assert_eq!(at, [0.0, 0.0, 720.0, -720.0, -20.0, -22.0].map(|y| (None, y)));
+    let aligned: Vec<_> = read_at(0x8419, &[-4, -8, -12, -16, -20]).into_iter().map(|f| (f.y_align.unwrap_or_default(), f.y)).collect();
+    assert_eq!(aligned, ["top", "center", "bottom", "inside", "outside"].map(|a| (a.to_string(), 0.0)));
+}
+
+/// Anchor code 3 is no anchor: alone it makes no frame, and it leaves a frame's anchor as it is.
+/// A wrapping that is not one of `ST_Wrap`'s makes no frame either.
+#[test]
+fn a_sprm_that_sets_nothing_makes_no_frame() {
+    let pc = |b: u8| grpprl(&[(0x261B, &[b])]);
+    let wrap = |b: u8| grpprl(&[(0x2423, &[b])]);
+    let doc = framed_doc(&[(0x0FFF, pc(0x50))], &[(0, pc(0xF0)), (0, pc(0x70)), (0, pc(0xD0)), (1, pc(0xF0)), (0, wrap(6)), (0, wrap(5))]);
+    let ps = resolved(&doc);
+    let anchors = |i: usize| ps[i].frame.as_ref().map(|f| (f.v_anchor.as_str(), f.h_anchor.as_str()));
+    assert_eq!(anchors(0), None);
+    assert_eq!(anchors(1), Some(("margin", "margin")), "only the horizontal anchor is set");
+    assert_eq!(anchors(2), Some(("page", "text")), "only the vertical anchor is set");
+    assert_eq!(anchors(3), Some(("page", "margin")), "the style's frame stays");
+    assert_eq!(ps[4].frame, None);
+    assert_eq!(ps[5].frame.as_ref().map(|f| f.wrap.as_str()), Some("through"));
+}
+
+/// A paragraph that changes a part of its style's drop cap or frame keeps the rest of both.
+#[test]
+fn a_paragraph_changes_only_part_of_its_styles_drop_cap() {
+    let dcs = |b: u8| grpprl(&[(0x442C, &[b, 0])]);
+    let gap = |v: i16| grpprl(&[(0x842F, &v.to_le_bytes())]);
+    let width = grpprl(&[(0x841A, &1440i16.to_le_bytes())]);
+    // A drop cap of 3 lines in the margin, 2 pt from the text; and a frame, 2 pt from the text.
+    let doc = framed_doc(
+        &[(0x0FFF, [dcs(0x1A), gap(40), width.clone()].concat()), (0x0FFF, [gap(40), width].concat())],
+        &[(1, Vec::new()), (1, dcs(0x11)), (1, gap(0)), (1, gap(60)), (1, dcs(0)), (2, dcs(0x11))],
+    );
+    let ps = resolved(&doc);
+    let caps: Vec<_> = ps.iter().map(|p| (p.drop_cap, p.drop_cap_margin, p.drop_cap_distance)).collect();
+    assert_eq!(caps[0], (3, true, 2.0), "the style's");
+    assert_eq!(caps[1], (2, false, 2.0), "dropped, not in the margin");
+    assert_eq!(caps[2], (3, true, 0.0), "no distance");
+    assert_eq!(caps[3], (3, true, 3.0), "another distance");
+    assert_eq!(caps[4].0, 0, "no drop cap");
+    assert_eq!(ps[4].frame.as_ref().map(|f| (f.w, f.h_space)), Some((Some(72.0), 2.0)), "the style's frame is left");
+    assert_eq!(caps[5], (2, false, 2.0), "a drop cap in the style's frame");
+    assert!([0, 1, 2, 3, 5].iter().all(|&i| ps[i].frame.is_none()), "a drop cap has no frame");
+}
+
+/// The same between styles: a style that changes a part keeps the rest of its base's.
+#[test]
+fn a_style_changes_only_part_of_its_bases_drop_cap() {
+    let base = grpprl(&[(0x442C, &[0x1A, 0]), (0x842F, &40i16.to_le_bytes()), (0x841A, &1440i16.to_le_bytes()), (0x8419, &721i16.to_le_bytes())]);
+    let cleared = grpprl(&[(0x442C, &[0, 0]), (0x8418, &(-4i16).to_le_bytes())]);
+    let closer = grpprl(&[(0x442C, &[0x19, 0]), (0x842F, &0i16.to_le_bytes())]);
+    let doc = framed_doc(&[(0x0FFF, base), (1, cleared), (1, closer)], &[(1, Vec::new()), (2, Vec::new()), (3, Vec::new())]);
+    let ps = resolved(&doc);
+    assert_eq!((ps[0].drop_cap, ps[0].drop_cap_margin, ps[0].drop_cap_distance, &ps[0].frame), (3, true, 2.0, &None));
+    let f = ps[1].frame.as_ref().expect("a frame once the drop cap is gone");
+    assert_eq!((ps[1].drop_cap, f.x_align.as_deref(), f.y, f.w), (0, Some("center"), 36.0, Some(72.0)), "the rest is the base's");
+    assert_eq!((ps[2].drop_cap, ps[2].drop_cap_margin, ps[2].drop_cap_distance, &ps[2].frame), (3, false, 0.0, &None));
+}
+
+/// The formatting before a tracked change is settled as the paragraph's own is.
+#[test]
+fn a_tracked_change_keeps_the_old_drop_cap() {
+    let rmark = [&[1, 0, 0][..], &[0; 4]].concat();
+    let papx = [grpprl(&[(0x442C, &[0x19, 0]), (0x842F, &40i16.to_le_bytes()), (0x2664, &[1]), (0x442C, &[0, 0])]), sprm_cb(0xC63F, &rmark)].concat();
+    let mut spec = one_section("a\r", Vec::new(), vec![(1, 0, papx)]);
+    spec.extra_pairs.push((51, sttbf_bkmk(&["Ada"])));
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p = &doc.body[0].as_para().expect("paragraph").props;
+    assert_eq!((p.drop_cap, p.frame.is_some()), (Some(0), true));
+    let old = &p.fmt_change.as_deref().expect("a change").old;
+    assert_eq!((old.drop_cap, old.drop_cap_distance, &old.frame), (Some(3), Some(2.0), &None));
+}
+
+/// In a table, the cells' frame sprms position the table: the cell paragraphs take no frame.
+#[test]
+fn a_paragraph_in_a_table_takes_no_frame() {
+    let framed = grpprl(&[(0x2416, &[0x01]), (0x261B, &[0x50]), (0x8418, &(-8i16).to_le_bytes())]);
+    let ttp: Vec<u8> = [grpprl(&[(0x2416, &[0x01]), (0x2417, &[0x01]), (0x261B, &[0x50])]), t_def_table(&[0, 2880])].concat();
+    let text = "a\u{7}\u{7}tail\r";
+    let spec = StructSpec {
+        text,
+        header_stories: vec![],
+        sections: vec![(text.chars().count() as u32, Vec::new())],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 0, framed), (2, 0, ttp), (3, 0, Vec::new())],
+        plf_lst: Vec::new(),
+        plf_lfo: Vec::new(),
+        note_stories: vec![],
+        endnote_stories: vec![],
+        extra_pairs: Vec::new(),
+        data_stream: Vec::new(),
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let tbl = doc.body.iter().find_map(|b| b.as_table()).expect("table");
+    let cell = tbl.rows[0].cells[0].blocks.iter().find_map(|b| b.as_para()).expect("cell paragraph");
+    assert_eq!(cell.text, "a");
+    assert_eq!(cell.props.frame, None);
+}
+
+/// Nor do they take their style's frame, whether or not they have frame sprms of their own; the
+/// style still frames a paragraph out of the table.
+#[test]
+fn a_paragraph_in_a_table_takes_no_frame_from_its_style() {
+    let frame = grpprl(&[(0x841A, &1440i16.to_le_bytes())]);
+    let in_table = grpprl(&[(0x2416, &[1])]);
+    let ttp = [grpprl(&[(0x2416, &[1]), (0x2417, &[1])]), t_def_table(&[0, 1440, 2880])].concat();
+    let spec = RichSpec {
+        text: "a\u{7}b\u{7}\u{7}tail\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new()), (1, 0, "Boxed", frame.clone(), Vec::new())],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 1, in_table.clone()), (2, 1, [in_table, frame].concat()), (4, 0, ttp), (5, 1, Vec::new())],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let tbl = doc.body.iter().find_map(|b| b.as_table()).expect("table");
+    let cells: Vec<_> = tbl.rows[0].cells.iter().flat_map(|c| &c.blocks).filter_map(|b| b.as_para()).collect();
+    assert_eq!(cells.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    for p in cells {
+        assert_eq!(doc.styles.resolve_para(&p.props).frame, None, "{}", p.text);
+        // The form in which a `.docx` file cancels a style's frame.
+        assert_eq!(p.props.frame.as_ref().map(|f| (f.w, f.h)), Some((Some(0.0), Some(0.0))), "{}", p.text);
+    }
+    assert!(resolved(&doc).last().is_some_and(|p| p.frame.is_some()), "the paragraph after the table is framed");
+}
+
 /// #534: Chinese theses set a first-line indent of two characters (`sprmPDxaLeft1`, whose operand
 /// is two bytes, plus `sprmPDxcLeft1` in hundredths of a character), and exact line spacing as a
 /// negative LSPD `dyaLine`. Both were lost: the indent read as four bytes, and exact 20pt as

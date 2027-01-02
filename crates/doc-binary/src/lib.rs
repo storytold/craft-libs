@@ -39,6 +39,7 @@ mod write;
 
 pub use write::write;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft_wordmodel::link::hyperlink_target;
@@ -49,7 +50,7 @@ use craft_wordmodel::para::Run;
 use craft_wordmodel::props::CharProps;
 use craft_wordmodel::props::NumRef;
 use craft_wordmodel::section::HeaderSet;
-use craft_wordmodel::styles::StyleSheet;
+use craft_wordmodel::styles::Style;
 use craft_wordmodel::{Document, PartKind};
 
 use fkp::Bins;
@@ -318,9 +319,10 @@ pub fn read_with_limits(bytes: &[u8], password: Option<&str>, limits: Limits) ->
         doc.core = core;
     }
     doc.body.clear();
-    doc.styles = Arc::new(fmt::stylesheet(&raw_styles, &fonts, standard_fonts));
+    let sheet = fmt::stylesheet(&raw_styles, &fonts, standard_fonts);
+    doc.styles = Arc::new(fmt::settled(&sheet));
+    let styles = fmt::index(&sheet);
     doc.numbering = Arc::new(list::parse(&table, &fib, &fonts));
-    let sheet: StyleSheet = StyleSheet::clone(&doc.styles);
     let revs = rmark::Revisions::new(&table, &fib);
     let sects = sections::parse(&word, &table, &fib, &revs);
     let stories = sections::header_stories(&table, &fib);
@@ -352,7 +354,7 @@ pub fn read_with_limits(bytes: &[u8], password: Option<&str>, limits: Limits) ->
         papx_bins: &papx_bins,
         fonts: &fonts,
         raw_styles: &raw_styles,
-        sheet: &sheet,
+        styles: &styles,
         notes: &[],
         marks: &marks,
         drawn: &[],
@@ -491,8 +493,9 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], limits: Limits) -
     }
     doc.body.clear();
     // The paragraph styles, built as for Word 97 files from their translated formatting.
-    doc.styles = Arc::new(fmt::stylesheet(&content.styles, &content.fonts, stsh::StandardFonts::default()));
-    let sheet: StyleSheet = StyleSheet::clone(&doc.styles);
+    let sheet = fmt::stylesheet(&content.styles, &content.fonts, stsh::StandardFonts::default());
+    doc.styles = Arc::new(fmt::settled(&sheet));
+    let styles = fmt::index(&sheet);
     // As for Word 97 files: the text read can't exceed twice the stream, nor `limits.max_chars`.
     let chars = CharBudget::new(word.len(), limits.max_chars);
     let work = Work::new(MAX_WORK);
@@ -507,7 +510,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], limits: Limits) -
         papx_bins: &content.papx,
         fonts: &content.fonts,
         raw_styles: &content.styles,
-        sheet: &sheet,
+        styles: &styles,
         notes: &[],
         marks: &[],
         drawn: &[],
@@ -592,7 +595,8 @@ struct WalkCtx<'a> {
     papx_bins: &'a Bins,
     fonts: &'a [String],
     raw_styles: &'a [stsh::RawStyle],
-    sheet: &'a StyleSheet,
+    /// The styles by id ([`fmt::index`]), with their drop caps unsettled (see [`fmt::settled`]).
+    styles: &'a HashMap<&'a str, &'a Style>,
     /// (reference CP in the main document, kind, part id) for notes.
     notes: &'a [(u32, NoteKind, u32)],
     /// Bookmark boundaries (CPs in the whole document, every story), sorted for a sequential walk.
@@ -885,7 +889,15 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 // Only table marks keep their table context; a plain paragraph would carry
                 // a `RowInfo` (about 300 bytes) it never uses.
                 let row = row.is_table().then(|| Box::new(row));
+                // A paragraph without a style takes Normal's formatting (`StyleSheet::resolve_para`).
+                let style = ctx.styles.get(pb.props.style.as_deref().unwrap_or("Normal")).map(|s| &s.para);
+                // A paragraph that changes only part of its style's frame keeps the rest of it.
+                fmt::inherit_frame(&mut pb.props, style, papx);
                 apply_para_sprms(&mut pb.props, papx, ctx.revs);
+                fmt::settle_paragraph(&mut pb.props, style, row.is_some());
+                if let Some(change) = pb.props.fmt_change.as_deref_mut() {
+                    fmt::settle_paragraph(&mut change.old, style, row.is_some());
+                }
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
                 pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
@@ -1158,7 +1170,7 @@ fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, f
     let hit = st.memo.as_ref().is_some_and(|m| std::ptr::eq(m.chpx, grpprl) && m.prm == prm && m.style.as_deref() == style);
     if !hit {
         let default;
-        let base = match style.and_then(|id| ctx.sheet.get(id)) {
+        let base = match style.and_then(|id| ctx.styles.get(id)) {
             Some(sty) => &sty.chr,
             None => {
                 default = CharProps::default();
