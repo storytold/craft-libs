@@ -35,6 +35,10 @@ pub fn parse_riff_pal(bytes: &[u8]) -> Result<Vec<[u8; 3]>, String> {
         // Chunks are padded to an even length; a pad byte the form leaves out ends it.
         rest = end.checked_add(len & 1).and_then(|next| rest.get(next..)).unwrap_or_default();
     }
+    // Bytes too few for a chunk header are a chunk cut short, before or after `data`.
+    if !rest.is_empty() {
+        return Err(cut_short());
+    }
     colors.ok_or_else(|| "the palette has no colour data".into())
 }
 
@@ -140,6 +144,11 @@ mod tests {
         after_data.extend_from_slice(&100u32.to_le_bytes());
         let size = after_data.len() as u32 - 8;
         after_data[4..8].copy_from_slice(&size.to_le_bytes());
+        // A partial chunk header after `data`, inside the form.
+        let mut partial_after_data = pal(&three, 3);
+        partial_after_data.extend_from_slice(b"JUNK");
+        let size = partial_after_data.len() as u32 - 8;
+        partial_after_data[4..8].copy_from_slice(&size.to_le_bytes());
         let cases = [
             ("empty", Vec::new()),
             ("text", b"JASC-PAL\r\n0100\r\n1\r\n255 0 0\r\n".to_vec()),
@@ -151,6 +160,7 @@ mod tests {
             ("past end", past_end),
             ("huge chunk", huge_chunk),
             ("chunk past end after data", after_data),
+            ("partial chunk header after data", partial_after_data),
         ];
         for (name, bytes) in cases {
             assert!(parse_riff_pal(&bytes).is_err(), "{name} should be refused");
