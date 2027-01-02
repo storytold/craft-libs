@@ -436,6 +436,33 @@ fn restore_empty_baseline_small_icon(window: &w::HWND, key: isize, active_custom
     if craft_win32::get_small_icon(window) != 0 || !window.IsWindow() {
         return false;
     }
+    if prev == 0 {
+        // A consuming `WM_SETICON` + `WM_GETICON` handler returning `0` can leave `active_custom`
+        // installed in the native slot. Probe forwarding without allocating by temporarily setting
+        // `active_custom` and immediately restoring the displaced non-retained slot (or `0`).
+        let probe_prev = craft_win32::set_small_icon(window, active_custom);
+        let installed = craft_win32::get_small_icon(window) == active_custom;
+        if !window.IsWindow() {
+            return false;
+        }
+        if !installed {
+            if probe_prev != 0 && probe_prev != active_custom && !is_retained_icon(key, probe_prev) {
+                let _ = craft_win32::set_small_icon(window, probe_prev);
+            }
+            return false;
+        }
+        let target = if probe_prev == active_custom || is_retained_icon(key, probe_prev) { 0 } else { probe_prev };
+        let displaced = craft_win32::set_small_icon(window, target);
+        let restored = craft_win32::get_small_icon(window) == target;
+        if !window.IsWindow() || !restored || displaced != active_custom {
+            if target != 0 && window.IsWindow() {
+                save_recoverable_baseline(key, target);
+            }
+            return false;
+        }
+        finish_restore_state(key, (target != 0).then_some(target));
+        return true;
+    }
     if prev != 0 && prev != active_custom && !is_retained_icon(key, prev) {
         // Race: the host installed a non-zero icon between `WM_GETICON` and `WM_SETICON`; restore it.
         let _ = craft_win32::set_small_icon(window, prev);
