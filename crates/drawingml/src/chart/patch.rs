@@ -2,8 +2,9 @@
 //! so number formats, text properties and extensions stay. Which charts may be patched, and what
 //! happens to an embedded workbook that still holds the old data, is the caller's decision.
 //!
-//! The functions edit a [`craft_xml::El`] tree in place. After a `None` the tree may be partly
-//! edited: drop it.
+//! The functions edit a [`craft_xml::El`] tree in place. After a `None` the tree is unchanged.
+//! A cache takes at most 100,000 slots, as many as the chart reader reads back.
+//! The reader's budget for a whole chart (1,000,000 slots) is not checked here: that is the caller's.
 
 use std::collections::HashMap;
 
@@ -34,9 +35,15 @@ pub fn set_name(ser: &mut El, name: &str) -> Option<()> {
 }
 
 /// Replaces a cache's points with `values`, one per index; a `None` leaves a gap. A point keeps its
-/// own attributes (a `formatCode`), and the cache its format and extensions. `None` when the cache
-/// has no `ptCount`.
+/// own attributes (a `formatCode`), and the cache its format and extensions. `None`, with the cache
+/// unchanged, when it has no `ptCount` or when `values` (gaps included) are more than the 100,000
+/// slots the chart reader reads back.
 pub fn set_points(cache: &mut El, values: &[Option<String>]) -> Option<()> {
+    // Both checks before the first change, so a refused update leaves the cache as it was.
+    if values.len() > MAX_CACHE_POINTS {
+        return None;
+    }
+    cache.child(Local("ptCount"))?;
     let prefix = cache.prefix().to_string();
     // By index: searching the old points for each new one is quadratic. The index is a number, read
     // as the chart reader does: `00` is the point `0`, no readable index is 0, and the last of two wins.
@@ -122,6 +129,50 @@ mod tests {
         let written = el(&plain.to_xml());
         assert_eq!(written, plain, "the text survives a round trip");
         assert!(set_points(&mut el("<c:strCache/>"), &texts(&[Some("a")])).is_none());
+    }
+
+    #[test]
+    fn a_refused_cache_is_left_unchanged() {
+        let uncounted = el("<c:numCache><c:pt idx=\"0\"><c:v>1</c:v></c:pt></c:numCache>");
+        let mut cache = uncounted.clone();
+        assert!(set_points(&mut cache, &texts(&[Some("5")])).is_none());
+        assert_eq!(cache.to_xml(), uncounted.to_xml());
+
+        let counted = el("<c:numCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>1</c:v></c:pt></c:numCache>");
+        let over = MAX_CACHE_POINTS + 1;
+        let value = || Some("5".to_string());
+        let mut trailing_gap = vec![value(); over];
+        trailing_gap[over - 1] = None;
+        let mut only_last = vec![None; over];
+        only_last[over - 1] = value();
+        for values in [vec![value(); over], trailing_gap, only_last, vec![None; over]] {
+            let mut cache = counted.clone();
+            assert!(set_points(&mut cache, &values).is_none());
+            assert_eq!(cache.to_xml(), counted.to_xml());
+        }
+    }
+
+    #[test]
+    fn a_cache_at_the_limit_is_read_back_in_full() {
+        let full: Vec<_> = (0..MAX_CACHE_POINTS).map(|i| Some(i.to_string())).collect();
+        let mut gaps = full.clone();
+        gaps.iter_mut().step_by(3).for_each(|v| *v = None);
+        gaps[MAX_CACHE_POINTS - 1] = None;
+        for values in [full, gaps, vec![None; MAX_CACHE_POINTS]] {
+            let mut cache = el("<c:numCache><c:ptCount val=\"0\"/></c:numCache>");
+            set_points(&mut cache, &values).unwrap();
+            let chart = crate::chart::read::read_chart_xml(
+                format!(
+                    "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numRef>{}</c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>",
+                    cache.to_xml()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            assert!(!chart.verbatim, "the reader cut nothing");
+            let want: Vec<_> = values.iter().map(|v| v.as_ref().and_then(|v| v.parse::<f64>().ok())).collect();
+            assert!(chart.series[0].values == want);
+        }
     }
 
     #[test]
