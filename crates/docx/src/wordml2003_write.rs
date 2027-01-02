@@ -11,7 +11,7 @@
 //! `w:binData` in base64) and the core properties (`o:DocumentProperties`).
 //!
 //! What the 2003 format cannot carry is dropped or degraded, never an error: drawings other than
-//! pictures (shapes, text boxes, groups, charts, SmartArt, ink), picture crop, rotation and
+//! pictures (shapes, text boxes, groups, charts, SmartArt, ink), picture rotation and
 //! floating position (pictures become inline), content controls (their content stays), math,
 //! theme colours and fonts, custom XML, macros, embedded objects and `docDefaults` other than fonts (folded into the Normal style). Elements outside the 2003
 //! vocabulary are not written, so Word has nothing to reject. Bounded: nesting is capped by the
@@ -336,13 +336,20 @@ impl<'a> Conv<'a> {
         // Brightness and contrast as VML `gain` and `blacklevel` (16.16 fixed point, #1711).
         // `v:imagedata` has no opacity, so a picture's transparency (`a:alphaModFix`) is dropped.
         let fx = crate::units::blip_fx(blip);
-        if fx.changes_pixels()
-            && let Some(Node::El(data)) = shape.kids.iter_mut().find(|k| matches!(k, Node::El(e) if e.name == "v:imagedata"))
-        {
-            let (gain, black) = fx.to_vml();
+        // The crop, too, is a fraction of the whole picture on each side.
+        if let Some(Node::El(data)) = shape.kids.iter_mut().find(|k| matches!(k, Node::El(e) if e.name == "v:imagedata")) {
             let fixed = |v: f64| format!("{}f", (v * 65_536.0).round().clamp(-1.0e12, 1.0e12) as i64);
-            data.attrs.push(("gain".into(), fixed(gain)));
-            data.attrs.push(("blacklevel".into(), fixed(black)));
+            let rect = drawing.find("a:srcRect");
+            for (edge, name) in [("l", "cropleft"), ("t", "croptop"), ("r", "cropright"), ("b", "cropbottom")] {
+                if let Some(cut) = rect.and_then(|r| r.attr(edge)).and_then(crate::units::crop_fraction).filter(|cut| *cut > 0.0) {
+                    data.attrs.push((name.into(), fixed(f64::from(cut))));
+                }
+            }
+            if fx.changes_pixels() {
+                let (gain, black) = fx.to_vml();
+                data.attrs.push(("gain".into(), fixed(gain)));
+                data.attrs.push(("blacklevel".into(), fixed(black)));
+            }
         }
         kids.push(Node::El(shape));
         vec![Node::El(plain("w:pict", kids))]

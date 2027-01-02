@@ -253,6 +253,36 @@ fn picture_brightness_and_contrast_round_trip() {
     }
 }
 
+#[test]
+fn a_cropped_picture_stays_cropped() {
+    let mut d = Document::new();
+    let key = d.add_media(tiny_png(), "png");
+    let crops = [[0.0; 4], [0.125, 0.05, 0.25, 0.1]];
+    let picture = |crop| InlineObject::Image {
+        media: key.clone(),
+        w: 30.0,
+        h: 20.0,
+        alt: String::new(),
+        float: Default::default(),
+        crop,
+        fx: Default::default(),
+        ole: None,
+    };
+    let mut p = Paragraph::new();
+    for crop in crops {
+        p.insert_object(p.len(), picture(crop), &CharProps::default()).unwrap();
+    }
+    d.body = vec![para_block(p)];
+    let back = read_xml(&write_wordml2003(&d).expect("write")).expect("read");
+    let got: Vec<_> =
+        paras(&back)[0].objects.iter().filter_map(|o| if let InlineObject::Image { crop, w, .. } = o { Some((*crop, *w)) } else { None }).collect();
+    assert_eq!(got.len(), crops.len());
+    for ((got, width), want) in got.into_iter().zip(crops) {
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.001), "{got:?} vs {want:?}");
+        assert!((width - 30.0).abs() < 0.1, "the cropped part keeps its size");
+    }
+}
+
 /// The mark belongs to each reference, even when a repeated note's body isn't inlined again.
 #[test]
 fn custom_note_marks_survive_a_word_2003_xml_save() {
