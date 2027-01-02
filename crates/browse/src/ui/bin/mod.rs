@@ -1023,7 +1023,7 @@ where
                 let _ = Stack::new()
                     .pad(Pad::Tight)
                     .pad_edges(PadEdges::Block)
-                    .surface(SurfaceKind::Chrome)
+                    .surface(SurfaceKind::ToolBar)
                     .fill_width()
                     .show(ui, |ui, _| show_header(ui));
             } else {

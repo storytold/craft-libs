@@ -57,8 +57,9 @@ impl SlotSize {
 }
 
 /// One bar or rail of the skeleton: its key, whether it shows, whether it shows in a reveal, its size and its AccessKit
-/// name. The shell paints the chrome surface over the whole slot and a divider
-/// along its edge toward the body; the title slot's bar paints its own.
+/// name. The shell paints the surface of the slot's bar over the whole slot (the menu bar's for the title, the tool
+/// bar's for a start or end slot, the chrome for a top or bottom slot of the host's own) and a divider along its edge
+/// toward the body; the title slot's bar paints its own.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Slot {

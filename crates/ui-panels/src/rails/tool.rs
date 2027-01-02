@@ -124,7 +124,7 @@ pub struct RailFooter {
     pub in_row: bool,
 }
 
-/// The style of a tool rail: it paints its chrome surface and takes its spacing from the body gap its props name.
+/// The style of a tool rail: it paints the tool bar's surface and takes its spacing from the body gap its props name.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[style(closed = "the dock sizes the rail's column and its steps from the tokens its buttons read; a `TokenAdjust` changes them all")]
 #[non_exhaustive]
@@ -356,7 +356,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     /// showed last.
     pub fn new(label: impl Into<Label>, slots: &'a Tracked<Vec<ToolSlot<T>>>, current: &'a T, last_used: &'a Tracked<LastUsed<T>>) -> Self {
         let props = ContainerProps::new()
-            .surface(SurfaceKind::Chrome)
+            .surface(SurfaceKind::ToolBar)
             .pad(Pad::Control)
             .sizing(Sizing::Content)
             .layout(BodyLayout::stack())
@@ -1195,7 +1195,7 @@ impl<T: Value + MemoProps + PlainData + 'static> Component for ToolRail<'_, T> {
         values.set(self.active_look);
         // Not the look of a panel around the rail.
         values.set(PanelRules::Theme);
-        let surface = self.props.surface.unwrap_or(SurfaceKind::Chrome);
+        let surface = self.props.surface.unwrap_or(SurfaceKind::ToolBar);
         let framed = surface == SurfaceKind::Frame;
         let on_scrim = framed && cx.env.get::<ControlPlace>() == ControlPlace::OverPicture;
         let rules = if on_scrim { PanelRules::Theme } else { self.rules };

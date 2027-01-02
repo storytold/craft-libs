@@ -21,7 +21,7 @@ use std::num::NonZeroU8;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum BarLook {
-    /// The standard chrome surface.
+    /// The surface of the bar's kind: the tool bar's, the options bar's or the status bar's.
     #[default]
     Chrome,
     /// A pill scrim with ghost members in `text.on_picture` text.
@@ -69,7 +69,7 @@ pub enum BarBackgroundPress {
 /// The trailing group's content.
 type TrailingFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
-/// What a bar is for; it picks the bar's role, spacing and name.
+/// What a bar is for; it picks the bar's role, spacing, name and surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum BarKind {
@@ -212,8 +212,13 @@ impl<'a> Bar<'a> {
         };
         let pad = if kind == BarKind::Options { Pad::Regular } else { Pad::Control };
         let size = if kind == BarKind::Status { ControlSize::Sm } else { ControlSize::Md };
+        let surface = match kind {
+            BarKind::Tool => SurfaceKind::ToolBar,
+            BarKind::Options => SurfaceKind::OptionsBar,
+            BarKind::Status => SurfaceKind::StatusBar,
+        };
         let mut props = ContainerProps::new()
-            .surface(SurfaceKind::Chrome)
+            .surface(surface)
             .pad(pad)
             .sizing(Sizing::FillWidth)
             .body_gap(gap)
@@ -232,7 +237,7 @@ impl<'a> Bar<'a> {
             props,
             kind,
             look: BarLook::Chrome,
-            chrome_surface: SurfaceKind::Chrome,
+            chrome_surface: surface,
             edge: BarEdge::Surface,
             background_press: BarBackgroundPress::PassThrough,
             rules: PanelRules::Theme,
@@ -369,8 +374,8 @@ impl<'a> Bar<'a> {
         self
     }
 
-    /// Paints `kind` behind the bar instead of the chrome: a bar that floats on its own, as a canvas's task bar does,
-    /// is a floating surface with its corners and shadow. The over-picture look keeps its scrim.
+    /// Paints `kind` behind the bar instead of the surface of its [`BarKind`]: a bar that floats on its own, as a
+    /// canvas's task bar does, is a floating surface with its corners and shadow. The over-picture look keeps its scrim.
     #[must_use]
     pub fn surface(mut self, kind: SurfaceKind) -> Self {
         self.chrome_surface = kind;

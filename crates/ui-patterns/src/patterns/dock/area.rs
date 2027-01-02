@@ -1012,7 +1012,7 @@ impl StackedRail {
     fn ground(self, ui: &mut Ui, rect: Rect) {
         in_room(ui, rect, |ui| {
             if self.flat {
-                Stack::new().fill().surface(SurfaceKind::Chrome).pad(Pad::None).show(ui, |_, _| {});
+                Stack::new().fill().surface(SurfaceKind::ToolBar).pad(Pad::None).show(ui, |_, _| {});
             }
         });
     }

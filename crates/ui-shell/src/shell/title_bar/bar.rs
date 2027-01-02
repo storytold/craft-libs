@@ -52,7 +52,7 @@ impl Outcome for TitleBarOutput {
 
 /// The bar of a window whose frame the app draws.
 ///
-/// The bar paints the chrome surface; `surface` names another role (`SurfaceKind::Background` for an app whose title
+/// The bar paints the menu bar's surface; `surface` names another role (`SurfaceKind::Background` for an app whose title
 /// bar is darker than its other bars).
 ///
 /// The bar fills the width of its room; its height is its content's, the caption strip's `SlotSize::TitleBar`. What it shows follows the window's frame
@@ -184,7 +184,8 @@ pub(super) fn act_on_double_click(cx: &BodyCx<'_>, window: &Window) {
 /// Shows one end's room and buttons, and acts on a click: Minimize and Maximize go to the window the bar acts on.
 /// Returns the caption clicked in this pass; the caller decides what Close means.
 pub(super) fn show_end(ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window, edge_pad: Pad) -> Option<Caption> {
-    let tokens = Env::of(ui).tokens.clone();
+    let env = Env::of(ui);
+    let (tokens, ground) = (env.tokens.clone(), env.view().surface());
     let height = SlotSize::TitleBar.resolve(&tokens);
     let pad = crate::contract::pad_of(&tokens, edge_pad);
     // The running window's captions take the glyphs of the desktop's icon theme; a frame given in place of the
@@ -196,7 +197,7 @@ pub(super) fn show_end(ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window,
         .iter()
         .enumerate()
         .map(|(index, slot)| {
-            let mut button = CaptionButton::new(slot.caption, window.ends.family).maximized(window.maximized);
+            let mut button = CaptionButton::new(slot.caption, window.ends.family).ground(ground).maximized(window.maximized);
             if let Some(icons) = &icons {
                 button = button.icons(Arc::clone(icons));
             }
@@ -232,7 +233,7 @@ impl<'a> TitleBar<'a> {
     /// A title bar.
     pub fn new() -> Self {
         let props = ContainerProps::new()
-            .surface(SurfaceKind::Chrome)
+            .surface(SurfaceKind::MenuBar)
             .pad(Pad::None)
             .sizing(Sizing::FillWidth)
             .body_gap(Gap::Item)
