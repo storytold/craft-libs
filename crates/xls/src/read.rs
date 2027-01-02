@@ -793,7 +793,8 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
                 st.put(budget, r, col, x, Value::Empty)?;
             }
         }
-        0x0006 => formula_cell(&mut c, st, budget)?,
+        // Some writers give a BIFF8 formula the record id of the BIFF3 (0x0206) or BIFF4 (0x0406) one; the layout is BIFF8's.
+        0x0006 | 0x0206 | 0x0406 => formula_cell(&mut c, st, budget)?,
         0x0207 => {
             if let Some((pos, format)) = st.pending_string.take() {
                 let s = c.string()?;
