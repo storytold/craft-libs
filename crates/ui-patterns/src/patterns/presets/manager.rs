@@ -7,7 +7,7 @@ pub(crate) mod stories;
 
 use super::browser::{PresetBrowser, RowItems};
 use super::event::PresetEvent;
-use super::footer::PresetFooterOptions;
+use super::footer::{PresetFooterEvent, PresetFooterOptions};
 use super::model::{PresetListStyle, PresetRow, PresetRowMenu};
 use super::source::{PresetFns, PresetSource};
 use super::state::{PresetState, PresetView};
@@ -173,10 +173,22 @@ impl<G, K> PresetManagerTaken<G, K> {
         self.menu.extend(menu);
     }
 
-    /// Drops the presses that name selected presets: their keys belong to a list the manager no longer shows.
-    fn drop_selection_presses(&mut self) {
+    /// Drops what is about rows the manager no longer shows: the events that name a preset or a group, and the presses
+    /// that act on the selected presets, which are the footer's Delete, Rename…, Delete, the item actions and the
+    /// `actions` whose indices are in `selection_actions`. Everything else stays, in order.
+    fn drop_about_rows(&mut self, selection_actions: &[usize]) {
         self.item_presses.clear();
         self.edits.clear();
+        self.drop_unkeyed_presses(selection_actions);
+        let events = std::mem::take(&mut self.events);
+        self.events = events.into_iter().filter_map(|event| event.map_keys(|_| None)).collect();
+    }
+
+    /// Drops the presses that act on the selected presets without naming them: the footer's Delete and the `actions`
+    /// whose indices are in `selection_actions`. The host applies them to the presets selected when it takes them.
+    fn drop_unkeyed_presses(&mut self, selection_actions: &[usize]) {
+        self.actions.retain(|at| !selection_actions.contains(at));
+        self.events.retain(|event| !matches!(event, PresetEvent::Footer(PresetFooterEvent::Delete)));
     }
 
     /// Takes the keys that fail `keep` out of the presses that name selected presets, and drops a press left with none.
@@ -680,14 +692,16 @@ impl<G: Value> HostedPresetManager<G> {
         }
     }
 
-    /// Sets the names of the picked kind's presets. Names other than the shown ones clear the selection and drop the
-    /// presses of Rename…, Delete and the item actions not yet taken, since their indices named the old rows. After a
-    /// kind change, the list and automation select again once the host has called this with the new kind's names, even
-    /// when they are the same; until then the manager keeps its buttons that act on the selection greyed.
+    /// Sets the names of the picked kind's presets. Names other than the shown ones clear the selection. They also drop
+    /// what is not yet taken about the old rows: the events that name a preset or a group by its index, and the presses
+    /// of the buttons that act on the selected presets. So a host takes what the user did before it sets other names.
+    /// After a kind change, the list and automation select again once the host has called this with the new kind's names,
+    /// even when they are the same; until then the manager keeps its buttons that act on the selection and the
+    /// commands of the row menu greyed, and reports no event about a row.
     pub fn names(&mut self, names: Vec<String>) {
         if names != self.names {
             self.selection = Selection::default();
-            self.queued.drop_selection_presses();
+            self.queued.drop_about_rows(&self.selection_actions);
         }
         self.names = names;
         self.rows = None;
@@ -696,17 +710,23 @@ impl<G: Value> HostedPresetManager<G> {
 
     /// Sets the picked kind's presets as rows keyed by their index, with the thumbnails and icons the list shows in
     /// every view but Text Only, and without views too (a row's `preview_face` as the thumbnail, or else its `icon`
-    /// in the thumbnail's place). Their labels are the names, which clear the selection and drop presses as
+    /// in the thumbnail's place). Their labels are the names, which clear the selection and drop events and presses as
     /// [`names`](Self::names) says. Under the same names, a preset whose row is now a group is deselected, and the other
     /// presets stay selected. Whether or not it is still selected, it is also taken out of the presses of Rename…,
     /// Delete and the item actions not yet taken, a press left without presets is dropped, and so is an event not yet
-    /// taken that names it. The events about a row that was a group already stay.
+    /// taken that names it. When no preset stays selected, the presses not yet taken of the footer's Delete and of the
+    /// buttons in [`selection_actions`](Self::selection_actions) are dropped too. The events about a row that was a group
+    /// already stay.
     pub fn rows(&mut self, rows: Vec<PresetRow<usize>>) {
         // Through `names`, so the selection follows the rows as it follows names.
         self.names(rows.iter().map(|row| row.label.clone()).collect());
         // The list selects presets only, and equal names don't tell a preset from a group.
         let selectable = |at: &usize| !rows.get(*at).is_some_and(PresetRow::is_group);
+        let selected = !self.selection.items.is_empty();
         self.selection.items.retain(selectable);
+        if selected && self.selection.items.is_empty() {
+            self.queued.drop_unkeyed_presses(&self.selection_actions);
+        }
         // A Shift range starts at the anchor, and the list takes its initial keyboard position from the lead.
         // When either row becomes a group, start from a preset that is still selected.
         if self.selection.anchor.is_some_and(|at| !selectable(&at)) {
@@ -839,15 +859,15 @@ impl<G: Value> HostedPresetManager<G> {
 
     /// The kind changed: nothing of the kind before stays selected or queued, and nothing is until its names arrive.
     fn kind_changed(&mut self) {
-        self.queued.drop_selection_presses();
+        self.queued.drop_about_rows(&self.selection_actions);
         self.selection = Selection::default();
         self.rows_pending = true;
     }
 
-    /// What the user did since the last call. The presses of Rename…, Delete and the item actions are about the
-    /// presets shown now: a kind pick or new names drop the earlier ones, and [`rows`](Self::rows) takes a preset that
-    /// became a group out of them. To keep the views, a host stores each of `views` under its kind, or reads
-    /// [`view`](Self::view) per kind.
+    /// What the user did since the last call. The events that name a row and the presses of the buttons that act on the
+    /// selected presets are about the rows shown now: a pick of another kind or new names drop the earlier ones, and
+    /// [`rows`](Self::rows) drops or cuts down those about a preset that became a group. To keep the views, a host
+    /// stores each of `views` under its kind, or reads [`view`](Self::view) per kind.
     pub fn take(&mut self) -> PresetManagerTaken<G, usize> {
         std::mem::take(&mut self.queued)
     }
@@ -888,10 +908,17 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         let disabled = if nothing_selected { selection_actions.clone() } else { Vec::new() };
         shown_groups.clear();
         shown_groups.extend(rows.iter().flatten().enumerate().filter(|(_, row)| row.is_group()).map(|(at, _)| at));
+        // Until the host lists the picked kind's rows, the row menu and the Delete key act on none of the rows shown.
+        let pending = *rows_pending;
         let source = match rows {
-            Some(rows) => PresetSource::listed(rows.as_slice()),
-            None => PresetSource::new(&*names, PresetFns::new(name_rows)),
+            Some(rows) => PresetSource::listed_as(rows.as_slice(), pending),
+            None => {
+                let fns = PresetFns::new(name_rows);
+                PresetSource::new(&*names, if pending { fns.fixed() } else { fns })
+            }
         };
+        let greyed: Vec<Entry<String>> = if pending { row_items.iter().cloned().map(|entry| entry.enabled(false)).collect() } else { Vec::new() };
+        let (items, items_version) = if pending { (&greyed, MemoKey::of(&greyed) as u64) } else { (&*row_items, *rows_version) };
         // The kind shown in this pass, before a kind picked in it applies: a view picked in the pass is that kind's.
         let shown_kind = kind.clone();
         let kind_views = views.iter().find(|views| views.kind == shown_kind).map(|views| (views.offered.clone(), views.shown));
@@ -910,9 +937,8 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         if let Some((offered, shown)) = kind_views {
             manager = manager.views(offered, shown);
         }
-        let items: &Vec<Entry<String>> = row_items;
         if !items.is_empty() {
-            manager = manager.row_items(move |_: &usize| items.clone()).host_version(*rows_version);
+            manager = manager.row_items(move |_: &usize| items.clone()).host_version(items_version);
         }
         let mut out = manager.show(ui);
         // The selection's indices name the old kind's rows, and so does a pick in the list until the host has sent
@@ -920,10 +946,11 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         let changed_kind = out.taken.kind.as_ref().is_some_and(|picked| *picked != shown_kind);
         *rows_pending |= changed_kind;
         if changed_kind {
-            // The presses so far named presets of the kind shown before, as the rows do until the host lists the
-            // picked kind's.
-            queued.drop_selection_presses();
-            out.taken.drop_selection_presses();
+            queued.drop_about_rows(selection_actions);
+        }
+        if *rows_pending {
+            // The rows are those of the kind shown before until the host lists the picked kind's.
+            out.taken.drop_about_rows(selection_actions);
         }
         if *rows_pending || !out.taken.edits.is_empty() {
             *selection = Selection::default();
@@ -1045,6 +1072,7 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         let (kind, views, selection, rows_pending) = (self.kind.clone(), self.views.clone(), self.selection.clone(), self.rows_pending);
         let queued_kind = self.queued.kind.clone();
         let (item_presses, edits) = (self.queued.item_presses.clone(), self.queued.edits.clone());
+        let (events, actions) = (self.queued.events.clone(), self.queued.actions.clone());
         let (queued_views, queued_menu) = (self.queued.views.len(), self.queued.menu.len());
         let mut refusal = fields.iter().find_map(|(field, value)| self.set_json_field(ctx, field, value.clone()).err());
         // A `selected` before a kind change is lost to it: that order is refused as the other one is.
@@ -1061,6 +1089,8 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         self.queued.kind = queued_kind;
         self.queued.item_presses = item_presses;
         self.queued.edits = edits;
+        self.queued.events = events;
+        self.queued.actions = actions;
         self.queued.views.truncate(queued_views);
         self.queued.menu.truncate(queued_menu);
         Err(refusal)
