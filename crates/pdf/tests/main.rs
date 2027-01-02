@@ -17,12 +17,15 @@ mod interpretation;
 mod knockout;
 mod knockout_backdrop;
 mod knockout_shape;
+#[path = "optional_content/main.rs"]
+mod optional_content;
 mod plates;
 mod print_color;
 mod settings;
 mod structure_types;
 mod svg_writing;
 mod testing_pdf;
+mod text_fill_stroke;
 mod unicode_writing;
 mod upstream_compatibility;
 mod upstream_raster;

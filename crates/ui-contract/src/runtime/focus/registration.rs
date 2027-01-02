@@ -1,11 +1,13 @@
 //! The registrations of the focus service: a stop and a roving group. The types are `pub` so the testing kit can
 //! name them; the module is crate-private, so no other path reaches them.
 
-use super::{ActivateKeys, FocusPolicy, Initial, KeyUse, Roving, StopKey, with};
+use super::{ActivateKeys, FocusPolicy, Initial, KeyUse, Roving, State, StopKey, with};
 use crate::runtime::egui::memory as store;
+use crate::runtime::frame::PerViewport;
 use crate::runtime::memory::sub;
 use craft_behavior::{KeyRole, PartRef};
 use egui::{Context, Id, Pos2, Rect};
+use smallvec::SmallVec;
 
 /// A stop as registered at step 7 of the pipeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,21 +222,51 @@ impl Group {
 /// collection or one that registered no stop (a list not shown leaves the keys with the opener). Routing reads the
 /// preceding pass's scopes, and the end hook reads the scopes just drawn to prepare the next pass's claims. A
 /// layer playing its exit fade is closed: the opener keeps its keys, so an Enter right after Escape opens the list
-/// again instead of activating the row of the list that is leaving.
+/// again instead of activating the row of the list that is leaving. A layer in a popup window has its scope in the
+/// opener's window too, and the stops of its collection in its own.
 pub(crate) fn dropdown_target(ctx: &Context, opener: StopKey) -> Option<(Id, Id, FocusPolicy)> {
-    with(ctx, |state| {
-        let (order, scopes, stops) = if state.in_pass {
-            (&state.last_scope_order, &state.last_scopes, &state.last_stops)
-        } else {
-            (&state.scope_order, &state.scopes, &state.stops)
-        };
+    let (layer, policy) = with(ctx, |state| {
+        let (order, scopes) = if state.in_pass { (&state.last_scope_order, &state.last_scopes) } else { (&state.scope_order, &state.scopes) };
         let layer = *order.iter().rev().find(|id| {
             scopes.get(*id).is_some_and(|scope| scope.policy.initial == Initial::KeepAnchor && !scope.closing && scope.opener == Some(opener))
         })?;
-        let policy = scopes.get(&layer)?.policy;
-        let shown = |list: &Id| stops.iter().any(|rec| rec.stop.id == *list);
-        policy.list.filter(shown).map(|list| (layer, list, policy))
+        Some((layer, scopes.get(&layer)?.policy))
+    })?;
+    let list = policy.list?;
+    let popup = crate::runtime::egui::viewports::viewport_id(layer);
+    let shown = with(ctx, |state| lists(state, list)) || PerViewport::<State>::with_existing(ctx, popup, |state| lists(state, list)).unwrap_or(false);
+    shown.then_some((layer, list, policy))
+}
+
+/// The collection the `KeepAnchor` layer `layer` names for its opener's list keys, while the running viewport, the
+/// layer's popup window, shows it: a text field inside the layer hands its list keys to it.
+pub(crate) fn list_in_popup(ctx: &Context, layer: Id) -> Option<Id> {
+    with(ctx, |state| {
+        let scopes = if state.in_pass { &state.last_scopes } else { &state.scopes };
+        let list = scopes.get(&layer).filter(|scope| !scope.closing)?.policy.list?;
+        lists(state, list).then_some(list)
     })
+}
+
+/// Whether the running viewport, a popup window, showed its own `KeepAnchor` layer in the preceding pass. The scope of
+/// such a layer has no opener there; a dropdown opened from inside the window has one.
+pub(crate) fn shows_dropdown(ctx: &Context) -> bool {
+    with(ctx, |state| state.last_scopes.values().any(|scope| scope.policy.initial == Initial::KeepAnchor && scope.opener.is_none()))
+}
+
+/// The collections the `KeepAnchor` layers shown in the running viewport in the preceding pass name for their openers'
+/// list keys.
+pub(crate) fn dropdown_lists(ctx: &Context) -> SmallVec<[Id; 2]> {
+    with(ctx, |state| {
+        let anchored = state.last_scopes.values().filter(|scope| scope.policy.initial == Initial::KeepAnchor && !scope.closing);
+        anchored.filter_map(|scope| scope.policy.list).collect()
+    })
+}
+
+/// Whether the viewport registered a stop of the collection `list` in the pass routing reads.
+fn lists(state: &State, list: Id) -> bool {
+    let stops = if state.in_pass { &state.last_stops } else { &state.stops };
+    stops.iter().any(|rec| rec.stop.id == list)
 }
 
 /// What a text stop hands to the collection it drives: set by the field each pass it is shown.
@@ -318,6 +350,30 @@ pub(crate) fn record_lead(ctx: &Context, collection: Id, lead: bool) {
 pub(crate) fn lacks_lead(ctx: &Context, collection: Id) -> bool {
     store::peek_clone::<LeadFact>(ctx, lead_slot(collection))
         .is_some_and(|fact| !fact.lead && fact.pass.saturating_add(1) >= crate::runtime::pointer::pass_of(ctx))
+}
+
+/// The pass that recorded a text field as the editor of an item's name.
+#[derive(Clone, Copy)]
+struct RenameFact {
+    pass: u64,
+}
+
+fn rename_slot(field: Id) -> Id {
+    sub(field, "renames")
+}
+
+/// Records that the text field `field` edits the name of a collection's item in this pass: the item step writes it, and
+/// the key router reads it to leave the field its list keys.
+pub(crate) fn record_rename(ctx: &Context, field: Id) {
+    crate::runtime::replay::journal(ctx, || field, |ctx, &field| record_rename(ctx, field));
+    let slot = rename_slot(field);
+    store::put(ctx, slot, RenameFact { pass: crate::runtime::pointer::pass_of(ctx) });
+    crate::runtime::memory::adopt::<RenameFact>(ctx, field, slot);
+}
+
+/// Whether the text field `field` edited the name of an item in this pass or the one before.
+pub(crate) fn renames(ctx: &Context, field: Id) -> bool {
+    store::peek_clone::<RenameFact>(ctx, rename_slot(field)).is_some_and(|fact| fact.pass.saturating_add(1) >= crate::runtime::pointer::pass_of(ctx))
 }
 
 /// Where a focused collection showed its lead row, from the collection's top left corner; `None` for a lead row its

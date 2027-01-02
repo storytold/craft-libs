@@ -183,8 +183,10 @@ impl WindowSpec {
 
     /// A popup window: a layer opened from a palette window (a flyout, menu or tooltip) in an OS window of its own. It
     /// has no frame, no taskbar entry and a palette level, and appears once its first pass ran, at the size and place
-    /// its layer took in that pass. The window is transparent outside the layer's frame, so its rounded corners show
-    /// the windows behind. It follows the rules for [`WindowLevel::Palette`], including lowering to an ordinary window
+    /// its layer took in that pass. Its rounded corners show the windows behind except on Windows. On Windows, an opaque
+    /// fill of the frame covers the corners, and Windows 11 is then asked to round the window. Without such a fill, the
+    /// corners are black.
+    /// It follows the rules for [`WindowLevel::Palette`], including lowering to an ordinary window
     /// when a modal blocks it in the active app, and once the app loses or gets back the focus it takes its new level
     /// one frame after its opener's window, so it comes in front of that window as the focus returns. It has no OS owner
     /// unless the caller asks for one ([`owned`](Self::owned)). The layer host asks for one for a layer that takes the

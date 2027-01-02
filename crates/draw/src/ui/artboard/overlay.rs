@@ -14,16 +14,16 @@ use craft_behavior::{
     PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::{Chord, Key, Mods};
-use craft_ui::canvas::{CanvasSpace, Snap, canvas_snap, canvas_space};
+use craft_ui::canvas::{CanvasSpace, Pasteboard, Snap, canvas_snap, canvas_space};
 use craft_ui::contract::{
-    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
-    Styled as _, WordSetCx as _,
+    Access, Common, Component, Cx, Focus as _, MeasureCx, Meta as _, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
+    Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, Span, StrokeColor, StrokeWidth, TextRun};
+use craft_ui::primitives::{HandleShape, PaintShape, Span, StrokeColor, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx, TypeRole};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{Pos2, Rect, Response, Vec2};
 
 /// Insert on a focused board adds one beside it, on the right.
 const INSERT: Chord = Chord::plain(Key::Insert);
@@ -66,13 +66,16 @@ const HANDLE: PartKey = PartKey::new("handle");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ArtboardOverlayStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    handle: HandleLook,
+    /// The active board's eight square resize handles.
+    pub handle: HandleLook,
     /// Between a board's top edge and its name label, as the `Pasteboard` sets it.
+    #[style(closed = "the `Pasteboard` paints the names; an `Adjust` of `PasteboardStyle::name_gap` changes both")]
     name_gap: f32,
     /// The outline of the boards a move lines up, unless the app gives its smart guide colour.
-    smart: StyleColor,
+    pub smart: StyleColor,
 }
 
 /// What the control reports.
@@ -626,10 +629,11 @@ impl Component for ArtboardOverlay<'_> {
     type Output = ArtboardOverlayOutput;
 
     fn style(cx: &StyleCx<'_>, _: ArtboardOverlayStyleKey) -> ArtboardOverlayStyle {
+        let pasteboard = cx.adjusted_style(Pasteboard::style(cx, Pasteboard::new(Label::default(), &[]).style_key()));
         ArtboardOverlayStyle {
             metrics: Metrics::new(),
             handle: cx.handle(),
-            name_gap: cx.tokens.space.gap.inline,
+            name_gap: pasteboard.name_gap,
             smart: cx.color(cx.tokens.color.data.magenta),
         }
     }
@@ -772,9 +776,9 @@ impl Component for ArtboardOverlay<'_> {
         let look = &cx.style.handle;
         for (h, handle) in HANDLES.into_iter().enumerate() {
             let at = space.view.to_screen(handle_point(self.items[active].rect.abs(), handle));
-            let square = PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(look.side)), CornerRadius::ZERO);
+            let square = look.outline(HandleShape::Square, at, look.side);
             draw.fill(&square, cx.resolve_part(HANDLE.at(h as u64), &look.fill));
-            draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+            draw.stroke(&square, look.rim(), look.stroke);
         }
     }
 

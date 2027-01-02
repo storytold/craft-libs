@@ -339,7 +339,8 @@ mod wordcraft {
         std::fs::write(dir.path().join("ASSETS.md"), "").unwrap();
         let inside_git = git(dir.path()).args(["rev-parse", "--git-dir"]).output().is_ok_and(|o| o.status.success());
         if inside_git {
-            return; // the temporary folder is in a checkout here: nothing to test
+            eprintln!("SKIPPED: the temporary folder is in a checkout");
+            return;
         }
         let result = run(dir.path(), &COMMON);
         assert!(matches!(result, Err(Error::Git(ref m)) if m.starts_with("exited with")), "{result:?}");

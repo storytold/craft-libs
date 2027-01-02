@@ -65,13 +65,17 @@ pub(crate) struct Data {
     data: PdfData,
     // 32 segments are more than enough as we can't have more objects than this.
     decoded: SegmentList<Option<Vec<u8>>, 32>,
-    map: Mutex<HashMap<ObjectIdentifier, usize>>,
+    map: Mutex<HashMap<StoredStream, usize>>,
     loading: LoadGate,
     // PdfCraft patch: each object stream's header pairs, parsed once. Looking up every object of
     // a stream otherwise reparsed all /N pairs per lookup, quadratic in /N. An entry is at most
     // one pair per four decoded bytes, and decoded streams are kept for the document anyway.
-    object_offsets: Mutex<HashMap<ObjectIdentifier, Arc<Vec<(u32, usize)>>>>,
+    object_offsets: Mutex<HashMap<StoredStream, Arc<Vec<(u32, usize)>>>>,
 }
+
+/// Craft patch (repaired object streams): an object stream and the offset the table has for it. A
+/// table rebuilt from a damaged file can have another copy of the stream than the one read before.
+pub(crate) type StoredStream = (ObjectIdentifier, usize);
 
 impl Debug for Data {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
@@ -96,18 +100,18 @@ impl Data {
         &self.data
     }
 
-    /// PdfCraft patch: the header pairs of object stream `id`, from `parse` on first use.
+    /// PdfCraft patch: the header pairs of object stream `stored`, from `parse` on first use.
     pub(crate) fn object_offsets(
         &self,
-        id: ObjectIdentifier,
+        stored: StoredStream,
         parse: impl FnOnce() -> Option<Vec<(u32, usize)>>,
     ) -> Option<Arc<Vec<(u32, usize)>>> {
-        if let Some(offsets) = self.object_offsets.get().get(&id) {
+        if let Some(offsets) = self.object_offsets.get().get(&stored) {
             return Some(offsets.clone());
         }
         // Parsed without the lock held; a racing parse of the same stream gives the same table.
         let parsed = Arc::new(parse()?);
-        Some(self.object_offsets.get().entry(id).or_insert(parsed).clone())
+        Some(self.object_offsets.get().entry(stored).or_insert(parsed).clone())
     }
 
     /// PdfCraft patch: (hayro-syntax (33)) enter the gate for what an object stream's index depends
@@ -116,14 +120,15 @@ impl Data {
         self.loading.enter(id)
     }
     /// Get access to the data of a decoded object stream.
-    pub(crate) fn get_with(&self, id: ObjectIdentifier, ctx: &ReaderContext<'_>) -> Option<&[u8]> {
+    pub(crate) fn get_with(&self, stored: StoredStream, ctx: &ReaderContext<'_>) -> Option<&[u8]> {
+        let id = stored.0;
         // PdfCraft patch: (#307, see vendor/README.md hayro-syntax (10)) register exactly once:
         // racing misses must not allocate different slots
         // for the same id (or reuse the resulting hole for another stream).
         let idx = {
             let mut map = self.map.get();
             let next = map.len();
-            *map.entry(id).or_insert(next)
+            *map.entry(stored).or_insert(next)
         };
         if let Some(decoded) = self.decoded.get(idx) {
             return decoded.as_deref();

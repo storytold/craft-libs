@@ -19,18 +19,20 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GradientSwatchStyle {
+    /// The least size. The well fills the swatch's rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The height of the well: the colour swatch's side.
-    side: f32,
+    pub side: f32,
     /// The well's corners.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
     /// The ring on the well's outline, which separates the well from the panel.
-    edge: StyleColor,
-    /// The width of a swatch among a bar's members: `size.length.short`.
-    in_bar: f32,
+    pub edge: StyleColor,
+    /// The width of a swatch among a bar's members, `size.length.short`, at least the chip's.
+    pub in_bar: f32,
 }
 
 /// What a gradient swatch reports.

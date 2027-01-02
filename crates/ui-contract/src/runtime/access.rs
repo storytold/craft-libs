@@ -28,7 +28,7 @@ pub use emit::layer_root;
 pub use emit::report_sub;
 #[doc(hidden)]
 pub use emit::sub_node_id;
-pub(crate) use emit::{FaceFacts, Own, PopupShown, hide_exiting_content, report, report_layer, report_modal};
+pub(crate) use emit::{FaceFacts, Own, PopupShown, hide_exiting_content, named_as, report, report_layer, report_modal};
 pub use live::announce;
 pub use live::announce_focus_entry;
 pub(crate) use live::{begin_pass as begin_live_pass, end_focus as end_live_focus, end_pass as end_live_pass};
@@ -60,6 +60,13 @@ pub(crate) fn hide(ctx: &egui::Context, id: Id) {
 /// gives it among the group's members of the pass.
 pub(crate) fn write_set_position(ctx: &egui::Context, id: Id, position: SetPosition) {
     adapter::write_set_position(ctx, id, position.index, position.size);
+}
+
+/// Reports `key` as the access key of the node of the component `id`, which reported itself in this pass: a host whose
+/// controls do not know their key (a form row's, which a request for the row's stop reaches) tells assistive
+/// technology the key after the control showed. A component with no node this pass is left as it is.
+pub fn report_access_key(ctx: &egui::Context, id: Id, key: char) {
+    adapter::write_access_key(ctx, id, key);
 }
 
 /// Takes the node of `id` out of what assistive technology reports and keeps its children in their place: a
@@ -695,6 +702,7 @@ pub struct SubNode {
     pub(crate) access_key: Option<char>,
     pub(crate) shortcut: Option<String>,
     pub(crate) url: Option<String>,
+    pub(crate) read_by_text: bool,
     pub(crate) has_popup: Option<PopupKind>,
     pub(crate) current: bool,
     pub(crate) part: PartRef,
@@ -750,6 +758,7 @@ impl SubNode {
             access_key: None,
             shortcut: None,
             url: None,
+            read_by_text: false,
             has_popup: None,
             current: false,
             part,
@@ -853,6 +862,13 @@ impl SubNode {
     /// component's key use, which delivers it to the focused part.
     pub fn shortcut(&mut self, text: impl Into<String>) -> &mut Self {
         self.shortcut = Some(text.into());
+        self
+    }
+
+    /// The words of the sub-node are the text runs below it, so it needs no name: a heading of a document, which can be
+    /// blank.
+    pub fn read_by_text(&mut self) -> &mut Self {
+        self.read_by_text = true;
         self
     }
 

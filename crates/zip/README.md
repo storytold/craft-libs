@@ -81,6 +81,83 @@ returned handle after the ZIP index has been parsed to permit normal streaming p
 The caller must still enforce entry-count, declared-size and overlap limits: the wrapper only
 bounds metadata reads and does not validate the archive.
 
+## Checking a whole archive
+
+`SeekableArchive::verify(max_total_bytes, progress)` is for a caller that installs or replaces something
+from an archive and must not start on a damaged one. It checks every entry, also those the caller would
+pass over: the local headers agree with the central directory, no two entries share a name or overlap,
+and each entry unpacks to the length and CRC-32 it declares. The DEFLATE stream of an entry must end exactly
+where its declared compressed data ends, which reading the entry does not check. An empty entry marked as
+deflated can also have no compressed data at all. A streamed entry must have its data
+descriptor, and its values must agree with the central directory; it can have the signature or not, and
+lengths of four or eight bytes. An entry that cannot be checked (encrypted, or a compression method this
+crate does not decode) refuses the archive too. Nothing unpacked is kept.
+
+`SeekableArchive::verify_into(max_total_bytes, &mut sink)` makes the same check and hands the unpacked entries
+to a `VerifySink` on the way. An installer that verifies first and then reads unpacks its files twice; with a
+sink it unpacks them once. The sink says for each entry whether it wants the bytes, and gets them in blocks of
+at most 64 KiB. Entries that it does not want are checked all the same.
+
+```rust
+use craft_zip::{Error, OfferedEntry, SeekableArchive, SeekableLimits, VerifySink};
+# use craft_zip::{Compression, Writer};
+
+/// Collects the color tables of a pack. An installer would write them to a staging folder.
+#[derive(Default)]
+struct Tables(Vec<(String, Vec<u8>)>);
+
+impl VerifySink for Tables {
+    type Error = Error; // Any type that is `From<craft_zip::Error>`.
+
+    fn begin(&mut self, entry: &OfferedEntry<'_>) -> Result<bool, Error> {
+        let wanted = !entry.is_dir && entry.name.ends_with(".cube");
+        if wanted {
+            self.0.push((entry.name.to_owned(), Vec::new()));
+        }
+        Ok(wanted)
+    }
+
+    fn block(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        if let Some((_, data)) = self.0.last_mut() {
+            data.extend_from_slice(bytes);
+        }
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+# let mut w = Writer::new();
+# w.add("look.cube", b"LUT_3D_SIZE 2", Compression::Deflated)?;
+# w.add("look.jpg", b"a picture", Compression::Stored)?;
+# let file = std::io::Cursor::new(w.finish()?);
+let limits = SeekableLimits { max_entries: 1_000, max_metadata_bytes: 1 << 20, max_total_bytes: 1 << 30 };
+let mut tables = Tables::default();
+SeekableArchive::open(file, limits)?.verify_into(1 << 30, &mut tables)?;
+// Every entry has passed, so the tables can be used now and not earlier.
+assert_eq!(tables.0, [("look.cube".to_owned(), b"LUT_3D_SIZE 2".to_vec())]);
+# Ok::<(), Error>(())
+```
+
+Use nothing that the sink has taken before `verify_into` has returned `Ok`, because a later entry can still
+refuse the archive. An error that the sink returns ends the pass. Entries with an unsafe name are checked but
+never offered. Two names that are stored differently but decode to the same text refuse the archive in
+`verify_into` only. The bytes are limited by `max_total_bytes` and are not charged to `budget`.
+
+`verify` refuses a descriptor whose end is not certain, so some archives that other readers open do not pass.
+This concerns a streamed entry that unpacks to nothing and has no ZIP64 field in its local header. Its
+descriptor with lengths of four bytes is also the start of the one with eight, so it must have four, and the
+next header must follow at once. Padding, a signature block or lengths of eight bytes there refuse the
+archive, whatever the bytes are. Opening and reading an archive without `verify` has no such rule.
+
+All of this holds for `verify_into` too.
+
+`progress` can stop the check, and a sink has a method of that name. Before its first call, the check reads each local header and searches all
+bytes that belong to no entry for local headers the directory does not list. That work follows the length
+of the file, not `max_total_bytes`: limit the length of a file from outside before opening it.
+
 ## Lenient reading (feature `lenient`)
 
 `craft_zip::lenient` reads an archive from its raw bytes without the `zip` crate, for inspectors

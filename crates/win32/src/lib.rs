@@ -1,9 +1,11 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, making a
 //! window handle from its raw value, copying an enhanced metafile's records, the displays with their colour profiles
 //! (the `display` module), opening a window for a picture above the others, the pointer message hooks and pen flags for
-//! pen tablet input (`pointer_hooks`), the owner and access list of files (`security`), ending the reads and writes that
-//! wait on a socket (`socket`), a printer's driver and raw print jobs (`spooler`), and the text caret's blink time.
-//! Windows only; the crate is empty elsewhere.
+//! pen tablet input (`pointer_hooks`), whether the other end of a pipe is open (`pipe`), the owner and access list of
+//! files (`security`), ending the reads and writes that wait on a socket (`socket`), a memory limit for a child process
+//! (`job`), the free space of a disk (`disk`), a printer's driver and raw print jobs (`spooler`), the processor that
+//! Windows runs on (`system`), the volume behind a folder (`volume`), and the text caret's blink time. Windows only; the
+//! crate is empty elsewhere.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
@@ -18,12 +20,17 @@ use std::mem::transmute;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co, msg};
 
+pub mod disk;
 pub mod display;
+pub mod job;
 pub mod keyboard;
+pub mod pipe;
 pub mod pointer_hooks;
 pub mod security;
 pub mod socket;
 pub mod spooler;
+pub mod system;
+pub mod volume;
 
 /// Tells this crate's subclass from another one on the same window.
 const SUBCLASS_ID: usize = 0x4352_5733;
@@ -333,8 +340,12 @@ fn system_dpi(window: &w::HWND) -> Option<u32> {
 
 /// The effective DPI of the monitor `window` is mostly on, where the system tells it (Windows 8.1 and later).
 fn monitor_dpi(window: &w::HWND) -> Option<u32> {
+    dpi_of_monitor(&window.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST))
+}
+
+/// The effective DPI of `monitor`, where the system tells it (Windows 8.1 and later).
+fn dpi_of_monitor(monitor: &w::HMONITOR) -> Option<u32> {
     let dpi_for_monitor = (*DPI_FOR_MONITOR)?;
-    let monitor = window.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST);
     let (mut x, mut y) = (0, 0);
     // SAFETY: `x` and `y` are live locals the function writes; 0 is `MDT_EFFECTIVE_DPI`; the system validates the
     // monitor handle.
@@ -351,6 +362,7 @@ mod tests {
     #[test]
     fn a_monitor_tells_its_dpi() {
         if !system_library("shcore.dll").is_some_and(|path| path.is_file()) {
+            eprintln!("SKIPPED: this Windows has no shcore.dll");
             return;
         }
         assert!(monitor_dpi(&w::HWND::GetDesktopWindow()).is_some_and(|dpi| dpi > 0));

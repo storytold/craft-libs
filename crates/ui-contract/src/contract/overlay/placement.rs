@@ -24,7 +24,7 @@ pub(crate) fn resolve_anchor(
     own_to_screen: egui::emath::TSTransform,
 ) -> Rect {
     if let Some(first) = &overlay.opener {
-        let (opener, opening) = first.active(ctx, stored_opening(ctx, id, overlay, exiting));
+        let (opener, opening) = first.active(ctx, id, stored_opening(ctx, id, overlay, exiting));
         let to_screen = areas::layer_to_screen(ctx, opener.layer);
         return match opener_anchor(opener, opening, &overlay.place) {
             Anchor::Rect(rect) | Anchor::Corner(rect, _) => to_screen * rect,
@@ -52,9 +52,9 @@ fn parent_rect(ctx: &Context) -> Option<Rect> {
 
 /// The overlay with the place's anchor that of the opener that opened it, for the anchors the host reads from the
 /// place (`Pointer`, `Corner`, `Parent`).
-pub(super) fn opened_overlay(ctx: &Context, overlay: &Overlay, stored: Option<Opening>) -> Option<(Overlay, Opening)> {
+pub(super) fn opened_overlay(ctx: &Context, id: Id, overlay: &Overlay, stored: Option<Opening>) -> Option<(Overlay, Opening)> {
     let first = overlay.opener.as_ref()?;
-    let (opener, opening) = first.active(ctx, stored);
+    let (opener, opening) = first.active(ctx, id, stored);
     let mut resolved = overlay.clone();
     if let Place::Anchored { anchor, .. } = &mut resolved.place {
         *anchor = opener_anchor(opener, opening, &overlay.place);
@@ -67,7 +67,7 @@ pub(super) fn opened_overlay(ctx: &Context, overlay: &Overlay, stored: Option<Op
 /// the control that opened it. No other overlay
 /// covers its anchor: a tooltip or a popover at the pointer stays off it, unless its place asks for it
 /// ([`Place::covering_anchor`]). `stored` is the opening the layer decided.
-pub(super) fn layer_covers_anchor(ctx: &Context, overlay: &Overlay, stored: Option<Opening>) -> bool {
+pub(super) fn layer_covers_anchor(ctx: &Context, id: Id, overlay: &Overlay, stored: Option<Opening>) -> bool {
     if matches!(overlay.place, Place::Anchored { covers: true, .. }) {
         return true;
     }
@@ -76,7 +76,7 @@ pub(super) fn layer_covers_anchor(ctx: &Context, overlay: &Overlay, stored: Opti
     }
     let (anchor, requested) = match &overlay.opener {
         Some(first) => {
-            let (opener, opening) = first.active(ctx, stored);
+            let (opener, opening) = first.active(ctx, id, stored);
             (opener_anchor(opener, opening, &overlay.place), opener.anchor.is_none() && matches!(opening, Opening::At(_)))
         }
         None => match &overlay.place {
@@ -130,11 +130,15 @@ pub fn layer_room(ctx: &Context) -> Rect {
     crate::runtime::windows::popup_room(ctx).map_or_else(|| areas::safe_rect(ctx), |popup| popup.room)
 }
 
-/// The screen rect a layer of `overlay` opened in `env` keeps inside: the layer room ([`layer_room`]), or the part
-/// of it a contained layer's region leaves.
+/// The screen rect a layer of `overlay` opened in `env` keeps inside: the layer room ([`layer_room`]), or the part of it
+/// a contained layer's region leaves. A popup in a popup window of its own takes the whole room: the host places it
+/// there without its [`PopupRegion`].
 pub(crate) fn screen_for(ctx: &Context, env: &EnvView<'_>, overlay: &Overlay) -> Rect {
-    let safe = layer_room(ctx);
-    region_for(env, overlay).map_or(safe, |region| region.intersect(safe))
+    let room = layer_room(ctx);
+    if matches!(overlay.rank, crate::runtime::overlay::Rank::Popup) && crate::runtime::windows::popup_room(ctx).is_some() {
+        return room;
+    }
+    region_for(env, overlay).map_or(room, |region| region.intersect(room))
 }
 
 /// Whether a layer of `overlay`, opened in `env`, has room on its side of the rect `panel` of its opener's panel or on
@@ -258,8 +262,8 @@ pub(crate) fn measuring_room(
 ) -> Option<egui::Vec2> {
     let memory = shown_memory(ctx, id, overlay, exiting).unwrap_or_default();
     let stored = memory.opening;
-    let covers = layer_covers_anchor(ctx, overlay, stored);
-    let opened = opened_overlay(ctx, overlay, stored);
+    let covers = layer_covers_anchor(ctx, id, overlay, stored);
+    let opened = opened_overlay(ctx, id, overlay, stored);
     let overlay = opened.as_ref().map_or(overlay, |(overlay, _)| overlay);
     if !matches!(overlay.place, Place::Anchored { .. }) {
         return None;
@@ -430,7 +434,8 @@ pub(super) struct Placed {
 /// it would have with the whole of it inside, so a move past an edge
 /// leaves its size as it was. An anchored layer takes its side by its size: below its anchor, above when the room below
 /// is too short and the room above is larger, and keeps that side while it stays open, asks for the same side, and the
-/// content fits there or that side is the larger. A layer that `covers` its anchor ([`layer_covers_anchor`]) and fits
+/// content fits there or that side is the larger. A layer that follows its anchor ([`Place::following_anchor`]) takes
+/// its side anew in each pass. A layer that `covers` its anchor ([`layer_covers_anchor`]) and fits
 /// neither side keeps its height within the bounds and slides over the anchor. Before its size is known (a popup's
 /// first, hidden pass) it takes no side and its body is offered `content_room`, so the size it measures decides the
 /// side. A body that fills that room and covers the rect it avoids is offered the room off the rect from then on, while
@@ -448,7 +453,7 @@ pub(super) fn placement(
     let gap = layer.env.tokens.space.inset.screen;
     let cap = cap(layer.overlay, bounds, anchor, gap);
     match &layer.overlay.place {
-        Place::Anchored { side, align, flips_across, offset, clear, avoid, .. } => {
+        Place::Anchored { side, align, flips_across, offset, clear, avoid, follows, .. } => {
             memory.forget_top();
             memory.off_avoided = memory.off_avoided.filter(|offer| offer.anchor == anchor);
             let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
@@ -461,9 +466,10 @@ pub(super) fn placement(
             };
             // The side taken in an earlier pass is the preferred one while the layer stays open and asks for the same side:
             // it stays while the content fits there or that side is the larger, so a size measured later (a body that
-            // grew) still flips it. A host that asks for another side gets that side's placement.
+            // grew) still flips it. A host that asks for another side gets that side's placement. A layer that follows its
+            // anchor keeps no side, since the side was taken for an anchor that stood elsewhere.
             let taken = overlay::entry(ctx, layer.id)
-                .filter(|entry| entry.asked == Some(*side))
+                .filter(|entry| !*follows && entry.asked == Some(*side))
                 .and_then(|entry| entry.side)
                 .filter(|taken| is_vertical(*taken) == is_vertical(*side))
                 .unwrap_or(*side);

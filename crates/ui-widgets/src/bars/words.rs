@@ -31,6 +31,7 @@ craft_ui::words! {
         constraint_style: "bars.constraintStyle" = "Style";
         constraint_normal: "bars.constraintNormal" = "Normal";
         constraint_fixed_ratio: "bars.constraintFixedRatio" = "Fixed Ratio";
+        constraint_fixed_aspect_ratio: "bars.constraintFixedAspectRatio" = "Fixed Aspect Ratio";
         constraint_fixed_size: "bars.constraintFixedSize" = "Fixed Size";
         constraint_width: "bars.constraintWidth" = "Width";
         constraint_height: "bars.constraintHeight" = "Height";

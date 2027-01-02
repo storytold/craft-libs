@@ -55,6 +55,11 @@ pub(crate) fn write_label_patch(ctx: &Context, patch: &LabelPatch) {
     }
 }
 
+/// The name of the node `id` as written so far in this pass; `None` for a node without one, and with AccessKit off.
+pub(crate) fn written_name(ctx: &Context, id: Id) -> Option<String> {
+    ctx.accesskit_node_builder(id, |node| node.label().map(str::to_owned)).flatten()
+}
+
 /// Writes a merged container's name, description and states into its child's node.
 pub(crate) fn write_merge_patch(ctx: &Context, patch: &MergePatch) {
     ctx.accesskit_node_builder(patch.child, |node| {
@@ -95,6 +100,13 @@ pub(crate) fn write_set_position(ctx: &Context, id: Id, index: usize, size: Opti
             None => node.clear_size_of_set(),
         }
     });
+}
+
+/// Writes `key` as the access key of the node `id`, when the node reported itself in this pass.
+pub(crate) fn write_access_key(ctx: &Context, id: Id, key: char) {
+    if ctx.has_accesskit_node(id) {
+        ctx.accesskit_node_builder(id, |node| node.set_access_key(key.to_string()));
+    }
 }
 
 /// The status node `id`: one live node holding `text`, none while there is nothing to say.

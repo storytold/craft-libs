@@ -96,7 +96,8 @@ fn picking_another_preset_from_color_selects_filter() {
 fn the_properties_panel_keeps_the_select_disabled_under_color() {
     let custom = PhotoFilter::new(green(), 25.0, true);
     let (fixture, _host) = editor(AdjustContext::properties(true), custom);
-    assert!(checked(&fixture, "Color"));
+    // The panel's captions end in a colon.
+    assert!(checked(&fixture, "Color:"));
     assert!(fixture.tree().is_disabled_key(select(&fixture).node), "the panel's select is disabled with Color selected");
 }
 

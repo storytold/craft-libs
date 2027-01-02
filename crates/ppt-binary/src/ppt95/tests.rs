@@ -2905,7 +2905,10 @@ fn slides_the_count_says_are_missing_are_named() {
 /// lost, and its shapes' outlines match the rendering PowerPoint 95 saved beside it, if any.
 #[test]
 fn powerpoint_95_samples() {
-    let Some(dir) = std::env::var_os("CRAFT_PPT95_SAMPLES") else { return };
+    let Some(dir) = std::env::var_os("CRAFT_PPT95_SAMPLES") else {
+        eprintln!("SKIPPED: set CRAFT_PPT95_SAMPLES to a folder of PowerPoint 95 files");
+        return;
+    };
     let (mut seen, mut outlines) = (0, 0);
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();

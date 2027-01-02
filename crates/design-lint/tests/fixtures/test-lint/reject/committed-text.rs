@@ -8,6 +8,7 @@ fn color_token_table_dump() {
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
             std::fs::write(&path, &text).unwrap();
         }
+        eprintln!("SKIPPED: UPDATE_DUMPS is set, so docs/color-tokens.md was written and not compared");
         return;
     }
     let old = std::fs::read_to_string(&path).unwrap_or_default();

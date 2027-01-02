@@ -27,7 +27,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let mut toggles = None;
         for (column, toggle) in self.header.toggle_columns() {
             let Some((_, rect)) = cells.iter().find(|(held, _)| *held == column) else { continue };
-            let recorded = toggles.get_or_insert_with(|| super::header::recorded_toggle_names(ctx, item)).as_ref();
+            let recorded = toggles.get_or_insert_with(|| super::header::take_toggle_names(ctx, item)).as_ref();
             let Some(cell) = self.header.toggle_cell(recorded, item, &column, env) else { continue };
             let role = match (toggle.exclusive, cell.check_box) {
                 (true, _) => Role::RADIO_BUTTON,
@@ -56,7 +56,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 enabled: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
                 focusable: false,
                 clickable: enabled && self.source.enabled(at) && self.toggle_open(at, &column),
-                // The cell is part of its row, whose menu it opens (`toggle_by_access`).
+
+                // A toggle cell opens the menu of its row
                 context_menu: enabled && self.source.enabled(at),
                 active: false,
                 face: None,
