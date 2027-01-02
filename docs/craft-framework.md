@@ -1182,6 +1182,7 @@ A theme with its own shape replaces the radii or adds an offset to control, surf
 | `size.dialog.columns` | The least room a preferences page lays its groups out in two columns in (`PageArrangement::Two`); a narrower room stacks them |
 | `size.dialog.button`, `size.dialog.side_button` | Least width of a dialog's footer button and of a button in its column beside the body |
 | `size.dialog.button_height` | Height of a dialog's footer buttons (`LeastWidth::DialogButton`, `LeastWidth::DialogSideButton`); follows an app's `size.button` unless the app sets it |
+| `size.dialog.message_icon` | Side of the large icon beside a message prompt's sentences (`IconExtent::Message`), such as a message box's warning |
 | `size.hit.grab` | The least press side of a small marker or grip, centred on it: a ruler's indent marker, tab stop, column marker and row grip (WCAG 2.5.8's 24 px) |
 | `size.hit.edge` | The band inside the edge of a canvas's view in which a tool that autoscrolls on hover scrolls the view (a Polygonal Lasso's rubber band), at most a quarter of the view's shorter side |
 | `size.thumb.card` | The picture side of a tile card at zoom 1 (tile grids, preset browsers, the start screen) |

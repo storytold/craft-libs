@@ -36,3 +36,60 @@ fn a_closed_menu_runs_nothing_until_it_opens() {
     });
     assert!(faded.is_some(), "a menu closed by Escape still runs after its exit fade");
 }
+
+/// A document can leave the window after its menu has closed. Only the next document's opener is live.
+#[trial]
+fn used_menus_release_their_opener_slots_when_the_documents_leave() {
+    use craft_ui::testing::memory::{scoped_by, slot_records_at, sub};
+    use craft_ui::testing::pointer;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let document = Rc::new(Cell::new(None::<u32>));
+    let opener = Rc::new(Cell::new(None));
+    let (showing, shown) = (document.clone(), opener.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let Some(id) = showing.get() else { return };
+
+        scoped_by(ui, ("document", id), |ui| {
+            let button = Button::new("Actions").show(ui);
+            shown.set(Some(button.id));
+            let menu = if id.is_multiple_of(2) {
+                Menu::new("Actions menu").opened_by(&button, Trigger::Click)
+            } else {
+                Menu::context("Actions menu", &button)
+            };
+            menu.show(ui, |ui, _| {
+                MenuItem::new("Rename").show(ui);
+            });
+        });
+    });
+
+    for id in 0_u32..2 {
+        document.set(Some(id));
+        fixture.settle();
+        let button = opener.take().expect("the document's opener ran");
+        let at = fixture.by_label("Actions").expect("the button is accessible").center();
+        if id.is_multiple_of(2) {
+            fixture.click_at(at);
+        } else {
+            fixture.frame(vec![pointer::moved(at)]);
+            fixture.frame(vec![pointer::secondary(at, true)]);
+            fixture.frame(vec![pointer::secondary(at, false)]);
+        }
+        fixture.settle();
+        assert!(fixture.by_label("Rename").is_some(), "the menu opened for document {id}");
+        assert!(slot_records_at(fixture.ctx(), sub(button, "opens")) > 0, "the open menu has a slot");
+
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        fixture.advance(1.0).idle(5);
+        assert!(fixture.by_label("Rename").is_none(), "Escape closed the menu");
+        assert_eq!(menu_runs(&fixture), 0, "the menu has finished fading");
+        document.set(None);
+
+        // Allow both eviction limits to elapse
+        fixture.advance(1.0).idle(5);
+        assert_eq!(slot_records_at(fixture.ctx(), button), 0, "the button's own shown state was evicted");
+        assert_eq!(slot_records_at(fixture.ctx(), sub(button, "opens")), 0, "the closed menu released its opener");
+    }
+}
