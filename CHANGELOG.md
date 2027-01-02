@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-raw: Nikon-origin DNGs no longer report a Nikon maker-note preview colour space (#13532)
+
+- `embedded_preview_color_space` now returns `None` for any DNG before consulting vendor maker notes or EXIF, so a DNG
+  converted from a Nikon raw carrying Nikon maker-note tag `0x001e` (Adobe RGB) is no longer misreported as Adobe RGB.
+  Before, the Nikon maker-note check ran ahead of the `DNGVersion` check, unlike Canon and the EXIF fallback.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

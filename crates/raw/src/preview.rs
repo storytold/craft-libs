@@ -82,24 +82,27 @@ pub fn embedded_jxl_preview(_: &[u8], _: &crate::Limits) -> Option<DecodedPrevie
 }
 
 /// The colour space the raw says its embedded JPEG is in, for a JPEG that declares none itself (no ICC profile,
-/// no EXIF), first available first: the Nikon maker-note ColorSpace (0x001e: 1 = sRGB, 2 = Adobe RGB, per Nikon
-/// tag documentation); for a Canon CR2 or CR3, the Canon maker-note ColorSpace (0x00b4: 1 = sRGB, 2 = Adobe RGB);
-/// the raw's own EXIF ColorSpace (0xA001: 1 = sRGB), or Uncalibrated (0xFFFF) with the Interoperability IFD's
-/// InteropIndex "R03", the DCF option file for Adobe RGB (as a Sony body shot in Adobe RGB writes, storytold/lightcraft#778; per
-/// the Exif and DCF specifications), not for a DNG. This is a fallback only: a JPEG's own ICC/EXIF colour
-/// declaration takes precedence.
+/// no EXIF), returning `None` for any DNG before consulting vendor maker notes or EXIF (a DNG's EXIF and maker
+/// notes describe the original capture; its previews are rendered by the converter). Otherwise, first available
+/// first: the Nikon maker-note ColorSpace (0x001e: 1 = sRGB, 2 = Adobe RGB, per Nikon tag documentation); for a
+/// Canon CR2 or CR3, the Canon maker-note ColorSpace (0x00b4: 1 = sRGB, 2 = Adobe RGB); the raw's own EXIF
+/// ColorSpace (0xA001: 1 = sRGB), or Uncalibrated (0xFFFF) with the Interoperability IFD's InteropIndex "R03",
+/// the DCF option file for Adobe RGB (as a Sony body shot in Adobe RGB writes, storytold/lightcraft#778; per the
+/// Exif and DCF specifications). This is a fallback only: a JPEG's own ICC/EXIF colour declaration takes
+/// precedence.
 pub fn embedded_preview_color_space(bytes: &[u8]) -> Option<PreviewColorSpace> {
     let Ok(tiff) = Tiff::parse(bytes) else { return cr3_color_space(bytes) };
-    let make = tiff.ifds.first()?.string(t::MAKE).unwrap_or_default();
+    let ifd0 = tiff.ifds.first()?;
+    // a DNG's EXIF and maker notes describe the original capture; its previews are rendered by the converter
+    if ifd0.contains(t::DNG_VERSION) {
+        return None;
+    }
+    let make = ifd0.string(t::MAKE).unwrap_or_default();
     let exif = tiff.exif()?;
     if make.to_ascii_uppercase().starts_with("NIKON")
         && let Some(space) = nikon_color_space(bytes, &tiff, exif, &make)
     {
         return Some(space);
-    }
-    // a DNG's EXIF describes the original capture; its previews are rendered by the converter
-    if tiff.ifds.first()?.contains(t::DNG_VERSION) {
-        return None;
     }
     if make.to_ascii_uppercase().starts_with("CANON")
         && let Some(e) = exif.get(t::MAKER_NOTE)
