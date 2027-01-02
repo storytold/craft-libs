@@ -825,8 +825,10 @@ fn expand_for_overflow(ui: &mut Ui, (at, place): (ShowAt, &Env), rect: Rect, ove
 /// Any other disabled one takes a press without acting on it and leaves the focus where it was, so the press does not
 /// fall through to its container (a dock group that focuses its panel on a press on its empty body). One bound to an
 /// edit command, or one in a region that keeps the focus (`PressKeepsFocus`) and takes no typed letters, keeps the focus
-/// where it is on a press, so its action reaches the focused component.
-fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool, keeps: bool) -> Sense {
+/// where it is on a press, so its action reaches the focused component. A canvas control whose root takes no press
+/// while enabled takes none while disabled either: its rect can span the canvas, and the press belongs to what lies
+/// under it.
+fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool, keeps: bool, canvas_control: bool) -> Sense {
     let sense = match (inert, resolved.enabled) {
         (true, _) => Sense::HOVER,
         (false, true) if keeps || resolved.command.is_some_and(|command| command.edit) => {
@@ -834,6 +836,7 @@ fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool, keeps: bo
         }
         (false, true) => e.sense(),
         (false, false) if steps::takes_focus(resolved) => Sense::HOVER | e.comp_sense().intersection(Sense::FOCUS),
+        (false, false) if canvas_control && !e.comp_sense().takes_press() => Sense::HOVER,
         (false, false) => Sense::HOVER | Sense::CLICK | Sense::KEEP_FOCUS,
     };
     // Step 1 moved the tooltip out of Common. Keep passive leaves in the hover map so an
@@ -1394,7 +1397,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let drafting = parts.text.decl.is_some() && crate::contract::text::draft(e.core().memory, id).is_some();
     let (holder_widget, text_keys) = text_holder(id, &parts, keys, drafting);
     let keeps = env.values.get::<crate::contract::PressKeepsFocus>().0 && !facts.press_takes_focus && !focus::takes_letters(&keys);
-    let mut own = own_sense(e, resolved, inert, keeps);
+    let mut own = own_sense(e, resolved, inert, keeps, facts.canvas_control);
     press_confirms(env, facts, text_keys.unwrap_or(keys), resolved, &mut own);
     if keeps {
         parts.decls.keep_focus();

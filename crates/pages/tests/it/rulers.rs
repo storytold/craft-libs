@@ -470,3 +470,26 @@ fn a_table_border_beside_the_margin_drags_the_column() {
     assert!(dragged.get(), "the column reported the drag");
     assert_eq!(edges.borrow().margins.left, 72.0, "the margin edge did not move");
 }
+
+/// Disabled page rulers leave a press on the page to what lies under them: the margin handles span the whole canvas, but
+/// only their edges take presses (storytold/wordcraft#11957).
+#[trial]
+fn disabled_rulers_leave_a_press_on_the_page_to_what_lies_under_them() {
+    let pressed = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&pressed);
+    let mut fixture = Fixture::new(move |ui| {
+        let full = craft_ui::testing::stage(ui);
+        let page = demo_placed(1, pos2(full.min.x + PAGE_AT.0, full.min.y + PAGE_AT.1)).remove(0);
+        let under = Rect::from_center_size(full.center(), vec2(120.0, 30.0));
+        seen.set(seen.get() || craft_ui::contract::clicked(&craft_ui::buttons::Button::new("Under").show_at(ui, under)));
+        let (mut edges, mut values) = (PageEdges::new(Margins::uniform(72.0)), RulerValues::default());
+        ui.add_enabled_ui(false, |ui| {
+            PageRulers::new("Rulers", &page, Bind::bound(&mut edges), Bind::bound(&mut values)).show_at(ui, full);
+        });
+    });
+    fixture.room(vec2(900.0, 600.0));
+    fixture.settle();
+    let under = fixture.by_label("Under").expect("the button under the rulers");
+    fixture.click(&under);
+    assert!(pressed.get(), "the disabled rulers took the press");
+}
