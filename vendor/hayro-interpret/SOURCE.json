@@ -326,7 +326,7 @@
       "path": "src/font/type1.rs",
       "source_sha256": "431b1fe86ca51bd993e81084a64c3e8ed8b90a67385a30eb4ffedfdd98c6f96b",
       "source_git_blob": "02f76bfb8095041e3d54df014190047de46be4c5",
-      "sha256": "e344a09ba3d7eca864b2219bddc86bb92231ea733b16a8432907ec95046cbd7d"
+      "sha256": "1f3dfd924f62e3468b57b3f8751a34d70678a6ad68a7f4153e4281c8e78199ae"
     },
     {
       "path": "src/font/type3.rs",
