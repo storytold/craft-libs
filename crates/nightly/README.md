@@ -29,6 +29,7 @@ with `version_query_arguments`.
   platform directories. Resolving a default nightly path is not a substitute for this validation.
 - Validate each app's actual stable paths and environment overrides, not just its package ID.
   Call `prepare_launch_with_policy` (or `validate_and_prepare_root_with_policy`) with a `PortableLayoutPolicy` for the former app-specific storage conventions; `prepare_launch` applies the default policy, which adds none.
+  For apps that keep runtime sockets inside subdirectories of the profile root beyond `single-instance/*.sock`, call `prepare_launch_with_validation` (or `validate_and_prepare_root_with_validation`) with a `ValidationPolicy` listing `AllowedSocketDir` rules; each rule's `root_dir` must also appear in `AppProfileSpec::folder_only_entries`, and symlink, hardlink (`nlink == 1`), and containment checks still apply.
   Test existing stable and nightly settings, direct launch and launcher launch, overrides,
   literal arguments, and platform-specific storage behavior before rollout.
 

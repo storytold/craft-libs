@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -92,20 +93,109 @@ pub struct AppProfileSpec {
     pub extra_forbidden_roots: Vec<PathBuf>,
 }
 
+/// Declares runtime socket files permitted inside an application-owned subdirectory of the
+/// nightly profile root.
+///
+/// The top-level `root_dir` must also appear in [`AppProfileSpec::folder_only_entries`];
+/// otherwise the rule matches nothing. Build one with [`AllowedSocketDir::new`] and the
+/// `with_*` methods, which are `const` so a rule can be used in a `const` or `static`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AllowedSocketDir {
+    /// Top-level directory under the profile root (must also be in `folder_only_entries`).
+    pub root_dir: &'static str,
+    /// Number of intermediate normal subdirectories between `root_dir` and the socket file.
+    pub subdir_depth: usize,
+    /// Exact socket filenames allowed at `subdir_depth`.
+    pub exact_names: &'static [&'static str],
+    /// Non-empty filename suffixes allowed at `subdir_depth`; filenames must be strictly longer than the suffix.
+    pub name_suffixes: &'static [&'static str],
+}
+
+impl AllowedSocketDir {
+    /// Creates a rule matching sockets directly inside `<profile_root>/<root_dir>/`.
+    pub const fn new(root_dir: &'static str) -> Self {
+        Self { root_dir, subdir_depth: 0, exact_names: &[], name_suffixes: &[] }
+    }
+
+    /// Sets the number of intermediate normal subdirectories between `root_dir` and the socket file.
+    #[must_use]
+    pub const fn with_subdir_depth(mut self, subdir_depth: usize) -> Self {
+        self.subdir_depth = subdir_depth;
+        self
+    }
+
+    /// Sets the exact socket filenames permitted at `subdir_depth`.
+    #[must_use]
+    pub const fn with_exact_names(mut self, exact_names: &'static [&'static str]) -> Self {
+        self.exact_names = exact_names;
+        self
+    }
+
+    /// Sets the non-empty socket filename suffixes permitted at `subdir_depth`.
+    #[must_use]
+    pub const fn with_name_suffixes(mut self, name_suffixes: &'static [&'static str]) -> Self {
+        self.name_suffixes = name_suffixes;
+        self
+    }
+}
+
+/// Additional validation options supplied by an application alongside [`AppProfileSpec`].
+///
+/// Build one with [`ValidationPolicy::new`] and the `with_*` methods, which are `const` so a
+/// policy can be used in a `const` or `static`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ValidationPolicy {
+    /// Additional portable storage conventions retained by the application during migration.
+    pub portable_layout: PortableLayoutPolicy,
+    /// Runtime socket rules permitted in addition to the built-in `single-instance/*.sock` rule.
+    pub allowed_sockets: &'static [AllowedSocketDir],
+}
+
+impl ValidationPolicy {
+    /// Creates the default validation policy with no extra portable conventions or socket rules.
+    pub const fn new() -> Self {
+        Self { portable_layout: PortableLayoutPolicy::new(), allowed_sockets: &[] }
+    }
+
+    /// Sets the additional portable storage conventions.
+    #[must_use]
+    pub const fn with_portable_layout(mut self, portable_layout: PortableLayoutPolicy) -> Self {
+        self.portable_layout = portable_layout;
+        self
+    }
+
+    /// Sets the additional runtime socket rules allowed inside the profile root.
+    #[must_use]
+    pub const fn with_allowed_sockets(mut self, allowed_sockets: &'static [AllowedSocketDir]) -> Self {
+        self.allowed_sockets = allowed_sockets;
+        self
+    }
+}
+
 /// Validates the security fence for `root` against `spec`, creates and hardens the profile
 /// directory (`0o700` on Unix), verifies recursive containment, and probes writability.
 ///
 /// Returns the canonicalized profile root path on success.
 pub fn validate_and_prepare_root(root: &Path, spec: &AppProfileSpec) -> Result<PathBuf, ProfileError> {
-    validate_and_prepare_root_with_policy(root, spec, &PortableLayoutPolicy::new())
+    validate_and_prepare_root_with_validation(root, spec, &ValidationPolicy::new())
 }
 
 /// Like [`validate_and_prepare_root`], with the application's additional portable storage conventions.
 pub fn validate_and_prepare_root_with_policy(root: &Path, spec: &AppProfileSpec, policy: &PortableLayoutPolicy) -> Result<PathBuf, ProfileError> {
-    let exe_path = std::env::current_exe().ok();
-    prepare_root_with(root, spec, policy, &SystemEnv, exe_path.as_deref())
+    let validation = ValidationPolicy::new().with_portable_layout(*policy);
+    validate_and_prepare_root_with_validation(root, spec, &validation)
 }
 
+/// Like [`validate_and_prepare_root`], with the application's [`ValidationPolicy`] (portable
+/// storage conventions and additional allowed runtime sockets).
+pub fn validate_and_prepare_root_with_validation(root: &Path, spec: &AppProfileSpec, policy: &ValidationPolicy) -> Result<PathBuf, ProfileError> {
+    let exe_path = std::env::current_exe().ok();
+    prepare_root_with_validation(root, spec, policy, &SystemEnv, exe_path.as_deref())
+}
+
+#[cfg(test)]
 pub(crate) fn prepare_root_with(
     root: &Path,
     spec: &AppProfileSpec,
@@ -113,21 +203,32 @@ pub(crate) fn prepare_root_with(
     env: &dyn Env,
     exe_path: Option<&Path>,
 ) -> Result<PathBuf, ProfileError> {
+    let validation = ValidationPolicy::new().with_portable_layout(*policy);
+    prepare_root_with_validation(root, spec, &validation, env, exe_path)
+}
+
+pub(crate) fn prepare_root_with_validation(
+    root: &Path,
+    spec: &AppProfileSpec,
+    policy: &ValidationPolicy,
+    env: &dyn Env,
+    exe_path: Option<&Path>,
+) -> Result<PathBuf, ProfileError> {
     validate_lexical_path(root)?;
     check_environment(spec, env)?;
     check_portable_markers(spec, exe_path)?;
     check_no_symlink_components(root)?;
-    check_portable_copy_ancestors(&resolve_existing_prefix(root), spec, policy)?;
+    check_portable_copy_ancestors(&resolve_existing_prefix(root), spec, &policy.portable_layout)?;
 
     let forbidden_roots = collect_forbidden_roots(spec, env, exe_path)?;
     check_forbidden_overlaps(root, &forbidden_roots)?;
 
     let canonical = create_and_harden_root(root)?;
     check_no_symlink_components(root)?;
-    check_portable_copy_ancestors(&canonical, spec, policy)?;
+    check_portable_copy_ancestors(&canonical, spec, &policy.portable_layout)?;
     check_forbidden_overlaps(&canonical, &forbidden_roots)?;
     check_folder_only_entries(&canonical, spec.folder_only_entries)?;
-    validate_tree_contents(&canonical, spec.folder_only_entries)?;
+    validate_tree_contents(&canonical, spec.folder_only_entries, policy.allowed_sockets)?;
     probe_writability(&canonical)?;
 
     Ok(canonical)
@@ -474,14 +575,15 @@ fn check_folder_only_entries(canonical: &Path, folder_only_entries: &[&str]) -> 
 }
 
 const SINGLE_INSTANCE_DIR: &str = "single-instance";
+const SINGLE_INSTANCE_SOCKETS: AllowedSocketDir = AllowedSocketDir::new(SINGLE_INSTANCE_DIR).with_name_suffixes(&[".sock"]);
 
-fn validate_tree_contents(canonical: &Path, folder_only_entries: &[&str]) -> Result<(), ProfileError> {
+fn validate_tree_contents(canonical: &Path, folder_only_entries: &[&str], allowed_sockets: &[AllowedSocketDir]) -> Result<(), ProfileError> {
     let mut stack = vec![(canonical.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
         let entries = fs::read_dir(&dir).map_err(|source| ProfileError::Io { path: dir.clone(), source })?;
         for entry_res in entries {
             let entry = entry_res.map_err(|source| ProfileError::Io { path: dir.clone(), source })?;
-            validate_tree_entry(canonical, entry.path(), depth, folder_only_entries, &mut stack)?;
+            validate_tree_entry(canonical, entry.path(), depth, folder_only_entries, allowed_sockets, &mut stack)?;
         }
     }
     Ok(())
@@ -492,10 +594,11 @@ fn validate_tree_entry(
     path: PathBuf,
     depth: usize,
     folder_only_entries: &[&str],
+    allowed_sockets: &[AllowedSocketDir],
     stack: &mut Vec<(PathBuf, usize)>,
 ) -> Result<(), ProfileError> {
     let meta = fs::symlink_metadata(&path).map_err(|source| ProfileError::Io { path: path.clone(), source })?;
-    if is_allowed_single_instance_socket(canonical, &path, &meta, folder_only_entries)? {
+    if is_allowed_socket(canonical, &path, &meta, folder_only_entries, allowed_sockets)? {
         return Ok(());
     }
     let file_type = meta.file_type();
@@ -521,20 +624,53 @@ fn validate_tree_entry(
     Ok(())
 }
 
-fn is_single_instance_socket_path(canonical: &Path, path: &Path, folder_only_entries: &[&str]) -> bool {
-    if !folder_only_entries.contains(&SINGLE_INSTANCE_DIR) {
+fn matches_allowed_socket_dir(canonical: &Path, path: &Path, folder_only_entries: &[&str], rule: &AllowedSocketDir) -> bool {
+    if rule.root_dir.is_empty() || !folder_only_entries.contains(&rule.root_dir) {
         return false;
     }
-    if path.parent() != Some(canonical.join(SINGLE_INSTANCE_DIR).as_path()) {
+    let Ok(rel) = path.strip_prefix(canonical) else {
+        return false;
+    };
+    let Some(expected_len) = rule.subdir_depth.checked_add(2) else {
+        return false;
+    };
+    let mut count = 0usize;
+    let mut first = None;
+    let mut last = None;
+    for component in rel.components() {
+        let Component::Normal(part) = component else {
+            return false;
+        };
+        if count == 0 {
+            first = Some(part);
+        }
+        last = Some(part);
+        count += 1;
+    }
+    if count != expected_len || first != Some(OsStr::new(rule.root_dir)) {
         return false;
     }
-    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(".sock") && name.len() > ".sock".len())
+    last.and_then(OsStr::to_str).is_some_and(|name| {
+        rule.exact_names.contains(&name)
+            || rule.name_suffixes.iter().any(|suffix| !suffix.is_empty() && name.ends_with(suffix) && name.len() > suffix.len())
+    })
+}
+
+fn is_allowed_socket_path(canonical: &Path, path: &Path, folder_only_entries: &[&str], allowed_sockets: &[AllowedSocketDir]) -> bool {
+    matches_allowed_socket_dir(canonical, path, folder_only_entries, &SINGLE_INSTANCE_SOCKETS)
+        || allowed_sockets.iter().any(|rule| matches_allowed_socket_dir(canonical, path, folder_only_entries, rule))
 }
 
 #[cfg(unix)]
-fn is_allowed_single_instance_socket(canonical: &Path, path: &Path, meta: &fs::Metadata, folder_only_entries: &[&str]) -> Result<bool, ProfileError> {
+fn is_allowed_socket(
+    canonical: &Path,
+    path: &Path,
+    meta: &fs::Metadata,
+    folder_only_entries: &[&str],
+    allowed_sockets: &[AllowedSocketDir],
+) -> Result<bool, ProfileError> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    if !is_single_instance_socket_path(canonical, path, folder_only_entries) {
+    if !is_allowed_socket_path(canonical, path, folder_only_entries, allowed_sockets) {
         return Ok(false);
     }
     if !meta.file_type().is_socket() || meta.file_type().is_symlink() {
@@ -552,13 +688,19 @@ fn is_allowed_single_instance_socket(canonical: &Path, path: &Path, meta: &fs::M
 }
 
 #[cfg(windows)]
-fn is_allowed_single_instance_socket(canonical: &Path, path: &Path, meta: &fs::Metadata, folder_only_entries: &[&str]) -> Result<bool, ProfileError> {
+fn is_allowed_socket(
+    canonical: &Path,
+    path: &Path,
+    meta: &fs::Metadata,
+    folder_only_entries: &[&str],
+    allowed_sockets: &[AllowedSocketDir],
+) -> Result<bool, ProfileError> {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const ERROR_CANT_ACCESS_FILE: i32 = 1920;
 
-    if !is_single_instance_socket_path(canonical, path, folder_only_entries) {
+    if !is_allowed_socket_path(canonical, path, folder_only_entries, allowed_sockets) {
         return Ok(false);
     }
     let attrs = meta.file_attributes();
@@ -596,11 +738,12 @@ fn is_allowed_single_instance_socket(canonical: &Path, path: &Path, meta: &fs::M
 }
 
 #[cfg(not(any(unix, windows)))]
-fn is_allowed_single_instance_socket(
+fn is_allowed_socket(
     _canonical: &Path,
     _path: &Path,
     _meta: &fs::Metadata,
     _folder_only_entries: &[&str],
+    _allowed_sockets: &[AllowedSocketDir],
 ) -> Result<bool, ProfileError> {
     Ok(false)
 }
@@ -694,7 +837,9 @@ mod tests {
 
     use crate::env::TestEnv;
     use crate::error::ProfileError;
-    use crate::validate::{AppProfileSpec, PortableLayoutPolicy, prepare_root_with};
+    use crate::validate::{
+        AllowedSocketDir, AppProfileSpec, PortableLayoutPolicy, ValidationPolicy, prepare_root_with, prepare_root_with_validation,
+    };
     #[cfg(any(unix, windows))]
     use crate::validate::{configured_boundary, required_boundary, stable_os_base_dirs};
 
@@ -1153,5 +1298,136 @@ mod tests {
         let root_sock = profile.join("outside.sock");
         let _root_listener = uds_windows::UnixListener::bind(&root_sock).expect("bind root af_unix socket");
         assert!(matches!(validate_and_prepare_root_with(&profile, &spec, &env, None), Err(ProfileError::SymlinkEntry(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn allows_declared_unix_sockets_with_depth_name_and_link_checks() {
+        use std::os::unix::fs::symlink;
+        use std::os::unix::net::UnixListener;
+
+        const RULES: &[AllowedSocketDir] =
+            &[AllowedSocketDir::new("machines").with_subdir_depth(1).with_exact_names(&["commands"]).with_name_suffixes(&[".sock", ""])];
+
+        let tmp = TempDir::new_short("a");
+        let home = tmp.path().join("h");
+        let profile = tmp.path().join("p");
+        let vm_dir = profile.join("machines").join("vm1");
+        let single_instance = profile.join("single-instance");
+        fs::create_dir_all(&vm_dir).expect("create vm dir");
+        fs::create_dir_all(&single_instance).expect("create single-instance dir");
+
+        let mut spec = test_spec(Vec::new());
+        spec.folder_only_entries = &["config", "machines", "single-instance"];
+        let env = test_env_with_home(&home);
+        let policy = ValidationPolicy::new().with_allowed_sockets(RULES);
+
+        let commands_sock = vm_dir.join("commands");
+        let tpm_sock = vm_dir.join("tpm.sock");
+        let single_sock = single_instance.join("app.sock");
+        let l_commands = UnixListener::bind(&commands_sock).expect("bind commands socket");
+        let l_tpm = UnixListener::bind(&tpm_sock).expect("bind tpm socket");
+        let _l_single = UnixListener::bind(&single_sock).expect("bind single-instance socket");
+
+        // Live declared sockets and built-in single-instance socket are accepted together.
+        assert!(prepare_root_with_validation(&profile, &spec, &policy, &env, None).is_ok());
+
+        // Stale declared sockets after listeners exit are also accepted.
+        drop(l_commands);
+        drop(l_tpm);
+        assert!(commands_sock.exists() && tpm_sock.exists());
+        assert!(prepare_root_with_validation(&profile, &spec, &policy, &env, None).is_ok());
+
+        // Default validation without allowed_sockets still rejects the nested socket.
+        assert!(matches!(validate_and_prepare_root_with(&profile, &spec, &env, None), Err(ProfileError::UnsupportedEntryType(_))));
+
+        // Missing root_dir from folder_only_entries rejects the nested socket.
+        let mut spec_missing = test_spec(Vec::new());
+        spec_missing.folder_only_entries = &["config", "single-instance"];
+        assert!(matches!(prepare_root_with_validation(&profile, &spec_missing, &policy, &env, None), Err(ProfileError::UnsupportedEntryType(_))));
+
+        // Bare suffix ".sock" is rejected even though ".sock" is listed in name_suffixes.
+        let bare_sock = vm_dir.join(".sock");
+        let _l_bare = UnixListener::bind(&bare_sock).expect("bind bare suffix socket");
+        assert!(matches!(prepare_root_with_validation(&profile, &spec, &policy, &env, None), Err(ProfileError::UnsupportedEntryType(_))));
+        fs::remove_file(&bare_sock).expect("remove bare suffix socket");
+
+        // Undeclared socket name is rejected even though "" is present in name_suffixes.
+        let other_sock = vm_dir.join("other");
+        let _l_other = UnixListener::bind(&other_sock).expect("bind undeclared socket");
+        assert!(matches!(prepare_root_with_validation(&profile, &spec, &policy, &env, None), Err(ProfileError::UnsupportedEntryType(_))));
+        fs::remove_file(&other_sock).expect("remove undeclared socket");
+
+        // Wrong depth (depth 0 and depth 2) is rejected.
+        let shallow_sock = profile.join("machines").join("commands");
+        let _l_shallow = UnixListener::bind(&shallow_sock).expect("bind shallow socket");
+        assert!(matches!(prepare_root_with_validation(&profile, &spec, &policy, &env, None), Err(ProfileError::UnsupportedEntryType(_))));
+        fs::remove_file(&shallow_sock).expect("remove shallow socket");
+
+        let nested_dir = vm_dir.join("nested");
+        fs::create_dir_all(&nested_dir).expect("create nested dir");
+        let deep_sock = nested_dir.join("commands");
+        let _l_deep = UnixListener::bind(&deep_sock).expect("bind deep socket");
+        assert!(matches!(prepare_root_with_validation(&profile, &spec, &policy, &env, None), Err(ProfileError::UnsupportedEntryType(_))));
+        fs::remove_file(&deep_sock).expect("remove deep socket");
+        fs::remove_dir(&nested_dir).expect("remove nested dir");
+
+        // Symlink at an allowed socket path is rejected.
+        let outside = tmp.path().join("out.txt");
+        fs::write(&outside, b"x").expect("write outside");
+        let link_sock = vm_dir.join("link.sock");
+        symlink(&outside, &link_sock).expect("create symlink");
+        assert!(matches!(prepare_root_with_validation(&profile, &spec, &policy, &env, None), Err(ProfileError::SymlinkEntry(_))));
+        fs::remove_file(&link_sock).expect("remove symlink");
+
+        // Hardlinked socket is rejected.
+        let hard_sock = vm_dir.join("hard.sock");
+        fs::hard_link(&tpm_sock, &hard_sock).expect("hardlink socket");
+        assert!(matches!(prepare_root_with_validation(&profile, &spec, &policy, &env, None), Err(ProfileError::HardlinkedEntry { nlink: 2, .. })));
+        fs::remove_file(&hard_sock).expect("remove hardlink");
+        assert!(prepare_root_with_validation(&profile, &spec, &policy, &env, None).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn allows_declared_windows_sockets_with_depth_and_name_checks() {
+        const RULES: &[AllowedSocketDir] =
+            &[AllowedSocketDir::new("machines").with_subdir_depth(1).with_exact_names(&["commands"]).with_name_suffixes(&[".sock", ""])];
+
+        let tmp = TempDir::new_short("wa");
+        let home = tmp.path().join("h");
+        let profile = tmp.path().join("p");
+        let vm_dir = profile.join("machines").join("vm1");
+        fs::create_dir_all(&vm_dir).expect("create vm dir");
+
+        let mut spec = test_spec(Vec::new());
+        spec.folder_only_entries = &["config", "machines"];
+        let env = test_env_with_home(&home);
+        let policy = ValidationPolicy::new().with_allowed_sockets(RULES);
+
+        let commands_sock = vm_dir.join("commands");
+        let listener = uds_windows::UnixListener::bind(&commands_sock).expect("bind windows af_unix socket");
+
+        // Live declared AF_UNIX socket is accepted.
+        assert!(prepare_root_with_validation(&profile, &spec, &policy, &env, None).is_ok());
+
+        // Stale declared AF_UNIX socket after listener exits is also accepted.
+        drop(listener);
+        assert!(prepare_root_with_validation(&profile, &spec, &policy, &env, None).is_ok());
+
+        // Missing root_dir from folder_only_entries rejects the nested socket.
+        let spec_without = test_spec(Vec::new());
+        assert!(matches!(prepare_root_with_validation(&profile, &spec_without, &policy, &env, None), Err(ProfileError::SymlinkEntry(_))));
+
+        // Wrong depth (depth 0) is rejected.
+        let shallow_sock = profile.join("machines").join("commands");
+        let _l_shallow = uds_windows::UnixListener::bind(&shallow_sock).expect("bind shallow af_unix socket");
+        assert!(matches!(prepare_root_with_validation(&profile, &spec, &policy, &env, None), Err(ProfileError::SymlinkEntry(_))));
+        fs::remove_file(&shallow_sock).expect("remove shallow af_unix socket");
+
+        // Undeclared name at right depth is rejected even with "" in name_suffixes.
+        let other_sock = vm_dir.join("other");
+        let _l_other = uds_windows::UnixListener::bind(&other_sock).expect("bind undeclared af_unix socket");
+        assert!(matches!(prepare_root_with_validation(&profile, &spec, &policy, &env, None), Err(ProfileError::SymlinkEntry(_))));
     }
 }
