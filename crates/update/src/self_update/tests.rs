@@ -1557,10 +1557,64 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 #[trial]
 fn a_custom_flatpak_identity_is_used_for_the_restart() {
     let app = App { bundle_id_override: Some("ai.artcraft.app"), ..App::new("artcraft", "ArtCraft", "Create", "storytold/artcraft") };
-    let cmd = flatpak_restart_command(&app, "exec \"$@\"", "123");
+    let cmd = flatpak_restart_command(&app, "", "exec \"$@\"", "123");
     let args: Vec<_> = cmd.get_args().map(|v| v.to_string_lossy().into_owned()).collect();
     assert_eq!(args.last().map(String::as_str), Some("ai.artcraft.app"));
     assert!(!args.iter().any(|arg| arg == "ai.storyteller.artcraft"));
+}
+
+/// The restart names the installation, architecture and branch of the copy that ran, as the
+/// sandbox's `/.flatpak-info` gives them, or else the path of its files, and leaves out what
+/// neither has as a valid name. The question where the copy came from names the same copy, and
+/// isn't asked for one that no release bundle replaces.
+#[cfg(target_os = "linux")]
+#[trial]
+fn a_flatpak_restart_names_the_copy_that_ran() {
+    let info = |path: &str, rest: &str| {
+        format!(
+            "[Application]\nname=ai.storyteller.photocraft\narch=wrong\nbranch=wrong\n\n[Instance]\ninstance-id=42\napp-path={path}\n{rest}\n[Context]\nshared=network;\nbranch=wrong\n"
+        )
+    };
+    let user = "/home/ann/.local/share/flatpak/app/ai.storyteller.photocraft/x86_64/stable/0a1b/files";
+    let system = "/var/lib/flatpak/app/ai.storyteller.photocraft/aarch64/beta/0a1b/files";
+    let other = "/mnt/apps/flatpak/app/ai.storyteller.photocraft/x86_64/stable/0a1b/files";
+    // The folder of a build that Flatpak did not deploy names no architecture and branch.
+    let undeployed = "/home/ann/.local/share/flatpak/build/files";
+    let cases: [(String, &[&str], Option<&str>); 9] = [
+        (
+            info(user, "branch=stable\narch=x86_64\n"),
+            &["--user", "--arch=x86_64", "--branch=stable"],
+            Some("info --user --arch=x86_64 --show-origin ai.storyteller.photocraft stable"),
+        ),
+        (info(system, "branch=beta\narch=aarch64\n"), &["--system", "--arch=aarch64", "--branch=beta"], None),
+        (info(other, "branch = stable\narch = x86_64\n"), &["--arch=x86_64", "--branch=stable"], None),
+        (
+            info(user, ""),
+            &["--user", "--arch=x86_64", "--branch=stable"],
+            Some("info --user --arch=x86_64 --show-origin ai.storyteller.photocraft stable"),
+        ),
+        (info(system, "arch=aarch64\n"), &["--system", "--arch=aarch64", "--branch=beta"], None),
+        (info(system, "branch=\narch=-x\n"), &["--system", "--arch=aarch64", "--branch=beta"], None),
+        (info(undeployed, ""), &["--user"], Some("info --user --show-origin ai.storyteller.photocraft")),
+        (
+            info(undeployed, "branch=a b\narch=x86_64\n"),
+            &["--user", "--arch=x86_64"],
+            Some("info --user --arch=x86_64 --show-origin ai.storyteller.photocraft"),
+        ),
+        (String::new(), &[], None),
+    ];
+    let app = &crate::suite::PHOTOCRAFT;
+    for (info, copy, origin_query) in cases {
+        assert_eq!(FlatpakCopy::of(&info).origin_query(app).map(|args| args.join(" ")).as_deref(), origin_query, "{info}");
+        let cmd = flatpak_restart_command(app, &info, "exec \"$@\"", "123");
+        let args: Vec<_> = cmd.get_args().map(|v| v.to_string_lossy().into_owned()).collect();
+        let run = args.iter().position(|arg| arg == "run").unwrap();
+        let (id, options) = args[run + 1..].split_last().unwrap();
+        assert_eq!(*id, app.bundle_id(), "the app comes after every option: {args:?}");
+        let (unset, named): (Vec<&str>, Vec<&str>) = options.iter().map(String::as_str).partition(|arg| arg.starts_with("--unset-env="));
+        assert_eq!(named, copy, "{info}");
+        assert_eq!(unset.len(), 2, "{args:?}");
+    }
 }
 
 #[trial]

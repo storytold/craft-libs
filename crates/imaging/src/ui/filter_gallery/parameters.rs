@@ -1,18 +1,18 @@
 //! [`EffectParameters`]: the selected effect layer's filter select and parameters.
 
-use craft_ui::contract::{Bind, NoValue, Outcome, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, NoValue, Outcome, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::DrawnColors;
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
-use craft_ui::patterns::form_dialogs::ParamRows;
+use craft_ui::patterns::form_dialogs::{DialogFields, ParamRows};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::requests::{ColorRequest, PathRequest};
 use craft_ui::style::TypeRole;
 use egui::{Response, Ui};
 
-use super::catalog::FilterIndex;
-use super::session::{EffectChange, EffectLayer};
+use super::catalog::{FilterIndex, GalleryFilter};
+use super::session::{EffectChange, EffectLayer, LayerId};
 use super::words::FilterGalleryWords;
 
 /// What [`EffectParameters::show`] reports.
@@ -29,6 +29,43 @@ pub struct EffectParametersOutput {
     /// A filter's Browse row pressed: the host opens its file picker for the request and answers into the selected
     /// effect's fields.
     pub path: Option<PathRequest>,
+    /// The Filter select opened its list in this pass.
+    pub(super) opened: bool,
+}
+
+/// The effect layer from before the Filter select opened its list, for Escape: another filter replaces the settings.
+#[derive(Clone)]
+struct HeldEffect {
+    layer: LayerId,
+    filter: String,
+    fields: DialogFields,
+    /// Whether the list has applied a filter.
+    applied: bool,
+    /// The settings that the held filter starts with, when the list applied it again last.
+    left: Option<DialogFields>,
+}
+
+impl HeldEffect {
+    fn new(effect: &EffectLayer) -> Self {
+        Self { layer: effect.id, filter: effect.filter.clone(), fields: effect.fields.clone(), applied: false, left: None }
+    }
+
+    /// Takes in settings that something else gave the layer while it has the held filter, so Escape keeps them.
+    fn take_in(&mut self, effect: &EffectLayer) {
+        if effect.filter != self.filter {
+            return;
+        }
+        if *self.left.as_ref().unwrap_or(&self.fields) != effect.fields {
+            self.fields.clone_from(&effect.fields);
+            (self.applied, self.left) = (false, None);
+        }
+    }
+
+    /// Notes that the list applied `filter`, whose settings start at `defaults`.
+    fn apply(&mut self, filter: &str, defaults: Option<DialogFields>) {
+        self.applied = true;
+        self.left = defaults.filter(|_| filter == self.filter);
+    }
 }
 
 impl Outcome for EffectParametersOutput {
@@ -76,10 +113,37 @@ impl<'a> EffectParameters<'a> {
         let mut change = None;
         let mut pick_color = None;
         let mut path = None;
-        let stack = Stack::new().show(ui, |ui, _| {
-            let picked = Select::new(words.filter.clone(), Bind::given(effect.filter.clone()), &entries).show(ui);
-            if let Some(key) = picked.value().filter(|key| **key != effect.filter) {
-                change = Some(EffectChange::set_filter(at, key.clone()));
+        let mut opened = false;
+        let stack = Stack::new().show(ui, |ui, cx| {
+            // An edit ends without a change when the gallery shows another layer.
+            let list = Select::new(words.filter.clone(), Bind::given(effect.filter.clone()), &entries).edit_target(effect.id);
+            let picked = list.show(ui);
+            opened = picked.events.began();
+            let held = cx.memory::<Option<HeldEffect>>();
+            if opened {
+                *held = Some(HeldEffect::new(effect));
+            }
+            *held = held.take().filter(|held| held.layer == effect.id);
+            if let Some(held) = held {
+                held.take_in(effect);
+            }
+            if let Some(key) = picked.value() {
+                if *key != effect.filter {
+                    change = Some(EffectChange::set_filter(at, key.clone()));
+                    if let Some(held) = held {
+                        held.apply(key, index.filter(key).map(GalleryFilter::defaults));
+                    }
+                }
+            } else if let Some(key) = picked.landed() {
+                change = match held.take() {
+                    Some(held) if held.filter == *key => {
+                        (held.applied || effect.filter != *key).then(|| EffectChange::put_back(at, held.filter, held.fields))
+                    }
+                    _ => (*key != effect.filter).then(|| EffectChange::set_filter(at, key.clone())),
+                };
+            }
+            if picked.events.ended().is_some() {
+                *held = None;
             }
             let Some(filter) = filter else { return };
             let rows = ParamRows::new(words.settings.clone(), &filter.params, Bind::given(effect.fields.clone()));
@@ -100,6 +164,6 @@ impl<'a> EffectParameters<'a> {
                 Text::new(words.uses_colors.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
             }
         });
-        EffectParametersOutput { response: stack.output, change, pick_color, path }
+        EffectParametersOutput { response: stack.output, change, pick_color, path, opened }
     }
 }

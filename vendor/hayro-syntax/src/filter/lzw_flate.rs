@@ -45,10 +45,19 @@ pub(crate) mod flate {
             // when a cut in the input matters, keeping the bytes from the normal decoder.
             let complete = if *cut && !output_cut {
                 let mut state = FlateState::new(data);
-                let mut probe = Vec::new();
-                state.decode_into_controlled(data, &mut probe, decoded.len().saturating_add(1), control);
-                crate::cancel::check(control)?;
-                state.complete() && probe == decoded
+                // Craft patch (cut content): compared in pieces, so the data is not held twice.
+                let mut piece = Vec::new();
+                let mut rest = decoded.as_slice();
+                loop {
+                    piece.clear();
+                    state.decode_into_controlled(data, &mut piece, 64 * 1024, control);
+                    crate::cancel::check(control)?;
+                    match rest.strip_prefix(piece.as_slice()) {
+                        Some(after) if !piece.is_empty() => rest = after,
+                        _ => break,
+                    }
+                }
+                state.complete() && piece.is_empty() && rest.is_empty()
             } else {
                 false
             };

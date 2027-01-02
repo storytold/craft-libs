@@ -5,7 +5,7 @@ use super::graph::{CurveChannel, CurveGraph, CurveGraphOutput, CurveSampler, Poi
 use super::model::{Curve, CurveRules};
 use super::words::CurveWords;
 use crate::ui::histogram::HistogramData;
-use craft_behavior::{EditEvent, EditEvents, Mixed};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, Mixed};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, BodyCx, EditResponse, Outcome, Pattern, Props, Remember as _, Show as _, ShowContainer as _, Sizing, WordSetCx as _};
 use craft_ui::display::{Shade, Text};
@@ -65,8 +65,56 @@ impl std::ops::Deref for CurveEditorOutput {
 struct Memory {
     channel: Option<usize>,
     selected: Option<usize>,
-    /// The curve a field gesture began with and the point it edits.
-    field: Option<(Curve, usize)>,
+    /// For the input and the output field, the coordinate that the field's gesture edits.
+    fields: [Option<Coordinate>; 2],
+}
+
+/// The point that a field's gesture edits, and the exact level of the field's axis that a cancel gives the point.
+#[derive(Clone, Copy, Debug)]
+struct Coordinate {
+    point: usize,
+    level: f32,
+    /// The level that the gesture's latest event left.
+    left: f32,
+}
+
+/// The level on the `axis` of the point `i` of `curve`.
+fn level_of(curve: &Curve, i: usize, axis: usize) -> Option<f32> {
+    curve.points()?.get(i).map(|point| point[axis])
+}
+
+impl Coordinate {
+    /// The coordinate of `point` at `level`, which no event has changed.
+    fn new(point: usize, level: f32) -> Self {
+        Coordinate { point, level, left: level }
+    }
+
+    /// Takes in a level that the app gave the point in `curve` since the gesture's latest event, so that a cancel keeps it.
+    /// The fields can show the same number for both levels. A difference under one level is the rounding of an app that
+    /// keeps whole levels.
+    fn take_in(&mut self, curve: &Curve, axis: usize) {
+        if let Some(now) = level_of(curve, self.point, axis).filter(|now| (now - self.left).abs() >= 1.0) {
+            (self.level, self.left) = (now, now);
+        }
+    }
+
+    /// `curve` with this level on the `axis` of the point, and everything else as it is. An input outside the inputs of
+    /// the two neighbors becomes the nearest whole level between them, and the point keeps its input when there is none.
+    fn put_back(self, curve: &Curve, axis: usize) -> Curve {
+        let mut points = curve.points().map(<[[f32; 2]]>::to_vec).unwrap_or_default();
+        let Some(own) = points.get(self.point).map(|point| point[axis]) else { return curve.clone() };
+        let mut level = self.level;
+        if axis == 0 {
+            let before = self.point.checked_sub(1).and_then(|at| points.get(at)).map_or(f32::NEG_INFINITY, |point| point[0]);
+            let after = points.get(self.point + 1).map_or(f32::INFINITY, |point| point[0]);
+            if level <= before || level >= after {
+                let (low, high) = ((before + 1.0).ceil(), (after - 1.0).floor());
+                level = if low <= high { level.clamp(low, high) } else { own };
+            }
+        }
+        points[self.point][axis] = level;
+        Curve::from_parts(points, curve.corner_flags())
+    }
 }
 
 /// Edits one tone curve: `CurveEditor::new("Curve", Bind::bound(&mut curve)).show(ui)` returns a
@@ -455,27 +503,41 @@ impl FieldsRow<'_> {
             }
         });
         let mut lifted = EditEvents::new();
+        // The curve after the events so far. Each event of the pass edits the curve that the one before it left.
+        let mut now = self.now.clone();
         for (axis, report) in reports {
             let make = |base: &Curve, i: usize, value: f64| {
                 let mut to = *base.points()?.get(i)?;
+                // A field value can stand for several levels. The one shown for the point stands for the point's own.
+                if value == self.to_field(to[axis]) {
+                    return None;
+                }
                 to[axis] = self.to_level(value);
-                self.rules.moved(base, i, to)
+                let moved = self.rules.moved(base, i, to)?;
+                // The rules round both numbers of the point. The one of the other field keeps its exact level.
+                let other = 1 - axis;
+                let after = Coordinate::new(i, to[other]).put_back(&moved, other);
+                (after != *base).then_some(after)
             };
+            if let Some(field) = &mut root.memory::<Memory>().fields[axis] {
+                field.take_in(&now, axis);
+            }
             for event in &report.events {
-                if let Some(event) = lift(event, self.now, root.memory::<Memory>(), self.at, make) {
+                if let Some(event) = lift(event, &now, &mut root.memory::<Memory>().fields[axis], axis, self.at, make) {
                     curve.reborrow().write(root, &event);
+                    event.apply(&mut now);
                     lifted.push(event);
                 }
             }
         }
         if self.corners {
-            let mut on = self.at.is_some_and(|i| self.now.is_corner(i));
+            let mut on = self.at.is_some_and(|i| now.is_corner(i));
             let check = Checkbox::new(Bind::bound(&mut on)).label(self.words.corner.clone()).enabled(self.at.is_some()).show(ui);
             for event in &check.events {
                 if let (EditEvent::Set { label, doc_key, .. }, Some(i)) = (event, self.at)
-                    && let Some(after) = CurveRules::cornered(self.now, i, on)
+                    && let Some(after) = CurveRules::cornered(&now, i, on)
                 {
-                    let event = EditEvent::set(Mixed::Same(self.now.clone()), after, label.clone(), *doc_key);
+                    let event = EditEvent::set(Mixed::Same(now.clone()), after, label.clone(), *doc_key);
                     curve.reborrow().write(root, &event);
                     lifted.push(event);
                 }
@@ -485,33 +547,45 @@ impl FieldsRow<'_> {
     }
 }
 
-/// A field's event as the curve's: the same gesture, with the value `make` builds of the point `i` from the curve the
-/// gesture began with. `None` when the event has no curve to carry (an empty field).
+/// An event of the `axis` field as the curve's: the same gesture, with the value `make` builds of the point `i` from the
+/// curve `now` with the coordinate at which the gesture `began`. Text left empty, or a number that leaves the point where
+/// it began, ends the gesture as a cancel. `None` when the event has no curve to report.
 fn lift(
     event: &EditEvent<Option<f64>>,
     now: &Curve,
-    memory: &mut Memory,
+    began: &mut Option<Coordinate>,
+    axis: usize,
     at: Option<usize>,
     make: impl Fn(&Curve, usize, f64) -> Option<Curve>,
 ) -> Option<EditEvent<Curve>> {
     match event {
         EditEvent::Begin { id, label, doc_key, .. } => {
-            memory.field = Some((now.clone(), at?));
+            let point = at?;
+            *began = Some(Coordinate::new(point, level_of(now, point, axis)?));
             Some(EditEvent::begin(*id, Mixed::Same(now.clone()), label.clone(), *doc_key))
         }
         EditEvent::Update { id, .. } => {
-            let (base, i) = memory.field.as_ref()?;
+            let start = (*began)?;
+            let base = start.put_back(now, axis);
             let value = (*event.value()?)?;
-            Some(EditEvent::update(*id, make(base, *i, value)?))
+            // The point's own value puts it back where the gesture began, as the field does when its text is deleted.
+            let next = make(&base, start.point, value).unwrap_or(base);
+            *began = Some(Coordinate { left: level_of(&next, start.point, axis).unwrap_or(start.left), ..start });
+            Some(EditEvent::update(*id, next))
         }
         EditEvent::Commit { id, .. } => {
-            let (base, i) = memory.field.take()?;
-            let after = event.value().and_then(|value| make(&base, i, (*value)?)).unwrap_or_else(|| base.clone());
-            Some(EditEvent::commit(*id, Mixed::Same(base), after))
+            let start = began.take()?;
+            let base = start.put_back(now, axis);
+            Some(match event.value().and_then(|value| make(&base, start.point, (*value)?)) {
+                Some(after) => EditEvent::commit(*id, Mixed::Same(base), after),
+                None => EditEvent::cancel(*id, CancelReason::Unchanged, Some(Mixed::Same(base))),
+            })
         }
-        EditEvent::Cancel { id, reason, .. } => {
-            let began = memory.field.take().map(|(base, _)| Mixed::Same(base));
-            Some(EditEvent::cancel(*id, *reason, began))
+        EditEvent::Cancel { id, reason, before, .. } => {
+            // Without a value from before the edit, the app changed the coordinate and its change stays.
+            let start = began.take().filter(|_| before.is_some());
+            let before = start.map(|start| Mixed::Same(start.put_back(now, axis)));
+            Some(EditEvent::cancel(*id, *reason, before))
         }
         EditEvent::Set { label, doc_key, .. } => {
             let value = (*event.value()?)?;

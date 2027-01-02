@@ -319,7 +319,7 @@ impl<'a> WarpFields<'a> {
                         Entry::new(WarpGridChoice::Five, words.five.clone()),
                     ];
                     let pick = Select::new(words.grid.clone(), Bind::given(values.grid), &entries).sizing(Sizing::Content).show(ui);
-                    if let Some(&picked) = pick.value()
+                    if let Some(&picked) = pick.landed()
                         && picked != values.grid
                         && let Some(size) = picked.size()
                     {
@@ -342,7 +342,7 @@ impl<'a> WarpFields<'a> {
                     .no_wheel_picking()
                     .lists_every_option()
                     .show(ui);
-                if let Some(picked) = pick.value()
+                if let Some(picked) = pick.landed()
                     && *picked != values.style
                 {
                     edits.push(WarpFieldsEdit::Style(picked.clone()));
@@ -376,9 +376,8 @@ impl<'a> WarpFields<'a> {
                             .fixed_decimals(1)
                             .commit_decimals(1)
                             .show(ui);
-                        for event in field.edit.events.iter().cloned() {
-                            edits.push(edit(event.map(|typed| typed.unwrap_or(value))));
-                        }
+                        // A field left empty keeps its value.
+                        edits.extend(field.edit.events.filter_map_or_cancel(|typed| typed).into_iter().map(edit));
                     });
                 }
             });

@@ -183,6 +183,9 @@ fn check_font_input(size: usize, variations: Option<&[([u8; 4], f32)]>) -> Resul
 /// `None` retains static-font construction; `Some` retains variable-font construction,
 /// including an empty coordinate list. Selection, caching, shaping and fallback belong
 /// to the app. An error never substitutes another font or drops text silently.
+///
+/// The PDF names a variable font as its instance at `variations`: `Family-Bold` for a named
+/// instance, and `Family_650wght` for other values.
 pub fn font(data: &[u8], index: u32, variations: Option<&[([u8; 4], f32)]>) -> Result<Font, WriteError> {
     check_font_input(data.len(), variations)?;
     let mut owned = Vec::new();

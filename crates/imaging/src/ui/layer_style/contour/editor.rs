@@ -138,9 +138,11 @@ impl StackDialog for ContourEditorDialog {
                         let picked = Select::new(words.preset.clone(), Bind::bound(&mut name), &entries)
                             .placeholder(words.contour_name(&draft.contour.name).to_owned())
                             .show(ui);
-                        if let Some(preset) = picked.value().and_then(|name| Contour::preset(name)) {
-                            draft.contour = preset;
-                        }
+                        picked.apply_to(&mut draft.contour, |contour, name| {
+                            if let Some(preset) = Contour::preset(name) {
+                                *contour = preset;
+                            }
+                        });
                     });
                 });
                 let mut curve = to_curve(&draft.contour);
@@ -175,9 +177,11 @@ impl StackDialog for ContourEditorDialog {
                     editor = editor.sampler(sampler);
                 }
                 let edit = editor.show(ui);
-                if let Some(next) = edit.events.value().and_then(|curve| from_curve(curve, &draft.contour.name)) {
-                    draft.contour = next.edited();
-                }
+                edit.apply_to(&mut draft.contour, |contour, curve| {
+                    if let Some(next) = from_curve(curve, &contour.name) {
+                        *contour = next.edited();
+                    }
+                });
                 true
             });
 

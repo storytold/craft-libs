@@ -4,6 +4,169 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: embedded Symbol and Dingbats fonts draw their own glyphs
+
+- An embedded TrueType font with a Symbol or Zapf Dingbats name, marked symbolic and without a (3, 0) `cmap` subtable, reads
+  a code through its (1, 0) subtable before its Unicode one. Code 0x41 in Symbol draws Alpha where it could draw a Latin
+  A, also when the font names WinAnsi or MacRoman as its encoding. Other fonts are read as before.
+
+### craft-pdf: a PDF names a variable font as the instance that its text uses
+
+- Text in the Bold instance of a variable font is in the PDF as `Family-Bold`. It had the name of the default instance,
+  such as `Family-Regular`. Values without a named instance are part of the name, as in `Family_650wght`.
+- An embedded TrueType font has the same PostScript name.
+- The weight, slant and width that the font descriptor states are those of the instance too, and an `ital` axis sets the
+  italic flag.
+- `draw_text` (feature `write-simple-text`) shows `≥`, `⊣` and 19 other signs mirrored in right-to-left text. It shapes
+  with harfrust instead of rustybuzz.
+- An app gets this with a new craft-libs revision and its `krilla` patch entry. Its code does not change.
+
+### craft-update, craft-platform: a Flatpak restarts as the same copy, and an inherited `FLATPAK_ID` is no sandbox
+
+- After an update, a Flatpak app restarts from the installation (the user's or the system's), the architecture and the
+  branch that it ran from. With the app installed for the user and for the system, the restart could open the other copy.
+- A Flatpak on a branch other than `stable`, the branch of the release bundles, no longer updates itself. The update
+  installed the release as a second copy beside it.
+- craft-update and craft-platform take a process for a Flatpak only when `/.flatpak-info` exists. A program on the host that
+  inherited `FLATPAK_ID` used to run `flatpak-spawn`, which the host may not have, to open a link in the chosen browser or
+  to update, and it refused to become the default app.
+- craft-design-lint: `test-lint` has the new rule `flatpak/inherited-id`. It reports the variable `FLATPAK_ID` read by code
+  that ships. An app that runs `test-lint` checks for `/.flatpak-info` instead, or gives its reason in a marker.
+
+### hayro-syntax, hayro-interpret: content that a PDF keeps in another file is reported
+
+- A page whose content is in another file (`/F` in the stream dictionary) makes `ContentReader::truncated` true, and the
+  interpreter reports `ContentTruncated` for it. The other streams of a `/Contents` array are drawn; those after such a
+  stream were lost before. A form, a tiling pattern and the group of a soft mask in another file are reported the same
+  way, and an image or its mask as `ImageDecodeFailure`.
+- `Resources::get_x_object` and `Resources::get_pattern` return `None` for a name whose own entry is in another file. They
+  returned an entry of the same name in the parent resources before.
+- Page content with a predictor or several filters is also reported when its Flate data has no end.
+- An image whose `/ColorSpace` cannot be read, or is the name of a page resource, is reported as
+  `ExtendedWarning::ColorFallback`. It is drawn as before.
+- A form or a shading in a glyph of a Type 3 font whose `/FontBBox` is four zeros is drawn. It was left out before.
+- New `Dict::external_stream`, `Resources::external_x_object` and `Resources::external_pattern` find a stream that is in
+  another file.
+
+### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-text, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: Escape in an open list puts back the value from before
+
+- Escape in the open list of a choice or blend row of `ParamRows`, and in a text row, puts back the value from before the
+  edit. Before, the row kept the value that the arrow keys reached. What the change rule of the row set comes back too.
+- The lists of dialogs, panels and bars that set several values put all of them back: the presets of New Guide Layout,
+  the contour editor, Save Images and the crop bar, the format and color table of Save for Web, the standard and version
+  of Save PDF, the color mode of New Document, the paper of Page Setup and the lists of the Paragraph dialog.
+- `EditResponse::apply_to` and `apply_edit` write an edit to a state that the component shows in another form, and a
+  cancel puts the state back as it was when the edit began. When the app changed the state during the edit, the cancel
+  keeps the state of the app. `EditResponse::apply_to_merged` does the same for a state of several values that the app can
+  change one by one, and `newer_or_start` gives the value to put back for each. `EditResponse::landed` gives the value to
+  store after the pass.
+- Escape in the width, height and resolution of the crop bar, and in the lengths of New Guide Layout, puts back the stored
+  value with its unit. Before, the typed number stayed in the crop bar, and a percentage of a guide layout became a
+  length in the ruler unit.
+- Two controls of an editor that report in the same pass both apply. Before, the later one replaced the earlier one, or
+  only the first one was reported. This is so in `StrokeEditor`, the artboard bar and the panels of Fill, Liquify, Select
+  and Mask, raw development, Wide Angle and Vanishing Point.
+- `StrokeEditorOutput::event_fields` names the field of each event. An app that reads `field` for every event of a pass
+  uses `event_fields` instead.
+- In the Tabs dialog, a cleared position stays cleared when a typed number only passes it. Before, the first digits of a
+  longer number could set it again. `TabStopsDialog::normalize` drops every cleared position that a stop holds, also
+  after several calls of `edit_position`.
+- The crop bar, free transform, the pins of Puppet Warp, the Columns dialog and the lists above keep a change that the app
+  makes during an edit, also of a value that the edited control does not show. Before, the end of the edit put back the
+  values from before the change.
+- `EditedPart::land_merged` also gives the merged part when a change by another control ends the edit, and
+  `EditedPart::stored_as` tells it how the app rounds what it stores. `apply_edit`, `take_in` and `land_entry` see every
+  change of the app when they run in each pass, also one that the app takes back later.
+- `MaskViewState::apply` stores the opacity of a `MaskViewChange::Opacity` with its fraction, so a canceled edit gives back
+  the exact opacity. `MaskViewState::set_opacity` rounds it as before.
+
+### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-print, craft-review, craft-table, craft-text, craft-timeline, craft-ui-canvas, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: a number field left empty keeps its value
+
+- `EditEvent::filter_map_or_cancel` and `EditEvents::filter_map_or_cancel` map an edit to a type that cannot hold every
+  value and keep its gesture complete. A `Commit` that the function gives no value for ends the gesture as a `Cancel`
+  with `CancelReason::Unchanged`, which restores the value from before the gesture. A start that it gives no value for
+  is mixed, and an `Update` or a `Set` without a value is dropped. `filter_map_or_cancel(|number| number)` makes the edit
+  of a `NumberField`, whose text can be empty, the edit of a number. `filter_map` drops every event without a value, as
+  before.
+- `EditEvents::landed_number` gives an app that stores the number of a `NumberField` itself the number to store: the
+  latest one, or the one from before an edit that was canceled or that ended without a number.
+- `EditedPart` holds the part of a value that one number field edits. An app keeps one for each field and gives it the
+  field's events. When the edit is canceled, when it ends without a number and while the text is deleted, the part is
+  again exactly as it was before the edit, without the rounding and the limits of a typed number. `land` applies the
+  events to the part. `lift` also gives the events of the whole value. `take_in` adds a change by another control to
+  the part that a cancel gives back.
+- Two or more controls can change the same value while a number is typed, or in the pass in which its edit is canceled.
+  The cancel gives back only what the number field changed, and the changes of the other controls stay. This holds for
+  Export As, Save for Web, New Document, Image Size, the shape size dialog, the text columns dialog, `PageSetupDialog`,
+  `PageRangeOptions`, `CurveEditor`, `GradientFillEditor`, `PatternFillEditor` and `PictureFillEditor`. When the sides
+  of Export As or Save for Web are linked during the edit, the height follows the width that is given back. When
+  another control changes one of two linked sides during the edit, both sides keep that change. When the page of
+  `PageSetupDialog` is turned during the edit, the size and the margins that are given back are turned too.
+- A canceled edit gives back the exact value also where the field shows a rounded or limited one: the pixels and the
+  scale of Export As, the size of Save for Web, both sides of a linked size, the alpha of a color row, and the zoom of
+  Content-Aware Fill when the view is outside the range of its field.
+- Number fields of dialogs and bars that store the number themselves give back the number from before the typing when
+  the deletion and Enter arrive in the same frame, and after Escape. Before, they kept the typed number. These are the
+  fields of Export As, Save for Web, Save PDF, Image Size, New Guide, New Guide Layout, the shape size and slice
+  dialogs, Tabs, Save Images, the new plane of Vanishing Point, the full window zoom of Content-Aware Fill, `FillBar`,
+  `ConstraintFields`, `PreviewZoom`, `PrintPanel` and `TableProperties`. In the line width of
+  `AnnotationToolbar`, the votes of a voting session and the numbers of `ConditionBuilder`, only the deletion in the
+  same frame as Enter kept the typed number.
+- A field of `CurveEditor` in percent gives a point its own level back when the typed number is deleted. Before, the
+  point moved to the level that the rounded percent stands for.
+- The Opacity of `StrokeEditor` gives back exactly the opacity from before the typing.
+- Enter in a number field of a panel, a bar or a dialog whose text is deleted ends the edit as a cancel. Before, many of
+  these fields committed the number that they showed, and an app wrote it to every item of the selection. In other
+  fields the edit did not end. A dash or gap field of `StrokeEditor` after the first still ends the pattern there when
+  its length is deleted.
+- A number row of `ParamRows` that is left empty keeps its number, and `ParamRowsOutput::events` ends the edit as a
+  cancel. Before, these events had no end of the edit, and a row whose text was deleted in the same frame as Enter kept
+  the deleted number. Escape gives the number back to the row too.
+- The Opacity of a color row, the cells of a grid row, the fields of a point row and an optional number keep their
+  number too when they are left empty. Before, they kept the deleted number when the deletion and Enter arrived in
+  the same frame.
+- A canceled drag of a range row of `ParamRows`, and `before` of the row's events, give the number from before the edit
+  with every digit. Before, it was rounded to the row's decimals.
+- `empty_draft` of `NumberOutput`, `UnitSelectOutput`, `SliderFieldOutput`, `LinkedOutput` and `StrokeEditorOutput` says
+  that the user deleted the text of a field and has not typed a number in its place. The `Update` of that pass has the
+  number from before the typing. An app that writes each `Update` to several items reads the flag and gives each item
+  its own number back.
+- Deleting a typed number reports that `Update` also where the typed number was the one from before the typing, and the
+  next typed number is reported whatever it is.
+- A step, a picked preset or a number that an assistive tool sets in a `NumberField` ends text that is deleted or waits
+  for Enter, also where the number stays the same or the value was mixed. Where the text is deleted, the typing ends in
+  the same pass as a cancel with `CancelReason::Unchanged`, before the new number. Before, the text stayed open, and
+  Enter committed it over that edit.
+- `Cx::set_draft(None)` ends the typed text of a text part at once. Before, the text ended in the next pass, and a
+  character that the user typed in that pass was lost.
+- That text stays open when the field or its binding refuses the number, except that a refused preset ends the text of a
+  field with `commit_typed`. Before, an Up or Down key with a refused number dropped the text of a field with
+  `step_from_typed` and committed its edit.
+- As before, an arrow key applies deleted text first in a field that can be blank and has neither presets nor a popup
+  slider. In a field that cannot be blank, an arrow key and an assistive step do nothing over deleted text, except for
+  the Up and Down keys of a field with `step_from_typed`.
+- While the text of a field of `LinkedFields` is deleted, every field of the group has its value from before the typing.
+  Before, `LinkMode::Equal` set every field to the value of the empty one.
+- Enter in a blank dash or gap field of `StrokeEditor` whose typed number is deleted ends the edit as a cancel. Before,
+  it committed the unchanged pattern.
+- In the popover of a `StrokeButton` over a mixed style, deleting a typed number makes the value mixed again, and Enter
+  or Escape leaves the popover open. Before, the deleted number gave every item the style that the editor opened from,
+  and Escape closed the popover.
+- Deleting the page typed into From or To of `PageRangeOptions`, or Escape in that field, gives the range back exactly,
+  also where To is before From, where the range has no last page and where a page is past the end of the document. A To
+  that another edit sets while a page is typed into From stays. Before, To kept the page that From had raised it to,
+  and Escape put neither page back.
+- Deleting the number typed into a field of `GradientEditor`, or Escape in that field, gives the stops back exactly as
+  they were. What another field changed in the meantime stays. Before, the stop got the rounded number that the field
+  had shown, a midpoint outside the range of the rules moved into it, and a gradient without opacity stops got two.
+- A number that is being typed into a field of `GradientEditor` stays on its stop when the fields turn to another stop.
+  Text that waits for Enter, such as an expression, is dropped.
+  Before, the text stayed open when both stops had the same number, and Escape gave the other stop the old number of
+  the first one.
+- Two fields of `GradientEditor` that report in the same pass both change the stops. Before, the later edit undid the
+  earlier one.
+- `TextOutcome::blank` has the value from before the typing while the draft of a text part is blank.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

@@ -524,9 +524,8 @@ impl Rows<'_> {
 
     /// A number field over `value`; the new number when the user changed it.
     fn number(&self, ui: &mut Ui, path: &[usize], part: &str, value: f64) -> Option<f64> {
-        let mut number = Some(value);
-        NumberField::new(self.words.value.clone(), Bind::bound(&mut number)).id_salt((path.to_vec(), part.to_owned())).show(ui);
-        number.filter(|number| *number != value)
+        let field = NumberField::new(self.words.value.clone(), Bind::given(Some(value))).id_salt((path.to_vec(), part.to_owned())).show(ui);
+        field.edit.events.landed_number().copied().filter(|number| *number != value)
     }
 
     /// The value editor the field's kind and the operator's value call for.

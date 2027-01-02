@@ -251,7 +251,7 @@ impl Component for BlendPair {
         let picked = ui.child("mode", mode_at, self.select(&blend, &reason));
         self.events.extend(picked.events.into_iter().map(LayerPropertyEdit::Blend));
         let typed = ui.child("opacity", field_at, self.field(&opacity, &reason));
-        self.events.extend(percent_events(typed.edit.events, self.opacity).into_iter().map(LayerPropertyEdit::Opacity));
+        self.events.extend(percent_events(typed.edit.events).into_iter().map(LayerPropertyEdit::Opacity));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> BlendPairOutput {

@@ -9,7 +9,8 @@ use craft_ui::patterns::form_dialogs::{
     ScaleSize, SizeEstimate,
 };
 use craft_ui::runtime::requests::PathRequest;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
@@ -448,6 +449,78 @@ fn export_as_picks_a_format_and_constrains_the_size_by_its_check_box() {
 /// The formats of a host that names its own Quality steps for JPG; WebP names none.
 fn stepped_formats() -> Vec<ExportFormat> {
     vec![ExportFormat::new("jpg", "JPG").quality(true).quality_scale(1..=7), ExportFormat::new("webp", "WebP").quality(true)]
+}
+
+/// A quality that the app sets for the format that the open Format list previews is held to the steps of the format that
+/// Escape puts back.
+#[trial]
+fn escape_in_the_export_format_list_holds_a_quality_of_the_app_to_the_steps_from_before() {
+    let options = Rc::new(RefCell::new(options("jpg", 5)));
+    let shared = Rc::clone(&options);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shared.borrow_mut();
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
+    });
+    fixture.settle();
+    let held = || (options.borrow().format.clone(), options.borrow().quality);
+    assert_eq!(held(), ("jpg".to_owned(), 5), "the dialog opens on the given settings");
+    let format = fixture.by_label("Format").expect("the format select");
+    fixture.click(&format).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(held().0, "webp", "the arrow key applies WebP");
+    options.borrow_mut().quality = 90;
+    fixture.settle();
+    assert_eq!(held().1, 90, "WebP takes the quality of the app");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(held(), ("jpg".to_owned(), 7), "JPG has 7 steps");
+}
+
+/// Escape in the open Format list puts back the format and the quality that the other format's steps replaced, and keeps
+/// a quality that the app set while the list was open.
+#[trial]
+fn escape_in_the_export_format_list_puts_the_quality_back() {
+    for (app, left) in [(None, 85), (Some(5), 5)] {
+        let options = Rc::new(RefCell::new(ExportOptions::default()));
+        options.borrow_mut().format = "webp".to_owned();
+        options.borrow_mut().quality = 85;
+        let shared = Rc::clone(&options);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shared.borrow_mut();
+            let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
+        });
+        fixture.settle();
+        let held = || (options.borrow().format.clone(), options.borrow().quality);
+        assert_eq!(held(), ("webp".to_owned(), 85), "the dialog opens on the given settings");
+        let format = fixture.by_label("Format").expect("the format select");
+        fixture.click(&format).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(held(), ("jpg".to_owned(), 7), "the arrow key applies JPG, which holds the quality to its steps");
+        if let Some(quality) = app {
+            options.borrow_mut().quality = quality;
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(held(), ("webp".to_owned(), left), "the quality of the app: {app:?}");
+    }
+}
+
+/// Escape in the Quality field gives the export the quality from before the typing.
+#[trial]
+fn escape_in_the_quality_field_puts_the_quality_back() {
+    let options = Rc::new(RefCell::new(options("jpg", 5)));
+    let shared = Rc::clone(&options);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shared.borrow_mut();
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
+    });
+    fixture.settle();
+    let fields = fixture.by_role(Role::SPIN_BUTTON);
+    let quality = fields.into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Quality")).expect("the quality field");
+    fixture.click(&quality).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+    assert_eq!(options.borrow().quality, 3, "the typed quality shows at once");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(options.borrow().quality, 5);
 }
 
 /// A format that names Quality steps captions the two ends of its row and holds an edit to them, and
@@ -946,4 +1019,109 @@ fn a_scale_preset_and_a_linked_side_past_the_pixel_limit_are_held_to_it() {
     assert_eq!(options.borrow().size, ExportSize::Scale(7498.0), "left alone");
     type_into(&mut fixture, "Width", "200");
     assert_eq!(options.borrow().size, ExportSize::pixels(74, 296_074), "held to the linked limit");
+}
+
+/// A size field whose text is deleted puts back the output size from before the typing: a size in pixels stays one after
+/// an edit of Scale, and a scale stays one after an edit of Width, also past the limit of a typed side.
+#[trial]
+fn an_export_size_field_left_empty_puts_the_exact_size_back() {
+    let apart = ExportSize::pixels(100, 50);
+    for (source, size, lock, label, typed, changed) in [
+        (PixelSize::new(100, 100), apart, false, "Scale", "50", ExportSize::Scale(50.0)),
+        (PixelSize::new(1, 4001), ExportSize::Scale(7498.0), true, "Width", "50", ExportSize::pixels(50, 200_050)),
+        (PixelSize::new(1, 4001), ExportSize::Scale(7498.0), true, "Height", "4001", ExportSize::pixels(1, 4001)),
+        // The linked limit holds the typed width to 74 pixels.
+        (PixelSize::new(1, 4001), ExportSize::Scale(7498.0), true, "Width", "200", ExportSize::pixels(74, 296_074)),
+    ] {
+        let mut given = ExportOptions::default();
+        given.size = size;
+        given.lock_aspect = lock;
+        let options = Rc::new(RefCell::new(given));
+        let mut fixture = export_as(source, &options);
+        let field = fixture.by_label(label).expect("the size field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).idle(2);
+        assert_eq!(options.borrow().size, changed, "{label}: the typed number applies");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+        assert_eq!(options.borrow().size, size, "{label}: the size from before the typing is back");
+    }
+}
+
+/// Export As for a source of 100 by 100 pixels with an unlinked output size of 100 by 50, after `text` is typed into the
+/// field named `label` and selected.
+fn typed_unlinked(label: &str, text: &str) -> (Fixture, Rc<RefCell<ExportOptions>>) {
+    let mut given = ExportOptions::default();
+    given.size = ExportSize::pixels(100, 50);
+    given.lock_aspect = false;
+    let options = Rc::new(RefCell::new(given));
+    let mut fixture = export_as(PixelSize::new(100, 100), &options);
+    let field = fixture.by_label(label).expect("the size field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(text).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    (fixture, options)
+}
+
+/// A width that assistive technology sets in the frame in which Height is left empty stays, and the height from before
+/// the typing is back.
+#[trial]
+fn an_export_width_set_while_the_height_ends_empty_stays() {
+    let (mut fixture, options) = typed_unlinked("Height", "40");
+    assert_eq!(options.borrow().size, ExportSize::pixels(100, 40), "the typed height applies");
+    let [width, height] = ["Width", "Height"].map(|label| fixture.by_label(label).expect("the size field"));
+    // Setting Width moves the focus to it. The focus returns to Height in the same frame, so the typing stays open.
+    let mut events = vec![access_request_on(AccessActionKind::SetValue(70.0), &width), access_request_on(AccessActionKind::Focus, &height)];
+    events.extend([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)));
+    fixture.frame(events).settle();
+    assert_eq!(options.borrow().size, ExportSize::pixels(70, 50));
+}
+
+/// A linked width that is set in the frame in which Height is left empty keeps its height, also where that height is the
+/// typed one.
+#[trial]
+fn a_linked_export_width_set_while_the_height_ends_empty_keeps_its_height() {
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(PixelSize::new(300, 100), &options);
+    let [width, height] = ["Width", "Height"].map(|label| fixture.by_label(label).expect("the size field"));
+    fixture.click(&height).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").idle(2);
+    assert_eq!(options.borrow().size, ExportSize::pixels(153, 51), "the width follows the typed height");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    let mut events = vec![access_request_on(AccessActionKind::SetValue(152.0), &width), access_request_on(AccessActionKind::Focus, &height)];
+    events.extend([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)));
+    fixture.frame(events).settle();
+    assert_eq!(options.borrow().size, ExportSize::pixels(152, 51));
+}
+
+/// Constrain Proportions checked while a typed width is open still holds when the width is left empty: the height follows
+/// the restored width.
+#[trial]
+fn an_export_size_linked_during_a_width_edit_keeps_its_proportions() {
+    let (mut fixture, options) = typed_unlinked("Width", "60");
+    let [constrain, width] = ["Constrain Proportions", "Width"].map(|label| fixture.by_label(label).expect("the control"));
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &constrain), access_request_on(AccessActionKind::Focus, &width)]).settle();
+    assert_eq!(options.borrow().size, ExportSize::pixels(60, 60), "the height follows the typed width");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+    assert_eq!((options.borrow().size, options.borrow().lock_aspect), (ExportSize::pixels(100, 100), true));
+}
+
+/// A scale that is left empty is the one from before the typing, also where the typed scale makes the same pixels and
+/// Constrain Proportions is unchecked during the typing.
+#[trial]
+fn an_export_scale_unlinked_during_its_edit_comes_back_exactly() {
+    let mut given = ExportOptions::default();
+    given.size = ExportSize::Scale(100.0);
+    given.lock_aspect = true;
+    let options = Rc::new(RefCell::new(given));
+    let mut fixture = export_as(PixelSize::new(100, 100), &options);
+    let [constrain, scale] = ["Constrain Proportions", "Scale"].map(|label| fixture.by_label(label).expect("the control"));
+    fixture.click(&scale).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("100.1").idle(2);
+    assert_eq!(options.borrow().size, ExportSize::Scale(100.1), "the typed scale applies");
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &constrain), access_request_on(AccessActionKind::Focus, &scale)]).settle();
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+    assert_eq!((options.borrow().size, options.borrow().lock_aspect), (ExportSize::Scale(100.0), false));
 }

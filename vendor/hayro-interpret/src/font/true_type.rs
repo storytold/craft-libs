@@ -252,6 +252,10 @@ struct EmbeddedKind {
     /// through its Unicode cmap before the raw symbolic `cmap` path, worked out once when it is
     /// loaded (`EmbeddedKind::map_code`).
     symbolic_latin_encoding: bool,
+    /// PdfCraft patch (#10341): whether the font is Symbol or a Dingbats font
+    /// (`has_symbol_layout`) without a (3, 0) `cmap` subtable, whose (1, 0) subtable selects
+    /// glyphs before any Unicode one (`EmbeddedKind::map_code`).
+    symbol_layout: bool,
 }
 
 impl EmbeddedKind {
@@ -324,6 +328,13 @@ impl EmbeddedKind {
                 !has_symbol && has_unicode
             });
 
+        let symbol_layout = postscript_name.as_deref().is_some_and(has_symbol_layout)
+            && base_font.font_ref().cmap().is_ok_and(|cmap| {
+                !cmap.encoding_records().iter().any(|record| {
+                    record.platform_id() == PlatformId::Windows && record.encoding_id() == 0
+                })
+            });
+
         Some(Self {
             base_font,
             differences,
@@ -338,6 +349,7 @@ impl EmbeddedKind {
             text_names,
             mac_roman_eligible: !names_base_encoding && !symbolic_builtin,
             symbolic_latin_encoding,
+            symbol_layout,
         })
     }
 
@@ -568,50 +580,60 @@ impl EmbeddedKind {
             // Why: administrative forms mark ArialMT as Symbolic while still declaring
             // `/WinAnsiEncoding`; raw MacRoman reads turned 0x80/0x92/0xE9 into Adieresis/iacute/
             // Egrave instead of Euro/quoteright/eacute. Fonts with `/Differences` (#2980) and
-            // real Symbol/Wingdings fonts keep the old path.
-            if self.symbolic_latin_encoding
-                && let Some(lookup) = self.code_to_name(code)
-                && lookup != ".notdef"
-                && let Some(unicode) = glyph_names::get(lookup)
-                    .and_then(|name| name.chars().next())
-                    .or_else(|| unicode_from_name(lookup))
-            {
-                glyph = self
-                    .map_unicode_in_cmap(unicode)
-                    .filter(|glyph| *glyph != GlyphId::NOTDEF);
-            }
+            // real Symbol/Wingdings fonts keep the old path. Symbol and Dingbats codes aren't
+            // Latin (ISO 32000-2 Annex D.5 and D.6: Symbol 0x41 is Alpha), so those fonts, when
+            // they have no (3, 0) subtable, read the (1, 0) one first. A code that it doesn't map
+            // goes through the encoding, then the raw (3, 1) subtable, then the raw (0, 0) one.
+            //
+            // PdfCraft patch (#4156): the Windows (3, 0) subtable comes first, and the (1, 0) one
+            // only for codes it doesn't map (ISO 32000-2 §9.6.5.4: "If the font contains a (3, 0)
+            // subtable" it is used; "Otherwise, if the font contains a (1, 0) subtable"). The
+            // records are listed by platform ID, so Macintosh came before Windows and a wrong
+            // (1, 0) table, as SAS writes for its AMT fonts, drew "8" as "p" and "+" as "V".
+            let (windows_pass, unicode_pass): (u8, u8) =
+                if self.symbol_layout { (2, 3) } else { (0, 1) };
+            for pass in 0..4 {
+                if glyph.is_none()
+                    && pass == windows_pass
+                    && self.symbolic_latin_encoding
+                    && let Some(lookup) = self.code_to_name(code)
+                    && lookup != ".notdef"
+                    && let Some(unicode) = glyph_names::get(lookup)
+                        .and_then(|name| name.chars().next())
+                        .or_else(|| unicode_from_name(lookup))
+                {
+                    glyph = self
+                        .map_unicode_in_cmap(unicode)
+                        .filter(|glyph| *glyph != GlyphId::NOTDEF);
+                }
+                if glyph.is_some() {
+                    break;
+                }
 
-            if glyph.is_none() {
-                // PdfCraft patch (#4156): the Windows (3, 0) subtable comes first, and the (1, 0) one
-                // only for codes it doesn't map (ISO 32000-2 §9.6.5.4: "If the font contains a (3, 0)
-                // subtable" it is used; "Otherwise, if the font contains a (1, 0) subtable"). The
-                // records are listed by platform ID, so Macintosh came before Windows and a wrong
-                // (1, 0) table, as SAS writes for its AMT fonts, drew "8" as "p" and "+" as "V".
-                for windows_pass in [true, false] {
-                    for record in cmap.encoding_records() {
-                        let windows = record.platform_id() == PlatformId::Windows
-                            && matches!(record.encoding_id(), 0 | 1);
-                        if windows != windows_pass {
-                            continue;
-                        }
-                        if windows {
-                            if let Ok(subtable) = record.subtable(cmap.offset_data()) {
-                                for offset in [0x0000_u32, 0xF000, 0xF100, 0xF200] {
-                                    glyph = glyph
-                                        .or_else(|| subtable.map_codepoint(code as u32 + offset))
-                                        .filter(|g| *g != GlyphId::NOTDEF);
-                                }
-                            }
-                        } else if matches!(
-                            record.platform_id(),
-                            PlatformId::Macintosh | PlatformId::Unicode
-                        ) && record.encoding_id() == 0
-                            && let Ok(subtable) = record.subtable(cmap.offset_data())
-                        {
+                for record in cmap.encoding_records() {
+                    let platform = record.platform_id();
+                    let record_pass = match (platform, record.encoding_id()) {
+                        (PlatformId::Windows, 0 | 1) => windows_pass,
+                        (PlatformId::Macintosh, 0) => 1,
+                        (PlatformId::Unicode, 0) => unicode_pass,
+                        _ => continue,
+                    };
+                    if record_pass != pass {
+                        continue;
+                    }
+                    let Ok(subtable) = record.subtable(cmap.offset_data()) else {
+                        continue;
+                    };
+                    if platform == PlatformId::Windows {
+                        for offset in [0x0000_u32, 0xF000, 0xF100, 0xF200] {
                             glyph = glyph
-                                .or_else(|| subtable.map_codepoint(code))
+                                .or_else(|| subtable.map_codepoint(code as u32 + offset))
                                 .filter(|g| *g != GlyphId::NOTDEF);
                         }
+                    } else {
+                        glyph = glyph
+                            .or_else(|| subtable.map_codepoint(code))
+                            .filter(|g| *g != GlyphId::NOTDEF);
                     }
                 }
             }
@@ -759,6 +781,38 @@ pub(crate) fn read_widths(dict: &Dict<'_>, descriptor: &Dict<'_>) -> Option<(Vec
     }
 
     Some((widths, missing_width))
+}
+
+/// PdfCraft patch (#10341): whether a PostScript name without its subset prefix is Symbol or a
+/// Dingbats font, whose codes follow their own layout (ISO 32000-2 Annex D.5 and D.6). A font
+/// that only has such a word in its name, such as Segoe UI Symbol, Symbola, Zapf Chancery or
+/// Dingbat Sans, isn't one: its codes may be Latin.
+fn has_symbol_layout(postscript_name: &str) -> bool {
+    let family: String = postscript_name
+        .split([',', '-'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        family.as_str(),
+        "symbol"
+            | "symbolmt"
+            | "symbolstd"
+            | "symbolps"
+            | "standardsyml"
+            | "standardsymbolsps"
+            | "dingbats"
+            | "d050000l"
+            | "zapfdingbats"
+            | "zapfdingbatsbt"
+            | "zapfdingbatsitc"
+            | "zapfdingbatsstd"
+            | "itczapfdingbats"
+            | "itczapfdingbatsstd"
+    )
 }
 
 fn glyph_num_string(s: &str) -> Option<u32> {

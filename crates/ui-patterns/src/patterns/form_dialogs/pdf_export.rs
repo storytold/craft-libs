@@ -33,7 +33,7 @@ use crate::runtime::env::{Env, Label, Message, UnitKind};
 use crate::runtime::overlay::CloseReason;
 use crate::style::TypeRole;
 use crate::text::TextField;
-use craft_behavior::{DisplayOrder, ItemSource, Value};
+use craft_behavior::{Applied, DisplayOrder, ItemSource, Value, newer_or_start};
 use craft_pdf::settings::{
     ColorMode, Compatibility, PdfPreset, PdfSettings, ProfileCatalog, SettingsWarning, Standard, builtin_presets, default_preset_name,
 };
@@ -162,9 +162,7 @@ impl PdfSection {
 /// editing data, passwords and, for PDF/X-1a and PDF/X-3, PDF layers and tags.
 pub(crate) fn apply_standard(settings: &mut PdfSettings) {
     let standard = settings.standard;
-    if !standard.allows(settings.compatibility) {
-        settings.compatibility = standard.version();
-    }
+    allow_version(settings);
     if standard != Standard::None {
         settings.preserve_editing = false;
         settings.clear_passwords();
@@ -177,6 +175,31 @@ pub(crate) fn apply_standard(settings: &mut PdfSettings) {
     if standard.is_pdfx() && !standard.cmyk_only() {
         settings.output.profiles = None;
     }
+}
+
+/// Gives `settings` the version of their standard when the standard does not allow the chosen one.
+fn allow_version(settings: &mut PdfSettings) {
+    if !settings.standard.allows(settings.compatibility) {
+        settings.compatibility = settings.standard.version();
+    }
+}
+
+/// The settings that Escape in the Standard or the Compatibility list puts back: `now` with what [`apply_standard`] and
+/// [`apply_version`] set as it was at the `start`, except what the app changed since the list `left` the settings.
+fn merged_settings(start: &PdfSettings, left: &PdfSettings, now: &PdfSettings) -> PdfSettings {
+    let mut next = now.clone();
+    next.standard = newer_or_start(&start.standard, &left.standard, &now.standard);
+    next.compatibility = newer_or_start(&start.compatibility, &left.compatibility, &now.compatibility);
+    next.preserve_editing = newer_or_start(&start.preserve_editing, &left.preserve_editing, &now.preserve_editing);
+    next.create_layers = newer_or_start(&start.create_layers, &left.create_layers, &now.create_layers);
+    next.tagged = newer_or_start(&start.tagged, &left.tagged, &now.tagged);
+    next.output.profiles = newer_or_start(&start.output.profiles, &left.output.profiles, &now.output.profiles);
+    let passwords = [&start.security, &left.security, &now.security];
+    let [start, left, now] = passwords.map(|security| &security.open_password);
+    next.security.open_password = newer_or_start(start, left, now);
+    let [start, left, now] = passwords.map(|security| &security.permissions_password);
+    next.security.permissions_password = newer_or_start(start, left, now);
+    next
 }
 
 /// A PDF version turns off what its files can't have: tags in PDF 1.3.
@@ -587,7 +610,6 @@ impl<'a> PdfExportDialog<'a> {
             let preset_name = reference.map_or_else(Label::default, |preset| words.preset_name(&preset.name, &app));
             let mut name_refused = false;
             // Preset, Standard and Compatibility line up.
-            let mut standard_picked = false;
             FieldGroup::new(words.standard.clone()).show(ui, |ui, _| {
                 let named_events = if editor {
                     let check = check_name.as_deref().map(NameCheck::of_host);
@@ -657,9 +679,25 @@ impl<'a> PdfExportDialog<'a> {
                     .collect();
                 Field::new(words.standard.clone()).id_salt("standard").show(ui, |ui, _| {
                     let chosen = Select::new(words.standard.clone(), Bind::given(work.standard), &standards).show(ui);
-                    if let Some(next) = chosen.value().copied() {
-                        work.standard = next;
-                        standard_picked = true;
+                    let mut next = (work.clone(), live.switches);
+                    type Held = (PdfSettings, PasswordSwitches);
+                    let pick = |(work, switches): &mut Held, standard: Standard| {
+                        work.standard = standard;
+                        apply_standard(work);
+                        if work.standard != Standard::None {
+                            *switches = PasswordSwitches::default();
+                        }
+                    };
+                    let merged = |start: &Held, left: &Held, now: &Held| {
+                        let mut next = (merged_settings(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1));
+                        // What the app set in the meantime also has to suit the standard from before.
+                        let standard = next.0.standard;
+                        pick(&mut next, standard);
+                        next
+                    };
+                    let applied = chosen.apply_to_merged(&mut next, merged, |next, standard| pick(next, *standard));
+                    if applied != Applied::Unchanged {
+                        (*work, live.switches) = next;
                     }
                 });
                 let allowed = work.standard;
@@ -669,19 +707,19 @@ impl<'a> PdfExportDialog<'a> {
                     .collect();
                 Field::new(words.compatibility.clone()).id_salt("compatibility").show(ui, |ui, _| {
                     let chosen = Select::new(words.compatibility.clone(), Bind::given(work.compatibility), &versions).show(ui);
-                    if let Some(next) = chosen.value().copied() {
-                        work.compatibility = next;
+                    let merged = |start: &PdfSettings, left: &PdfSettings, now: &PdfSettings| {
+                        let mut next = merged_settings(start, left, now);
+                        // The version from before also has to suit a standard that the app set in the meantime.
+                        allow_version(&mut next);
+                        apply_version(&mut next);
+                        next
+                    };
+                    chosen.apply_to_merged(work, merged, |work, version| {
+                        work.compatibility = *version;
                         apply_version(work);
-                    }
+                    });
                 });
             });
-            if standard_picked {
-                apply_standard(work);
-                if work.standard != Standard::None {
-                    live.switches = PasswordSwitches::default();
-                }
-            }
-
             // What the sections show of the checks.
             let range_error = |choice: &ArtboardChoice| -> Option<String> {
                 let text = choice.range.trim();

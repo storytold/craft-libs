@@ -261,6 +261,11 @@ pub(crate) struct GraphicsState<'a> {
     pub(crate) none_stroke_cs: ColorSpace,
     pub(crate) non_stroke_alpha: f32,
 
+    // Craft patch (external streams): whether the pattern that was selected last is missing because
+    // its cell is in another file.
+    pub(crate) stroke_pattern_external: bool,
+    pub(crate) non_stroke_pattern_external: bool,
+
     pub(crate) soft_mask: Option<SoftMask<'a>>,
     pub(crate) transfer_function: Option<ActiveTransferFunction>,
     pub(crate) blend_mode: BlendMode,
@@ -292,6 +297,8 @@ impl Default for GraphicsState<'_> {
             stroke_alpha: 1.0,
             stroke_pattern: None,
             non_stroke_pattern: None,
+            stroke_pattern_external: false,
+            non_stroke_pattern_external: false,
             soft_mask: None,
             transfer_function: None,
             blend_mode: BlendMode::default(),
@@ -375,7 +382,7 @@ pub(crate) fn handle_gs_single<'a>(
             context.get_mut().graphics_state.transfer_function = function;
         }
         "SMask" => {
-            if context.inherits_type3_soft_mask {
+            if context.in_uncolored_type3_glyph {
                 return Some(());
             }
             if let Some(name) = dict.get::<Name<'_>>(SMASK) {

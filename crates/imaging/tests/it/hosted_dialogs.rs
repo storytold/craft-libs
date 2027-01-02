@@ -394,6 +394,36 @@ fn an_editor_footer_button_keeps_the_dialog_open() {
     assert!(host.borrow().is_open::<CurvesDialog>(), "a footer button the editor added keeps the dialog open");
 }
 
+/// Escape in the open Preset list and during a drag of a point puts back a contour that is no preset.
+#[trial]
+fn escape_in_the_contour_editor_puts_a_custom_contour_back() {
+    let point = |input: f32, output: f32| ContourPoint { input, output, corner: true };
+    let contour = Contour { name: "Custom".into(), points: vec![point(0.0, 0.0), point(0.5, 0.25), point(1.0, 1.0)] };
+    for dragged in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        host.borrow_mut().open(ContourEditorDialog::new(ContourRequest::new("contour", contour.clone())));
+        fixture.idle(10);
+        fixture.settle();
+        let current = || host.borrow().get::<ContourEditorDialog>().expect("the editor stays open").current().clone();
+        if dragged {
+            let target = fixture.by_label("Point 2 of 3").expect("the middle point");
+            fixture.drag_at_pausing(target.center(), egui::vec2(0.0, -target.rect.height()), |fixture| {
+                assert_ne!(current(), contour, "the drag applies");
+                fixture.key(Key::Escape, Modifiers::NONE);
+            });
+        } else {
+            let list = fixture.by_role(Role::COMBO_BOX)[0];
+            fixture.click(&list).settle();
+            fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+            assert_ne!(current(), contour, "the arrow key applies a preset");
+            fixture.key(Key::Escape, Modifiers::NONE);
+        }
+        fixture.settle();
+        assert_eq!(current(), contour, "dragged: {dragged}");
+    }
+}
+
 // A point at 100% sits on the plot's top edge, right under the Preset row. A press above it, inside its grab radius,
 // takes the point rather than the dialog around the graph (storytold/photocraft#11530).
 #[trial]

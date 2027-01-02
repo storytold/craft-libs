@@ -2,10 +2,13 @@
 
 use craft_behavior::geometry::CropBox;
 use craft_behavior::kurbo::{Rect, Size};
-use craft_draw::ui::crop::{CropBar, CropDocKey, CropDocument, CropLength, CropRatio, CropSettings, CropSizeFields, CropTool, RATIO_MAX, RATIO_MIN};
+use craft_draw::ui::crop::{
+    CropBar, CropDocKey, CropDocument, CropLength, CropPresetChoice, CropPresetList, CropRatio, CropSettings, CropSizeFields, CropTool,
+    CropUserPreset, RATIO_MAX, RATIO_MIN, ResolutionUnit,
+};
 use craft_host::{AppInfo, Host as AppHost};
 use craft_ui::bars::{Bar, BarKind};
-use craft_ui::contract::ShowContainer as _;
+use craft_ui::contract::{Role, ShowContainer as _};
 use craft_ui::runtime::env::{Env, InchSpelling, UnitKind};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::RangeAlert;
@@ -69,13 +72,256 @@ fn a_ratio_typed_past_its_range_keeps_the_nearest_end_and_reports_it() {
     assert_eq!(host.borrow().alerts.len(), 2, "an empty field raises no alert");
 }
 
-/// The bar over `settings`, under the `locale`'s number format, collecting the range and the invalid-entry reports.
+/// Settings that the app sets while a ratio is typed stay, also when Escape follows.
+#[trial]
+fn settings_that_the_app_sets_during_a_typed_ratio_stay() {
+    let settings = Rc::new(RefCell::new(CropSettings::default()));
+    let shown = Rc::clone(&settings);
+    let document = || CropDocument::new(CropDocKey::new(1), Size::new(800.0, 600.0), 72.0);
+    let shown_document = document();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut settings = shown.borrow_mut();
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let _ = CropBar::new(&mut settings, &shown_document).show(ui);
+        });
+    });
+    fixture.settle();
+    let width = fixture.by_label("Width").expect("the Width field");
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+    assert_ne!(*settings.borrow(), CropSettings::default(), "the typed ratio applies");
+    let mut app = CropSettings::default();
+    assert!(app.choose(CropPresetChoice::SizePreset(0), &document(), &[]), "the app picks a size preset");
+    *settings.borrow_mut() = app.clone();
+    fixture.settle();
+    assert_eq!(*settings.borrow(), app, "the settings of the app stay");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*settings.borrow(), app, "and Escape leaves them");
+}
+
+/// Escape in the open preset list puts back the ratio, the ratio fields and the size from before, and the Selection
+/// entry when the list opened on it, also when the settings are the same.
+#[trial]
+fn escape_in_the_crop_preset_list_puts_the_settings_and_the_entry_back() {
+    let sized = CropSettings { ratio: CropRatio::Size, ratio_fields: [3.0, 7.0], ..CropSettings::default() };
+    let free = CropSettings { ratio: CropRatio::Free, ratio_fields: [0.0, 0.0], ..CropSettings::default() };
+    for (start, selection) in [(sized, false), (free, true)] {
+        let case = format!("{:?}, Selection chosen: {selection}", start.ratio);
+        let held = Rc::new(RefCell::new((start.clone(), selection)));
+        let shown = Rc::clone(&held);
+        let document = CropDocument::new(CropDocKey::new(1), Size::new(800.0, 600.0), 72.0);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let (settings, chosen) = &mut *held;
+            let out = CropPresetList::new(settings, &document).selection_entry(true).selection_chosen(*chosen).show(ui);
+            assert!(!out.selection, "no test picks the Selection entry");
+            if let Some(change) = out.ratio {
+                // A canceled choice goes back to the selection's frame, as `CropTool::cancel_refit` does.
+                *chosen = change.cancelled;
+            }
+        });
+        fixture.settle();
+        let list = fixture.by_role(Role::COMBO_BOX)[0];
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_ne!(*held.borrow(), (start.clone(), selection), "{case}: the arrow key applies the next entry");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(*held.borrow(), (start, selection), "{case}: Escape puts them back");
+    }
+}
+
+/// Escape in the preset list of the bar puts back the stored ratio, which the bar shows empty while Selection is chosen.
+#[trial]
+fn escape_in_the_preset_list_of_the_bar_puts_the_stored_ratio_back() {
+    let start = CropSettings { ratio_fields: [3.0, 7.0], ..CropSettings::default() };
+    let held = Rc::new(RefCell::new((start.clone(), true)));
+    let shown = Rc::clone(&held);
+    let document = CropDocument::new(CropDocKey::new(1), Size::new(800.0, 600.0), 72.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let (settings, chosen) = &mut *held;
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+            let out = CropBar::new(settings, &document).selection_entry(true).selection_chosen(*chosen).show(ui);
+            if let Some(change) = out.ratio {
+                *chosen = change.cancelled;
+            }
+        });
+    });
+    fixture.room(egui::vec2(2400.0, 200.0)).settle();
+    assert_eq!(*held.borrow(), (start.clone(), true), "showing the bar changes nothing");
+    let list = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(!held.borrow().1, "the arrow key applies the next entry");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*held.borrow(), (start, true));
+}
+
+/// Escape during a typed W or Resolution puts back the stored length, with its unit and every digit, and the resolution.
+#[trial]
+fn escape_in_a_size_field_puts_the_stored_size_back() {
+    let size =
+        CropSizeFields { width: Some(CropLength::new(2.123_456, UnitKind::Inches)), resolution: "300".to_owned(), ..CropSizeFields::default() };
+    let start = CropSettings { ratio: CropRatio::Size, size, ..CropSettings::default() };
+    for (label, typed) in [("Width", "5"), ("Width", "5 cm"), ("Resolution", "150")] {
+        let (mut fixture, host) = strict_bar(start.clone(), "en");
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} field"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        assert_ne!(host.borrow().settings, start, "{label}: {typed} applies while it is typed");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(host.borrow().settings, start, "{label}: Escape takes {typed} back");
+    }
+}
+
+/// Escape leaves a length that the app sets during the typing, also when only its unit differs from the typed one.
+#[trial]
+fn a_length_that_the_app_sets_in_another_unit_during_the_typing_stays() {
+    let sized = |length| {
+        let size = CropSizeFields { width: Some(length), resolution: "300".to_owned(), ..CropSizeFields::default() };
+        CropSettings { ratio: CropRatio::Size, size, ..CropSettings::default() }
+    };
+    let (mut fixture, host) = strict_bar(sized(CropLength::new(2.0, UnitKind::Inches)), "en");
+    let field = fixture.by_label("Width").expect("the Width field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+    assert_eq!(host.borrow().settings, sized(CropLength::new(5.0, UnitKind::Inches)), "the typed length applies");
+    let app = sized(CropLength::new(5.0, UnitKind::Centimetres));
+    host.borrow_mut().settings = app.clone();
+    fixture.settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().settings, app, "the length of the app stays");
+}
+
+/// Escape puts the ratio back also when a preset of the user has the ratio that the open preset list previews.
+#[trial]
+fn escape_in_the_crop_preset_list_puts_the_ratio_back_after_an_entry_that_a_user_preset_repeats() {
+    let start = CropSettings { ratio: CropRatio::Sides { width: 16.0, height: 9.0 }, ratio_fields: [16.0, 9.0], ..CropSettings::default() };
+    let held = Rc::new(RefCell::new((start.clone(), Vec::<CropUserPreset>::new())));
+    let shown = Rc::clone(&held);
+    let document = CropDocument::new(CropDocKey::new(1), Size::new(800.0, 600.0), 72.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = shown.borrow_mut();
+        let (settings, presets) = &mut *held;
+        let _ = CropPresetList::new(settings, &document).user_presets(presets).show(ui);
+    });
+    fixture.settle();
+    for case in ["no preset of the user", "a preset with the same ratio"] {
+        let list = fixture.by_role(Role::COMBO_BOX)[0];
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        let applied = held.borrow().0.ratio;
+        assert_ne!(applied, start.ratio, "{case}: the arrow key applies the entry above");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(held.borrow().0, start, "{case}");
+        held.borrow_mut().1 = vec![CropUserPreset::new("Mine", applied, CropSizeFields::default())];
+        fixture.settle();
+    }
+}
+
+/// One value of the size that the app sets while the preset list previews a size preset stays, and Escape puts back every
+/// other value and the ratio. This includes a value with which the size matches no preset, and the unit of an empty field.
+#[trial]
+fn one_value_of_the_size_that_the_app_sets_under_the_preset_list_stays() {
+    let size = CropSizeFields {
+        width: Some(CropLength::new(2.0, UnitKind::Inches)),
+        height: Some(CropLength::new(3.0, UnitKind::Inches)),
+        resolution: "72".to_owned(),
+        ..CropSizeFields::default()
+    };
+    // 16 : 9 is the last ratio of the list, and the first size preset follows it.
+    let ratio = CropRatio::Sides { width: 16.0, height: 9.0 };
+    let start = CropSettings { ratio, ratio_fields: [16.0, 9.0], size, ..CropSettings::default() };
+    type SizeChange = fn(&mut CropSizeFields);
+    let cases: [(&str, SizeChange); 4] = [
+        ("the unit of an empty width", |size| size.width_unit = Some(UnitKind::Centimetres)),
+        ("the unit of an empty height", |size| size.height_unit = Some(UnitKind::Centimetres)),
+        ("the width", |size| size.width = Some(CropLength::new(9.0, UnitKind::Inches))),
+        ("the resolution", |size| (size.resolution, size.resolution_unit) = ("50".to_owned(), ResolutionUnit::PixelsPerCentimetre)),
+    ];
+    for (case, app) in cases {
+        let (mut fixture, host) = strict_bar(start.clone(), "en");
+        let list = fixture.by_role(Role::COMBO_BOX)[0];
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        let picked = host.borrow().settings.clone();
+        assert_eq!(picked.ratio, CropRatio::Size, "{case}: the arrow key applies a size preset");
+        assert!(picked.size.width != start.size.width && picked.size.height != start.size.height, "{case}");
+        app(&mut host.borrow_mut().settings.size);
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let mut left = start.clone();
+        app(&mut left.size);
+        assert_eq!(host.borrow().settings, left, "{case}");
+    }
+}
+
+/// A value that the app sets beside the one that an edit shows stays after Escape, which takes back the edit alone: the other
+/// side of a typed ratio, the unit of a typed resolution, the resolution under an open unit list and the size under an open
+/// preset list.
+#[trial]
+fn a_value_that_the_app_sets_beside_the_edited_one_stays() {
+    /// What begins the edit: text typed into a field, or a list's next entry.
+    enum Edit {
+        Typed(&'static str, &'static str),
+        Next(&'static str),
+    }
+    let sized = |resolution: &str, unit| {
+        let size = CropSizeFields { resolution: resolution.to_owned(), resolution_unit: unit, ..CropSizeFields::default() };
+        CropSettings { ratio: CropRatio::Size, ratio_fields: [3.0, 7.0], size, ..CropSettings::default() }
+    };
+    let (inch, centimetre) = (ResolutionUnit::PixelsPerInch, ResolutionUnit::PixelsPerCentimetre);
+    type Change = fn(&mut CropSettings);
+    let resolution: Change = |settings| settings.size.resolution = "50".to_owned();
+    let cases: [(&str, CropSettings, Edit, Change, CropSettings); 4] = [
+        (
+            "the height of a ratio whose width is typed",
+            CropSettings::default(),
+            Edit::Typed("Width", "3"),
+            |settings| settings.set_ratio_field(1, 5.0),
+            CropSettings { ratio_fields: [0.0, 5.0], ..CropSettings::default() },
+        ),
+        (
+            "the unit of a typed resolution",
+            sized("300", inch),
+            Edit::Typed("Resolution", "150"),
+            |settings| settings.size.resolution_unit = ResolutionUnit::PixelsPerCentimetre,
+            sized("150", centimetre),
+        ),
+        // 50 pixels per centimetre are 127 pixels per inch.
+        ("the resolution under the open unit list", sized("300", inch), Edit::Next("Resolution unit"), resolution, sized("127", inch)),
+        ("the size under the open preset list", sized("300", inch), Edit::Next(""), resolution, sized("50", inch)),
+    ];
+    for (case, start, edit, app, left) in cases {
+        let (mut fixture, host) = strict_bar(start.clone(), "en");
+        match edit {
+            Edit::Typed(label, text) => {
+                let field = fixture.by_label(label).unwrap_or_else(|| panic!("{case}: the {label} field"));
+                fixture.click(&field).settle();
+                fixture.key(Key::A, Modifiers::COMMAND).type_text(text).settle();
+            }
+            Edit::Next(label) => {
+                let lists = fixture.by_role(Role::COMBO_BOX);
+                let list = lists.into_iter().find(|list| fixture.tree().name_of(list.node).is_some_and(|name| name.starts_with(label)));
+                fixture.click(&list.unwrap_or_else(|| panic!("{case}: the list"))).settle();
+                fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+            }
+        }
+        assert_ne!(host.borrow().settings, start, "{case}: the edit applies");
+        app(&mut host.borrow_mut().settings);
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(host.borrow().settings, left, "{case}");
+    }
+}
+
 struct Strict {
     settings: CropSettings,
     out_of_range: Vec<RangeAlert>,
     invalid: Vec<RangeAlert>,
 }
 
+/// The bar over `settings`, under the `locale`'s number format, collecting the range and the invalid-entry reports.
 fn strict_bar(settings: CropSettings, locale: &str) -> (Fixture, Rc<RefCell<Strict>>) {
     let host = Rc::new(RefCell::new(Strict { settings, out_of_range: Vec::new(), invalid: Vec::new() }));
     let shown = Rc::clone(&host);

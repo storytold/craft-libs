@@ -7,6 +7,7 @@ pub(crate) mod rulers;
 pub(crate) mod setup;
 pub(crate) mod size_picker;
 pub(crate) mod sync_views;
+pub(crate) mod table_properties;
 pub(crate) mod text_select;
 pub(crate) mod text_tables;
 pub(crate) mod thumbnails;

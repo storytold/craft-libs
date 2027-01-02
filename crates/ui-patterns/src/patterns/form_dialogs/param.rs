@@ -1168,6 +1168,11 @@ impl Param {
         self
     }
 
+    /// Whether a change of the row's value changes other values ([`changed`](Self::changed)).
+    pub(crate) fn has_change_rule(&self) -> bool {
+        self.options.as_deref().is_some_and(|options| !options.resets.is_empty() || options.on_change.is_some())
+    }
+
     /// Drops reset keys and runs the rule when the row's value changed; a whole number held as an int or a number is the same.
     pub(crate) fn changed(&self, before: Option<&FieldValue>, fields: &mut DialogFields) {
         let unchanged = match (fields.get(&self.key), before) {
@@ -2009,7 +2014,8 @@ impl Param {
     /// stores a [`FieldValue::Int`], or a [`FieldValue::Number`] where an `i64` cannot hold the value. A row with an
     /// [`arrow_step`](Self::arrow_step) keeps exact endpoints, including fractional endpoints when `places` is zero. A
     /// whole-only length popup with different stored and shown units retains the precision needed to represent a whole
-    /// value in the shown unit.
+    /// value in the shown unit. The number from before an edit, which a deleted text or a canceled edit gives back, keeps
+    /// all its digits.
     #[must_use]
     pub fn decimals(mut self, places: u32) -> Self {
         match &mut self.kind {
@@ -2470,12 +2476,7 @@ impl Param {
             // A number too large to scale keeps its digits.
             if rounded.is_finite() { bound(rounded) } else { value }
         });
-        // The cast saturates, so a whole value no `i64` holds stays a number. `-(i64::MIN as f64)` is the first one past them.
-        let held = i64::MIN as f64..-(i64::MIN as f64);
-        if places == Some(0) && value.fract() == 0.0 && held.contains(&value) {
-            return FieldValue::Int(value as i64);
-        }
-        FieldValue::Number(value)
+        range_number(value, places)
     }
 
     /// [`range_value_at`](Self::range_value_at) for a value the row's slider gave: rounding a value on the track of an
@@ -2931,6 +2932,17 @@ pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &Dialo
         })
         .map(|param| param.key.clone())
         .collect()
+}
+
+/// Stores `value` as an int if it is whole, fits in an `i64`, and the row has zero decimal places.
+/// Otherwise, it keeps every digit.
+pub(crate) fn range_number(value: f64, places: Option<u32>) -> FieldValue {
+    // The cast saturates, so a whole value outside the range of an `i64` stays a number. The upper bound is exclusive.
+    let held = i64::MIN as f64..-(i64::MIN as f64);
+    if places == Some(0) && value.fract() == 0.0 && held.contains(&value) {
+        return FieldValue::Int(value as i64);
+    }
+    FieldValue::Number(value)
 }
 
 /// How many decimals `number` has as written, so a number that already fits a row's decimals is never rescaled.

@@ -956,13 +956,21 @@ fn header(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     models.extend(state.models.iter().map(|m| Choice::new(m.clone(), Label::from(m.clone()))));
     let kind = state.connection.kind;
     let model = state.connection.model.clone();
-    let mut picked_kind = None;
-    let mut picked_model = None;
+    let mut next = state.connection.clone();
     let mut new_chat = false;
     Row::new().show(ui, |ui, _| {
-        picked_kind = Select::new(words.program.clone(), Bind::given(kind), &programs).id_salt("program").show(ui).value().copied();
+        let program = Select::new(words.program.clone(), Bind::given(kind), &programs).id_salt("program").show(ui);
+        // Another program starts with its default model. Escape puts the program back with the model that it had.
+        program.apply_to(&mut next, |next, kind| {
+            if *kind != next.kind {
+                *next = Connection::new(*kind, "");
+            }
+        });
         if models.len() > 1 {
-            picked_model = Select::new(words.model.clone(), Bind::given(model.clone()), &models).id_salt("model").show(ui).value().cloned();
+            let picked = Select::new(words.model.clone(), Bind::given(model.clone()), &models).id_salt("model").show(ui);
+            if let Some(model) = picked.landed().filter(|_| next.kind == kind) {
+                next.model.clone_from(model);
+            }
         }
         new_chat = Button::new(words.new_chat.clone()).enabled(!state.entries.is_empty() || state.unread.get()).show(ui).clicked();
     });
@@ -971,10 +979,8 @@ fn header(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     Field::new(words.ask_first.clone()).id_salt("ask").layout(FieldLayout::After).show(ui, |ui, _| {
         toggled = Checkbox::new(Bind::given(ask)).show(ui).events.landed().copied();
     });
-    if let Some(kind) = picked_kind.filter(|k| *k != state.connection.kind) {
-        state.set_connection(Connection::new(kind, ""));
-    } else if let Some(model) = picked_model.filter(|m| *m != state.connection.model) {
-        state.set_connection(Connection::new(state.connection.kind, model));
+    if next != state.connection {
+        state.set_connection(next);
     }
     if let Some(ask) = toggled.filter(|a| *a != (state.permission == Permission::Ask)) {
         state.set_permission(if ask { Permission::Ask } else { Permission::Auto });

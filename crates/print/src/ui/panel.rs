@@ -290,7 +290,7 @@ impl<'a> PrintPanel<'a> {
             } else {
                 select
             };
-            if let Some(destination) = select.show(ui).value() {
+            if let Some(destination) = select.show(ui).landed() {
                 if *destination != now.destination {
                     *chosen = Some(destination.clone());
                 }
@@ -312,7 +312,8 @@ impl<'a> PrintPanel<'a> {
                                     rows(ui);
                                 }
                                 Field::new(words.copies.clone()).id_salt("copies").show(ui, |ui, _| {
-                                    if let Some(copies) = copies_field(&words.copies, now.copies).enabled(free).show(ui).value().copied().flatten() {
+                                    let copies = copies_field(&words.copies, now.copies).enabled(free).show(ui);
+                                    if let Some(copies) = copies.edit.events.landed_number() {
                                         now.copies = (copies.round() as u32).clamp(1, MOST_COPIES);
                                     }
                                 });
@@ -337,7 +338,7 @@ impl<'a> PrintPanel<'a> {
                             Field::new(words.duplex.clone()).id_salt("duplex").show(ui, |ui, _| {
                                 let picked =
                                     Select::new(words.duplex.clone(), Bind::given(now.duplex), &duplexes).enabled(free).id_salt("duplex").show(ui);
-                                if let Some(duplex) = picked.value().copied() {
+                                if let Some(duplex) = picked.landed().copied() {
                                     now.duplex = duplex;
                                 }
                             });
@@ -391,7 +392,8 @@ impl<'a> PrintPanel<'a> {
             let free = own_dialog.is_none();
             Field::new(words.copies.clone()).id_salt("copies").show(ui, |ui, _| {
                 Row::new().show(ui, |ui, cx| {
-                    if let Some(copies) = copies_field(&words.copies, now.copies).enabled(free).show(ui).value().copied().flatten() {
+                    let copies = copies_field(&words.copies, now.copies).enabled(free).show(ui);
+                    if let Some(copies) = copies.edit.events.landed_number() {
                         now.copies = (copies.round() as u32).clamp(1, MOST_COPIES);
                     }
                     // The Field's label names the copies field, so each check box shows its own text through the label step.
@@ -416,7 +418,7 @@ impl<'a> PrintPanel<'a> {
             if !duplex_by_layout {
                 Field::new(words.duplex.clone()).id_salt("duplex").show(ui, |ui, _| {
                     let picked = Select::new(words.duplex.clone(), Bind::given(now.duplex), &duplexes).enabled(free).id_salt("duplex").show(ui);
-                    if let Some(duplex) = picked.value().copied() {
+                    if let Some(duplex) = picked.landed().copied() {
                         now.duplex = duplex;
                     }
                 });

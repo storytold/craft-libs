@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    BUILT_PATH, COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, EITHER_OUTCOME, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER,
+    BUILT_PATH, COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, EITHER_OUTCOME, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER, INHERITED_ID,
     LOGGED_CREDENTIAL, LOST_ERROR, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, PROCESS_TEXT, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED,
     SAVE_KEY, SHORT_LIMIT, SILENT_SKIP, SLEEP, SOCKET_WAIT, SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
     THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
@@ -1561,6 +1561,48 @@ fn an_image_made_with_a_copy_of_its_samples_is_found() {
     };
     assert_eq!(marked("one line"), []);
     assert_eq!(marked(""), [(TEST_MARKER, 2), (COPIED_SAMPLES, 3)]);
+}
+
+/// The rule takes the variable's name in code that ships, and not where a command sets or removes it for a child.
+#[test]
+fn a_flatpak_id_read_by_code_that_ships_is_found() {
+    const OWN: &str = "crates/x/src/lib.rs";
+    let of = |body: &str| format!("fn f(command: &mut Command) {{\n    {body};\n}}\n");
+    for body in [
+        "let sandboxed = std::env::var_os(\"FLATPAK_ID\").is_some()",
+        "let id = env.var_os(\"FLATPAK_ID\")",
+        "const ID: &str = \"FLATPAK_ID\"",
+        "log::info!(\"{:?}\", std::env::var(\"FLATPAK_ID\"))",
+        "command.env(\"APP\", std::env::var(\"FLATPAK_ID\").unwrap_or_default())",
+        "command.env(\"FLATPAK_ID\", std::env::var_os(\"FLATPAK_ID\").unwrap_or_default())",
+        "Command::env(command, \"FLATPAK_ID\", std::env::var_os(\"FLATPAK_ID\").unwrap_or_default())",
+        "Vars::env(vars, \"FLATPAK_ID\")",
+    ] {
+        assert_eq!(hits_at(OWN, &of(body)), [(INHERITED_ID, 2)], "{body}");
+    }
+    for body in [
+        "let sandboxed = Path::new(\"/.flatpak-info\").exists()",
+        "command.env_remove(\"FLATPAK_ID\")",
+        "std::process::Command::env_remove(command, \"FLATPAK_ID\")",
+        "command.env(\"FLATPAK_ID\", \"org.example.App\").arg(\"run\")",
+        "log::info!(\"FLATPAK_ID is not read\")",
+        "let id = std::env::var_os(\"CRAFT_FLATPAK_ID\")",
+        "match command { #[cfg(test)] _ => std::env::var_os(\"FLATPAK_ID\"), _ => None }",
+        "#[cfg(test)]\n    let id = std::env::var_os(\"FLATPAK_ID\")",
+    ] {
+        assert_eq!(hits_at(OWN, &of(body)), [], "{body}");
+    }
+
+    let src = of("let id = std::env::var_os(\"FLATPAK_ID\")");
+    assert_eq!(hits(&src, &[]), [], "a test file");
+    assert_eq!(hits_at("crates/x/build.rs", &src), []);
+    assert_eq!(hits_at(OWN, &format!("#[cfg(test)]\nmod tests {{\n{src}}}\n")), []);
+
+    let marked = |reason: &str| hits_at(OWN, &of(&format!("// flatpak/inherited-id: allow({reason})\n    let id = env.var_os(\"FLATPAK_ID\")")));
+    assert_eq!(marked("another app's id is refused"), []);
+    assert_eq!(marked(""), [(TEST_MARKER, 2), (INHERITED_ID, 3)]);
+    let above = format!("// flatpak/inherited-id: allow(another app's id is refused)\n{src}");
+    assert_eq!(hits_at(OWN, &above), [(TEST_MARKER, 1), (INHERITED_ID, 3)], "a marker covers one line and no function");
 }
 
 /// The rule reads the strings of one call, in the code that `thread/spawn` reads.

@@ -1034,7 +1034,8 @@ impl Cells<'_> {
                 number = number.edit_target(target);
             }
             let shown = number.show(ui);
-            events = shown.edit.events.clone();
+            // A field left empty keeps its value.
+            events = shown.edit.events.clone().filter_map_or_cancel(|number| number);
             submit = shown.edit.submitted.then_some(shown.edit.submit_mods);
             link_pressed = shown.link;
             stepped = shown.stepped;
@@ -1067,14 +1068,14 @@ impl Cells<'_> {
         let (mut held, mut row) = (current, pass.open);
         for event in events {
             match event {
-                EditEvent::Set { after: Some(value), .. } => {
+                EditEvent::Set { after: value, .. } => {
                     let least = if steps_to(value) { rounding * STEP_NOISE } else { rounding };
                     if (value - held).abs() < least {
                         continue;
                     }
                     held = value;
                 }
-                EditEvent::Commit { after: Some(value), .. } | EditEvent::Cancel { before: Some(Mixed::Same(Some(value))), .. } => held = value,
+                EditEvent::Commit { after: value, .. } | EditEvent::Cancel { before: Some(Mixed::Same(value)), .. } => held = value,
                 _ => {}
             }
             let Some((lifted, left)) = lift(&mut pass.bases, &row, &pass.open, &given, conversion, field, event) else { continue };
@@ -1362,7 +1363,7 @@ fn lift(
     given: &OpenRow,
     conversion: &Conversion,
     field: TransformField,
-    event: EditEvent<Option<f64>>,
+    event: EditEvent<f64>,
 ) -> Option<(EditEvent<TransformRow>, Option<OpenRow>)> {
     match event {
         EditEvent::Begin { id, label, doc_key, .. } => {
@@ -1371,12 +1372,12 @@ fn lift(
             bases.running[field as usize] = Some(Base { id, began: *before, from: *from, given: *given, rect: conversion.rect });
             Some((EditEvent::begin(id, Mixed::Same(before.row()), label, doc_key), None))
         }
-        EditEvent::Update { id, value: Some(value), .. } => {
+        EditEvent::Update { id, value, .. } => {
             let from = bases.of(field, id).map_or(*from, |base| base.from);
             let left = conversion.edit_open(&from, field, value);
             Some((EditEvent::update(id, left.row()), Some(left)))
         }
-        EditEvent::Commit { id, after: Some(value), .. } => {
+        EditEvent::Commit { id, after: value, .. } => {
             let (began, from) = bases.end(field, id, true).map_or((*before, *from), |base| (base.began, base.from));
             let left = conversion.edit_open(&from, field, value);
             Some((EditEvent::commit(id, Mixed::Same(began.row()), left.row()), Some(left)))
@@ -1385,7 +1386,7 @@ fn lift(
             let began = bases.end(field, id, restored.is_some()).filter(|_| restored.is_some()).map(|base| base.began);
             Some((EditEvent::cancel(id, reason, began.map(|began| Mixed::Same(began.row()))), began))
         }
-        EditEvent::Set { after: Some(value), label, doc_key, .. } => {
+        EditEvent::Set { after: value, label, doc_key, .. } => {
             bases.remember(Some(*before));
             let left = conversion.edit_open(from, field, value);
             Some((EditEvent::set(Mixed::Same(before.row()), left.row(), label, doc_key), Some(left)))

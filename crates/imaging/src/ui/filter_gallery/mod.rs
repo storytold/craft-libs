@@ -141,6 +141,9 @@ fn history_name(words: &FilterGalleryWords) -> Arc<str> {
 pub struct FilterGalleryWorkspace {
     session: FilterGallerySession,
     history: EditHistory<FilterGallerySession>,
+    /// The history from before the Filter select opened its list: Escape in the list goes back to it. `None` once another
+    /// control changed the stack.
+    before_list: Option<EditHistory<FilterGallerySession>>,
     subject: String,
     size: PixelSize,
     // View state outside the history.
@@ -176,6 +179,7 @@ impl FilterGalleryWorkspace {
         let selected = open.session.effects.len().saturating_sub(1);
         Self {
             history: EditHistory::new(&open.session),
+            before_list: None,
             selected,
             reported: selected,
             navigation: open.navigation,
@@ -241,6 +245,7 @@ impl FilterGalleryWorkspace {
         }
         let Some(name) = name.filter(|_| fields != effect.fields) else { return true };
         effect.fields = fields.clone();
+        self.before_list = None;
         self.record(before, &name);
         self.queued.push(FilterGalleryEvent::Stack(EffectChange::with_fields(at, fields)));
         true
@@ -250,6 +255,7 @@ impl FilterGalleryWorkspace {
     /// event when it moved.
     fn step(&mut self, step: Step) {
         let next_layer = self.session.next_layer;
+        self.before_list = None;
         if self.history.step(&mut self.session, step) {
             self.session.next_layer = next_layer.max(self.session.next_layer);
             self.selected = self.selected.min(self.session.effects.len().saturating_sub(1));
@@ -268,12 +274,42 @@ impl FilterGalleryWorkspace {
     /// the stack changed.
     fn change(&mut self, change: EffectChange, catalog: &dyn FilterCatalog, name: &Arc<str>) -> bool {
         let before = self.session.clone();
+        if !self.apply(change, catalog) {
+            return false;
+        }
+        self.before_list = None;
+        self.record(before, name);
+        true
+    }
+
+    /// As [`change`](Self::change), for the Filter select and the parameters under it. While the select's list is open
+    /// each filter it applies is a step, and the layer that Escape puts back takes these steps away.
+    fn change_in_list(&mut self, change: EffectChange, catalog: &dyn FilterCatalog, name: &Arc<str>) {
+        let held = self.before_list.take();
+        match (&change, held) {
+            (EffectChange::PutBack { .. }, Some(history)) => {
+                self.history = history;
+                if self.apply(change, catalog) {
+                    self.revision += 1;
+                }
+            }
+            (EffectChange::SetFilter { .. }, held) => {
+                self.change(change, catalog, name);
+                self.before_list = held;
+            }
+            _ => {
+                self.change(change, catalog, name);
+            }
+        }
+    }
+
+    /// Applies `change` through `catalog` and queues its report, without a step. Returns whether the stack changed.
+    fn apply(&mut self, change: EffectChange, catalog: &dyn FilterCatalog) -> bool {
         let mut selected = self.selected;
         if !self.session.apply(change.clone(), catalog, &mut selected) {
             return false;
         }
         self.selected = selected;
-        self.record(before, name);
         self.queued.push(FilterGalleryEvent::Stack(change));
         true
     }
@@ -348,6 +384,8 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
                 let mut stack_pick = None;
                 let mut pick_color = None;
                 let mut pick_path = None;
+                let mut list_opened = false;
+                let mut list_change = None;
                 FullWindowSide::new(words.settings.clone()).headerless().show(ui, |ui, _| {
                     if let Some(effect) = workspace.session.effects.get(current) {
                         let parameters = EffectParameters::new(current, effect, &index);
@@ -356,9 +394,10 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
                             None => parameters,
                         }
                         .show(ui);
-                        changes.extend(parameters.change);
+                        list_change = parameters.change;
                         pick_color = parameters.pick_color;
                         pick_path = parameters.path;
+                        list_opened = parameters.opened;
                     }
                     let stack = EffectStack::new(&workspace.session.effects, current, &index).show(ui);
                     stack_pick = stack.selected;
@@ -375,6 +414,12 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
                     && let Some(layer) = workspace.session.effects.get(current).map(|effect| effect.id)
                 {
                     workspace.queued.push(FilterGalleryEvent::PickPath { layer, request });
+                }
+                if list_opened {
+                    workspace.before_list = Some(workspace.history.clone());
+                }
+                if let Some(change) = list_change {
+                    workspace.change_in_list(change, catalog, &history_name);
                 }
                 for change in changes {
                     workspace.change(change, catalog, &history_name);
@@ -466,10 +511,12 @@ impl FullWindowWorkspace for FilterGalleryWorkspace {
     /// redo steps, the selected layer and the zoom as they were before the first, and drops the events of the list.
     fn set_json_fields(&mut self, ctx: &Context, source: &Self::Source, fields: &[(String, Value)]) -> Result<(), String> {
         let before = (self.session.clone(), self.history.clone(), self.selected, self.revision, self.view);
+        let before_list = self.before_list.clone();
         let queued = self.queued.len();
         for (field, value) in fields {
             if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
                 (self.session, self.history, self.selected, self.revision, self.view) = before;
+                self.before_list = before_list;
                 self.queued.truncate(queued);
                 return Err(refusal);
             }

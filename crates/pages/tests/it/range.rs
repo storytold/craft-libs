@@ -2,12 +2,14 @@
 
 use craft_pages::ui::{PageRangeChoices, PageRangeField, PageRangeOptions};
 use craft_pages::{PageRange, PageScope, Subset};
-use craft_ui::contract::{Bind, Entry};
+use craft_ui::contract::{Bind, Entry, Role};
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamRows, set_param_field};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 use serde_json::json;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The menu button lists the app's entries and a pick reports their pages; a field given no entries has no button.
@@ -96,6 +98,147 @@ fn editing_to_preserves_from() {
     assert_eq!(range.from, 8, "changing To must preserve From");
     assert_eq!(range.to, Some(5));
     assert_eq!(range.pages(12, 2, &[]), vec![7], "a committed end below From still selects the starting page");
+}
+
+/// Shows a page range and returns a reader for its stored value.
+fn range_fixture(start: PageRange) -> (Fixture, impl Fn() -> PageRange) {
+    let values = Rc::new(RefCell::new(DialogFields::from_pairs([("pages", PageRangeOptions::field_value(&start))])));
+    let shown = values.clone();
+    let rows = page_range_row();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamRows::new("Form", &rows, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.settle();
+    (fixture, move || PageRangeOptions::value(&values.borrow(), "pages").expect("the range"))
+}
+
+/// Typing the starting number, deleting the typed number, or pressing Escape restores both stored pages exactly.
+/// Ending an empty edit preserves that range.
+#[trial]
+fn an_empty_page_field_puts_both_pages_back() {
+    for (from, to) in [(3, Some(5)), (8, Some(5)), (3, None), (40, Some(41))] {
+        let start = PageRange { scope: PageScope::Range, from, to, subset: Subset::All };
+        let fields = [
+            (from.min(12), PageRange { from: 9, to: to.map(|to| to.max(9)), ..start }),
+            (to.unwrap_or(12).min(12), PageRange { to: Some(9), ..start }),
+        ];
+        for (index, (shown, typed)) in fields.into_iter().enumerate() {
+            for (is_deleted, end) in [(true, Key::Enter), (true, Key::Escape), (false, Key::Escape)] {
+                let (mut fixture, range) = range_fixture(start);
+                let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().nth(index).expect("the page field");
+                fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+                assert_eq!(range(), typed, "typing 9 in field {index} updates the range");
+                fixture.key(Key::A, Modifiers::COMMAND).type_text(&shown.to_string()).settle();
+                assert_eq!(range(), start, "typing the starting number in field {index} restores the range");
+                fixture.key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+                assert_eq!(range(), typed, "typing 9 again in field {index} updates the range");
+                if is_deleted {
+                    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+                    assert_eq!(range(), start, "deleting the number in field {index} restores the range");
+                }
+                fixture.key(end, Modifiers::NONE).settle();
+                assert_eq!(range(), start, "{end:?} in field {index}, page deleted: {is_deleted}");
+            }
+        }
+    }
+}
+
+/// Deleting the typed page or pressing Escape restores both stored pages exactly when the document gets more pages
+/// during the typing.
+#[trial]
+fn a_page_field_puts_both_pages_back_in_a_document_that_grew() {
+    for (from, to) in [(40, Some(41)), (3, None)] {
+        let start = PageRange { scope: PageScope::Range, from, to, subset: Subset::All };
+        for index in [0, 1] {
+            for is_deleted in [false, true] {
+                let case = format!("field {index} of the pages {from} to {to:?}, page deleted: {is_deleted}");
+                let (range, count) = (Rc::new(Cell::new(start)), Rc::new(Cell::new(12)));
+                let (shown, pages) = (range.clone(), count.clone());
+                let mut fixture = Fixture::new(move |ui| {
+                    if let Some(next) = PageRangeOptions::new("Pages", shown.get(), pages.get()).show(ui).changed {
+                        shown.set(next);
+                    }
+                });
+                fixture.settle();
+                let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().nth(index).expect("the page field");
+                fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+                assert_ne!(range.get(), start, "{case}: typing 9 changes the range");
+
+                count.set(50);
+                fixture.settle();
+                if is_deleted {
+                    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+                    assert_eq!(range.get(), start, "{case}: the deletion restores the range");
+                }
+                fixture.key(Key::Escape, Modifiers::NONE).settle();
+                assert_eq!(range.get(), start, "{case}: Escape restores the range");
+            }
+        }
+    }
+}
+
+/// Escape restores From and preserves the To set by assistive technology during the edit.
+#[trial]
+fn a_last_page_set_while_the_first_is_typed_stays() {
+    let start = PageRange { scope: PageScope::Range, from: 3, to: Some(5), subset: Subset::All };
+    let (mut fixture, range) = range_fixture(start);
+    let mut fields = fixture.by_role(Role::SPIN_BUTTON).into_iter();
+    let from = fields.next().expect("the From field");
+    let to = fields.next().expect("the To field");
+    fixture.click(&from).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+    // Setting To moves the focus to it. The focus returns to From in the same frame, so the typing stays open.
+    let set = access_request_on(AccessActionKind::SetValue(12.0), &to);
+    fixture.frame(vec![set, access_request_on(AccessActionKind::Focus, &from)]).settle();
+    assert_eq!(range(), PageRange { from: 9, to: Some(12), ..start });
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(range(), PageRange { to: Some(12), ..start });
+}
+
+/// Assistive technology sets a page in the frame in which the typed page is deleted. The set page counts from the pages that
+/// the deletion put back, also where it is the page that the field showed before that frame.
+#[trial]
+fn a_page_set_after_a_deletion_in_one_frame_changes_the_range() {
+    let start = PageRange { scope: PageScope::Range, from: 3, to: Some(5), subset: Subset::All };
+    let expected = [PageRange { from: 9, to: Some(9), ..start }, PageRange { to: Some(9), ..start }];
+    for (index, expected) in expected.into_iter().enumerate() {
+        let (mut fixture, range) = range_fixture(start);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().nth(index).expect("the page field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+        assert_eq!(range(), expected, "typing 9 in field {index} updates the range");
+        fixture.key(Key::A, Modifiers::COMMAND).settle();
+        let set = access_request_on(AccessActionKind::SetValue(9.0), &field);
+        fixture.frame(vec![key_press(Key::Backspace, Modifiers::NONE), set]).settle();
+        assert_eq!(range(), expected, "field {index} takes the page that was set");
+    }
+    let expected = [PageRange { from: 8, to: Some(8), ..start }, PageRange { to: Some(8), ..start }];
+    for (index, expected) in expected.into_iter().enumerate() {
+        let (mut fixture, range) = range_fixture(start);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().nth(index).expect("the page field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+        fixture.key(Key::A, Modifiers::COMMAND).settle();
+        let set = access_request_on(AccessActionKind::SetValue(8.0), &field);
+        fixture.frame(vec![key_press(Key::Backspace, Modifiers::NONE), set]).settle();
+        assert_eq!(range(), expected, "field {index} takes a page other than the typed one");
+    }
+}
+
+/// Assistive technology sets From past To in the frame in which the typing in To begins. Deleting the typed page gives To
+/// the page that From raised it to.
+#[trial]
+fn a_first_page_set_as_the_typing_in_the_last_begins_stays() {
+    let start = PageRange { scope: PageScope::Range, from: 2, to: Some(5), subset: Subset::All };
+    let (mut fixture, range) = range_fixture(start);
+    let mut fields = fixture.by_role(Role::SPIN_BUTTON).into_iter();
+    let from = fields.next().expect("the From field");
+    let to = fields.next().expect("the To field");
+    fixture.click(&to).key(Key::A, Modifiers::COMMAND).settle();
+    let set = access_request_on(AccessActionKind::SetValue(8.0), &from);
+    let focus = access_request_on(AccessActionKind::Focus, &to);
+    fixture.frame(vec![set, focus, egui::Event::Text("10".to_owned())]).settle();
+    assert_eq!(range().from, 8, "From takes the page that was set");
+    assert_ne!(range().to, Some(8), "the page typed into To applies");
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(range(), PageRange { from: 8, to: Some(8), ..start });
 }
 
 /// In a document dialog the page range options read as production's: the heading over a column of radio buttons, the

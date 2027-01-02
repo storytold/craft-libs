@@ -8,7 +8,7 @@ use crate::object::Name;
 use crate::object::dict::keys::{DECODE_PARMS, DP, F, FILTER, LENGTH, NAME, SMASK_IN_DATA, TYPE};
 use crate::object::number::InternalNumber;
 use crate::object::{Array, ObjectIdentifier};
-use crate::object::{Number, Object, ObjectLike, ObjectRefLike};
+use crate::object::{Null, Number, Object, ObjectLike, ObjectRefLike};
 use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
 use crate::trivia::{is_eol_character, is_regular_character, is_white_space_character};
@@ -295,13 +295,17 @@ impl<'a> Stream<'a> {
     }
 
     /// PdfCraft patch: decode caller-supplied raw/decrypted bytes with the same filters and limits.
+    /// Craft patch (cut content): also says whether the data is incomplete: a limit cut it, or a
+    /// Flate filter did not reach the end of a valid final block. A later filter that reaches the end
+    /// of its own data shows that nothing is missing.
     pub(crate) fn decoded_raw_within(
         &self,
         data: Cow<'a, [u8]>,
         max: usize,
-    ) -> Result<Cow<'a, [u8]>, DecodeFailure> {
-        self.decode_raw_within(data, &ImageDecodeParams::default(), max, &mut DecodeCut::None)
-            .map(|r| r.data)
+    ) -> Result<(Cow<'a, [u8]>, bool), DecodeFailure> {
+        let mut cut = DecodeCut::None;
+        self.apply_filters(data, &ImageDecodeParams::default(), max, &mut cut, usize::MAX, true)
+            .map(|r| (r.data, cut != DecodeCut::None))
     }
 
     /// Craft patch (cut images): `cut`, [`DecodeCut::None`] at first, is set to what a limit left
@@ -313,7 +317,7 @@ impl<'a> Stream<'a> {
         max: usize,
         cut: &mut DecodeCut,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
-        self.apply_filters(data, image_params, max, cut, usize::MAX)
+        self.apply_filters(data, image_params, max, cut, usize::MAX, false)
     }
 
     /// Craft patch (image masks and the soft mask): whether [`Self::decoded_image`] returns an opacity
@@ -326,7 +330,7 @@ impl<'a> Stream<'a> {
         let Some(last) = last.filter(|&last| matches!(filters[last], Filter::JpxDecode)) else {
             return Some(false);
         };
-        let data = self.apply_filters(self.raw_data(), image_params, usize::MAX, &mut DecodeCut::None, last).ok()?.data;
+        let data = self.apply_filters(self.raw_data(), image_params, usize::MAX, &mut DecodeCut::None, last, false).ok()?.data;
         #[cfg(feature = "images")]
         {
             crate::filter::jpx::has_opacity(&data, image_params, self.limits_of(image_params).max_image_pixels(), self.jpx_opacity())
@@ -353,7 +357,8 @@ impl<'a> Stream<'a> {
         }
     }
 
-    /// [`Self::decode_raw_within`] with the first `first` filters alone.
+    /// [`Self::decode_raw_within`] with the first `first` filters alone. With `whole_flate`, a Flate
+    /// filter that does not reach the end of a valid final block counts as a cut.
     fn apply_filters(
         &self,
         data: Cow<'a, [u8]>,
@@ -361,6 +366,7 @@ impl<'a> Stream<'a> {
         max: usize,
         cut: &mut DecodeCut,
         first: usize,
+        whole_flate: bool,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
         let control = self.dict.ctx().control();
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
@@ -392,7 +398,8 @@ impl<'a> Stream<'a> {
             let rows = (i + 1 == count && image_params.height > 0)
                 .then(|| usize::try_from(image_params.height).ok())
                 .flatten();
-            let mut stopped = *cut != DecodeCut::None;
+            // Craft patch (cut content): Flate clears this at the end of a valid final block.
+            let mut stopped = *cut != DecodeCut::None || (whole_flate && matches!(filter, Filter::FlateDecode));
             let new = filter.apply(
                 current.as_ref().map(|c| c.data.as_ref()).unwrap_or(&data),
                 params,
@@ -441,7 +448,7 @@ impl<'a> Readable<'a> for Stream<'a> {
     fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
         let dict = r.read_with_context::<Dict<'_>>(ctx)?;
 
-        if dict.contains_key(F) {
+        if data_is_external(&dict) {
             warn!("encountered stream referencing external file, which is unsupported");
 
             return None;
@@ -542,6 +549,40 @@ impl FilterResult<'_> {
         }
     }
 }
+
+/// Craft patch (external streams): whether the stream with the dictionary `dict` keeps its data in
+/// another file, which its `/F` entry names (ISO 32000-2 §7.3.8.2, Table 5). An entry that is null is
+/// the same as none (§7.3.7). Inline images, whose `/F` is their filter, are not read through this.
+/// Only a null is read from the entry, so an `/F` that names another stream does not read that one.
+fn data_is_external(dict: &Dict<'_>) -> bool {
+    dict.contains_key(F) && dict.get::<Null>(F).is_none()
+}
+
+/// Craft patch (external streams): the dictionary of a stream that keeps its data in another file.
+/// Nothing else is read as this: no other stream, and no dictionary without the `stream` keyword.
+#[derive(Clone, Debug)]
+pub(crate) struct ExternalStream<'a>(pub(crate) Dict<'a>);
+
+impl<'a> Readable<'a> for ExternalStream<'a> {
+    fn read(r: &mut Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Self> {
+        let dict = r.read_with_context::<Dict<'_>>(ctx)?;
+        r.skip_white_spaces_and_comments();
+        r.forward_tag(b"stream")?;
+        forward_stream_eol(r)?;
+        data_is_external(&dict).then_some(Self(dict))
+    }
+}
+
+impl<'a> TryFrom<Object<'a>> for ExternalStream<'a> {
+    type Error = ();
+
+    /// No object that was read is such a stream.
+    fn try_from(_: Object<'a>) -> Result<Self, Self::Error> {
+        Err(())
+    }
+}
+
+impl<'a> ObjectLike<'a> for ExternalStream<'a> {}
 
 /// PdfCraft patch (20): the end-of-line after the `stream` keyword. Microsoft Reporting Services
 /// writes `stream \r\n`, a space before the line break, which the specification does not allow.

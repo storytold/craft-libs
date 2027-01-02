@@ -153,8 +153,8 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
                         .snap_typed(true)
                         .commit_decimals(0)
                         .show(ui);
-                    for event in field.edit.events.iter().cloned() {
-                        let event = event.map(|value| value.unwrap_or(steps).clamp(FADE_STEPS.0, FADE_STEPS.1));
+                    // A field left empty keeps the step count.
+                    for event in field.edit.events.filter_map_or_cancel(|steps| steps.map(|steps| steps.clamp(FADE_STEPS.0, FADE_STEPS.1))) {
                         fade_steps.reborrow().write(cx, &event);
                         steps_events.push(event);
                     }
