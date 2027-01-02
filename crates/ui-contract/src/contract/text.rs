@@ -998,14 +998,15 @@ fn prepare(
     // The text the part shows now: its resting text while it is idle and has one, else the value's own.
     let current = decl.options.resting.as_deref().filter(|_| !focused && !held && state.draft.is_none()).unwrap_or(&decl.shown);
     // A menu bar or a menu the keyboard goes back to the part from has the focus: their Cut and Copy act on the
-    // selection the part keeps for them. Only a part that had the focus last pass, or keeps a selection already, can be
-    // gone back to: asking reads the focus, which a part that never held it has not read, so its replay stays true.
+    // selection the part keeps for them. A part that lent its focus keeps its selection too. Only a part that had the
+    // focus last pass, or keeps a selection already, can be gone back to: asking reads the focus, which a part that
+    // never held it has not read, so its replay stays true.
     let returns_here = (state.focused || state.held_selection.is_some())
         .then(|| crate::runtime::focus::focused_stop(&ctx))
         .flatten()
         .filter(|(focused, _)| *focused != id)
-        .and_then(|(focused, _)| crate::runtime::focus::returning(&ctx, focused))
-        .is_some_and(|((to, _), _)| to == id);
+        .and_then(|(focused, _)| crate::runtime::focus::returning(&ctx, focused).map(|(to, _)| to).or_else(|| crate::runtime::focus::lender(&ctx)))
+        .is_some_and(|(to, _)| to == id);
     // The bound caret is compared with the widget's before anything else this pass moves it (AccessKit, Select All,
     // the typing): last pass reported the widget's caret, so only an app write differs here. A composition keeps its
     // caret.
@@ -1340,6 +1341,7 @@ pub(crate) fn run<C: Component>(
     if (decl.values.resync)(&mut state, shown_copy(cx).as_ref()) {
         adapter::clear_history(&cx.core.ctx, adapter::text_id(cx.core.id, part.key), &mut state);
     }
+    adapter::end_typing(&cx.core.ctx, adapter::text_id(cx.core.id, part.key), &mut state);
     if state.start.is_none() {
         state.access_start = state.access_edits.clone();
     }
@@ -1653,6 +1655,52 @@ impl<C: Component> Cx<'_, C> {
     pub fn select_all_text(&mut self) {
         self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text.select_all = true;
         crate::runtime::egui::repaint::request(&self.core.ctx);
+    }
+
+    /// Says whether the text part's draft is typed text, which keeps a focus the component has on loan
+    /// (`PartBuilder::borrows_focus`) after the popup closed. A draft is typed text unless the component says otherwise:
+    /// `false` is for a draft the popup's list put in and for one a pick ends, in each pass that holds it, and `true` for
+    /// typed text that comes back in place of such a draft (`set_draft`). The last call of a pass counts.
+    pub fn set_draft_typed(&mut self, typed: bool) {
+        crate::runtime::focus::set_draft_typed(&self.core.ctx, self.core.id, typed);
+    }
+
+    /// Ends the typing in the text part without a commit: the draft goes, and so does the text an input method composes, whose
+    /// composition is interrupted. What the draft had applied stays. The next pass starts from the value before it reads its
+    /// own input. A `set_draft` after it in the same pass puts its text over the value, and one before it is dropped.
+    pub fn end_typing(&mut self) {
+        let memory = self.core.memory.shown::<TextMemory>(state_id(self.core.id));
+        memory.text.ends_typing = true;
+        memory.text.change = None;
+        let composes = memory.part.filter(|_| memory.text.preedit.is_some());
+        if let Some(part) = composes {
+            // Now, and not with the next pass's input: that may bring the commit the input method makes of a press.
+            crate::runtime::ime::request_interrupt(&self.core.ctx, adapter::text_id(self.core.id, part));
+        }
+        self.set_draft_typed(false);
+        crate::runtime::egui::repaint::request(&self.core.ctx);
+    }
+
+    /// Sets the value picked in the component's list, in place of what is typed in its text part. A pick over typed text is
+    /// the one commit of that typing: it takes the place of what applied as it was typed, and the rest goes without a commit
+    /// of its own ([`end_typing`](Self::end_typing)), also where the pick is the value from before the typing. Without typed
+    /// text this is [`Edit::set`](super::Edit::set).
+    pub fn set_picked(&mut self, value: ValueOf<C>) {
+        let drafting = self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text.draft.is_some();
+        if drafting && self.core.memory.recall::<Gesture<ValueOf<C>>>(gesture_key(self.core.id)).is_running() {
+            self.propose(value);
+            self.commit();
+        } else {
+            self.set(value);
+        }
+        self.end_typing();
+    }
+
+    /// Whether the key focus is on loan for an open list (`PartBuilder::borrows_focus`). A focused component that it is
+    /// true for got the focus from the arrow of its list, nobody has clicked into it or asked for it since, and it holds no
+    /// typed text.
+    pub fn focus_on_loan(&self) -> bool {
+        crate::runtime::focus::on_loan(&self.core.ctx)
     }
 
     /// Accepts candidate `at` of the text part's completion list in the next pass: a click on a row of the list.

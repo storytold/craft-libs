@@ -17,6 +17,7 @@ use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
 use craft_ui::runtime::env::{Direction, Label};
+use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -3375,6 +3376,65 @@ fn one_escape_closes_the_layer_over_a_list_that_selects_several_rows() {
         assert_eq!(open.get(), stays_open, "{around:?}: whether the layer stays open");
         assert_eq!(held(&selection.borrow()), still_selected, "{around:?}: the rows that stay selected");
     }
+}
+
+/// One Escape cancels a dialog and the typing in its field, also where the field has the focus on loan from nothing: its
+/// arrow opened the list in a dialog that took no focus.
+#[trial]
+fn one_escape_closes_a_dialog_whose_field_borrowed_the_focus() {
+    use craft_ui::contract::Entry;
+    use craft_ui::pickers::ComboBox;
+    let (open, field) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(egui::Id::NULL)));
+    let (shown, id) = (Rc::clone(&open), Rc::clone(&field));
+    let mut font = "Arial".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let options = [Entry::new("Arial".to_owned(), "Arial")];
+        Dialog::new("Type").opened(Bind::bound(&mut now)).initial_focus(Initial::Keep).show(ui, |ui, _| {
+            id.set(ComboBox::new("Font", Bind::bound(&mut font), &options).show(ui).edit.response.id);
+        });
+        shown.set(now);
+    });
+    fixture.settle();
+    assert!(fixture.focused().is_none(), "nothing has the focus");
+    let arrow = fixture.part_rect(field.get(), PartKey::new("chevron")).expect("the arrow").center();
+    fixture.click_at(arrow).settle();
+    fixture.type_text("xyz").settle();
+    assert_eq!(fixture.focused_stop().map(|(stop, _)| stop), Some(field.get()), "the field is typed in");
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert!(!open.get(), "one Escape closes the dialog");
+}
+
+/// In a dialog whose fields Escape leaves first, the next Escape closes the dialog also where the field had the focus on loan
+/// from nothing.
+#[trial]
+fn the_escape_after_a_borrowing_field_closes_the_dialog() {
+    use craft_ui::contract::Entry;
+    use craft_ui::pickers::ComboBox;
+    let (open, field) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(egui::Id::NULL)));
+    let (shown, id) = (Rc::clone(&open), Rc::clone(&field));
+    let mut font = "Arial".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let options = [Entry::new("Arial".to_owned(), "Arial")];
+        // Without a footer, a modeless dialog ignores Escape.
+        let cancel = [FooterButton::new(FOLDER_CANCEL, DialogRole::Cancel)];
+        let dialog = Dialog::new("Type").opened(Bind::bound(&mut now)).buttons(cancel).modeless();
+        let dialog = dialog.escape_leaves_fields(true).initial_focus(Initial::Keep);
+        dialog.show(ui, |ui, _| {
+            id.set(ComboBox::new("Font", Bind::bound(&mut font), &options).show(ui).edit.response.id);
+        });
+        shown.set(now);
+    });
+    fixture.settle();
+    assert!(fixture.focused().is_none(), "nothing has the focus");
+    let arrow = fixture.part_rect(field.get(), PartKey::new("chevron")).expect("the arrow").center();
+    fixture.click_at(arrow).settle();
+    fixture.type_text("xyz").settle();
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert!(open.get() && fixture.focused().is_none(), "the first Escape leaves the field");
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert!(!open.get(), "the next closes the dialog");
 }
 
 /// What an Escape pressed while nothing has the focus does under a modeless dialog with a footer whose unfocused Escape

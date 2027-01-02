@@ -465,13 +465,17 @@ impl State {
         self.enter_stop(rec, FocusOrigin::Press)
     }
 
-    fn enter_stop(&mut self, rec: StopRec, origin: FocusOrigin) -> Vec<Act> {
+    pub(super) fn enter_stop(&mut self, rec: StopRec, origin: FocusOrigin) -> Vec<Act> {
         self.enter_stop_from(rec, origin, None)
     }
 
     /// [`enter_stop`](Self::enter_stop) with the stop the focus came from, when it is not the stop focus is on: the Tab
     /// source a recovery moves the focus on from.
     fn enter_stop_from(&mut self, rec: StopRec, origin: FocusOrigin, source: Option<&StopRec>) -> Vec<Act> {
+        // What took the focus from a borrower gives it back on loan; every other move onto the borrower is for itself.
+        if !matches!(origin, FocusOrigin::Returned | FocusOrigin::Removal) {
+            self.keep_borrowed(&rec);
+        }
         match source {
             Some(from) => self.note_entry_from(&rec, from),
             // The focus given back enters nothing: the scopes around the stop keep the openers they had, not the menu
@@ -479,7 +483,10 @@ impl State {
             None if origin == FocusOrigin::Returned => {}
             None => self.note_entry(&rec),
         }
-        self.note_row(&rec);
+        let lent = self.lends_to(&rec);
+        if !lent {
+            self.note_row(&rec);
+        }
         let stop = &rec.stop;
         let moved = self.focus_now != Some(stop.root) || self.focused.get(&stop.root) != Some(&stop.key());
         if moved {
@@ -490,7 +497,10 @@ impl State {
             self.own_arrival = asked.then(|| stop.key());
             // A focus move that an app command's key made shows where the focus went.
             self.visible |= asked && self.keyed;
-            self.leave_openers(Some(stop.key()));
+            // The focus on loan is still the lender's: an opener that lends it hands the next Tab over once it is back.
+            if !lent {
+                self.leave_openers(Some(stop.key()));
+            }
         }
         self.focused.insert(stop.root, stop.key());
         self.focus_now = Some(stop.root);
@@ -499,7 +509,7 @@ impl State {
 
     /// The focus moved to the stop `to`, or with `None` to an app's own widget: an opener it left hands no Tab over
     /// (`tab_into`), also where the focus comes back to it before the scope it opened closes in this pass.
-    fn leave_openers(&mut self, to: Option<StopKey>) {
+    pub(super) fn leave_openers(&mut self, to: Option<StopKey>) {
         self.tab_into = self.tab_into.filter(|(_, opener)| Some(*opener) == to);
         let scopes = &self.scopes;
         let left = self.open.iter().map(|(scope, _)| *scope).filter(|scope| scopes.get(scope).is_some_and(|rec| rec.opener != to));
@@ -510,7 +520,7 @@ impl State {
     /// entry of its own (`Roving::row_stops`) or is a row of a grid (`Roving::grid`): every focus move (Tab, an arrow, a press, a request) comes through
     /// `enter_stop_from`, so Tab comes back to the row there. Last pass's registrations place the stop, else the running
     /// pass's (a stop a request awaited).
-    fn note_row(&mut self, rec: &StopRec) {
+    pub(super) fn note_row(&mut self, rec: &StopRec) {
         let Some(at) = rec.stop.group else { return };
         let row = [self.last(), self.this()].into_iter().find_map(|lists| {
             let group = lists.group(lists.outermost(at))?;
@@ -523,7 +533,8 @@ impl State {
 
     /// Focus moving to `rec` from outside a scope that traps nothing and restores focus (a layer that Tab reaches, such as
     /// the toasts) makes the stop it comes from that scope's opener: when the scope goes away with focus inside, focus
-    /// returns there.
+    /// returns there. A focus on loan comes from its lender (`State::resting`); one lent by nothing comes from nowhere, and
+    /// the scope keeps the opener it had.
     fn note_entry(&mut self, rec: &StopRec) {
         let Some(from) = self.stop_of_focus() else { return };
         self.note_entry_from(rec, &from);
@@ -532,6 +543,10 @@ impl State {
     /// [`note_entry`](Self::note_entry) with the stop the move came from, which is not the stop focus is on when a
     /// recovery moves it past a stop that is no longer shown.
     fn note_entry_from(&mut self, rec: &StopRec, from: &StopRec) {
+        // The loan's own move comes from the lender too, also where another borrower had the focus until now.
+        let lent = self.loan.filter(|_| self.lends_to(rec));
+        let rests = lent.map_or_else(|| self.resting(Some(from.stop.key())), |loan| loan.held);
+        let Some(from) = rests.and_then(|key| if key == from.stop.key() { Some(from.clone()) } else { self.find_stop(key) }) else { return };
         let mut at = rec.scope;
         while let Some(id) = at {
             let Some(scope) = self.scopes.get(&id).or_else(|| self.last_scopes.get(&id)) else { return };
@@ -1213,7 +1228,7 @@ impl State {
     }
 
     /// Whether the scope `scope` of this pass, or one around it, is a layer playing its exit: its stops take no focus.
-    fn fading(&self, scope: Option<Id>) -> bool {
+    pub(super) fn fading(&self, scope: Option<Id>) -> bool {
         let mut at = scope;
         while let Some(rec) = at.and_then(|id| self.scopes.get(&id)) {
             if rec.closing {
@@ -1251,7 +1266,11 @@ impl State {
     /// the scope after a press in it (`hidden_after_press`).
     pub(super) fn restored_focus(&self, focused: Option<Id>) -> Option<StopRec> {
         let root = focused?;
-        let key = *self.focused.get(&root).unwrap_or(&(root, None));
+        self.restored_from(*self.focused.get(&root).unwrap_or(&(root, None)))
+    }
+
+    /// `restored_focus` for a focus on the stop `key`.
+    pub(super) fn restored_from(&self, key: StopKey) -> Option<StopRec> {
         let inside = self.last_stops.iter().find(|rec| rec.stop.key() == key)?;
         let opener = self.opener_back(inside.scope, |id| self.scopes.get(&id).is_none_or(|now| now.closing))?;
         let opener = self.stops.iter().find(|rec| rec.stop.key() == opener)?;
@@ -1571,7 +1590,8 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     // It holds only while the focus stays on the opener and the scope shows and does not play its exit.
     if let Some((scope, opener)) = state.tab_into {
         let open = state.last_scopes.contains_key(&scope) && !state.exiting(Some(scope));
-        if !open || state.stop_of_focus().is_none_or(|rec| rec.stop.key() != opener) {
+        let rests = state.resting(state.stop_of_focus().map(|rec| rec.stop.key()));
+        if !open || rests != Some(opener) {
             state.tab_into = None;
         }
     }
@@ -1619,7 +1639,7 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
 }
 
 /// What has the focus after `acts`, where `focused` had it before them.
-fn focus_after(acts: &[Act], focused: Option<Id>) -> Option<Id> {
+pub(super) fn focus_after(acts: &[Act], focused: Option<Id>) -> Option<Id> {
     acts.last().map_or(focused, |act| match act {
         Act::Focus(id, _) => Some(*id),
         Act::Surrender(_) => None,
@@ -1633,6 +1653,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     // The moves below belong to the next frame's passes.
     state.frame = frame + 1;
     state.hand_on_orphaned_openers();
+    state.hand_on_lender();
     state.note_hidden_windows(frame);
     // A layer that appeared in this pass took focus already, and a component that asked for it in this pass has it: the
     // press of the pass does not take it back, and an opener that keeps the focus still hands the next Tab over.
@@ -1643,11 +1664,14 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         state.apply_press(focused, on_app_widget)
     };
     if acts.is_empty() {
+        // A focus on loan goes back to its lender below, not to what is around a borrower that is gone.
         acts = match state.restored_focus(focused) {
+            _ if state.running_loan().is_some() => state.borrower_gone(focused),
             Some(rec) => state.give_back(rec),
             None => state.removed_focus(focused).unwrap_or_default(),
         };
     }
+    acts = state.settle_loan(acts, focused, frame);
     // The window the window cycle brought forward in this pass shows now: the first stop of its pane takes the focus.
     // Where it has none, the next pass goes on to the window after it. A component that asked for the focus in this
     // pass, or a layer that took it, came after the move and keeps it.
@@ -1679,6 +1703,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         menu: state.focused_menu_level(),
         pages: stop.as_ref().is_some_and(|stop| stop.role.pages),
         typed: stop.as_ref().is_some_and(|stop| stop.keys.owner == craft_behavior::OwnerClass::Text || stop.role.type_ahead || stop.role.digits),
+        borrower: state.loan.map(|loan| loan.borrower),
         keys,
         menu_bar: std::mem::take(&mut state.menu_bar),
         menu_bar_by_claim: std::mem::take(&mut state.menu_bar_by_claim),

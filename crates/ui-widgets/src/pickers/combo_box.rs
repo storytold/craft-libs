@@ -242,7 +242,8 @@ impl Component for ComboBox<'_> {
                     .sense(Sense::CLICK | Sense::KEEP_FOCUS)
                     .priority(HitPriority::new(HitLevel::Handle, 0))
                     .pointer_only("Alt+Down opens the list")
-                    .toggles("options");
+                    .toggles("options")
+                    .borrows_focus();
             } else {
                 chevron.inactive(true);
             }
@@ -278,6 +279,9 @@ impl Component for ComboBox<'_> {
                 Some(text) if self.matches_any(cx, text) => list.open(cx),
                 _ => list.close(cx),
             }
+        }
+        if by_keys {
+            cx.set_draft_typed(false);
         }
         if list.is_open(cx) {
             return;
@@ -357,7 +361,7 @@ impl Component for ComboBox<'_> {
             typing.keyed = None;
             typing.draft = draft;
             self.end_preview(cx);
-            cx.set(value.clone());
+            cx.set_picked(value.clone());
             popup.close(cx);
         } else if let Some(text) = keyed_to.and_then(|key| options.get(key)).and_then(Entry::value) {
             let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());
@@ -401,6 +405,7 @@ impl Component for ComboBox<'_> {
         match ui.closing(popup) {
             Some(CloseReason::Escape) => {
                 if let Some(keyed) = cx.memory::<Typing>().keyed.take() {
+                    cx.set_draft_typed(keyed.before.is_some());
                     cx.set_draft(keyed.before);
                 }
             }

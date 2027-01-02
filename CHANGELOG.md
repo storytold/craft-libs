@@ -4,6 +4,41 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: the keys work in a list opened with the arrow of a field
+
+- A press on the arrow of a `ComboBox`, a `FontPicker` or a `NumberField` with presets gives the field the key focus while
+  the list is open. Before, the focus stayed where it was, so the arrow keys, Enter and letters went there and not to the
+  list.
+- The focus goes back to the control that had it, or to none, once the list is closed and the field holds no typed text.
+  A shortcut pressed after a pick runs as before. A press that takes the focus for another control keeps it there, and a
+  field that had the focus before the press keeps it. A click into the field's own text, or a request for it, makes the
+  focus the field's.
+- A text stop that keeps its focus from presses in the panel (`KeyUse::holds_drafts`) keeps it here too, and the list gets
+  no keys then. New `KeyUse::lends_held` exempts a field that holds its draft only while its own list is open, as a
+  `FontPicker` does.
+- New `PartBuilder::borrows_focus`, for other parts that open a dropdown, and `Cx::set_draft_typed`, which says
+  whether the draft in the field is typed text or one that the list put there. New `Cx::focus_on_loan`, for a component
+  that treats a focus it has only for its open list differently.
+- New `focus::resting`, for an app whose own widget takes the focus and gives it back later: it names the stop the focus
+  belongs to, where egui's `Memory::focused` names the field that has it on loan. New `focus::on_loan`, which is false
+  once the field holds typed text.
+- A key held since before the press on the arrow, or past the end of the list, reaches neither the field, its list nor the
+  control that gets the focus back; only a command's Cmd or Ctrl chord goes on repeating. A held Cmd+V or Cmd+X on the
+  desktop, and every held Cmd chord in a browser on a Mac, still repeat into the field: nothing marks them as repeats.
+- A dock's current panel stays as it was: `DockAreaOutput::focused` is `None` for a focus on loan. A menu command for a
+  view that is shown twice goes to the one that had the focus last, and a focus on loan does not count.
+- A popover with such a field in it does not close when the field gives the focus back: for `Dismiss::focus_left`, a
+  borrowed focus counts as where its lender is. A dialog, popover, panel or menu bar that takes the focus meanwhile gives
+  it back to the lender, or to the field while that holds typed text. A text field that lends its focus applies its typed
+  text, as when another field is pressed, and gets its caret and selection back with the focus.
+- A preset picked in a `NumberField` and an option picked in a `ComboBox` take the place of what is typed in the field. The
+  pick is the one commit of that typing, also where it is the value from before. For a preset that no value stands for
+  (`NumberPick::Choice`), whose value the app gives, what applied of the typing is committed first. Before, text that waits
+  for the commit (`+8`, a sum, a number over a mixed value, any text with `applies_on_commit`), and any text in a `ComboBox`
+  whose app applies only commits, could stay in the field and be committed over the pick later. Text that an input method
+  still composes goes with the pick too, in a `FontPicker` as well. New `Cx::set_picked` and `Cx::end_typing`, for other
+  components with a list beside a text part.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only

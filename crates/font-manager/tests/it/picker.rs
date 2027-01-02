@@ -17,15 +17,16 @@ use craft_font_manager::{Catalog, FontEnv};
 use craft_theme::{Contrast, Mode, Variant};
 use craft_ui::buttons::{Button, ControlPlace, PushButtonLook};
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, Entry, Show as _};
 use craft_ui::fonts::FontRef;
 use craft_ui::runtime::env::{Label, RootEnv, with_env};
+use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, secondary, trackpad, wheel_lines};
+use craft_ui::testing::pointer::{moved, press, release, secondary, trackpad, wheel_lines};
 use craft_ui::testing::{Fixture, Room, last_frame_derived_builds, trial};
-use craft_ui::text::FieldStyle;
+use craft_ui::text::{FieldStyle, NumberField, NumberPick};
 use egui::{Color32, Event, Key, Modifiers, Shape};
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf");
@@ -102,6 +103,7 @@ fn rig_full(
             picker = picker.current_host(key.clone());
         }
         let out = picker.show(ui);
+        seen.id = Some(out.edit.response.id);
         match out.preview {
             Preview::Shows(family) => {
                 seen.preview = Some(family);
@@ -3355,6 +3357,13 @@ fn sample_texts_rig(settings: Rc<RefCell<FontPickerSettings>>, offered: bool) ->
 
 /// [`sample_texts_rig`] with the filters bound only when `filters` is given.
 fn sample_texts_rig_with(settings: Rc<RefCell<FontPickerSettings>>, offered: bool, filters: Option<FontFilters>) -> Fixture {
+    let mut fx = closed_sample_texts_rig(settings, offered, filters);
+    open(&mut fx);
+    fx
+}
+
+/// [`sample_texts_rig_with`] before the list opens, with nothing focused.
+fn closed_sample_texts_rig(settings: Rc<RefCell<FontPickerSettings>>, offered: bool, filters: Option<FontFilters>) -> Fixture {
     let catalog = catalog_of(&[INTER_REGULAR]);
     let mut family = "Inter".to_owned();
     let mut filters = filters;
@@ -3374,7 +3383,6 @@ fn sample_texts_rig_with(settings: Rc<RefCell<FontPickerSettings>>, offered: boo
     });
     fx.in_room(Room::Window);
     fx.settle();
-    open(&mut fx);
     fx
 }
 
@@ -4208,4 +4216,157 @@ fn the_picker_holds_a_button_an_app_doubled() {
     let chevron = fx.part_rect(id, PartKey::new("chevron")).expect("the chevron is shown");
     let room = field.expand(0.5);
     assert!(room.contains_rect(chevron), "{chevron:?} leaves {field:?}");
+}
+
+/// The picker's arrow lends the field the focus while the list is open, so the keys lead the list. After the pick nothing
+/// has the focus, as before the press.
+#[trial]
+fn the_arrow_lends_the_focus_while_the_list_is_open() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), Vec::new());
+    let id = seen.borrow().id.expect("the picker ran");
+    let arrow = fx.part_rect(id, PartKey::new("chevron")).expect("the arrow").center();
+    fx.click_at(arrow).settle();
+    assert_eq!(fx.focused_stop().map(|(stop, _)| stop), Some(id), "the field has the focus while the list is open");
+    fx.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(seen.borrow().family, "Inter", "the keys reach the list");
+    assert_eq!(fx.focused_stop(), None, "the focus is back where it was");
+}
+
+/// A control inside the open list ends no loan: the field has the focus while the control is used, and after the pick
+/// nothing has it, as before the press on the arrow.
+#[trial]
+fn a_control_in_the_list_keeps_the_loan() {
+    let settings = Rc::new(RefCell::new(FontPickerSettings::default()));
+    let mut fx = closed_sample_texts_rig(Rc::clone(&settings), true, Some(FontFilters::default()));
+    assert_eq!(fx.focused_stop(), None, "nothing has the focus yet");
+    let arrow = fx.by_label(FontPickerWords::default().list.as_str()).expect("the arrow");
+    fx.click(&arrow).settle();
+    let field = fx.focused_stop().expect("the field has the focus on loan");
+    for control in ["Sample Text", "Word"] {
+        let at = fx.by_label(control).expect("the dropdown in the list");
+        fx.click(&at).settle();
+        assert_eq!(fx.focused_stop(), Some(field), "{control}: the field still has the focus");
+    }
+    let row = fx.by_label("Inter: Abc").expect("the family's row");
+    fx.click(&row).settle();
+    assert!(fx.by_label("Inter: Abc").is_none(), "the pick closes the list");
+    assert_eq!(fx.focused_stop(), None, "the pick gives the focus back");
+}
+
+/// The arrow of the next field takes the loan over from the picker's list, which the picker's arrow opened or its name.
+/// The focus then goes back to where it was before, or to the picker that was clicked into.
+#[trial]
+fn the_next_fields_arrow_lends_after_the_font_list_too() {
+    for by_arrow in [true, false] {
+        let catalog = catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]);
+        let ids = Rc::new(Cell::new((egui::Id::NULL, egui::Id::NULL)));
+        let (shown, mut family, mut size) = (Rc::clone(&ids), "Inter".to_owned(), Some(12.0));
+        // The size field comes first, so that the font list does not cover its arrow.
+        let mut fx = Fixture::new(move |ui| {
+            let presets = [8.0, 12.0, 24.0].map(|size| Entry::new(NumberPick::Number(size), format!("{size} pt")));
+            let number = NumberField::new("Size", Bind::bound(&mut size)).presets(&presets).show(ui).response.id;
+            let font = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).show(ui).edit.response.id;
+            shown.set((font, number));
+        });
+        fx.in_room(Room::Window);
+        fx.settle();
+        let (font, number) = ids.get();
+        if by_arrow {
+            let arrow = fx.part_rect(font, PartKey::new("chevron")).expect("the font's arrow").center();
+            fx.click_at(arrow).settle();
+        } else {
+            open_focused(&mut fx, font);
+        }
+        assert!(fx.by_label("Inter").is_some(), "by the arrow {by_arrow}: the font list is open");
+        let arrow = fx.part_rect(number, PartKey::new("presets")).expect("the size's arrow").center();
+        fx.click_at(arrow).settle();
+        assert_eq!(fx.focused_stop().map(|(stop, _)| stop), Some(number), "by the arrow {by_arrow}: the size field has the focus");
+        fx.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(fx.focused_stop().map(|(stop, _)| stop), (!by_arrow).then_some(font), "by the arrow {by_arrow}");
+    }
+}
+
+/// Focuses the picker `font` and opens its list with the keyboard.
+fn open_focused(fx: &mut Fixture, font: egui::Id) {
+    request(fx.ctx(), FocusTarget::Id(font));
+    fx.settle();
+    fx.key(Key::ArrowDown, Modifiers::ALT).settle();
+}
+
+/// A pick by mouse ends the loan at once where a query is typed in the field too: a letter in the next frame is no text of
+/// the field, and the pick is the only commit.
+#[trial]
+fn a_pick_after_a_query_ends_the_loan() {
+    let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), Vec::new());
+    let id = seen.borrow().id.expect("the picker ran");
+    let arrow = fx.part_rect(id, PartKey::new("chevron")).expect("the arrow").center();
+    fx.click_at(arrow).settle();
+    fx.type_text("Int").settle();
+    let row = fx.by_label("Inter").expect("the query lists Inter").center();
+    fx.frame(vec![moved(row)]).frame(vec![press(row)]).frame(vec![release(row)]);
+    fx.frame(vec![Event::Text("v".to_owned())]).settle();
+    assert_eq!(fx.focused_stop(), None, "the focus is back where it was");
+    assert_eq!((seen.borrow().family.as_str(), seen.borrow().picks.len()), ("Inter", 1), "one pick, and the letter went elsewhere");
+}
+
+/// Text that an input method still composes as a row is picked is none of the family, whether the row is a family's or an
+/// action's. The plain box would take it as the name of a family.
+#[trial]
+fn a_pick_ends_the_composition_in_the_name() {
+    for action in [false, true] {
+        let (mut fx, seen) = plain_rig(catalog_of(&[INTER_REGULAR]), "Inter", &[], vec![Label::from("Add Font…")], None);
+        let id = seen.borrow().id.expect("the picker ran");
+        let arrow = fx.part_rect(id, PartKey::new("chevron")).expect("the arrow").center();
+        fx.click_at(arrow).settle();
+        fx.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "か".into(), active_range_chars: None })]).settle();
+        let row = fx.by_label(if action { "Add Font…" } else { "Inter" }).expect("the row").center();
+        fx.click_at(row).settle();
+        fx.click_at(egui::pos2(620.0, 460.0)).settle();
+        assert_eq!((seen.borrow().family.as_str(), fx.focused_stop()), ("Inter", None), "action {action}");
+    }
+}
+
+/// A query typed over the family is none of its value after a pick that leaves the family as it is: of its own row, or of
+/// an action's row, which shows once the query is deleted again.
+#[trial]
+fn a_pick_that_leaves_the_family_drops_the_query() {
+    for action in [false, true] {
+        let (mut fx, seen) = plain_rig(catalog_of(&[INTER_REGULAR]), "Inter", &[], vec![Label::from("Add Font…")], None);
+        let id = seen.borrow().id.expect("the picker ran");
+        let arrow = fx.part_rect(id, PartKey::new("chevron")).expect("the arrow").center();
+        fx.click_at(arrow).settle();
+        fx.key(Key::A, Modifiers::COMMAND).type_text("Int").settle();
+        if action {
+            fx.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+        }
+        let row = fx.by_label(if action { "Add Font…" } else { "Inter" }).expect("the row").center();
+        fx.click_at(row).settle();
+        assert_eq!(seen.borrow().actions.len(), usize::from(action), "action {action}: the row is taken");
+        assert_eq!((seen.borrow().family.as_str(), fx.focused_stop()), ("Inter", None), "action {action}");
+        fx.click_at(egui::pos2(620.0, 460.0)).settle();
+        assert_eq!(seen.borrow().family, "Inter", "action {action}: after a click elsewhere");
+    }
+}
+
+/// A click into the picker's name while its list is open by the arrow, or an app's request for the picker, makes the focus
+/// its own: it stays there once the list is closed.
+#[trial]
+fn a_picker_entered_during_the_loan_keeps_the_focus() {
+    for by_click in [true, false] {
+        let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), Vec::new());
+        let id = seen.borrow().id.expect("the picker ran");
+        let arrow = fx.part_rect(id, PartKey::new("chevron")).expect("the arrow");
+        fx.click_at(arrow.center()).settle();
+        assert_eq!(fx.focused_stop().map(|(stop, _)| stop), Some(id), "by a click {by_click}: the field has the focus on loan");
+        if by_click {
+            fx.click_at(arrow.center() - egui::vec2(60.0, 0.0)).settle();
+        } else {
+            request(fx.ctx(), FocusTarget::Id(id));
+            fx.settle();
+        }
+        if fx.by_label("Inter").is_some() {
+            fx.key(Key::Escape, Modifiers::NONE).settle();
+        }
+        assert_eq!(fx.focused_stop().map(|(stop, _)| stop), Some(id), "by a click {by_click}: the focus stays");
+    }
 }

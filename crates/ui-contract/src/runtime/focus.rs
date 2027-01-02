@@ -4,12 +4,15 @@
 //! egui's focus sits on an arena root. The focused member or part is runtime data keyed by that root, and
 //! every focus read of component code goes through `is_focused`.
 
+mod loan;
 mod nav;
 mod policy;
 mod press;
 #[doc(hidden)]
 pub mod registration;
 
+pub(crate) use loan::{lend, lender, lent_in, note_popup, resting_stop, set_draft_typed};
+pub use loan::{on_loan, resting};
 pub(crate) use nav::{enter_row, field_left_by, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
 pub(crate) use registration::{Group, Stop};
@@ -227,6 +230,8 @@ pub(crate) struct FocusedRecord {
     pub(crate) pages: bool,
     /// The focused stop reads what is typed: a text field, or a component with type-ahead or digits.
     pub(crate) typed: bool,
+    /// The component that has the focus on loan (`loan::lend`): a press or a key that closes its list moves the focus.
+    pub(crate) borrower: Option<Id>,
     /// The component that registered as the window's menu bar (`register_menu_bar`) in the last pass: it takes the
     /// menu-bar keys, and its state-dependent claims (the letters keytips badges take) hold beside the focused one's.
     pub(crate) menu_bar: Option<Id>,
@@ -404,6 +409,8 @@ pub(crate) struct State {
     pub(super) menu_bar_without_alt: bool,
     /// The menu bar that took focus and the stop it took focus from, for the bar or a menu pick to give back.
     pub(super) bar_return: Option<(Id, StopKey)>,
+    /// The focus a component has on loan while the list it opened is open (`loan::lend`).
+    loan: Option<loan::Loan>,
     /// The menu bar that took the keyboard with nothing focused (`take_for_bar`), until it gives the keyboard back or
     /// loses it. A bar the focus reached another way (Tab, a click on a title) is none.
     bar_from_nothing: Option<Id>,
@@ -986,7 +993,8 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
         for (id, mut scope) in placed.scopes {
             // A replayed scope keeps the opener the last pass held: an overlay's scope, the one kind that notes an opener,
             // took it in the pass that first showed the layer, which ran.
-            scope.opener = opener(state, id, None, focused, false);
+            let anchored = scope.policy.initial == Initial::KeepAnchor;
+            scope.opener = opener(state, id, None, focused, false, anchored);
             if scope.entering.is_none() {
                 state.seen.insert(id, frame);
             }
@@ -1214,7 +1222,7 @@ pub(crate) fn push_scope_from(
         // A scope that takes the focus only from the keyboard has no opener the pointer left focused.
         let focused = focused.filter(|_| !back && (policy.initial != Initial::KeyboardControl || state.visible));
         let noted = noted.filter(|_| !back);
-        let opener = opener(state, id, noted, focused, entering == Some(true));
+        let opener = opener(state, id, noted, focused, entering == Some(true), policy.initial == Initial::KeepAnchor);
         state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None, pane_boundary: false, pane_order: None });
         state.scope_order.push(id);
         let first = state.stops.len();
@@ -1234,16 +1242,19 @@ pub(crate) fn nest_scope(ctx: &Context, id: Id, parent: Id) {
 
 /// The opener of the scope `id` registered in the running pass, by a run or a replay alike: taken once, when the scope
 /// first appears (and again each time its layer appears anew, `entering`), as the stop `noted` or else the stop of the
-/// focused widget `focused`; then kept from the pass before, with what focus entering it noted there (`note_entry`). It
-/// is never taken again from the focus of a later pass, which may be a stop inside the scope itself. A layer that
-/// appears anew while the pass before still showed it (a dialog that replaces an open one under the same id) keeps the
-/// opener of the one it replaces, unless the focus stands outside them: a stop inside is gone once the layer closes.
-fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, entering: bool) -> Option<StopKey> {
+/// focused widget `focused`, or the stop that lent it the focus (`State::resting`); then kept from the pass before, with
+/// what focus entering it noted there (`note_entry`). It is never taken again from the focus of a later pass, which may be
+/// a stop inside the scope itself. A layer that appears anew while the pass before still showed it (a dialog that replaces
+/// an open one under the same id) keeps the opener of the one it replaces, unless the focus stands outside them: a stop
+/// inside is gone once the layer closes. `anchored`: the scope leaves the focus on its opener (`Initial::KeepAnchor`).
+fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, entering: bool, anchored: bool) -> Option<StopKey> {
     let last = state.last_scopes.get(&id);
     if let Some(last) = last.filter(|_| !entering) {
         return last.opener;
     }
-    let at = noted.or_else(|| focused.map(|root| state.focused.get(&root).copied().unwrap_or((root, None))));
+    let now = focused.map(|root| state.focused.get(&root).copied().unwrap_or((root, None)));
+    // A scope that leaves the focus on its opener takes its keys from the focused stop, also where that has it on loan.
+    let at = noted.or_else(|| if anchored { now } else { state.resting(now) });
     let inside = |at: StopKey| state.last_stops.iter().any(|rec| rec.stop.key() == at && state.within(rec.scope, id));
     match last.filter(|last| !last.closing) {
         Some(replaced) if at.is_none_or(inside) => replaced.opener,
@@ -1345,13 +1356,13 @@ pub fn takes_letters(keys: &KeyUse) -> bool {
 }
 
 /// A registered menu bar takes the keyboard (F10, a lone Alt): focus moves to `target`, a stop of the bar, in this
-/// pass, and the stop that held it is remembered for [`give_back_bar`]. With nothing focused, that is the window's
-/// document canvas, the key target then: a shortcut pressed on the bar (Space, the canvas's momentary Hand) matches
-/// there and gives the keyboard back to it, as Escape does. Focus already inside the bar leaves the remembered stop
-/// as it is.
+/// pass, and the stop that held it is remembered for [`give_back_bar`]: the lender, where the focus is on loan to a field
+/// that holds no typed text. With nothing focused, that is the window's document canvas, the key target then: a shortcut pressed
+/// on the bar (Space, the canvas's momentary Hand) matches there and gives the keyboard back to it, as Escape does. Focus
+/// already inside the bar leaves the remembered stop as it is.
 #[doc(hidden)]
 pub fn take_for_bar(ctx: &Context, bar: Id, target: FocusTarget) {
-    let held = focused_stop(ctx).filter(|(id, _)| *id != bar);
+    let held = resting_stop(ctx).filter(|(id, _)| *id != bar);
     let in_bar = held.is_none() && is_focused(ctx, bar);
     let from_nothing = held.is_none() && !in_bar;
     with(ctx, |state| {
@@ -1883,6 +1894,7 @@ pub fn release_keyboard(ctx: &Context) {
     with(ctx, |state| {
         if state.in_pass {
             commit_focused_stop(state);
+            state.release_lender();
             state.release_at_end = focused;
         } else {
             state.commit_requested = true;
@@ -1906,6 +1918,7 @@ pub fn release_keyboard_now(ctx: &Context) {
     with(ctx, |state| {
         commit_focused_stop(state);
         state.focus_now = None;
+        state.loan = None;
     });
     if let Some(widget) = focused {
         egui_focus::surrender(ctx, widget);
@@ -1924,8 +1937,9 @@ pub(crate) fn commit_pending_in(ctx: &Context, viewport: ViewportId) -> bool {
 }
 
 /// Records that the text part of `id`, focused or under its open edit menu, holds typed text not yet committed, for
-/// `draft_held_in` until the next pass.
+/// `draft_held_in` until the next pass. A replay of the run that noted it notes it again.
 pub(crate) fn note_draft(ctx: &Context, id: Id) {
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| note_draft(ctx, id));
     with(ctx, |state| state.drafts.push(id));
 }
 
@@ -2155,6 +2169,9 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         state.awaited = None;
         state.awaited_child = None;
         state.last_drafts = std::mem::take(&mut state.drafts);
+        if let Some(loan) = &mut state.loan {
+            loan.rotate();
+        }
         let host_focus = state.record.host_focus;
         let (acts, announcements) = nav::begin(state, input);
         state.in_pass = true;
@@ -2164,6 +2181,9 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         }
         let release = std::mem::take(&mut state.release_requested);
         state.release_at_end = focused.filter(|_| release);
+        if release {
+            state.release_lender();
+        }
         (acts, announcements, host_focus)
     });
     // egui's direction (its arrows, a Tab the key stage left to egui) moves focus from the widget it holds when that is
@@ -2295,6 +2315,9 @@ pub(crate) fn end(ctx: &Context) {
         }
     }
     if let Some(widget) = with(ctx, |state| state.release_at_end.take()) {
+        // A released keyboard goes to nothing, not back to a lender.
+        let now = egui_focus::focused(ctx);
+        with(ctx, |state| state.end_release(widget, now));
         egui_focus::surrender(ctx, widget);
     }
     let app_widget = |id: Id| {
@@ -2355,9 +2378,11 @@ pub(crate) fn scope_chain(ctx: &Context, rec: &StopRec) -> Vec<Id> {
     })
 }
 
-/// Where key focus is, as the tracked input `Focus` compares it: the focused widget and whether its ring shows.
-pub(crate) fn focus_state(ctx: &Context) -> (Option<Id>, bool) {
-    (egui_focus::focused(ctx), with(ctx, |state| state.visible))
+/// Where key focus is, as the tracked input `Focus` compares it: the focused widget, whether its ring shows, and where a
+/// focus on loan belongs (`loan::on_loan`, `loan::resting`).
+pub(crate) fn focus_state(ctx: &Context) -> (Option<Id>, bool, bool, Option<StopKey>) {
+    let lent = lent_in(ctx, viewport(ctx));
+    (egui_focus::focused(ctx), with(ctx, |state| state.visible), lent, lent.then(|| lender(ctx)).flatten())
 }
 
 /// Whether focus sits inside a menu and arrived by keyboard.
@@ -2537,7 +2562,7 @@ pub(crate) fn opener_takes_keys(ctx: &Context, need: KeyNeed) -> bool {
 
 /// Whether the focus is in the focus scope of the layer `layer`, or, for an `Initial::KeepAnchor` scope, on the stop
 /// the layer opened from: that scope leaves the focus on its opener while its list is in use. `None` when nothing
-/// is focused. The layer's dismissal and its Escape both read it.
+/// is focused. A layer's Escape and the key routing read it: a borrowed focus counts where it is, as the keys go there.
 pub(crate) fn focus_in_layer(ctx: &Context, layer: Id) -> Option<bool> {
     if focus_in_scope(ctx, layer)? {
         return Some(true);
@@ -2547,4 +2572,23 @@ pub(crate) fn focus_in_layer(ctx: &Context, layer: Id) -> Option<bool> {
         (scope.policy.initial == Initial::KeepAnchor).then_some(scope.opener).flatten()
     });
     Some(opener.is_some_and(|stop| focused_stop(ctx) == Some(stop)))
+}
+
+/// `focus_in_layer`, with a focus on loan (`loan::lend`) where its lender is: a layer that closes when the focus leaves it
+/// takes neither the loan for the focus coming in nor its end for the focus leaving. The list the focus is on loan for,
+/// what opened inside it and the other layers the borrower opened count the focus where it is.
+pub(crate) fn focus_rests_in_layer(ctx: &Context, layer: Id) -> Option<bool> {
+    let now = focus_in_layer(ctx, layer);
+    let lent = with(ctx, |state| {
+        let loan = state.loan_in_use()?;
+        let scope = state.scopes.get(&layer).or_else(|| state.last_scopes.get(&layer));
+        let opened = state.within(Some(layer), loan.layer) || scope.and_then(|scope| scope.opener).is_some_and(|(id, _)| id == loan.borrower);
+        (!opened).then(|| {
+            let held = loan.held?;
+            let rec = state.find_stop(held)?;
+            let anchored = scope.is_some_and(|scope| scope.policy.initial == Initial::KeepAnchor && scope.opener == Some(held));
+            Some(anchored || state.within(rec.scope, layer))
+        })
+    });
+    lent.unwrap_or(now)
 }

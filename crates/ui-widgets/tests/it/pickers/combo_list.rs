@@ -125,7 +125,7 @@ fn font(fixture: &mut Fixture) -> String {
     fixture.data().value("font", String::new()).clone()
 }
 
-fn list_open(fixture: &mut Fixture) -> bool {
+pub(super) fn list_open(fixture: &mut Fixture) -> bool {
     !fixture.by_role(Role::LIST_BOX).is_empty()
 }
 

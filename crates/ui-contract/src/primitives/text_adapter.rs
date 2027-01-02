@@ -188,6 +188,9 @@ pub(crate) struct TextState {
     pub completions: completion::Completions,
     /// The draft change `Cx::set_draft` asked for, applied at the start of the next pass.
     pub change: Option<DraftChange>,
+    /// `Cx::end_typing` asked for the run and the composition to end with the value as it is, before the next pass reads
+    /// its input and applies `change`.
+    pub ends_typing: bool,
     /// `Cx::select_all_text` asked for the whole text to be selected at the start of the next pass.
     pub select_all: bool,
     /// `contract::text::arrive_again` asked for the caret or selection of an arriving focus at the start of the next
@@ -235,6 +238,22 @@ pub(crate) fn clear_history(ctx: &Context, widget: Id, state: &mut TextState) {
     state.seed_history = true;
 }
 
+/// Applies `TextState::ends_typing` to the state a pass of the text widget `widget` begins with.
+pub(crate) fn end_typing(ctx: &Context, widget: Id, state: &mut TextState) {
+    if !std::mem::take(&mut state.ends_typing) {
+        return;
+    }
+    (state.draft, state.start, state.normalised) = (None, None, None);
+    (state.dirty, state.invalid, state.misread) = (false, false, false);
+    (state.access_edits, state.access_start) = (None, None);
+    state.composing_selection = None;
+    if state.preedit.take().is_some() {
+        text_edit::discard_display_cursor(ctx, widget);
+    }
+    // The composing text of a part that lost the focus with the pick would otherwise go into the draft.
+    let _ = ime::take_leaving(ctx, widget);
+}
+
 /// The keys the text part keeps, from its options and whether it holds a draft (`drafting`).
 pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> KeyUse {
     // A part whose Tab inserts or reports keeps Tab, so the focus service never moves focus on it. A part whose Tab
@@ -254,6 +273,7 @@ pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> Ke
     };
     let keys = keys.with_value(base.value || options.steps_value);
     let keys = if options.holds_drafts { keys.with_holds_drafts() } else { keys };
+    let keys = if options.holds_as_typed { keys.with_lends_held() } else { keys };
     // A multi-line part makes a plain Enter a line break, and a host's line part reports it as one.
     if options.submits || options.multiline() || host_breaks(options) { keys.with_submits() } else { keys }
 }

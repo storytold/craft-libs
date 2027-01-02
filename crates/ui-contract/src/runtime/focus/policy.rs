@@ -423,6 +423,10 @@ pub struct KeyUse {
     /// it, leaves unapplied; a lone Alt in the field only alerts (or does nothing, with `quiet_alt`) and a window
     /// deactivation does not commit the draft.
     pub holds_drafts: bool,
+    /// With `holds_drafts`, the arrow of another field that borrows the focus for its list
+    /// ([`PartBuilder::borrows_focus`](crate::contract::PartBuilder::borrows_focus)) gets it: for a field that holds its
+    /// draft only while its own list is open, which the press on the arrow closes.
+    pub lends_held: bool,
     /// With `holds_drafts`, a lone Alt in the component does nothing where it otherwise alerts: it still does not focus
     /// the menu bar, so the draft keeps the focus. For a canvas text editor, whose Alt is a modifier of its own keys
     /// (Alt with the arrows kerns) and where a tap of it refuses nothing.
@@ -490,6 +494,7 @@ impl KeyUse {
         session: false,
         type_ahead: false,
         holds_drafts: false,
+        lends_held: false,
         quiet_alt: false,
         command_keys: false,
         shift_tab_leaves: false,
@@ -539,6 +544,7 @@ impl KeyUse {
             session: false,
             type_ahead: false,
             holds_drafts: false,
+            lends_held: false,
             quiet_alt: false,
             command_keys: false,
             shift_tab_leaves: false,
@@ -568,6 +574,12 @@ impl KeyUse {
     /// The same use declaring that a press that would apply the focused draft leaves it unapplied (`holds_drafts`).
     pub const fn with_holds_drafts(mut self) -> Self {
         self.holds_drafts = true;
+        self
+    }
+
+    /// The same use lending its focus to another field's list while it holds its draft (`lends_held`).
+    pub const fn with_lends_held(mut self) -> Self {
+        self.lends_held = true;
         self
     }
 

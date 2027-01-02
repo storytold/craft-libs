@@ -27,6 +27,9 @@ struct Strip<'a> {
     pages: bool,
     /// The focused component reads every press as a chord (`OwnerClass::Recorder`).
     records: bool,
+    /// A browser on a Mac sends no release of a key while Cmd is held, so the keys down may hold one that is up
+    /// ([`still_held`]).
+    cmd_hides_releases: bool,
     /// The focused stop reads what is typed (`FocusedRecord::typed`).
     typed: bool,
     /// The focus is on something that takes text editing keys (`focus::typing`), a document editor included.
@@ -130,20 +133,24 @@ fn discard_focus_repeat(batch: &mut Batch, menu_keys: usize, repeated: bool, typ
         return;
     }
     batch.menu.pop();
-    // The browser can deliver the character before its press. Match adjacent text by logical key.
-    // Only the last recorded press can already own the latest text. If this repeat claims it,
-    // clear last_press so the repeat cannot also claim the following text.
-    if !non_typing_cmd
-        && !ime_next
-        && batch.presses.last().and_then(|press| press.text).is_none_or(|index| index + 1 != batch.texts.len())
+    if !non_typing_cmd && !ime_next && claim_text_before(batch, typed) {
+        batch.last_press = None;
+    }
+}
+
+/// Claims the text a browser delivered right before its press of `typed`, and returns whether there was one: the press
+/// cannot claim the text that follows too. Only the last recorded press can already own the latest text.
+fn claim_text_before(batch: &mut Batch, typed: Option<Key>) -> bool {
+    if batch.presses.last().and_then(|press| press.text).is_none_or(|index| index + 1 != batch.texts.len())
         && let Some(text) = batch.texts.last_mut()
         && !text.claimed
         && text.place + 1 == batch.place
         && typed.is_some_and(|key| text_key(&text.text) == Some(key) || (key == Key::Space && text.text == " "))
     {
         text.claimed = true;
-        batch.last_press = None;
+        return true;
     }
+    false
 }
 
 /// The chord a clipboard event of `command` stands for with `mods` held: Cmd and the command's key, with the modifiers
@@ -597,6 +604,85 @@ impl Strip<'_> {
         }
     }
 
+    /// Takes `read` if it is a repeat of a key in `holds` (`Stage::loan_holds`), as `repeats` says of a press
+    /// ([`Self::withhold`]) and `down`, the keys held, of a clipboard event, which then goes nowhere. Returns whether egui
+    /// keeps it; `None` for an event that is read as any other.
+    fn withheld(
+        &self,
+        batch: &mut Batch,
+        alt: &mut AltTrack,
+        (holds, down): (&[Key], &[(Key, KeyInput)]),
+        (read, repeats): (&KeyEvent, bool),
+        arrival: Arrival,
+    ) -> Option<bool> {
+        match read {
+            KeyEvent::Press { key, input, .. } if repeats => self.withhold(batch, alt, *key, input, arrival),
+            KeyEvent::Clip { command, mods, .. } if self.repeats_held_clip(holds, down, *command, *mods) => {
+                batch.last_press = None;
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+
+    /// Takes a repeat of a key that was down as the focus went on loan or came back (`Stage::loan_holds`): neither the
+    /// control that has the focus now, nor its list, nor a focus move gets it, and its text is no typing. A Cmd or Ctrl chord
+    /// stays with the command it runs, except where the app runs it itself and a text stop has the focus. The release still goes its way, so a momentary command ends with it. Returns
+    /// whether egui keeps the press; `None` for a press that is read as any other: an Escape, whose repeats cancel nothing,
+    /// and the canvas's Space.
+    fn withhold(&self, batch: &mut Batch, alt: &mut AltTrack, key: Key, input: &KeyInput, arrival: Arrival) -> Option<bool> {
+        let used = self.use_of(key, input);
+        if matches!(used, PressUse::Escape | PressUse::CanvasSpace) {
+            return None;
+        }
+        alt.other_key = true;
+        let mods = input.mods;
+        let chord = (mods.cmd || mods.ctrl) && !(mods.alt && (mods.ctrl || self.os != Os::Mac));
+        let text_came = !chord && claim_text_before(batch, input.typed);
+        batch.last_press =
+            (!chord && !text_came).then_some(LastPress { input: *input, pressed: None, claimed: true, digit_only: false, repeat: true });
+        if !chord || !matches!(used, PressUse::Press) {
+            return Some(false);
+        }
+        batch.shortcuts.push(Shortcut {
+            input: *input,
+            phase: FirePhase::Repeat,
+            press: None,
+            canvas: false,
+            alt_command: false,
+            at: arrival.at,
+            place: batch.place,
+        });
+        // The app reads the chord of a command it runs itself from egui, and so does a text field that has the focus: it
+        // edits with Ctrl+U or Cmd+Backspace whatever the app binds them to.
+        let text = self.stop_keys.is_some_and(|keys| keys.owner == OwnerClass::Text);
+        let kept = self.app_shortcut(input) && !text;
+        batch.egui_presses += usize::from(kept);
+        Some(kept)
+    }
+
+    /// Whether the clipboard event of `command` is an edit of the focused control that comes from a key of `holds`
+    /// (`Stage::loan_holds`): the web sends one behind each repeat of Ctrl+V. The desktop sends the event alone, without a
+    /// press that would put the key among `down`. Never in a browser on a Mac: a key of `down` may be up there, and the
+    /// event the browser menu's.
+    fn repeats_held_clip(&self, holds: &[Key], down: &[(Key, KeyInput)], command: EditCommand, mods: Mods) -> bool {
+        let with_shift = mods.shift && !mods.cmd && !mods.ctrl;
+        let keys: &[Key] = match command {
+            EditCommand::Cut if with_shift => &[Key::Delete],
+            EditCommand::Cut => &[Key::X],
+            EditCommand::Paste if with_shift => &[Key::Insert],
+            EditCommand::Paste => &[Key::V],
+            _ => &[Key::C, Key::Insert],
+        };
+        let sends = |press: &KeyInput| {
+            let mut press = *press;
+            press.mods = Mods::CMD;
+            keys.iter().any(|key| self.layout.matches(&Chord::new(Mods::CMD, *key), &press, self.os))
+        };
+        let edits = (self.edits)(command) && clip_is_edit(mods);
+        !self.cmd_hides_releases && edits && down.iter().any(|(key, press)| holds.contains(key) && sends(press))
+    }
+
     fn press(&self, batch: &mut Batch, key: Key, input: &KeyInput, repeat: bool, at: Option<f64>) -> bool {
         let mods = input.mods;
         match self.use_of(key, input) {
@@ -863,6 +949,26 @@ impl Strip<'_> {
         }
         false
     }
+}
+
+/// Whether the event at `place` may close the list the focus is on loan for: a pointer button, Enter, Tab or Escape. The text
+/// an input method sent behind it then waits for the next frame, except the end of a composition that the event ends.
+fn may_close_list(
+    ctx: &Context,
+    viewport: ViewportId,
+    place: usize,
+    (event, read): (&egui::Event, &KeyEvent),
+    split: &mut Option<crate::runtime::ime::InputSplit>,
+) -> bool {
+    use crate::runtime::ime;
+
+    let closes =
+        matches!(event, egui::Event::PointerButton { .. }) || matches!(read, KeyEvent::Press { key: Key::Enter | Key::Tab | Key::Escape, .. });
+    if closes && split.is_none() {
+        let behind = ime::split_behind(ctx, viewport, place);
+        *split = ime::queued_edits_behind(ctx, viewport, behind).then_some(behind);
+    }
+    closes
 }
 
 /// What the key stage makes of one press (`Strip::use_of`).
@@ -1166,6 +1272,7 @@ pub(crate) fn input_hook(
             shift_tab_leaves: keys.is_some_and(|keys| keys.shift_tab_leaves),
             pages: record.pages,
             records: keys.is_some_and(|keys| matches!(keys.owner, OwnerClass::Recorder)),
+            cmd_hides_releases,
             typed: record.typed,
             typing,
             stop_keys: keys,
@@ -1197,6 +1304,13 @@ pub(crate) fn input_hook(
             focus_moved: std::cell::Cell::new(focus_pending),
         };
         let mut batch = Batch { previous_holds: stage.down.iter().map(|(key, _)| (*key, None)).collect(), ..Batch::default() };
+        if record.borrower != stage.borrower {
+            // A borrower that made the focus its own goes on with the keys it was getting.
+            if record.borrower.is_some() || record.focused != stage.borrower {
+                stage.loan_holds = stage.down.iter().map(|(key, _)| *key).collect();
+            }
+            stage.borrower = record.borrower;
+        }
         let mut keyed = None;
         let mut visible = None;
         // The last press ran a command's single key, so the text that key typed shows no ring. Text after a Cmd or Ctrl
@@ -1207,6 +1321,8 @@ pub(crate) fn input_hook(
         let mut split = None;
         let mut released = false;
         let mut primary_released = false;
+        // A press or a key before this event may have closed the list the focus is on loan for.
+        let mut closes_list = false;
         stage.keyed = false;
         stage.stirred = false;
         stage.textless_paste = false;
@@ -1250,11 +1366,13 @@ pub(crate) fn input_hook(
                     || (primary_released && primary_drag_escape && *key == Key::Escape && input.mods.is_none()));
             let down: Vec<Key> = stage.down.iter().map(|(key, _)| *key).collect();
             let altgr_press = Strip::alt_gr_press(os, &arrived.event, stage.alt.right);
-            let ends = || escape_after_release || strip.ends_pass(ctx, viewport, &batch, (&read, altgr_press), &down);
+            let after_list = closes_list && matches!(read, KeyEvent::Press { .. } | KeyEvent::Text(_) | KeyEvent::Clip { .. });
+            let ends = || escape_after_release || after_list || strip.ends_pass(ctx, viewport, &batch, (&read, altgr_press), &down);
             if strip.hold_later(ctx, viewport, batch.place, &read, ends, &mut split) {
                 later.push(arrived.clone());
                 return false;
             }
+            closes_list |= record.borrower.is_some() && may_close_list(ctx, viewport, batch.place, (&arrived.event, &read), &mut split);
             // Only now: a press held for a later frame is read again, by the focus of then.
             if let Some(chord) = alt_gr {
                 arrived.event = chord;
@@ -1328,6 +1446,7 @@ pub(crate) fn input_hook(
             note_pressed(&mut stage.pressed, &arrived.event, &read);
             count_press(&mut stage.presses, &stage.down, &read);
             note_batch_down(&mut batch, &mut stage.down, &arrived.event, &read, repeat);
+            let repeats_loan_hold = follow_loan_holds(&mut stage.loan_holds, &stage.down, &read, repeat);
             note_fired_up(&mut stage.fired_down, &mut stage.hold_ends, batch.egui_events, &read);
             if batch.focus_lost {
                 // The releases of the keys held now go to another window.
@@ -1337,7 +1456,9 @@ pub(crate) fn input_hook(
             let arrival =
                 Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
-            let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
+            let holds = (stage.loan_holds.as_slice(), stage.down.as_slice());
+            let withheld = strip.withheld(&mut batch, &mut stage.alt, holds, (&read, repeats_loan_hold), arrival);
+            let kept = withheld.unwrap_or_else(|| strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival));
             quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);
             kept
@@ -1573,6 +1694,14 @@ fn note_batch_down(batch: &mut Batch, down: &mut Vec<(Key, KeyInput)>, raw: &egu
         }
     }
     note_down(down, read);
+}
+
+/// Drops the keys of `holds` (`Stage::loan_holds`) that `read` released or pressed again, and returns whether `read` is a
+/// repeat of one that stays.
+fn follow_loan_holds(holds: &mut Vec<Key>, down: &[(Key, KeyInput)], read: &KeyEvent, repeat: bool) -> bool {
+    let pressed = if let KeyEvent::Press { input, .. } = read { input.physical.or(input.typed) } else { None };
+    holds.retain(|held| down.iter().any(|(key, _)| key == held) && (repeat || pressed != Some(*held)));
+    repeat && pressed.is_some_and(|key| holds.contains(&key))
 }
 
 /// Follows the window's focus: the release of an Alt held as the focus goes reaches another window, and an Alt held

@@ -26,12 +26,9 @@ pub(super) fn dismissal(
 ) -> Option<CloseReason> {
     let dismiss = layer.overlay.dismiss;
     // Both start from actual layer membership; any opt-in opener Escape eligibility is handled separately.
-    let inside = focus::focus_in_layer(ctx, layer.id);
-    let was_inside = memory.focus.inside;
-    if let Some(now) = inside {
-        memory.focus.inside = now;
-    }
-    if let Some(reason) = escape(ctx, layer, scope, inside, was_inside) {
+    let (inside, was_inside) = memory.focus.follow(focus::focus_rests_in_layer(ctx, layer.id), |seen| &mut seen.inside);
+    let (held, was_held) = memory.focus.follow(focus::focus_in_layer(ctx, layer.id), |seen| &mut seen.held);
+    if let Some(reason) = escape(ctx, layer, scope, held, was_held) {
         return Some(reason);
     }
     // A layer that stays open under a modal (an alert its own field raised) leaves the modal's presses and focus to it,
@@ -116,12 +113,10 @@ pub(super) fn dismissal(
 /// window gets after a press in it ([`dismissal`]).
 pub(super) fn opener_dismissal(ctx: &Context, layer: &Layer<'_>, scope: FocusPolicy, memory: &mut LayerMemory) -> Option<CloseReason> {
     let dismiss = layer.overlay.dismiss;
-    let inside = focus::focus_in_layer(ctx, layer.id);
-    let was_inside = memory.focus_at_opener.inside;
-    if let Some(now) = inside {
-        memory.focus_at_opener.inside = now;
-    }
-    if let Some(reason) = escape(ctx, layer, Some(scope), inside, was_inside) {
+    let seen = &mut memory.focus_at_opener;
+    let (inside, was_inside) = seen.follow(focus::focus_rests_in_layer(ctx, layer.id), |seen| &mut seen.inside);
+    let (held, was_held) = seen.follow(focus::focus_in_layer(ctx, layer.id), |seen| &mut seen.held);
+    if let Some(reason) = escape(ctx, layer, Some(scope), held, was_held) {
         return Some(reason);
     }
     if dismiss.enter && overlay::top(ctx) == Some(layer.id) && keys::take_submit(ctx) {
@@ -164,7 +159,7 @@ fn focus_left(
     // one that found the layer closed by the press already would open it again. The focus counts as inside until
     // the pass after the release, which closes a layer the release left open (the pointer had left the opener).
     let opener_pressed = on_opener == Some(true);
-    *seen(memory) = FocusSeen { inside: true, opener_pressed };
+    *seen(memory) = FocusSeen { inside: true, held: true, opener_pressed };
     crate::runtime::replay::note_unsettled(ctx);
     if !opener_pressed {
         crate::runtime::egui::repaint::request(ctx);
