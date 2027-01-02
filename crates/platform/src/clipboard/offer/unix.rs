@@ -1713,9 +1713,10 @@ pub(super) fn rtf(state: &mut State, limit: u64, offered: &mut Option<Offered>) 
 }
 
 /// The name in `offered` that matches `mime` in any letter case, as [`offered_has`] matches it,
-/// spelled as the source offers it.
+/// spelled as the source offers it. A name spelled exactly as `mime` wins, so a type read by the
+/// name the offer lists is that one even when another spelling of it comes first.
 pub(super) fn offered_name<'a>(offered: &'a [String], mime: &str) -> Option<&'a str> {
-    offered.iter().find(|offer| offer.eq_ignore_ascii_case(mime)).map(String::as_str)
+    offered.iter().find(|offer| *offer == mime).or_else(|| offered.iter().find(|offer| offer.eq_ignore_ascii_case(mime))).map(String::as_str)
 }
 
 /// The X11 target a list of copied files or an app type is read by: the name `offered` lists for `mime`, or
@@ -1799,7 +1800,7 @@ pub(super) fn offered(state: &mut State) -> Offered {
 
 /// [`offered`] for a content read: the types are listed within the read's remaining
 /// budget, and not at all once its deadline has passed.
-fn content_offered(state: &mut State) -> Offered {
+pub(super) fn content_offered(state: &mut State) -> Offered {
     #[cfg(test)]
     if let Some(fake) = &state.fake {
         fake.listed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
