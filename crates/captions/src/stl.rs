@@ -179,7 +179,7 @@ fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut boo
                 out.push(' ');
             }
             *spacing = Spacing { after_word: true, gap: false };
-        } else if matches!(b, b' ' | 0x8a) {
+        } else if matches!(b, b' ' | 0x8a | 0xa0) {
             *spacing = Spacing::default();
         }
         match b {
@@ -533,10 +533,12 @@ mod tests {
     fn teletext_control_codes_keep_words_apart() {
         let full = |end: &[u8]| [&vec![b'x'; TF - end.len()][..], end].concat();
         let xs = |n: usize| "x".repeat(TF - n);
-        let cases: [(&[u8], &str); 9] = [
+        let cases: [(&[u8], &str); 11] = [
             (b"\x0d\x07\x0b\x0bReady?\x03Yes.\x0a\x0a\x8a\x8a\x0d\x06\x0b\x0bGo \x02now\x0a\x0a", "Ready? Yes.\nGo now"),
             (b"\x07\x80Ready?\x81\x03Yes.", "<i>Ready?</i> Yes."),
             (b"Ready?\x03\x80Yes.\x81", "Ready?<i> Yes.</i>"),
+            (b"A\xa0\x07B", "A\u{a0}B"),
+            (b"A\x07\xa0B", "A\u{a0}B"),
             (b"1\x07<\x072\x07\xc2e", "1 &lt; 2 \u{e9}"),
             // the field splits after the code: the text goes on in an extension block
             (&[&full(b"\x07")[..], b"y"].concat(), &format!("{} y", xs(1))),
