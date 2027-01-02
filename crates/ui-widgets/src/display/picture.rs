@@ -5,15 +5,16 @@ use super::{EmptyFace, display_sense, empty_edge};
 use crate::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::primitives::{
-    ContentPainterCx, Priority, Revision, TextureStore, TextureStoreOptions, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails, fit_rect, svg_tree,
+    CachedTexture, ContentPainterCx, Priority, Revision, TextureStore, TextureStoreOptions, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails,
+    average_image, fit_rect, svg_tree, texture_side,
 };
 use crate::primitives::{HAlign, TextRun};
 use crate::runtime::env::Label;
+use crate::runtime::memory::{unique, with_session};
 use crate::style::{ComponentStyle, StyleColor, StyleCx, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
 use egui::{ColorImage, Id, Rect, Response, Vec2};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::collections::HashMap;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -34,7 +35,8 @@ pub enum PictureSize {
     /// A painter or a picture made off the frame has no own size and takes the icon side.
     DevicePixels,
     /// The full width of the room the parent gives, as high as the picture's `aspect` makes it: for a preview that
-    /// fills a dialog's slot. With no room offered it takes the icon side as its height.
+    /// fills a dialog's slot. In a column sized by its content it shows across the width the other content gives the
+    /// column. With no room offered it takes the icon side as its height.
     Fill,
     /// The largest rect at the picture's aspect inside the room in both axes, at its reading start.
     /// A width-only proposal behaves as `Fill`; otherwise the proposal or parent's height bounds the picture.
@@ -82,9 +84,11 @@ enum Source<'a> {
 }
 
 /// A picture of an image the caller makes (`new`), of what a content painter paints (`painter`) or of an SVG asset
-/// (`svg`); all sit in a rect of the same token sizes. `image` runs only when the store holds no texture for `key` at
-/// the picture's revision, so a picture that does not change decodes once; an SVG rasterises once per drawn pixel
-/// size, in its own colours. The texture fits inside the picture's rect at its own aspect; a painter gets the whole
+/// (`svg`); all sit in a rect of the same token sizes. `image` runs when the store holds no texture of `key` at the
+/// picture's revision that suits the size it is drawn at, so a picture that does not change decodes once. An image larger
+/// than the device pixels it is drawn on is averaged down to them, and made again when it is drawn at another size;
+/// `PictureSize::DevicePixels` keeps it whole. An SVG rasterises once per drawn pixel size, in its own colours. An image
+/// fits inside the picture's rect at its own aspect, and one without pixels draws nothing; a painter gets the whole
 /// rect. It is decoration unless labelled: only a labelled picture is in the AccessKit tree, as an
 /// image, and its label shows as its tooltip.
 #[derive(crate::contract::Component, crate::contract::Props)]
@@ -128,8 +132,9 @@ pub struct Picture<'a> {
 }
 
 impl<'a> Picture<'a> {
-    /// A picture of the image `image` makes, stored under `key`. `label` names it for a screen reader; an empty
-    /// one leaves it decorative.
+    /// A picture of the image `image` makes, stored under `key`. An image larger than it is drawn is averaged down to the
+    /// device pixels it covers, so fine lines stay visible; where the picture's size changes often, [`sized`](Self::sized)
+    /// can make each size at less cost. `label` names it for a screen reader; an empty one leaves it decorative.
     pub fn new(label: impl Into<Label>, key: u64, image: impl Fn() -> ColorImage + 'a) -> Self {
         Picture::from_source(label, Source::Image { key, image: Box::new(image) })
     }
@@ -201,12 +206,15 @@ impl<'a> Picture<'a> {
     fn paint_source(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect) {
         match &self.source {
             Source::Image { key, image } => {
-                let store = store(&cx.ctx);
-                let key = (cx.resolved.id, *key);
-                let texture = store.get_or_put(&cx.ctx, key, self.revision, &**image);
-                let target = fit_rect(rect, texture.size_vec2());
+                let painter = ui.content_painter(cx);
+                let density = cx.ctx.pixels_per_point() * painter.layer_step();
+                let Some((texture, size)) = self.image_texture(cx, *key, &**image, rect.size() * density) else {
+                    return;
+                };
+                // The image's own size gives the aspect: an averaged side is a whole number of texels.
+                let target = fit_rect(rect, size);
                 // The store packs, so the texture is the picture's part of a shared page.
-                ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
+                painter.picture(texture.id, target, texture.uv(), 0.0);
             }
             Source::Sized { key, image } => {
                 let side = (rect.width().max(rect.height()) * cx.ctx.pixels_per_point()).round();
@@ -216,8 +224,10 @@ impl<'a> Picture<'a> {
                 // The saturating cast keeps an absurd side finite; the image closure decides what it makes for it.
                 let side = side as usize;
                 let store = store(&cx.ctx);
-                let key = (cx.resolved.id, sized_key(*key, side));
-                let texture = store.get_or_put(&cx.ctx, key, self.revision, || image(side));
+                let key = (cx.resolved.id, PictureKey::Sized(*key, side));
+                let Some(texture) = store.get_or_put_if(&cx.ctx, key, self.revision, || drawable(image(side))) else {
+                    return;
+                };
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -236,7 +246,7 @@ impl<'a> Picture<'a> {
                 // A side past the cap is refused below; the saturating cast keeps that refusal for absurd sizes.
                 let (width, height) = (width as u32, height as u32);
                 let store = store(&cx.ctx);
-                let key = (cx.resolved.id, svg_key(svg, width, height));
+                let key = (cx.resolved.id, PictureKey::Svg { at: svg.as_ptr() as usize, bytes: svg.len(), size: [width, height] });
                 let texture = store.get_or_put_if(&cx.ctx, key, self.revision, || {
                     let image = svg_tree::rasterise(svg, width, height);
                     if image.is_none() {
@@ -252,6 +262,39 @@ impl<'a> Picture<'a> {
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
             }
         }
+    }
+
+    /// The whole image of `key`, for a `DevicePixels` picture `id`; `None` for an image without pixels.
+    fn whole_texture(&self, ctx: &egui::Context, id: Id, key: u64, image: &dyn Fn() -> ColorImage) -> Option<CachedTexture> {
+        let make = || drawable(ImageSizes::noted(ctx, (id, key), self.revision, image()));
+        store(ctx).get_or_put_if(ctx, (id, PictureKey::Whole(key)), self.revision, make)
+    }
+
+    /// The texture of the image `image` makes, drawn on `room` device pixels, and the size whose aspect it is drawn at.
+    /// An image larger than `room` is averaged down to it and stored under `key` and its averaged size; any other is
+    /// stored whole under `key`, so it is not made again when the picture is drawn at another size. A `DevicePixels`
+    /// picture is always whole. `None` for an image without pixels.
+    fn image_texture(&self, cx: &Cx<'_, Self>, key: u64, image: &dyn Fn() -> ColorImage, room: Vec2) -> Option<(CachedTexture, Vec2)> {
+        let (ctx, id) = (&cx.ctx, cx.resolved.id);
+        if self.extent == PictureSize::DevicePixels {
+            return self.whole_texture(ctx, id, key, image).map(|texture| (texture, texture.size_vec2()));
+        }
+        // `max` also turns a NaN side into 1, and the cast saturates an absurd one.
+        let most = texture_side(ctx) as f32;
+        let room = [room.x, room.y].map(|side| side.round().max(1.0).min(most) as usize);
+        let make = || ImageSizes::noted(ctx, (id, key), self.revision, image());
+        let mut made = None;
+        let size = ImageSizes::of(ctx, (id, key), self.revision).unwrap_or_else(|| made.insert(make()).size);
+        let reduced = reduced_size(size, room);
+        let stored = reduced.map_or(PictureKey::Whole(key), |size| PictureKey::Averaged(key, size));
+        let texture = store(ctx).get_or_put_if(ctx, (id, stored), self.revision, || {
+            let image = made.take().unwrap_or_else(make);
+            drawable(match reduced {
+                Some(size) => average_image(&image, size),
+                None => image,
+            })
+        })?;
+        Some((texture, Vec2::new(size[0] as f32, size[1] as f32)))
     }
 
     /// The width of the picture's rect at `height`: the set aspect, else the SVG's own, else a square.
@@ -297,15 +340,22 @@ impl Component for Picture<'_> {
             // The texture is the measured content: its size is known only once the image is made, so it is made here
             // and `paint` finds it at this revision and makes nothing.
             let ctx = cx.ui.ctx();
-            let texture = store(ctx).get_or_put(ctx, (cx.resolved.id, *key), self.revision, &**image);
-            return texture.size_vec2() / ctx.pixels_per_point();
+            let texture = self.whole_texture(ctx, cx.resolved.id, *key, &**image);
+            return texture.map_or(Vec2::ZERO, |texture| texture.size_vec2() / ctx.pixels_per_point());
         }
         if matches!(self.extent, PictureSize::Fill | PictureSize::Fit | PictureSize::FitCentred) {
             // The room less the padding the pipeline adds, so the picture shrinks to a narrower room and never overflows it.
             // An unbounded room (a horizontal row or scroll) gives no width to fill: the icon side then sets the height.
             // The aspect is the set one, else the SVG's own, else a square (`width` at a unit height).
             let ratio = self.width(1.0);
-            let width = cx.room.filter(|room| room.is_finite()).map_or_else(|| self.width(cx.style.height), |room| room.max(0.0));
+            let least = self.width(cx.style.height);
+            let width = match cx.room {
+                Some(room) if room.is_finite() => room.max(0.0),
+                Some(_) => least,
+                // A column sized by its content offers no room until its width settles: `picture_size` gives `least` and
+                // has the column measure the picture again at that width, so the column is as tall as the picture shows.
+                None => cx.picture_size(least, f32::INFINITY, |width| width).x,
+            };
             let height = match self.aspect {
                 Some(aspect) => aspect.high(width),
                 None if ratio > 0.0 && ratio.is_finite() => width / ratio,
@@ -383,7 +433,7 @@ impl Picture<'_> {
 
 /// The pictures' store of `ctx`: packed, so many small pictures (style tiles, font samples, SVG assets) share a few
 /// page textures; a larger picture takes a texture of its own.
-pub(super) fn store(ctx: &egui::Context) -> TextureStore<(Id, u64)> {
+fn store(ctx: &egui::Context) -> TextureStore<(Id, PictureKey)> {
     // A single icon at two display scales only needs two small textures. Keep the number
     // of separate textures bounded even in a grid of very small icons.
     TextureStore::in_context(ctx, "picture", TextureStoreOptions::thumbnails().packed_small().pack_after(2))
@@ -400,17 +450,69 @@ fn svg_ratio(svg: &[u8]) -> Option<f32> {
     ratio.is_finite().then_some(ratio).filter(|ratio| *ratio > 0.0).map(|ratio| ratio.clamp(SVG_RATIO_LIMITS.0, SVG_RATIO_LIMITS.1))
 }
 
-/// The store key of `svg` drawn at `width` x `height` pixels: the asset's identity and the size, so a resize or a
-/// scale change rasterises again and a static picture rasterises once.
-/// The store key of a sized picture's image at `side` device pixels.
-fn sized_key(key: u64, side: usize) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    (key, side).hash(&mut hasher);
-    hasher.finish()
+/// The size in texels of an image of `size` averaged down to fit `room` device pixels at its own aspect; `None` for one
+/// that is no larger than it is drawn.
+fn reduced_size(size: [usize; 2], room: [usize; 2]) -> Option<[usize; 2]> {
+    let scale = (room[0] as f64 / size[0] as f64).min(room[1] as f64 / size[1] as f64);
+    let reduced = size.map(|side| ((side as f64 * scale).round() as usize).max(1));
+    (scale < 1.0 && reduced != size).then_some(reduced)
 }
 
-fn svg_key(svg: &'static [u8], width: u32, height: u32) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    (svg.as_ptr() as usize, svg.len(), width, height).hash(&mut hasher);
-    hasher.finish()
+/// `image`, or `None` for one without pixels: a texture has at least one texel a side.
+fn drawable(image: ColorImage) -> Option<ColorImage> {
+    (image.size[0] > 0 && image.size[1] > 0).then_some(image)
+}
+
+/// What a texture in the pictures' store shows of a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PictureKey {
+    /// The whole image of the caller's key.
+    Whole(u64),
+    /// The image of the caller's key averaged down to a size in texels.
+    Averaged(u64, [usize; 2]),
+    /// The image the caller made under its key for a longer side in device pixels.
+    Sized(u64, usize),
+    /// An SVG asset, by its address and length, rasterised at a size in device pixels.
+    Svg { at: usize, bytes: usize, size: [u32; 2] },
+}
+
+/// The sizes of the images pictures made, so a picture finds the texture for its drawn size without making its image
+/// again. The sizes used last are kept: a full `recent` becomes `older`, and the former `older` goes.
+#[derive(Clone, Default)]
+struct ImageSizes {
+    recent: HashMap<(Id, u64), (Revision, [usize; 2])>,
+    older: HashMap<(Id, u64), (Revision, [usize; 2])>,
+}
+
+impl ImageSizes {
+    /// The images `recent` holds, many times the textures the store keeps.
+    const RECENT: usize = 8192;
+
+    /// The size of the image under `key` at `revision`, when it is known.
+    fn of(ctx: &egui::Context, key: (Id, u64), revision: Revision) -> Option<[usize; 2]> {
+        Self::with(ctx, |sizes| {
+            if !sizes.recent.contains_key(&key) {
+                let (revision, size) = sizes.older.remove(&key)?;
+                sizes.put(key, revision, size);
+            }
+            sizes.recent.get(&key).filter(|(made, _)| *made == revision).map(|(_, size)| *size)
+        })
+    }
+
+    /// `image`, made under `key` at `revision`, with its size noted.
+    fn noted(ctx: &egui::Context, key: (Id, u64), revision: Revision, image: ColorImage) -> ColorImage {
+        Self::with(ctx, |sizes| sizes.put(key, revision, image.size));
+        image
+    }
+
+    fn put(&mut self, key: (Id, u64), revision: Revision, size: [usize; 2]) {
+        if self.recent.len() >= Self::RECENT && !self.recent.contains_key(&key) {
+            self.older = std::mem::take(&mut self.recent);
+        }
+        self.recent.insert(key, (revision, size));
+    }
+
+    fn with<R>(ctx: &egui::Context, f: impl FnOnce(&mut Self) -> R) -> R {
+        with_session(ctx, unique("craft-ui picture image sizes"), f)
+    }
 }

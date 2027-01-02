@@ -400,6 +400,7 @@ fn build_place(
         parent: ui.unique_id(),
         layout: *ui.layout(),
         pixels_per_point: ctx.pixels_per_point(),
+        layer_step: crate::runtime::egui::areas::layer_step(ctx, layer),
         atlas: ctx.fonts(|fonts| fonts.atlas_generation()),
         access,
         access_map: access.then(|| crate::runtime::egui::areas::to_parent(ctx, layer)).flatten(),
