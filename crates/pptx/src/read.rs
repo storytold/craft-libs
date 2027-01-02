@@ -356,9 +356,34 @@ fn kept_parts(pkg: &Package, pres_path: &str) -> Vec<crate::KeptPart> {
     out
 }
 
+/// The name under which [`note_pdf_copies`] leaves a picture in its other copy.
+const PDF_COPY: &str = "pdfCopy";
+
+/// PowerPoint for Mac has some pictures twice: in PDF, for itself (`Requires="ma"`), and in a
+/// format the others know. The second is the one read. This leaves the first in it.
+fn note_pdf_copies(el: &mut El, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    if el.is(Local("AlternateContent")) {
+        let mac = el.children(Local("Choice")).find(|c| c.attr_local("Requires") == Some("ma"));
+        let pdf = mac.and_then(|c| c.path(&[Local("blipFill"), Local("blip")])).cloned();
+        let other = el.elements_mut().find(|c| c.is(Local("Fallback"))).and_then(|c| c.elements_mut().find(|f| f.is(Local("blipFill"))));
+        if let (Some(mut pdf), Some(other)) = (pdf, other) {
+            pdf.name = PDF_COPY.into();
+            other.push(pdf);
+            return;
+        }
+    }
+    for c in el.elements_mut() {
+        note_pdf_copies(c, depth + 1);
+    }
+}
+
 fn load(pkg: &Package, name: &str) -> Option<Doc> {
     let mut d = pkg.xml(name)?;
     let rels = pkg.rels(name);
+    note_pdf_copies(&mut d.root, 0);
     // A 3-D model choice stays (even when its `Requires` prefix is not otherwise understood), so
     // the shape reader can keep the model and its fallback picture.
     xmlx::resolve_mc_keeping(&mut d.root, &|ac| ac.children(Local("Choice")).any(|ch| choice_has_model3d(ch, &rels)));
