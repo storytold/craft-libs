@@ -1,10 +1,12 @@
 //! `SliderField`'s typed range, reversed limits, drafts that are no number, and its place in a ribbon.
 
+use craft_behavior::Mixed;
 use craft_ui::buttons::{ControlPlace, RibbonLook};
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::form::{FieldDecimals, SliderField};
 use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::NumberField;
 use egui::{Key, Modifiers, Vec2};
 use std::cell::Cell;
 use std::ops::RangeInclusive;
@@ -276,4 +278,33 @@ fn a_stacked_number_field_is_as_high_as_a_ribbons_fields() {
     let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider").rect;
     assert!(field.height() > 39.5, "the number field {field:?} has the ribbon's row height");
     assert!(field.bottom() <= slider.top() + 0.5, "the slider {slider:?} is under the field {field:?}");
+}
+
+/// A mixed value with the word on: the slider and its number field read "Mixed" to assistive technology, as the field
+/// shows it.
+#[trial]
+fn a_mixed_value_with_the_word_is_read_as_mixed() {
+    let mut fixture = Fixture::new(|ui| {
+        SliderField::new("Strength", Bind::given(Mixed::Mixed), 0.0..=10.0).mixed_word(true).show(ui);
+    });
+    fixture.settle();
+    for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+        let node = fixture.by_role(role).into_iter().next().expect("the control").node;
+        assert_eq!(fixture.tree().value_of(node), Some("Mixed"), "{role:?}");
+    }
+}
+
+/// A value that is empty or off the track is not mixed: nothing reads "Mixed" for it.
+#[trial]
+fn an_empty_value_with_the_word_is_not_read_as_mixed() {
+    let mut fixture = Fixture::new(|ui| {
+        NumberField::new("Size", Bind::given(Mixed::Same(None::<f64>))).mixed_word(true).show(ui);
+        SliderField::new("Strength", Bind::given(Mixed::Same(f64::NAN)), 0.0..=10.0).mixed_word(true).show(ui);
+    });
+    fixture.settle();
+    for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+        for found in fixture.by_role(role) {
+            assert_ne!(fixture.tree().value_of(found.node), Some("Mixed"), "{role:?}");
+        }
+    }
 }
