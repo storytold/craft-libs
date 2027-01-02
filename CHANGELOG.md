@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
+
+- `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
+  when the set has fewer fonts of that name than GDI lists, has one from outside the folders of installed fonts, or has
+  no font for a full name that GDI lists.
+  Fonts that are loaded at run time are still listed by their own files. Before, GDI was asked for every font at each
+  launch.
+- When several installed files have the same font name, `gdi_font_files` lists all of them, also when GDI is asked for
+  that name. If DirectWrite gives no font set, GDI is asked for every font as before and can give one file for such fonts.
+
 ### craft-font-catalog, craft-font-os-windows: a scan on Windows lists DirectWrite's fonts without opening them
 
 - A catalog's scan and `listed_font_files` take the files of the installed fonts from DirectWrite's font set. Before,
