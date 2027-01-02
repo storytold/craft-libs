@@ -1,5 +1,6 @@
 //! Writing: escaping, serialising a tree, and a writer for documents built without a tree.
 
+use std::borrow::Cow;
 use std::fmt::{self, Display, Write as _};
 
 use crate::tree::{El, Node, Step, walk};
@@ -102,7 +103,14 @@ fn push_attr(o: &mut String, name: &str, value: impl Display) {
     o.push('"');
 }
 
+/// `s` without the characters XML cannot carry. Look for an end marker in the result, not in `s`:
+/// removing a character can join the two halves of one.
+fn keep_xml_chars(s: &str) -> Cow<'_, str> {
+    if s.chars().all(is_xml_char) { Cow::Borrowed(s) } else { Cow::Owned(s.chars().filter(|c| is_xml_char(*c)).collect()) }
+}
+
 fn push_pi(o: &mut String, target: &str, data: &str) {
+    let data = keep_xml_chars(data);
     // A target that is not a name, the reserved target `xml`, or data that would end the
     // instruction early cannot be written.
     if !is_name(target) || target.eq_ignore_ascii_case("xml") || data.contains("?>") {
@@ -112,7 +120,7 @@ fn push_pi(o: &mut String, target: &str, data: &str) {
     o.push_str(target);
     if !data.is_empty() {
         o.push(' ');
-        o.extend(data.chars().filter(|c| is_xml_char(*c)));
+        o.push_str(&data);
     }
     o.push_str("?>");
 }
@@ -120,13 +128,24 @@ fn push_pi(o: &mut String, target: &str, data: &str) {
 fn push_cdata(o: &mut String, text: &str) {
     o.push_str("<![CDATA[");
     // `]]>` cannot appear in a section: end the section inside it and start another.
-    for (i, part) in text.split("]]>").enumerate() {
+    for (i, part) in keep_xml_chars(text).split("]]>").enumerate() {
         if i > 0 {
             o.push_str("]]]]><![CDATA[>");
         }
-        o.extend(part.chars().filter(|c| is_xml_char(*c)));
+        o.push_str(part);
     }
     o.push_str("]]>");
+}
+
+fn push_comment(o: &mut String, text: &str) {
+    let text = keep_xml_chars(text);
+    // `--` cannot appear in a comment and a comment cannot end with `-`.
+    if text.contains("--") || text.ends_with('-') {
+        return;
+    }
+    o.push_str("<!--");
+    o.push_str(&text);
+    o.push_str("-->");
 }
 
 fn push_leaf(o: &mut String, node: &Node) {
@@ -135,13 +154,7 @@ fn push_leaf(o: &mut String, node: &Node) {
         Node::Text(t) => push_esc(o, t),
         Node::CData(t) => push_cdata(o, t),
         Node::Pi { target, data } => push_pi(o, target, data),
-        // `--` cannot appear in a comment and a comment cannot end with `-`.
-        Node::Comment(c) if c.contains("--") || c.ends_with('-') => {}
-        Node::Comment(c) => {
-            o.push_str("<!--");
-            o.extend(c.chars().filter(|ch| is_xml_char(*ch)));
-            o.push_str("-->");
-        }
+        Node::Comment(c) => push_comment(o, c),
     }
 }
 

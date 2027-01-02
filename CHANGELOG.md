@@ -1986,6 +1986,12 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-xml: a character XML cannot carry no longer turns an instruction, comment or CDATA section into markup
+
+- The writer removes such characters before it looks for `?>`, `--` or `]]>`. Removing one afterwards could join the two
+  halves of an end marker, so that part of the data was read back as elements and text. Now the instruction or comment is
+  left out and the CDATA section is split, as for the same data without the character.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
