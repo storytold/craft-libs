@@ -93,6 +93,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 }
             }
             self.picked = Some(pick);
+            cx.give_back_focus();
             // A field that keeps typed text as a draft ends it with the pick, also where the pick leaves the value as
             // it is: the draft would otherwise commit over the explicit pick at the next Enter. A pick that changes
             // the value ended the draft already, and a field applying typed text has no draft held back.

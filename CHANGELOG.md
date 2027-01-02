@@ -14,7 +14,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   field that had the focus before the press keeps it.
 - A text stop that keeps its focus from presses in the panel (`KeyUse::holds_drafts`) keeps it here too, and the list gets
   no keys then.
-- New `PartBuilder::borrows_focus`, for other parts that open a dropdown.
+- New `PartBuilder::borrows_focus`, for other parts that open a dropdown, and `Cx::give_back_focus`, for a draft that the
+  list put in the field and nobody typed.
 - A layer that closes when the focus leaves it (`Dismiss::focus_left`) stays open when a field inside it gives the focus
   back to a control outside it.
 

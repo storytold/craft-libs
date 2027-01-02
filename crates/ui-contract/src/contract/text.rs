@@ -1655,6 +1655,12 @@ impl<C: Component> Cx<'_, C> {
         crate::runtime::egui::repaint::request(&self.core.ctx);
     }
 
+    /// Lets a focus the component has on loan (`PartBuilder::borrows_focus`) go back once the popup is closed, although
+    /// the text part holds a draft: for a draft the popup's list put in, and for a pick. Typed text keeps the focus.
+    pub fn give_back_focus(&mut self) {
+        crate::runtime::focus::give_back(&self.core.ctx, self.core.id);
+    }
+
     /// Accepts candidate `at` of the text part's completion list in the next pass: a click on a row of the list.
     #[doc(hidden)]
     pub fn pick_completion(&mut self, at: usize) {

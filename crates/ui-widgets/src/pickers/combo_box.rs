@@ -284,6 +284,9 @@ impl Component for ComboBox<'_> {
         }
         // A list closed by any path (a pick, Escape, a click outside, the draft ending) ends its preview.
         self.end_preview(cx);
+        if by_keys {
+            cx.give_back_focus();
+        }
         while let Some((step, mods)) = cx.intents().take_move() {
             let forward = match step {
                 NavMove::Down if !mods.fine => true,
@@ -357,6 +360,7 @@ impl Component for ComboBox<'_> {
             typing.draft = draft;
             self.end_preview(cx);
             cx.set(value.clone());
+            cx.give_back_focus();
             popup.close(cx);
         } else if let Some(text) = keyed_to.and_then(|key| options.get(key)).and_then(Entry::value) {
             let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());

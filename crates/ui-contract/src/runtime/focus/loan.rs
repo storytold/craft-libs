@@ -5,7 +5,7 @@
 //! none, once the list is closed and the field holds no typed text.
 
 use super::nav::focus_after;
-use super::{Act, FocusOrigin, FocusTarget, State, StopKey, egui_focus, focused_stop, held_draft, request, with};
+use super::{Act, FocusOrigin, FocusTarget, State, StopKey, focused_stop, held_draft, request, with};
 use egui::{Context, Id};
 
 /// How many frames a popup that was asked to open has to show, before a loan for it ends.
@@ -24,6 +24,8 @@ pub(super) struct Loan {
     asked: u64,
     /// The popup has shown since.
     shown: bool,
+    /// The borrower's draft is typed text, which keeps the focus after the popup closed (`give_back`).
+    typed: bool,
 }
 
 /// Gives `borrower` the focus until the popup `layer`, which opens in this pass, is closed. A component that has the
@@ -44,15 +46,25 @@ pub(crate) fn lend(ctx: &Context, borrower: Id, layer: Id) {
             None if has_it => return,
             None => focused,
         };
-        state.loan = Some(Loan { borrower, layer, held, asked, shown: false });
+        state.loan = Some(Loan { borrower, layer, held, asked, shown: false, typed: true });
     });
     if !has_it {
         request(ctx, FocusTarget::Id(borrower));
     }
 }
 
-/// Whether the focus went back from a loan in the pass before, of this frame or the last one: a layer around the borrower that closes when the focus
-/// leaves it stays open, as it would had the focus never come.
+/// Lets the focus `borrower` has on loan go back once the popup is closed, also where the borrower holds a draft: one the
+/// popup's list put in, or one a pick ended.
+pub(crate) fn give_back(ctx: &Context, borrower: Id) {
+    with(ctx, |state| {
+        if let Some(loan) = state.loan.as_mut().filter(|loan| loan.borrower == borrower) {
+            loan.typed = false;
+        }
+    });
+}
+
+/// Whether the focus went back from a loan in the pass before, of this frame or the last one: a layer around the
+/// borrower that closes when the focus leaves it stays open, as it would had the focus never come.
 pub(crate) fn loan_ended(ctx: &Context) -> bool {
     let frame = crate::runtime::egui::pass::frame_nr(ctx, crate::runtime::egui::pass::current_viewport(ctx));
     with(ctx, |state| state.loan_ended.is_some_and(|ended| ended == frame || ended + 1 == frame))
@@ -81,7 +93,7 @@ impl State {
             loan.shown |= open;
             self.loan = Some(loan);
             let opens = !loan.shown && frame <= loan.asked.saturating_add(OPENS_WITHIN);
-            if open || opens || self.drafts.contains(&loan.borrower) {
+            if open || opens || (loan.typed && self.drafts.contains(&loan.borrower)) {
                 return acts;
             }
         }

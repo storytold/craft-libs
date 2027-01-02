@@ -11,7 +11,7 @@ mod press;
 #[doc(hidden)]
 pub mod registration;
 
-pub(crate) use loan::{lend, loan_ended};
+pub(crate) use loan::{give_back, lend, loan_ended};
 pub(crate) use nav::{enter_row, field_left_by, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
 pub(crate) use registration::{Group, Stop};

@@ -4,7 +4,7 @@
 use super::combo_list::list_open;
 use craft_behavior::PartKey;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Entry, Show as _};
+use craft_ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
 use craft_ui::pickers::ComboBox;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::focus::Initial;
@@ -23,7 +23,7 @@ const EMPTY: Pos2 = Pos2::new(620.0, 460.0);
 struct Held {
     font: String,
     note: String,
-    size: f64,
+    size: Option<f64>,
     lender: bool,
     popover: bool,
     ids: [Id; 4],
@@ -34,18 +34,18 @@ const FONT: usize = 1;
 const NOTE: usize = 2;
 const SIZE: usize = 3;
 
-/// A button, a combo box of `FAMILIES`, a text field and a number field with presets; with `popover` set, the combo box is
-/// in a popover that leaves the focus on the button.
+/// A button, a text field, a number field with presets and a combo box of `FAMILIES`, whose list opens over none of the
+/// others; with `in_popover`, the combo box is in a popover of the button that leaves the focus where it is.
 struct Scene {
     fixture: Fixture,
     held: Rc<RefCell<Held>>,
 }
 
 impl Scene {
-    fn new(popover: bool) -> Self {
-        let held = Held { font: "Arial".to_owned(), note: String::new(), size: 12.0, lender: true, popover, ids: [Id::NULL; 4] };
+    fn new(in_popover: bool) -> Self {
+        let held = Held { font: "Arial".to_owned(), note: String::new(), size: Some(12.0), lender: true, popover: false, ids: [Id::NULL; 4] };
         let held = Rc::new(RefCell::new(held));
-        let (shown, in_popover) = (Rc::clone(&held), popover);
+        let shown = Rc::clone(&held);
         let fixture = Fixture::new(move |ui| {
             let Held { font, note, size, lender, popover, ids } = &mut *shown.borrow_mut();
             let options: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), *family)).collect();
@@ -58,12 +58,12 @@ impl Scene {
                     });
                 }
             }
-            if !in_popover {
-                ids[FONT] = ComboBox::new("Font", Bind::bound(font), &options).show(ui).edit.response.id;
-            }
             let presets = [8.0, 12.0, 24.0].map(|size| Entry::new(NumberPick::Number(size), format!("{size} pt")));
             ids[NOTE] = TextField::new("Note", Bind::bound(note)).show(ui).response.id;
             ids[SIZE] = NumberField::new("Size", Bind::bound(size)).presets(&presets).show(ui).response.id;
+            if !in_popover {
+                ids[FONT] = ComboBox::new("Font", Bind::bound(font), &options).show(ui).edit.response.id;
+            }
         });
         let mut scene = Scene { fixture, held };
         scene.fixture.settle();
@@ -124,7 +124,7 @@ impl Scene {
 /// A way to close the list, what it leaves in the field that held "Arial".
 type Close = (&'static str, fn(&mut Scene), &'static str);
 
-const CLOSES: [Close; 5] = [
+const CLOSES: [Close; 6] = [
     ("a click on a row", |scene| scene.click_text("Georgia"), "Georgia"),
     (
         "the keys and Enter",
@@ -137,6 +137,14 @@ const CLOSES: [Close; 5] = [
     ("Escape", |scene| scene.key(Key::Escape), "Arial"),
     ("a click beside it", |scene| scene.click(EMPTY), "Arial"),
     ("the arrow again", |scene| scene.click_arrow(FONT, "chevron"), "Arial"),
+    (
+        "the keys and the arrow again",
+        |scene| {
+            scene.key(Key::ArrowUp);
+            scene.click_arrow(FONT, "chevron");
+        },
+        "Georgia",
+    ),
 ];
 
 /// The keys of a list opened with the arrow reach it, and however it closes, the focus is back where it was before the
@@ -199,7 +207,7 @@ fn a_press_on_another_field_takes_the_focus_from_the_list() {
 /// Escape drops it. The letters after the first one without a match are text too.
 #[trial]
 fn typed_text_keeps_the_loan_until_it_ends() {
-    for (end, font) in [(Key::Enter, "xyz"), (Key::Escape, "Arial")] {
+    for (end, font) in [(Key::Enter, "Arialxyz"), (Key::Escape, "Arial")] {
         let mut scene = Scene::new(false);
         scene.focus(Some(LENDER));
         scene.click_arrow(FONT, "chevron");
@@ -223,7 +231,7 @@ fn a_second_arrow_gives_the_focus_back_to_the_first_lender() {
     assert_eq!(scene.focused(), Some(SIZE), "the number field has the focus for its presets");
     scene.key(Key::ArrowDown);
     scene.key(Key::Enter);
-    assert_eq!((scene.held.borrow().size, scene.focused()), (24.0, Some(LENDER)));
+    assert_eq!((scene.held.borrow().size, scene.focused()), (Some(24.0), Some(LENDER)));
 }
 
 /// A lender that went away while the list was open gets nothing back, and neither does any other control.
@@ -244,6 +252,8 @@ fn a_popover_stays_open_when_its_field_gives_the_focus_back() {
     for (how, close, font) in CLOSES.into_iter().filter(|(how, ..)| *how != "a click beside it") {
         let mut scene = Scene::new(true);
         scene.focus(Some(LENDER));
+        scene.held.borrow_mut().popover = true;
+        scene.fixture.settle();
         scene.click_arrow(FONT, "chevron");
         assert_eq!(scene.focused(), Some(FONT), "{how}: the field has the focus");
         close(&mut scene);

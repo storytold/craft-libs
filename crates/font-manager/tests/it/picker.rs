@@ -3288,6 +3288,13 @@ fn sample_texts_rig(settings: Rc<RefCell<FontPickerSettings>>, offered: bool) ->
 
 /// [`sample_texts_rig`] with the filters bound only when `filters` is given.
 fn sample_texts_rig_with(settings: Rc<RefCell<FontPickerSettings>>, offered: bool, filters: Option<FontFilters>) -> Fixture {
+    let mut fx = closed_sample_texts_rig(settings, offered, filters);
+    open(&mut fx);
+    fx
+}
+
+/// [`sample_texts_rig_with`] before the list opens, with nothing focused.
+fn closed_sample_texts_rig(settings: Rc<RefCell<FontPickerSettings>>, offered: bool, filters: Option<FontFilters>) -> Fixture {
     let catalog = catalog_of(&[INTER_REGULAR]);
     let mut family = "Inter".to_owned();
     let mut filters = filters;
@@ -3307,7 +3314,6 @@ fn sample_texts_rig_with(settings: Rc<RefCell<FontPickerSettings>>, offered: boo
     });
     fx.in_room(Room::Window);
     fx.settle();
-    open(&mut fx);
     fx
 }
 
@@ -4155,4 +4161,25 @@ fn the_arrow_lends_the_focus_while_the_list_is_open() {
     fx.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(seen.borrow().family, "Inter", "the keys reach the list");
     assert_eq!(fx.focused_stop(), None, "the focus is back where it was");
+}
+
+/// A control inside the open list ends no loan: the field has the focus while the control is used, and after the pick
+/// nothing has it, as before the press on the arrow.
+#[trial]
+fn a_control_in_the_list_keeps_the_loan() {
+    let settings = Rc::new(RefCell::new(FontPickerSettings::default()));
+    let mut fx = closed_sample_texts_rig(Rc::clone(&settings), true, Some(FontFilters::default()));
+    assert_eq!(fx.focused_stop(), None, "nothing has the focus yet");
+    let arrow = fx.by_label(FontPickerWords::default().list.as_str()).expect("the arrow");
+    fx.click(&arrow).settle();
+    let field = fx.focused_stop().expect("the field has the focus on loan");
+    for control in ["Sample Text", "Word"] {
+        let at = fx.by_label(control).expect("the dropdown in the list");
+        fx.click(&at).settle();
+        assert_eq!(fx.focused_stop(), Some(field), "{control}: the field still has the focus");
+    }
+    let row = fx.by_label("Inter: Abc").expect("the family's row");
+    fx.click(&row).settle();
+    assert!(fx.by_label("Inter: Abc").is_none(), "the pick closes the list");
+    assert_eq!(fx.focused_stop(), None, "the pick gives the focus back");
 }
