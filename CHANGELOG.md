@@ -1910,6 +1910,13 @@ Each is off, or as before, unless the app sets it.
 - For a subpath with anchors, `usize::MAX` no longer panics with overflow checks. `smooth_anchor` returns `false`,
   and `segment` and `segment_is_line` wrap the index around the anchor count.
 
+### craft-color-ui: a gradient's emptied colour row can be filled again by keyboard
+
+- With `StopRules::min` of 0, removing the last colour stop by key, by tear-off or with the Delete button of the fields
+  moves the focus to the stop bar, and Insert adds a stop. Before, only a click on the bar added one.
+- `stops::remove` no longer underflows when it removes a row's only stop.
+- Escape while a row's last stop is held off the bar no longer panics in a debug build.
+
 ### craft-keymap, craft-menu: an open Keyboard Shortcuts dialog follows a replaced keymap
 
 - When an app replaces the keymap while the dialog is open, the table shows the new names, menu paths and icons of
