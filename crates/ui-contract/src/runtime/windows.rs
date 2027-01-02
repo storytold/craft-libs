@@ -2239,7 +2239,7 @@ pub(crate) fn fall_back_to_layer(ctx: &Context, id: Id) -> bool {
     let owner = overlay::running_dialog(ctx).map(|dialog| (pass::current_viewport(ctx), dialog));
     shared(ctx, |shared| shared.failed_windows.push(FailedWindow { id, owner, shown: frame }));
     crate::runtime::egui::sizing::request_discard(ctx, crate::runtime::egui::sizing::Rerun::Layout);
-    ctx.request_repaint();
+    crate::runtime::egui::repaint::request(ctx);
     true
 }
 
@@ -2691,7 +2691,7 @@ pub(crate) fn end(ctx: &Context) {
     mark_window::settle(ctx);
     follow_overlays(ctx);
     if follow_modal_places(ctx, ViewportId::ROOT) {
-        ctx.request_repaint();
+        crate::runtime::egui::repaint::request(ctx);
     }
     follow_layout(ctx, viewports::current(ctx).focused);
     follow_system_reader(ctx, app_focused);
@@ -3443,7 +3443,7 @@ fn follow_activity(ctx: &Context) -> bool {
         focus_modal(ctx, modal, &stacked);
     }
     if repaint {
-        ctx.request_repaint();
+        crate::runtime::egui::repaint::request(ctx);
     }
     !(focused.is_empty() && reported.is_empty())
 }
@@ -3534,7 +3534,7 @@ fn follow_overlays(ctx: &Context) {
         let closed = before != (shared.document_popups.len(), shared.inline_modals.len());
         std::mem::replace(&mut shared.palettes_yield, shows.clone()) != shows || closed || modals_changed
     }) {
-        ctx.request_repaint();
+        crate::runtime::egui::repaint::request(ctx);
     }
 }
 

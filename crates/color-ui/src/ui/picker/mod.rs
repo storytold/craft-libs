@@ -770,7 +770,7 @@ impl<'a> Run<'_, 'a> {
                 Some(Err(error)) => {
                     slot.error = Some(error);
                     slot.close();
-                    ui.ctx().request_repaint();
+                    craft_ui::runtime::frame::request_repaint(ui.ctx());
                 }
                 None => {}
             }
@@ -884,7 +884,7 @@ impl<'a> Run<'_, 'a> {
                     slot.error = Some(error);
                 }
                 slot.close();
-                ui.ctx().request_repaint();
+                craft_ui::runtime::frame::request_repaint(ui.ctx());
             }
         }
         if got.choose
@@ -892,7 +892,7 @@ impl<'a> Run<'_, 'a> {
         {
             let [r, g, b, _] = self.latest.color.to_rgba().0;
             let _ = slot.open([r, g, b]);
-            ui.ctx().request_repaint();
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
         }
         if let Some(next) = got.mode_pick.filter(|next| *next != mode) {
             self.write_mode(body, mode, next);

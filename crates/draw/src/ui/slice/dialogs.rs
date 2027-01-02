@@ -371,7 +371,7 @@ impl StackDialog for SliceOptionsDialog {
             }
             _ => return Err(format!("unknown field `{field}`")),
         }
-        ctx.request_repaint();
+        craft_ui::runtime::frame::request_repaint(ctx);
         Ok(())
     }
 
@@ -777,7 +777,7 @@ impl StackDialog for DivideSlicesDialog {
             }
             axis.on = true;
         }
-        ctx.request_repaint();
+        craft_ui::runtime::frame::request_repaint(ctx);
         Ok(())
     }
 

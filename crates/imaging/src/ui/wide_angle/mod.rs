@@ -500,7 +500,7 @@ impl FullWindowWorkspace for WideAngleWorkspace {
         let mut events = std::mem::take(&mut self.queued);
         let queued = actions.into_inner();
         if !queued.is_empty() {
-            ui.ctx().request_repaint();
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
         }
         for action in queued {
             match action {

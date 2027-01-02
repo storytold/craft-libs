@@ -2637,7 +2637,7 @@ pub(crate) fn end_hook(ctx: &Context) {
         sizing::request_discard(ctx, sizing::Rerun::Layout);
     }
     if wanted && !(ask && sizing::discardable(ctx)) {
-        ctx.request_repaint();
+        crate::runtime::egui::repaint::request(ctx);
     }
 }
 

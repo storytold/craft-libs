@@ -487,7 +487,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         // The form's extras pick from 2 on; the press reaches the editor in the next pass, which it asks for.
         *pressed = shown.picked.and_then(|picked| picked.checked_sub(2)).filter(|at| *at < footer.len());
         if pressed.is_some() {
-            ui.ctx().request_repaint();
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
         }
         *edited |= *value != before;
         #[cfg(feature = "screen-testing")]

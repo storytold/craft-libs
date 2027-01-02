@@ -1176,7 +1176,7 @@ impl<K: Clone + PartialEq + Send + Sync + 'static> Model<K> {
             }
         }
         self.advance(row);
-        ctx.request_repaint();
+        craft_ui::runtime::frame::request_repaint(ctx);
     }
 
     fn leave_selected_offline(&mut self) {

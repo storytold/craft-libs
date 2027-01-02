@@ -350,7 +350,7 @@ mod silent_skip;
 mod socket_wait;
 mod system_helper;
 mod system_unwrap;
-mod thread_spawn;
+pub(crate) mod thread_spawn;
 mod ui_rules;
 mod unflushed;
 mod vendored_patch;
@@ -2753,7 +2753,7 @@ fn is_mem_of_parent(path: &[&str]) -> bool {
 }
 
 /// `expr` without references, dereferences, parentheses, `json!(..)` around one value, and slicing by `..`.
-fn peel(mut expr: &Expr) -> &Expr {
+pub(crate) fn peel(mut expr: &Expr) -> &Expr {
     loop {
         expr = match expr {
             Expr::Reference(e) => &e.expr,

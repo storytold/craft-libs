@@ -1016,7 +1016,7 @@ impl FullWindowWorkspace for SelectMaskWorkspace {
                 if held && !self.in_gesture(ctx) {
                     // The tool host no longer runs the gesture put back with the canvas: it ends here, and the app hears of it.
                     self.cancel_gesture(None, CancelReason::Removed);
-                    ctx.request_repaint();
+                    craft_ui::runtime::frame::request_repaint(ctx);
                 }
                 return Err(refusal);
             }

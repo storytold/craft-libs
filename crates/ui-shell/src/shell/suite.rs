@@ -290,7 +290,7 @@ impl SuiteFollow {
 
     fn repaint(&self) {
         if let Some(ctx) = &self.ctx {
-            ctx.request_repaint();
+            crate::runtime::frame::request_repaint(ctx);
         }
     }
 

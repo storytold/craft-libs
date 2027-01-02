@@ -1282,7 +1282,7 @@ fn refresh_text_target(
                 if sizing::discardable(ctx) {
                     sizing::request_discard(ctx, sizing::Rerun::Edit);
                 } else {
-                    ctx.request_repaint();
+                    crate::runtime::egui::repaint::request(ctx);
                 }
             }
         }

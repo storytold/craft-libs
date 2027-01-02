@@ -115,7 +115,7 @@ pub fn install_with(ctx: &egui::Context, bar: &MenuBar, options: MacOptions) -> 
     let (spec, targets) = lower(bar);
     let wake: native::Wake = Arc::new({
         let ctx = ctx.clone();
-        move || ctx.request_repaint()
+        move || frame::request_repaint(&ctx)
     });
     let native_options = native::Options::default().window_list(options.window_list).wake_on_open(options.update_while_open);
     let installed = native::NativeBar::install(&spec, native_options, wake)?;
@@ -157,7 +157,7 @@ pub fn install_app_menu_with(ctx: &egui::Context, options: &LayoutOptions) -> Re
     let handler = Arc::new(move |id: &str, _: native::Chosen| {
         craft_quit::on_menu_event(&ctx, id);
         // Choosing an item is not window input, so nothing else wakes egui.
-        ctx.request_repaint();
+        frame::request_repaint(&ctx);
     });
     native::install_app_menu_with(&app_menu(options), craft_quit::QUIT_MENU_ID, handler)
 }
@@ -429,7 +429,7 @@ impl Backend for Native {
             }
             // Choosing an item is not window input, so nothing else wakes egui: without this the item
             // runs only with the next input event, 8 to 90 seconds later in measurements.
-            ctx.request_repaint();
+            frame::request_repaint(&ctx);
         }));
     }
 

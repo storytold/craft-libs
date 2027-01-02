@@ -360,7 +360,7 @@ fn redraw_rows(ui: &Ui) {
     if craft_ui::runtime::frame::discardable(ui.ctx()) {
         craft_ui::runtime::frame::discard_pass(ui.ctx(), "text styles: the selection changed under the rows");
     } else {
-        ui.ctx().request_repaint();
+        craft_ui::runtime::frame::request_repaint(ui.ctx());
     }
 }
 
@@ -1032,7 +1032,7 @@ impl<'a> TextStylesPanel<'a> {
                 }
                 if let Some((after, _)) = picks {
                     write_pick(selection.reborrow(), cx, after, &held, label.as_str());
-                    ui.ctx().request_repaint();
+                    craft_ui::runtime::frame::request_repaint(ui.ctx());
                 }
                 // The selection as this pass leaves it: the keys act on it, not on the list's lead, which a Cmd-click that took
                 // a row out leaves on that row.
@@ -1081,7 +1081,7 @@ impl<'a> TextStylesPanel<'a> {
                     let picked =
                         craft_behavior::EditEvent::set(craft_behavior::Mixed::Same(held.clone()), Selection::single(id), label.as_str().into(), None);
                     selection.reborrow().write(cx, &picked);
-                    ui.ctx().request_repaint();
+                    craft_ui::runtime::frame::request_repaint(ui.ctx());
                 }
                 for event in events {
                     match event {

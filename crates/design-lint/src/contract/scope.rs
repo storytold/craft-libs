@@ -19,7 +19,8 @@ use super::types::Types;
 /// Paths are relative to the root the check was started from, as in findings.
 pub trait RuleScope {
     /// Whether `file` may use what `key` forbids. `key` is a rule id (`contract/allocate`), or a rule id with a
-    /// sub-permission after a colon (`contract/platform:target` for target checks, `contract/motion:clock` for clock reads).
+    /// sub-permission after a colon (`contract/platform:target` for target checks, `contract/motion:clock` for clock reads,
+    /// `contract/motion:Wake::new` for a repaint asked for in the closure given to `Wake::new`).
     fn allows(&self, key: &str, file: &Path) -> bool;
 
     /// The layer (0 to 8) the layer map assigns to the file's module, when it has one.

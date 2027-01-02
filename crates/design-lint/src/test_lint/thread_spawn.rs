@@ -1,7 +1,7 @@
 //! `thread/spawn`: threads whose start panics when the system has none to give.
 
 mod macros;
-mod names;
+pub(crate) mod names;
 
 use std::rc::Rc;
 
@@ -22,7 +22,7 @@ pub(super) fn check(tree: &syn::File, crate_root: bool) -> Vec<Finding> {
     if for_tests(&tree.attrs) {
         return Vec::new();
     }
-    let file = Rc::new(Frame::of_file(tree));
+    let file = Rc::new(Frame::of_file(tree, false));
     let mut calls = Calls { frames: vec![file], crate_root, redefined: Redefined::of_file(tree), locals: Vec::new(), findings: Vec::new() };
     calls.visit_file(tree);
     calls.findings
@@ -142,7 +142,7 @@ impl Calls {
 
     fn function(&mut self, sig: &Signature, block: &Block) {
         self.nested(|calls| {
-            calls.within(Frame::of_generics(&sig.generics), |calls| {
+            calls.within(Frame::of_generics(&sig.generics, false), |calls| {
                 for input in &sig.inputs {
                     if let syn::FnArg::Typed(input) = input {
                         let scope = calls.is_scope_type(&input.ty);
@@ -213,20 +213,19 @@ impl<'ast> Visit<'ast> for Calls {
     }
 
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        self.within(Frame::of_module(m), |calls| visit::visit_item_mod(calls, m));
+        self.within(Frame::of_module(m, false), |calls| visit::visit_item_mod(calls, m));
     }
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-        self.within(Frame::of_generics(&i.generics), |calls| visit::visit_item_impl(calls, i));
+        self.within(Frame::of_generics(&i.generics, false), |calls| visit::visit_item_impl(calls, i));
     }
 
     fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
-        self.within(Frame::of_generics(&i.generics), |calls| visit::visit_item_trait(calls, i));
+        self.within(Frame::of_generics(&i.generics, false), |calls| visit::visit_item_trait(calls, i));
     }
 
     fn visit_block(&mut self, block: &'ast Block) {
-        let items = block.stmts.iter().filter_map(|stmt| if let Stmt::Item(item) = stmt { Some(item) } else { None });
-        self.within(Frame::of_block(items), |calls| calls.nested(|calls| visit::visit_block(calls, block)));
+        self.within(Frame::of_block(block, false), |calls| calls.nested(|calls| visit::visit_block(calls, block)));
     }
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {

@@ -283,7 +283,7 @@ fn column_bar<P: Clone + Hash + Send + Sync + 'static>(props: &mut BarProps<'_, 
     let show_all = menu.inner.is_some_and(|(_, shown)| open && (show_hidden || shown.show_all));
     if show_all != show_hidden {
         with_shown(&ctx, owner, hidden_id, |shown: &mut ShowHidden| shown.0 = show_all);
-        ctx.request_repaint();
+        crate::runtime::frame::request_repaint(&ctx);
     }
     if let Some((own_picked, shown)) = menu.inner {
         if let Some(item) = own_picked {

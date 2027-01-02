@@ -330,7 +330,7 @@ pub(crate) fn rerun_after_edit(
     leaf: bool,
 ) {
     if edit.given {
-        p.core_ref().ctx.request_repaint();
+        crate::runtime::egui::repaint::request(&p.core_ref().ctx);
         return;
     }
     let Some(key) = edit.key.filter(|_| edit.written || edit.shown) else { return };

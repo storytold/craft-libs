@@ -948,7 +948,7 @@ impl StackDialog for HostedSaveForWeb {
             if let Some(result) = accepted {
                 // The automation control channel polls accepted answers before the next dialog pass closes them.
                 self.accepted_after_variant = Some((frame, self.closing(result)));
-                ui.ctx().request_repaint();
+                crate::runtime::frame::request_repaint(ui.ctx());
             }
         }
         if let Some(request) = shown.requests.take_path() {

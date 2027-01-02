@@ -930,7 +930,7 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
         }
         if changed_kind || !out.taken.edits.is_empty() {
             // The buttons were drawn for the selection as it was: the next pass greys them.
-            ui.ctx().request_repaint();
+            crate::runtime::frame::request_repaint(ui.ctx());
         }
         for (picked_for, view) in &out.taken.views {
             if let Some(views) = views.iter_mut().find(|views| views.kind == *picked_for && views.offered.contains(view)) {

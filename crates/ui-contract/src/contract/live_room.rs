@@ -123,7 +123,7 @@ impl LiveRoom {
                 crate::runtime::lazy::note_late_edit(&ctx, BindKey::Kept(key));
                 sizing::request_discard(&ctx, Rerun::Layout);
                 // The next frame, when this one has no discard pass left.
-                ctx.request_repaint();
+                crate::runtime::egui::repaint::request(&ctx);
             }
         } else {
             // The measure's child takes one auto id of `ui`: what follows the room keeps its ids without it.
@@ -250,7 +250,7 @@ impl LiveRoom {
             crate::runtime::lazy::note_late_edit(&ctx, BindKey::Kept(key));
             sizing::request_discard(&ctx, Rerun::Layout);
             // The next frame, when this one has no discard pass left.
-            ctx.request_repaint();
+            crate::runtime::egui::repaint::request(&ctx);
         }
         Some(out)
     }

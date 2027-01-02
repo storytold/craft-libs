@@ -311,7 +311,7 @@ impl<'a> FontSources<'a> {
         panel.source_url = url;
         panel.source_rows.rows = rows;
         if add || update || read || !acts.is_empty() {
-            ui.ctx().request_repaint();
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
         }
         if read {
             panel.read_sources(host.as_ref());

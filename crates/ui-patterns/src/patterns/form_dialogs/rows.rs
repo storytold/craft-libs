@@ -2429,7 +2429,7 @@ impl<'p> Pass<'p> {
         let measured = measured.get();
         if !ui.is_sizing_pass() && measured > 0.0 && (measured - widest).abs() > 0.5 {
             crate::runtime::memory::with_session(ui.ctx(), column_id, |widest: &mut f32| *widest = measured);
-            ui.ctx().request_repaint();
+            crate::runtime::frame::request_repaint(ui.ctx());
         }
         self.note(&group.output.events, |v| Some(FieldValue::Text(v)));
         if let Some(v) = group.output.value().cloned() {

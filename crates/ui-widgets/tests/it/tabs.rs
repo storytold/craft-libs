@@ -242,51 +242,65 @@ fn document_tabs_with_trailing_control_fill_their_parent_row() {
 
 #[trial]
 fn document_tabs_reserve_space_for_the_trailing_control() {
-    use craft_ui::buttons::Button;
-    use craft_ui::contract::Show as _;
-    use craft_ui::tabs::{DocumentTab, DocumentTabs};
-    let trailing_rect = Rc::new(Cell::new(Rect::NOTHING));
-    let seen = trailing_rect.clone();
-    let mut fixture = Fixture::new(move |ui| {
-        let tabs: Vec<_> = (0..5).map(|i| DocumentTab::new(i, format!("Long document number {i}, scanned.pdf")).closable(true)).collect();
-        let _ = DocumentTabs::new("Documents", &tabs)
-            .selected(4)
-            .trailing(|ui| {
-                seen.set(Button::new("Open").show(ui).rect);
-            })
-            .show(ui);
-    });
-    fixture.root_value(DocumentTabLook::Shrinking);
-    fixture.room(egui::vec2(1000.0, 100.0)).settle();
-    let open = fixture.by_label("Open").unwrap_or_else(|| panic!("trailing button: {:?}", trailing_rect.get())).rect;
-    for i in 0..5 {
-        let tab = fixture.by_label(&format!("Long document number {i}, scanned.pdf")).expect("each tab is visible").rect;
-        assert!(tab.right() <= open.left() + 0.5, "tab {i} overlaps the trailing button: {tab:?}, {open:?}");
+    for memoized in [false, true] {
+        let fixture = tabs_and_open_in_a_row(5, "Long document number", memoized);
+        let open = fixture.by_label("Open").unwrap_or_else(|| panic!("memoized {memoized}: the trailing button is in sight")).rect;
+        assert!(open.right() <= 1000.5, "memoized {memoized}: the trailing button ends inside the row: {open:?}");
+        for i in 0..5 {
+            let tab = fixture.by_label(&format!("Long document number {i}.pdf")).expect("each tab is visible").rect;
+            assert!(tab.right() <= open.left() + 0.5, "memoized {memoized}: tab {i} overlaps the trailing button: {tab:?}, {open:?}");
+        }
     }
 }
 
-/// Production's Open button follows the last tab; it does not wait at the far end of the row. With tabs that overflow
-/// it is still the strip's last item (the reserve trials above).
-#[trial]
-fn the_trailing_control_follows_the_last_tab_when_they_fit() {
+/// The props of `count` document tabs, the last one selected, and an Open button after them.
+#[derive(Clone, Copy, craft_ui::contract::MemoProps)]
+struct TabsAndOpen {
+    count: usize,
+    name: &'static str,
+}
+
+fn tabs_and_open(props: &mut TabsAndOpen, ui: &mut Ui) {
     use craft_ui::buttons::Button;
     use craft_ui::contract::Show as _;
     use craft_ui::tabs::{DocumentTab, DocumentTabs};
-    let mut fixture = Fixture::new(|ui| {
-        let tabs: Vec<_> = (0..2).map(|i| DocumentTab::new(i, format!("Doc {i}.pdf")).closable(true)).collect();
-        let _ = DocumentTabs::new("Documents", &tabs)
-            .selected(1)
-            .trailing(|ui| {
-                Button::new("Open").show(ui);
-            })
-            .show(ui);
+    let tabs: Vec<_> = (0..props.count).map(|i| DocumentTab::new(i, format!("{} {i}.pdf", props.name)).closable(true)).collect();
+    let _ = DocumentTabs::new("Documents", &tabs)
+        .selected(props.count - 1)
+        .trailing(|ui| {
+            Button::new("Open").show(ui);
+        })
+        .show(ui);
+}
+
+/// The tabs and the Open button in a row 1000 points wide, in a memoized view or directly in the window.
+fn tabs_and_open_in_a_row(count: usize, name: &'static str, memoized: bool) -> Fixture {
+    use craft_ui::contract::MemoView;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut props = TabsAndOpen { count, name };
+        if memoized {
+            MemoView::new("tabs", props, tabs_and_open).show(ui);
+        } else {
+            tabs_and_open(&mut props, ui);
+        }
     });
     fixture.root_value(DocumentTabLook::Shrinking);
     fixture.room(egui::vec2(1000.0, 100.0)).settle();
-    let open = fixture.by_label("Open").expect("trailing button").rect;
-    let last = fixture.by_label("Doc 1.pdf").expect("last tab").rect;
-    assert!(open.left() >= last.right() - 0.5, "the button is not over the tab: {open:?}, {last:?}");
-    assert!(open.left() - last.right() < 80.0, "the button sits by the last tab, not at the row's end: {open:?}, {last:?}");
+    fixture
+}
+
+/// Production's Open button follows the last tab, also in a memoized view; it does not wait at the far end of the row.
+/// With tabs that overflow it is still the strip's last item (the reserve trials above).
+#[trial]
+fn the_trailing_control_follows_the_last_tab_when_they_fit() {
+    for memoized in [false, true] {
+        let fixture = tabs_and_open_in_a_row(2, "Doc", memoized);
+        let open = fixture.by_label("Open").expect("trailing button").rect;
+        let last = fixture.by_label("Doc 1.pdf").expect("last tab").rect;
+        assert!(open.left() >= last.right() - 0.5, "memoized {memoized}: the button is not over the tab: {open:?}, {last:?}");
+        let gap = open.left() - last.right();
+        assert!(gap < 80.0, "memoized {memoized}: the button sits by the last tab, not at the row's end: {open:?}, {last:?}");
+    }
 }
 
 #[trial]
@@ -635,6 +649,40 @@ fn vertical_and_horizontal_wheels_browse_overflow_without_selecting_a_document()
     }
     fixture.frame(vec![horizontal]).idle(2);
     assert_eq!(*visible.borrow(), before);
+}
+
+/// The props of a strip of twenty documents, shown in a memoized view.
+#[derive(Clone, Copy, craft_ui::contract::MemoProps)]
+struct Browsed {
+    viewport: egui::Id,
+}
+
+fn browsed(props: &mut Browsed, ui: &mut Ui) {
+    let keys: Vec<usize> = (0..20).collect();
+    let source = keyed(&keys, |key: &usize| *key);
+    let _ = TabStrip::new("Documents")
+        .shown(0)
+        .wheel_browse(props.viewport)
+        .show_items(ui, &source, &mut |key, _| Tab::new(format!("Document number {key}.pdf")));
+}
+
+/// A wheel step over a strip in a memoized view moves its tabs in the frames after it, with no further input.
+#[trial]
+fn a_wheel_browses_a_strip_in_a_memoized_view_without_more_input() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::testing::pointer;
+    let mut fixture = Fixture::new(|ui| {
+        let viewport = ui.scope_id().with("memoized tab viewport");
+        MemoView::new("strip", Browsed { viewport }, browsed).show(ui);
+    });
+    fixture.root_value(DocumentTabLook::Shrinking);
+    fixture.room(egui::vec2(520.0, 100.0)).settle();
+    let first = fixture.by_label("Document number 0.pdf").expect("the strip starts at its first tab");
+    assert!(fixture.by_label("Document number 19.pdf").is_none(), "the strip overflows");
+    fixture.frame(vec![pointer::moved(first.center())]).idle(1);
+    fixture.frame(vec![pointer::wheel_lines(-1.0)]).idle(2);
+    assert!(fixture.by_label("Document number 0.pdf").is_none(), "the first tab has left the strip");
+    assert!(fixture.by_label("Document number 1.pdf").is_some(), "the second tab leads it");
 }
 
 /// With just one slot, the active last tab is the initial visible anchor and browsing can reach index zero.

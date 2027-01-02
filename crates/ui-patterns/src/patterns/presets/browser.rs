@@ -1126,7 +1126,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             return;
         }
         crate::runtime::memory::with_session::<Rekeyed<K>, _>(ctx, rekeyed_id(rows_id(browser)), |pending| chain_moves(&mut pending.0, moves));
-        ctx.request_repaint();
+        crate::runtime::frame::request_repaint(ctx);
     }
 
     /// Shows the browser across the available width and reports what the user did, in order.
@@ -1441,7 +1441,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                     };
                 }
                 memory.view_selection = held;
-                ui.ctx().request_repaint();
+                crate::runtime::frame::request_repaint(ui.ctx());
             }
             if !has_footer {
                 commit(cx, &state, rows, &name);

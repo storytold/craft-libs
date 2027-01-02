@@ -650,7 +650,7 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                 // The host no longer runs the drag, so the restored editor drops it too and the next pass reports it.
                 if held && !in_gesture(self.canvas) {
                     self.editor.cancel(&mut self.session, CancelReason::Removed);
-                    ctx.request_repaint();
+                    craft_ui::runtime::frame::request_repaint(ctx);
                 }
                 return Err(refusal);
             }

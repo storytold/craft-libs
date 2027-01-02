@@ -57,7 +57,7 @@ fn chooser_story(ui: &mut Ui, data: &mut StoryData, name: &'static str, request:
     });
     // A listing asked for in this pass runs before the next one.
     if waiting.waiting() > 0 {
-        ui.ctx().request_repaint();
+        craft_ui::runtime::frame::request_repaint(ui.ctx());
     }
     facts
 }

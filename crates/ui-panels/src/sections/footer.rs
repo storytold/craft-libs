@@ -1407,7 +1407,7 @@ impl FooterBar {
                 if frame::discardable(ctx) {
                     frame::discard_pass(ctx, "a footer bar's end group changed lines");
                 } else {
-                    ctx.request_repaint();
+                    frame::request_repaint(ctx);
                 }
             }
         }

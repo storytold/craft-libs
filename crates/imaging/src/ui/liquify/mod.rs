@@ -881,7 +881,7 @@ impl FullWindowWorkspace for LiquifyWorkspace {
                 if held && !self.in_gesture(ctx) {
                     // The tool host no longer runs the gesture put back with the canvas: it ends here, and the app hears of it.
                     self.edit.cancel_gesture(None, &mut self.view, CancelReason::Removed);
-                    ctx.request_repaint();
+                    craft_ui::runtime::frame::request_repaint(ctx);
                 }
                 return Err(refusal);
             }

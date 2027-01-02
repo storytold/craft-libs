@@ -18,7 +18,7 @@ let travel = if slides { policy.tokens.slide as f32 } else { 0.0 };
 let offset = egui::vec2(f32::from(frame.direction) * (1.0 - frame.progress) * travel, 0.0);
 let opacity = if fades { 0.2 + 0.8 * frame.progress } else { 1.0 };
 // Apply offset and opacity to the caller's clipped child UI containing the new page.
-if frame.moving { ui.ctx().request_repaint(); }
+if frame.moving { craft_ui::runtime::frame::request_repaint(ui.ctx()); }
 ```
 
 Initial appearance, same-index page replacement, motion-off (`fades` false), invalid parameters and backwards

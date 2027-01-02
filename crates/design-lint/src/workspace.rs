@@ -136,6 +136,19 @@ fn places(key: &str) -> Vec<Place> {
     }
 }
 
+/// The functions whose closure may call egui's `Context::request_repaint` in every crate (`contract/motion:<function>`):
+/// the closure runs outside every view's pass, so there is no memoized view to run again.
+const WAKERS: &[&str] = &[
+    // A job, a file dialog or a watcher calls it from its own thread when it has a result.
+    "Wake::new",
+    // The reader of the system's settings calls it from its thread when a setting changes.
+    "SystemReader::start",
+    // The watcher of the suite folder calls it from its thread when a file changes.
+    "SuiteWatch::start",
+    // The closure is the new thread, also one given to the `spawn` of a `std::thread::Builder`.
+    "thread::spawn",
+];
+
 /// Locations of `contract/no-global-state` where everything is allowed, as path prefixes relative to the repository
 /// root, as in findings.
 const NO_GLOBAL_STATE_PREFIXES: &[&str] = &[
@@ -368,6 +381,9 @@ impl RuleScope for WorkspaceScope {
         }
         if key == "test/layout" {
             return file.starts_with(krate.dir.join("tests").join("it"));
+        }
+        if key.strip_prefix("contract/motion:").is_some_and(|function| WAKERS.contains(&function)) {
+            return true;
         }
         let module = krate.modules.get(file);
         places(key).iter().any(|p| p.krate == krate.name && (p.module.is_empty() || module.is_some_and(|m| has_prefix(m, p.module))))

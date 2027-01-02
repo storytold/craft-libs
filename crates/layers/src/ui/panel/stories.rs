@@ -168,7 +168,7 @@ fn layers_panel_headless_stacks(ui: &mut Ui, data: &mut StoryData) -> StoryOutpu
                 }
                 None => open.push(layer),
             }
-            ui.ctx().request_repaint();
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
         }
     }
     with_readout(data, shown)

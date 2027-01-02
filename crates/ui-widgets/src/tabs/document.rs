@@ -574,7 +574,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                     let drawn = rect.width();
                     if (drawn - held).abs() > 0.5 {
                         crate::runtime::memory::with_session(ui.ctx(), memory, |held: &mut f32| *held = drawn);
-                        ui.ctx().request_repaint();
+                        crate::runtime::frame::request_repaint(ui.ctx());
                     }
                 }
                 shown = Some(strip);
