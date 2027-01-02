@@ -1,7 +1,7 @@
 //! Deterministic mutation run over the test images and fuzz seeds: decoding corrupted input never panics and
 //! stays within the caller's limits.
 
-use craft_jpeg::{Bands, Limits, Samples, decode, decode_reduced, frame};
+use craft_jpeg::{Bands, Limits, Samples, decode, decode_reduced, frame, plain_jpeg};
 
 /// Inputs and mutation counts. The 227×149 test images take tens of milliseconds each to decode
 /// in a debug build; the small fuzz seeds (SOF9 with restarts, 12-bit SOF9, SOF10, 12-bit SOF1)
@@ -125,6 +125,29 @@ fn mutated_streams_never_panic_and_stay_within_limits() {
     eprintln!("{ok} decoded, {errors} rejected");
     // A mutation run that only produces errors would no longer reach the entropy decoders.
     assert!(ok > 50 && errors > 50, "{ok} decoded, {errors} rejected");
+}
+
+/// `plain_jpeg` on the same kind of mutations: it never panics or passes its limit, and what it keeps it would keep as it is.
+#[test]
+fn mutated_streams_never_panic_when_made_plain() {
+    let mut rng = Rng(0xBB67_AE85_84CA_A73B);
+    let fixture = |name: &str| std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let (mut kept, mut refused) = (0, 0);
+    for original in [fixture("testorig.jpg"), fixture("testorig-huffman-progressive.jpg"), restart_stream()] {
+        let size = if original.len() < 5000 { (48, 40) } else { (227, 149) };
+        for case in 0..400 {
+            let bytes = mutate(&mut rng, &original);
+            match plain_jpeg(&bytes, size, original.len()) {
+                Some(plain) => {
+                    assert!(plain.len() <= original.len(), "case {case}");
+                    assert!(plain_jpeg(&plain, size, plain.len()).as_ref() == Some(&plain), "case {case}");
+                    kept += 1;
+                }
+                None => refused += 1,
+            }
+        }
+    }
+    assert!(kept > 50 && refused > 50, "{kept} kept, {refused} refused");
 }
 
 /// Every band read in order, and (when the restart markers make more than band 0 a seek point)

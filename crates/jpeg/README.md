@@ -123,6 +123,13 @@ let jpeg = encode_baseline(&rgb, width, height, 3, 90, ChromaSubsampling::S420, 
 Enable the `parallel` Cargo feature to encode restart-interval bands concurrently. The output is
 byte-stable across sequential and parallel execution.
 
+## Files for a PDF
+
+`plain_jpeg(bytes, size, most)` reduces a JPEG file to the tables, frame and scans its pixels need, so
+that it can go into a PDF as it is, without Exif, colour profiles, comments or thumbnails. It returns
+`None` for a file a PDF reader could show differently (anything but 8-bit Huffman-coded grey or YCbCr
+with all its tables), one that is not of `size`, and one of more than `most` bytes.
+
 ## Decoding in bands
 
 `Bands` decodes a sequential Huffman-coded (SOF0, SOF1) 8-bit file whose first scan holds every
