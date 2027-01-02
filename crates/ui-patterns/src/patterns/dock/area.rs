@@ -1137,6 +1137,7 @@ fn at_least_wide(mut spec: PanelSpec, width: f32) -> PanelSpec {
 
 /// What every part of one pass reads.
 struct Scene<'s, P> {
+    locked: bool,
     dock: Id,
     /// The window the area shows in. A floating window's parts may run in an OS window of their own.
     viewport: ViewportId,
@@ -2426,6 +2427,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     let last_focused = memory.focused.clone();
     let flyout_bind = flyout.as_mut().map(|bind| bind.reborrow());
     let scene = Scene {
+        locked: model.locked,
         dock: id,
         viewport: ctx.viewport_id(),
         view: MemoKey::of(&prune),
@@ -3659,6 +3661,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .dock(dock)
                 .zones(zones)
                 .movable(scene.permissions(shown).movable)
+                .reorder_documents(!scene.locked)
                 .tab_menu(tab.clone())
                 .panel_menu_shown(*hosted || scene.config.panel_menu_always || panels.borrow().panel_menu_button(&members[at]))
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
@@ -3962,7 +3965,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             .moved_documents
             .into_iter()
             .filter_map(|(key, document, index)| Some((scene.panel(key)?, document, index)))
-            .filter(|(panel, _, _)| scene.permissions(panel).movable)
+            .filter(|_| !scene.locked)
         {
             self.report.events.push(DockEvent::DocumentMoved { panel: panel.clone(), document, index });
         }

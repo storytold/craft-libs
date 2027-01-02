@@ -1,7 +1,7 @@
 //! A panel's documents are tabs of its group's strip after the panel tabs; a tab's swatch is a data colour before its
 //! name.
 
-use craft_behavior::dock::{Action, Layout, Node, Workspace};
+use craft_behavior::dock::{Action, Layout, Node, Permissions, Workspace};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Tracked};
 use craft_ui::docking::{DockConfig, DockEvent, DockPanels, DockSource, PanelDocument, PanelSpec, PanelSpecs, SourceKind};
@@ -26,6 +26,10 @@ const TAKES: u32 = 3;
 struct Specs;
 
 impl PanelSpecs<u32> for Specs {
+    fn permissions(&self, panel: &u32) -> Permissions {
+        Permissions::ALL.movable(*panel != TAKES)
+    }
+
     fn spec(&self, panel: &u32) -> PanelSpec {
         match *panel {
             TIMELINE => PanelSpec::new("Timeline")
@@ -148,6 +152,17 @@ fn a_document_tab_dragged_past_its_neighbour_reports_its_new_place() {
     assert_eq!(moved[0].1, 1, "it lands after the other document: {moved:?}");
     assert_eq!(bed.workspace.borrow().layout(), &before, "the panels stay where they were");
     assert!(bed.actions.borrow().iter().all(|action| *action == Action::activate(TIMELINE)), "no panel moves: {:?}", bed.actions.borrow());
+}
+
+/// Takes stays in place in the layout, but its host can still reorder the documents.
+#[trial]
+fn dragging_a_document_of_a_fixed_panel_reports_the_move() {
+    let mut bed = group_bed(600.0, false, Node::tabs(vec![TAKES, OTHER], 0));
+    let (first, second) = (tab(&bed.fixture, "Take 1"), tab(&bed.fixture, "Take 2"));
+    let before = bed.workspace.borrow().layout().clone();
+    bed.fixture.drag(&first, Vec2::new(second.rect.right() - first.rect.center().x - 2.0, 0.0)).settle();
+    assert!(bed.events.borrow().contains(&DockEvent::DocumentMoved { panel: TAKES, document: 3, index: 1 }));
+    assert_eq!(bed.workspace.borrow().layout(), &before);
 }
 
 /// The keyboard moves a document tab within its panel's run, also at the run's edge beside another panel's run, and
