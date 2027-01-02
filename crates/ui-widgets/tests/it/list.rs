@@ -4941,10 +4941,11 @@ fn shift_enter_on_an_untouched_name_selects_it_again() {
     assert_eq!(renamed(&seen), ["Cover"], "typing replaces the whole name");
 }
 
-/// The reason for a refused name shows at the rename field while the name is typed and after Enter, and goes with the
-/// next name that the check takes.
+/// The reason for a refused name shows at the rename field while the name is typed, after a click in the field and after
+/// Enter. It goes with the next name that the check takes and comes back with the next refused one.
 #[trial]
 fn the_reason_for_a_refused_name_shows_while_it_is_typed_and_after_enter() {
+    use craft_ui::testing::focus::egui_focused;
     use egui::{Key, Modifiers};
     const REASON: &str = "This name is taken.";
     let mut fixture = Fixture::new(|ui| {
@@ -4953,16 +4954,23 @@ fn the_reason_for_a_refused_name_shows_while_it_is_typed_and_after_enter() {
         let _ = list.show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
     });
     fixture.room(Vec2::new(300.0, 200.0)).settle();
+    let row = fixture.by_label(NAMES[0]).expect("the first row shows").rect.center();
     request_rename(fixture.ctx(), list_id(), &0_usize);
     fixture.settle();
+    let field = egui_focused(fixture.ctx()).expect("the rename field takes the focus");
     let reasons = |fixture: &Fixture| fixture.texts().iter().filter(|run| run.text == REASON).count();
     assert_eq!(reasons(&fixture), 0, "the name that the row has is not refused");
     fixture.type_text("Taken").settle();
     assert_eq!(reasons(&fixture), 1, "the refused name is typed");
+    fixture.click_at(row).settle();
+    assert_eq!(egui_focused(fixture.ctx()), Some(field), "the click is in the field");
+    assert_eq!(reasons(&fixture), 1, "a click in the field leaves the reason at it");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(reasons(&fixture), 1, "Enter keeps the field open and the reason at it");
     fixture.key(Key::A, Modifiers::COMMAND).type_text("Free").settle();
     assert_eq!(reasons(&fixture), 0, "the check takes the next name");
+    fixture.click_at(row).key(Key::A, Modifiers::COMMAND).type_text("Taken").settle();
+    assert_eq!(reasons(&fixture), 1, "the refused name is typed again after a click in the field");
 }
 
 /// Every Enter in a rename field is the rename's, also one that leaves the field open: on a refused name, or with Shift.

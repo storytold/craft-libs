@@ -48,7 +48,7 @@ use crate::runtime::access::{Access, Name};
 use crate::runtime::cursor::PointerExtent;
 use crate::runtime::egui::memory as store;
 use crate::runtime::egui::{areas, pass, repaint};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::{self, sub};
 use crate::runtime::motion;
 use crate::runtime::pass_state;
@@ -374,6 +374,17 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
 /// component's tooltip, none of its pipeline. On the response of a component, it has a timer and a layer apart from those
 /// of the component's own tooltip, and text typed into the component does not hide it.
 pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
+    attach_pressed(response, tooltip, crate::runtime::egui::response::is_pressed(response));
+}
+
+/// Shows `reason`, why the value of the field of `response` is refused, at once and for as long as the caller attaches it
+/// and the pointer or the keyboard is on the field. A press on the field, as one that moves the caret, does not dismiss it.
+pub(crate) fn attach_reason(response: &egui::Response, reason: Label) {
+    attach_pressed(response, &TooltipSpec::new(reason).when(TooltipWhen::Now).into(), false);
+}
+
+/// [`attach`], with `pressed` for whether a press on the response dismisses the tooltip in this pass.
+fn attach_pressed(response: &egui::Response, tooltip: &Tooltip, pressed: bool) {
     let ctx = &response.ctx;
     let Some(env) = Env::root_of(ctx) else { return };
     memory::register_owner(ctx, response.id);
@@ -393,7 +404,7 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
         at_pointer: false,
         wants_input: response.hovered() || response.has_focus(),
         pointer_on: response.hovered(),
-        pressed: crate::runtime::egui::response::is_pressed(response),
+        pressed,
         typing: false,
         validity: false,
         opened: false,

@@ -754,8 +754,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The open list refuses a name that another preset has and shows the reason at the field. In Print, a new name from the
   list that the app's `check_name` refuses files no event, and the reason shows under the preset row.
 - The reason that a list's rename check gives for a refused name shows at the field while the name is typed and after
-  Enter, in every list and grid with such a check. Before, typing hid it. A tooltip from `tooltip::attach` has a
-  timer and a layer apart from those of the component's own tooltip.
+  Enter, in every list and grid with such a check, and a click in the field leaves it there. Before, typing hid it. A
+  tooltip from `tooltip::attach` has a timer and a layer apart from those of the component's own tooltip.
 - Save for Web, Save Settings… in its menu included, refuses a listed name that differs only in the case of an accented
   letter. Before, it filed the event.
 - In a `HostedParamDialog` and in Print, a preset can take the name of a group in the list. Before, New… and Rename… of a
