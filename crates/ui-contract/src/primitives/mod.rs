@@ -81,7 +81,7 @@ pub use svg_set::{AppIconNames, AppIcons, CatalogDrawing, app_icon_names, check_
 pub use text::{ChordText, HAlign, LayoutRun, LeastLayout, ReadingMeasure, Span, TextLayout, TextRun, Wrap};
 pub use text_input::{
     Completer, Completion, EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp, LineBreak, LineBreaks, SubmitKey, TabKey,
-    TextKey, TextOptions,
+    TextKey, TextOptions, WheelSteps,
 };
 pub use textures::TextureCache;
 pub use tool::ToolIcon;

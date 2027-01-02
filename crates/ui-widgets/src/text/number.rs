@@ -18,7 +18,7 @@ use crate::contract::{
     Validity, WordSetCx as _, announce,
 };
 use crate::form::slider_field::parts_name;
-use crate::primitives::{HAlign, PaintShape, TextOptions, TextRun};
+use crate::primitives::{HAlign, PaintShape, TextOptions, TextRun, WheelSteps};
 use crate::runtime::env::WheelScope;
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
 use crate::runtime::focus::FocusRequest;
@@ -311,7 +311,8 @@ const PRESETS: PartKey = PartKey::new("presets");
 /// The chevron that opens the popup slider.
 const SLIDER: PartKey = PartKey::new("slider");
 
-/// The step halves, whose press applies a typed draft first on a field that commits typed text (`commit_typed`).
+/// The step halves, whose press applies a typed draft first on a plain field and on one that commits typed text
+/// (`commit_typed`).
 const STEP_HALVES: &[PartKey] = &[NumberField::STEP_UP, NumberField::STEP_DOWN];
 
 /// The role of a split-fraction face's whole part, and of its text in edit.
@@ -1894,12 +1895,33 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
     }
 
+    /// Whether the wheel steps by whole numbers inside the whole bounds of a whole-only popup slider.
+    fn wheel_whole_popup(&self) -> bool {
+        self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals && self.stepper.is_none()
+    }
+
+    /// The step of one wheel notch.
+    fn wheel_step(&self, rule: &Rule) -> f64 {
+        if self.wheel_whole_popup() { whole_step(rule.step) } else { rule.step }
+    }
+
+    /// The wheel motion that steps the value in a wheel scope.
+    fn wheel_steps(&self, scope: WheelScope, rule: &Rule) -> WheelSteps {
+        if scope == WheelScope::Bar {
+            WheelSteps::Bar { step: self.wheel_step(rule) }
+        } else if self.proportional_wheel && !self.whole_steps && !self.whole_only && self.stepper.is_none() {
+            WheelSteps::Turns
+        } else {
+            WheelSteps::Notches
+        }
+    }
+
     fn wheel_move(&mut self, cx: &mut Cx<'_, Self>, rule: &Rule, fine_shows: bool, refused: bool) {
         // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
         // Elsewhere part notches add up across the gesture's shares, and point scroll counts in notches.
-        let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
-        let proportional =
-            self.proportional_wheel && wheel_rule == WheelRule::Scaled && !self.whole_steps && !self.whole_only && self.stepper.is_none();
+        let wheel_steps = self.wheel_steps(cx.env.wheel(), rule);
+        let wheel_rule = if matches!(wheel_steps, WheelSteps::Bar { .. }) { WheelRule::Bar } else { WheelRule::Scaled };
+        let proportional = wheel_steps == WheelSteps::Turns;
         let wheel = if wheel_rule == WheelRule::Scaled && !refused && !proportional { cx.take_value_wheel() } else { cx.take_wheel() };
         if let Some(wheel) = wheel {
             // `wheel_run` commits the running run on both phases: a new gesture can start in the pass the last one ends.
@@ -1912,9 +1934,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             let pending = if drafting { self.drafted.or_else(|| self.pending_number(cx)) } else { None };
             let from = pending.or_else(|| self.shown_number(cx.value())).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };
-            let whole_popup = self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals && self.stepper.is_none();
+            let whole_popup = self.wheel_whole_popup();
             let (low, high) = if whole_popup { whole_bounds(rule.low, rule.high, self.scale) } else { (rule.low, rule.high) };
-            let step = if whole_popup { whole_step(rule.step) } else { rule.step };
+            let step = self.wheel_step(rule);
             let fine_step = if whole_popup {
                 (step / LARGE_STEPS).round().max(1.0)
             } else if self.stepper.is_none() && !proportional && !self.stores_offset(step / LARGE_STEPS) {
@@ -1964,7 +1986,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 }),
                 None if proportional => {
                     let mut next = from;
-                    for (turns, shift) in cx.field_wheel_turns(&wheel, 3.0) {
+                    for (turns, shift) in cx.field_wheel_turns(&wheel, WheelSteps::PAGE_LINES) {
                         next = rule.settle(next + turns * if shift { fine_step } else { step });
                     }
                     (next != from).then(|| self.store_landing(next)).and_then(|next| self.write_number(next)).map(V::of_number)
@@ -2424,10 +2446,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
-        self.options.steps_value = self.dialog_step_keys || (self.presets.is_none() && self.popup_slider.is_none());
+        let popups = self.presets.is_some() || self.popup_slider.is_some();
+        self.options.steps_value = self.dialog_step_keys || !popups;
         // Rejection mode also waits to parse the draft until it commits, including valid whole numbers.
         self.options.commit_before_step = self.commit_typed || (self.whole_only && self.reject_fractional_typing);
-        self.options.commit_before_arrow_step = self.step_from_typed;
+        // `dialog_step_keys` is about keys: with a popup the wheel and the step halves step the applied value.
+        self.options.commit_before_arrow_step = self.step_from_typed || (self.dialog_step_keys && popups);
+        self.options.wheel_steps = self.wheel_steps(cx.env.wheel(), &self.rule());
         self.options.step_parts = STEP_HALVES;
         // A refused letter goes before it reaches the text, so it neither replaces the selection nor moves the caret.
         let refuses_letters = self.refuse_letters || self.codec.as_ref().is_some_and(NumberCodec::refuses_letters);
@@ -2664,9 +2689,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let units = tenth * 10f64.powi(decimals as i32);
         let tenth_shows = decimals >= decimals_for_step(tenth) && (units >= 1.0 - f64::from(f32::EPSILON) || self.stepper.is_some());
         let fine_shows = !self.whole_steps && if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { tenth_shows };
-        // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
-        // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
-        let refused = self.options.commit_before_step && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
+        // A plain field and one that commits typed text apply the draft before a wheel notch or a press on a half (the
+        // text part does it in this pass); a draft that does not parse stays, and neither changes the value under it, as
+        // the keys do not.
+        let plain = self.options.steps_value && !self.options.commit_before_arrow_step && !self.applies_on_commit;
+        let refused = (self.options.commit_before_step || plain) && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
         // A press on a half steps in the pass it goes down; while it is held the steps due since the last pass
         // repeat, from the press's own start time and the pass's time, so a rerun pass (no time elapsed) steps none.
         for (key, notches) in [(NumberField::STEP_UP, 1), (NumberField::STEP_DOWN, -1)] {

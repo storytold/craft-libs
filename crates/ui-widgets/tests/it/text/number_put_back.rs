@@ -85,6 +85,26 @@ fn escape_during_a_wheel_run_puts_the_value_back() {
     }
 }
 
+/// The notches left in a wheel gesture whose run Escape canceled do not apply a sum typed after the Escape; a notch of
+/// the next gesture applies it and steps from it.
+#[trial]
+fn a_canceled_wheel_gesture_leaves_a_typed_sum_open() {
+    let (mut fixture, value, _) = focused_field(RootEnv::new(), NumberLook::default());
+    fixture.frame(vec![wheel_lines(1.0)]);
+    assert!(value.get() > Some(START), "the notch moved the value: {:?}", value.get());
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame(vec![Event::Text("30+10".into())]);
+    assert_eq!(value.get(), Some(START), "the sum waits in the draft");
+
+    fixture.frame(vec![wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(value.get(), Some(START), "the rest of the canceled gesture leaves the sum open");
+    fixture.frame(vec![wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(value.get(), Some(41.0), "the next gesture steps from the sum");
+}
+
 /// Momentum that resumes a trackpad swipe after Escape canceled its run changes nothing.
 #[trial]
 fn momentum_after_escape_changes_nothing() {
