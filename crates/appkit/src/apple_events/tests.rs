@@ -32,14 +32,13 @@ fn list(items: &[&NSAppleEventDescriptor]) -> Retained<NSAppleEventDescriptor> {
     list
 }
 
-/// A `'bmrk'` descriptor holding the bookmark data of `file`, which records the file's resource identifier, as the
-/// bookmark of a file opened from Finder does.
+/// A `'bmrk'` descriptor that explicitly requests the file's resource identifier. Which keys Finder supplies
+/// must be checked separately on events from Finder.
 fn bookmark(file: &Path) -> Retained<NSAppleEventDescriptor> {
     bookmark_data(file, true)
 }
 
-/// A `'bmrk'` descriptor holding the bookmark data of `file`. With `identifier`, the data records the file's resource
-/// identifier; without it, the data records no identifier at all.
+/// Build a bookmark with or without requesting the file's resource identifier from Foundation.
 fn bookmark_data(file: &Path, identifier: bool) -> Retained<NSAppleEventDescriptor> {
     let url = NSURL::fileURLWithPath(&NSString::from_str(file.to_str().expect("test paths are UTF-8")));
     // SAFETY: NSURLFileResourceIdentifierKey is an immutable NSString constant that Foundation initializes before any

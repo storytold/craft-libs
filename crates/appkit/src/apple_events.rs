@@ -132,13 +132,12 @@ define_class!(
         // SAFETY: Apple-event selectors take two NSAppleEventDescriptor objects and return void.
         #[unsafe(method(quitApplication:withReplyEvent:))]
         fn quit(&self, _event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
-            // A synchronous file chooser runs a nested AppKit loop. End it so the queued normal-exit request can
-            // reach the UI loop.
+            // Queue first so delivery does not depend on returning from the file chooser's nested loop.
+            self.ivars().push(AppleEvent::Quit);
             let app = NSApplication::sharedApplication(self.mtm());
             if app.modalWindow().is_some() {
                 app.abortModal();
             }
-            self.ivars().push(AppleEvent::Quit);
         }
     }
 );
