@@ -38,6 +38,8 @@ pub struct Span<'a> {
     pub role: Option<TypeRole>,
     /// Drawn in the ink of this tone; `muted`, `shortcut` and `link` go before it.
     pub tone: Option<Tone>,
+    /// Drawn in the accent itself, for a sign and not for words; before `tone`.
+    pub accent: bool,
 }
 
 impl<'a> Span<'a> {
@@ -59,6 +61,7 @@ impl<'a> Span<'a> {
             flag: None,
             role: None,
             tone: None,
+            accent: false,
         }
     }
 

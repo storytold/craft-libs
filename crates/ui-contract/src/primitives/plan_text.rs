@@ -30,6 +30,9 @@ pub struct SpanPaint {
     pub flag: Option<Tone>,
     /// Drawn in the ink of this tone: `Accent`, `Warn`, `Bad`. The muted and the faint colour and that of a link go before it.
     pub tone: Option<Tone>,
+    /// Drawn in the accent itself, which is for signs: a bullet, a tick. It need not read as a text does, so words take
+    /// [`Tone::Accent`]. It goes before `tone`, and the muted and the faint colour and that of a link before it.
+    pub accent: bool,
     /// On the soft fill of this tone: a name of a file, a label within a line.
     pub background: Option<Tone>,
     /// With a dotted line under it in the ink of this tone: a word that has an explanation.
@@ -107,6 +110,13 @@ impl SpanPaint {
     #[must_use]
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = Some(tone);
+        self
+    }
+
+    /// A sign in the accent: a bullet, a tick.
+    #[must_use]
+    pub fn accent(mut self) -> Self {
+        self.accent = true;
         self
     }
 
@@ -242,7 +252,7 @@ impl<'a> PlanText<'a> {
 }
 
 fn plan_span(span: &TextSpan, paint: SpanPaint) -> Span<'_> {
-    let SpanPaint { muted, shortcut, highlight, underline, strikethrough, link, flag, tone, background: _, dotted: _ } = paint;
+    let SpanPaint { muted, shortcut, highlight, underline, strikethrough, link, flag, tone, accent, background: _, dotted: _ } = paint;
     Span {
         text: Cow::Borrowed(&span.text),
         italic: span.italic,
@@ -259,5 +269,6 @@ fn plan_span(span: &TextSpan, paint: SpanPaint) -> Span<'_> {
         flag,
         role: span.role,
         tone,
+        accent,
     }
 }

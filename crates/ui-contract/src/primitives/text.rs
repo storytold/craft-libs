@@ -319,6 +319,7 @@ impl Span<'_> {
             flag: self.flag,
             role: self.role,
             tone: self.tone,
+            accent: self.accent,
         }
     }
 }
@@ -767,6 +768,7 @@ impl LayoutQuery<'_> {
                 flag: span.flag,
                 role: span.role,
                 tone: span.tone,
+                accent: span.accent,
             })
             .collect();
         LayoutKey {
@@ -1098,6 +1100,8 @@ impl TextRun<'_> {
                 to_color(text.faint)
             } else if span.link {
                 self.link_color.unwrap_or(base)
+            } else if span.accent {
+                to_color(env.tokens.color.accent.indicator)
             } else {
                 span.tone.map_or(base, |tone| to_color(tone.ink(env.tokens)))
             };
