@@ -8,7 +8,7 @@ mod loader;
 mod store;
 mod words;
 
-pub use limits::{MAX_TEXTURE, fit_image, reduce_image, texture_factor, texture_side};
+pub use limits::{MAX_TEXTURE, average_image, fit_image, reduce_image, texture_factor, texture_side};
 pub use loader::{LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, TextureLoader};
 pub use store::{
     CachedTexture, Revision, Serials, TextureBudget, TextureKey, TextureLedger, TextureState, TextureStatistics, TextureStore, TextureStoreOptions,

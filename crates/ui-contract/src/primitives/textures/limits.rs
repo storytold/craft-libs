@@ -1,5 +1,5 @@
 //! The device texture limit in one place: the largest side a texture may have, how much a large image is reduced
-//! to fit it, and `fit_image` for any image past the limit.
+//! to fit it, and `fit_image` for any image past the limit. `average_image` reduces an image to any smaller size.
 
 use craft_behavior::PixelSize;
 use egui::{Color32, ColorImage, Context};
@@ -53,6 +53,52 @@ pub fn reduce_image(image: &ColorImage, factor: u32) -> ColorImage {
         }
     }
     ColorImage::new([rw, rh], pixels)
+}
+
+/// `image` reduced to `size` texels, each the average of the area of `image` it covers, in premultiplied values: for a
+/// picture drawn smaller than it is, since a texture has no mipmaps. A side is never enlarged and is at least one
+/// texel. An image without pixels is returned unchanged.
+pub fn average_image(image: &ColorImage, size: [usize; 2]) -> ColorImage {
+    let [width, height] = image.size;
+    let (to_width, to_height) = (size[0].clamp(1, width.max(1)), size[1].clamp(1, height.max(1)));
+    let whole = width > 0 && height > 0 && width.checked_mul(height) == Some(image.pixels.len());
+    if !whole || [to_width, to_height] == image.size {
+        return image.clone();
+    }
+    let (across, down) = (spans(width, to_width), spans(height, to_height));
+    let area = (width as f64 / to_width as f64) * (height as f64 / to_height as f64);
+    let mut pixels = Vec::with_capacity(to_width * to_height);
+    let mut sums = vec![[0.0_f64; 4]; to_width];
+    for rows in &down {
+        sums.fill([0.0; 4]);
+        for &(y, tall) in rows {
+            let line = &image.pixels[y * width..(y + 1) * width];
+            for (sum, columns) in sums.iter_mut().zip(&across) {
+                for &(x, wide) in columns {
+                    for (total, channel) in sum.iter_mut().zip(line[x].to_array()) {
+                        *total += f64::from(channel) * tall * wide;
+                    }
+                }
+            }
+        }
+        pixels.extend(sums.iter().map(|sum| {
+            let [r, g, b, a] = sum.map(|total| (total / area).round() as u8);
+            Color32::from_rgba_premultiplied(r, g, b, a)
+        }));
+    }
+    ColorImage::new([to_width, to_height], pixels)
+}
+
+/// For each of `to` equal parts of a line of `from` pixels, the pixels it covers and how much of each.
+fn spans(from: usize, to: usize) -> Vec<Vec<(usize, f64)>> {
+    let step = from as f64 / to as f64;
+    (0..to)
+        .map(|part| {
+            let (start, end) = (part as f64 * step, (part + 1) as f64 * step);
+            let covered = |at: usize| end.min((at + 1) as f64) - start.max(at as f64);
+            (start as usize..from.min(end.ceil() as usize)).map(|at| (at, covered(at))).filter(|(_, share)| *share > 0.0).collect()
+        })
+        .collect()
 }
 
 /// An image size in texels, saturating.

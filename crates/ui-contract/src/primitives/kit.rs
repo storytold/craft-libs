@@ -1276,6 +1276,13 @@ impl ContentPainterCx<'_> {
         self.ppp()
     }
 
+    /// How much the context enlarges the painter's layer, rounded up to a power of two; 1 for a layer with no transform.
+    /// A picture made for the device pixels it covers multiplies its size by it. A memoized view runs again when it
+    /// changes.
+    pub fn layer_step(&self) -> f32 {
+        crate::runtime::egui::areas::layer_step(self.painter.ctx(), self.painter.layer_id())
+    }
+
     /// Paints a swath `width` points wide along `points` in the text-selection fill; see [`swath`].
     pub fn swath(&self, points: &[Pos2], width: f32) {
         self.painter.extend(swath(self.tokens, points, width));
