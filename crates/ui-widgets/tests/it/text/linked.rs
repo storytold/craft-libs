@@ -271,7 +271,9 @@ fn a_pair_has_its_own_values_while_a_field_is_empty() {
                     // A number typed into a mixed field applies on Enter only.
                     let Mixed::Same(Some(own)) = start[at] else { continue };
                     let case = format!("{layout:?}, {mode:?}, field {i}, {start:?}");
-                    fixture.click(field).key(Key::A, Modifiers::COMMAND);
+                    // In a row, the caption of a percentage view lies in its field, where a click does not start to type.
+                    fixture.access(AccessActionKind::Focus, field).settle();
+                    fixture.key(Key::A, Modifiers::COMMAND);
                     for typed in [5.0, own] {
                         fixture.type_text(&typed.to_string()).settle();
                         let parts = values.get();

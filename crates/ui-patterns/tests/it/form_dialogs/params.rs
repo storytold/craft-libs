@@ -2006,7 +2006,7 @@ fn escape_in_a_number_row_gives_its_number_back() {
         let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
         fixture.click(&field).settle();
         fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
-        assert_ne!(values.borrow().number("row"), Some(START), "{kind}: the typed number applies");
+        assert_eq!(values.borrow().number("row"), Some(7.0), "{kind}: the typed number applies");
         fixture.key(Key::Escape, Modifiers::NONE).settle();
         assert_eq!(values.borrow().number("row"), Some(START), "{kind}: the row has its number from before the typing");
         let given = log.borrow().last().and_then(EditEvent::landed).and_then(|fields| fields.number("row"));
@@ -2029,7 +2029,7 @@ fn a_number_row_left_empty_keeps_its_number_and_cancels_its_edit() {
             let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
             fixture.click(&field).settle();
             fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
-            assert_ne!(held(), Some(START), "{case}: the typed number applies");
+            assert_eq!(held(), Some(7.0), "{case}: the typed number applies");
 
             let (deletion, leave) = (key_press(Key::Backspace, Modifiers::NONE), key_press(leave, Modifiers::NONE));
             if one_frame {
@@ -2049,16 +2049,21 @@ fn a_number_row_left_empty_keeps_its_number_and_cancels_its_edit() {
     }
 }
 
-/// A range row stores a typed number at its decimals. Deleting the typed text restores every digit of the number
-/// from before the edit, including digits the row does not show. The cancel event gives back that number.
+/// A range row with a number of decimals applies a typed number when the edit ends. An edit that ends without a number
+/// leaves the row its own one with every digit, including digits that the row does not show.
 #[trial]
-fn a_range_row_left_empty_has_every_digit_of_its_number_again() {
+fn a_range_row_keeps_every_digit_of_its_number_without_a_typed_one() {
     let range = || Param::new("row", "Row", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear));
-    let numbers = [(2, FieldValue::Number(72.345)), (0, FieldValue::Number(72.345)), (0, FieldValue::Int(72))];
-    for (places, start) in numbers {
+    let press = |key| key_press(key, Modifiers::NONE);
+    let endings = [
+        ("the deletion, then Enter", vec![vec![press(Key::Backspace)], vec![press(Key::Enter)]]),
+        ("the deletion and Enter in one frame", vec![vec![press(Key::Backspace), press(Key::Enter)]]),
+        ("Escape", vec![vec![press(Key::Escape)]]),
+    ];
+    for (places, start) in [(2, FieldValue::Number(72.345)), (0, FieldValue::Number(72.345)), (0, FieldValue::Int(72))] {
         for (kind, param) in [("a slider", range()), ("a popup slider", range().popup_slider())] {
-            for one_frame in [false, true] {
-                let case = format!("{kind} of {places} decimals at {start:?}, the deletion in the same frame: {one_frame}");
+            for (ending, frames) in &endings {
+                let case = format!("{kind} of {places} decimals at {start:?}, {ending}");
                 let values = Rc::new(RefCell::new(DialogFields::new()));
                 values.borrow_mut().set("row", start.clone());
                 let (mut fixture, log) = logged_rows(vec![param.clone().decimals(places)], &values, false);
@@ -2066,41 +2071,44 @@ fn a_range_row_left_empty_has_every_digit_of_its_number_again() {
                 let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
                 fixture.click(&field).settle();
                 fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
-                assert_eq!(values.borrow().number("row"), Some(7.0), "{case}: the typed number applies");
+                assert!(fixture.texts().iter().any(|text| text.text == "7"), "{case}: the field shows the typed text");
+                assert_eq!(held(), Some(start.clone()), "{case}: the typed number does not apply yet");
 
-                let (deletion, enter) = (key_press(Key::Backspace, Modifiers::NONE), key_press(Key::Enter, Modifiers::NONE));
-                if one_frame {
-                    fixture.frame(vec![deletion, enter]);
-                } else {
-                    fixture.frame(vec![deletion]).frame(vec![enter]);
+                for events in frames {
+                    fixture.frame(events.clone());
                 }
                 fixture.settle();
-                assert_eq!(held(), Some(start.clone()), "{case}: the row has its number again");
-                let given = log.borrow().last().and_then(EditEvent::landed).and_then(|fields| fields.get("row").cloned());
-                assert_eq!(given, Some(start.clone()), "{case}: the cancel gives that number");
+                assert_eq!(held(), Some(start.clone()), "{case}: the row has its number");
+                let log = log.borrow();
+                let other = log.iter().filter_map(EditEvent::landed).find(|fields| fields.get("row") != Some(&start));
+                assert!(other.is_none(), "{case}: an event gives another number: {other:?}");
             }
         }
     }
 }
 
-/// Escape in an inline range field restores every digit of the number from before the edit, including digits the row
-/// does not show.
+/// Escape during a drag of a range row's slider restores every digit of the number from before the drag, including
+/// digits that the row does not show. The cancel event gives back that number.
 #[trial]
-fn escape_in_a_range_row_gives_every_digit_of_its_number_back() {
+fn a_canceled_drag_of_a_range_row_gives_every_digit_of_its_number_back() {
     let start = FieldValue::Number(72.345);
     for places in [0, 2] {
         let values = Rc::new(RefCell::new(DialogFields::new()));
         values.borrow_mut().set("row", start.clone());
         let param = Param::new("row", "Row", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).decimals(places);
         let (mut fixture, log) = logged_rows(vec![param], &values, false);
-        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
-        fixture.click(&field).settle();
-        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
-        assert_eq!(values.borrow().number("row"), Some(7.0), "{places} decimals: the typed number applies");
+        let held = || values.borrow().get("row").cloned();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the row's slider").center();
+        let by = Vec2::new(40.0, 0.0);
+        fixture.drag_hold_at(slider, by);
+        assert!(held().is_some_and(|number| number != start), "{places} decimals: the drag changes the number: {:?}", held());
+
         fixture.key(Key::Escape, Modifiers::NONE).settle();
-        assert_eq!(values.borrow().get("row"), Some(&start), "{places} decimals: the row has its number again");
+        assert_eq!(held(), Some(start.clone()), "{places} decimals: the row has its number again");
         let given = log.borrow().last().and_then(EditEvent::landed).and_then(|fields| fields.get("row").cloned());
         assert_eq!(given, Some(start.clone()), "{places} decimals: the cancel gives that number");
+        fixture.release_at(slider + by);
+        assert_eq!(held(), Some(start.clone()), "{places} decimals: the release keeps that number");
     }
 }
 

@@ -348,11 +348,14 @@ fn field_at_its_end(ui: &mut Ui, value: Bind<'_, Option<f64>>) -> NumberOutput {
     NumberField::new("Opacity", value).id_salt("opacity").range(0.0..=START).step_arrows(StepArrows::Leading).presets(&presets).show(ui)
 }
 
+/// An edit of the field that has the given id.
+type FieldEdit = fn(&mut Fixture, Id);
+
 /// A set number, a step and a picked preset go to both numbers of a pair, also where the field has that number already.
 /// The deleted text ends with them, so the Enter that follows changes nothing.
 #[trial]
 fn an_edit_to_the_same_number_ends_an_empty_field() {
-    let edits: [(&str, fn(&mut Fixture, Id)); _] = [
+    let edits: [(&str, FieldEdit); _] = [
         ("a set number", |fixture, _| act(fixture, AccessActionKind::SetValue(START))),
         ("an assistive step", |fixture, _| act(fixture, AccessActionKind::Increment)),
         ("a step half", |fixture, id| {

@@ -34,8 +34,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The Opacity of a color row, the cells of a grid row, the fields of a point row and an optional number keep their
   number too when they are left empty. Before, they kept the deleted number when the deletion and Enter arrived in
   the same frame.
-- A deleted text, a canceled edit and `before` of the events of a range row of `ParamRows` give the number from before
-  the edit with every digit. Before, it was rounded to the row's decimals.
+- A canceled drag of a range row of `ParamRows`, and `before` of the row's events, give the number from before the edit
+  with every digit. Before, it was rounded to the row's decimals.
 - `empty_draft` of `NumberOutput`, `SliderFieldOutput`, `LinkedOutput` and `StrokeEditorOutput` says that the user
   deleted the text of a field and has not typed a number in its place. The `Update` of that pass has the number from
   before the typing. An app that writes each `Update` to several items reads the flag and gives each item its own number
