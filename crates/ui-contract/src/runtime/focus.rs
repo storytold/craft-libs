@@ -1663,10 +1663,14 @@ fn widget_now(ctx: &Context, id: Id) -> Option<egui::WidgetRect> {
     egui_focus::drawn_widget(ctx, id).or_else(|| egui_focus::last_widget(ctx, id))
 }
 
-/// Whether the egui widget `id` shows in `view`, in the layer of the component `owner`.
+/// Whether the egui widget `id` shows in `view`, in the layer of the component `owner`: the middle of what shows of it does, so
+/// a widget beside `view` that reaches into it is not there.
 pub(crate) fn is_drawn_over(ctx: &Context, id: Id, owner: Id, view: egui::Rect) -> bool {
     let (widget, owner) = (widget_now(ctx, id), widget_now(ctx, owner));
-    widget.zip(owner).is_some_and(|(widget, owner)| widget.layer_id == owner.layer_id && view.intersects(widget.rect))
+    widget.zip(owner).is_some_and(|(widget, owner)| {
+        let shown = widget.interact_rect;
+        widget.layer_id == owner.layer_id && shown.is_positive() && view.contains(shown.center())
+    })
 }
 
 /// Whether the egui widget `id`, which had the focus, is drawn no more, and nothing else has the focus.

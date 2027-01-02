@@ -117,7 +117,7 @@ mod press;
 mod rename;
 mod retained;
 mod reveal;
-mod window;
+pub(crate) mod window;
 pub use window::PlaceholderRow;
 pub(super) use window::paint_bubble;
 

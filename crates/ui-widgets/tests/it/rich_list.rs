@@ -1020,6 +1020,66 @@ fn page_keys_go_on_from_a_control_that_leaves_the_view() {
     }
 }
 
+/// A page key on an egui widget of the app is the list's only where the widget lies over the messages, in the same layer, and
+/// neither it nor anything else the app draws takes the key.
+#[trial]
+fn a_page_key_on_an_egui_widget_turns_the_list_it_lies_over() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Widget {
+        Over,
+        OverAndTakesIt,
+        OverAndAnotherTakesIt,
+        /// A field under the list that reaches a little way into it.
+        Below,
+        Beside,
+        InPopup,
+    }
+    for widget in [Widget::Over, Widget::OverAndTakesIt, Widget::OverAndAnotherTakesIt, Widget::Below, Widget::Beside, Widget::InPopup] {
+        for key in [Key::PageDown, Key::PageUp] {
+            let (mut rig, jobs) = read_list(RichListState::new(), 300);
+            rig.state.reveal(150, RevealAlign::Start);
+            rig.finish(&jobs);
+            let Rig { frames, rows, state, .. } = &mut rig;
+            let view = Rect::from_min_size(ORIGIN, VIEW);
+            let rect = match widget {
+                Widget::Below => Rect::from_min_size(view.left_bottom() - vec2(0.0, 6.0), vec2(VIEW.x, 60.0)),
+                Widget::Beside => Rect::from_min_size(view.right_top() + vec2(4.0, 60.0), vec2(60.0, 24.0)),
+                _ => Rect::from_min_size(ORIGIN + vec2(20.0, 60.0), vec2(60.0, 24.0)),
+            };
+            let mut show = |events: Vec<Event>| {
+                frames.frame(events, |ui: &mut Ui| {
+                    in_region(ui, view, |ui| {
+                        let _ = RichList::new("Messages", &mut *state).show_rows(ui, &*rows, |_, row: PlanRow<'_>| row);
+                    });
+                    let own = |ui: &mut Ui| {
+                        let shown = ui.put(rect, egui::Button::new("Open"));
+                        shown.request_focus();
+                        if widget == Widget::OverAndTakesIt {
+                            ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+                        }
+                    };
+                    if widget == Widget::InPopup {
+                        egui::Area::new(Id::unique("popup")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), own);
+                    } else {
+                        own(ui);
+                    }
+                    if widget == Widget::OverAndAnotherTakesIt {
+                        ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+                    }
+                });
+                state.list().offset()
+            };
+            (0..3).for_each(|_| _ = show(Vec::new()));
+            let before = show(Vec::new());
+            show(vec![input::key_press(key, Modifiers::NONE)]);
+            let after = (0..4).map(|_| show(Vec::new())).last().expect("frames were shown");
+            let turns = if key == Key::PageDown { after > before + 100.0 } else { after < before - 100.0 };
+            let (turned, stays) = (widget == Widget::Over && turns, widget != Widget::Over && after == before);
+            assert!(turned || stays, "{widget:?}, {key:?}: from {before} to {after}");
+        }
+    }
+}
+
 /// End comes to a message that waits for its font and has no room yet: assistive technology has the focus somewhere in the
 /// list until then, and at the message as soon as it is there.
 #[trial]

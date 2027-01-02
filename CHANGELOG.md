@@ -134,7 +134,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A list says to assistive technology that it scrolls, and scrolls by a page or to an offset when it is asked to.
 - Page Up and Page Down on a control in a row of a list with rows of any height (`RichList`) scroll by a page, and the focus
   stays on the control. Before, the focus went to the list and mostly nothing moved. So do they on an egui widget that the app
-  draws over the rows by itself: an app that turned the page for those has to stop that.
+  draws over the rows by itself, in the list's layer and with its middle in the rows: an app that turned the page for those has
+  to stop that, or take the key from egui's input.
 - The first arrow or page key in such a list goes on from the rows in view, and not from the start or the end of the list. Home
   and End go there as before, and so does every other collection. While the current row waits for a font the list has the
   focus for assistive technology.

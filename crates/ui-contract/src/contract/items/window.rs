@@ -18,8 +18,8 @@ use crate::fonts::on_demand;
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::egui::{alloc, child, repaint};
 use crate::runtime::env::{Env, EnvView};
-use crate::runtime::memory::MemoryStage;
-use crate::runtime::{focus, frame, keys, layout_memory, motion, pointer};
+use crate::runtime::memory::{self, MemoryStage};
+use crate::runtime::{focus, frame, keys, layout_memory, motion, pass_state, pointer};
 use crate::style::UiTokens;
 use craft_behavior::{
     Arranged, AwaitedFaces, ColumnKey, ContentHash, DisplayOrder, ExtentIndex, ExtentKey, Flow, ItemLayout, ItemSource, ListWindow, MeasuredExtent,
@@ -63,6 +63,36 @@ struct PagedFrom(Option<Id>);
 impl crate::runtime::memory::Resting for PagedFrom {
     fn at_rest(&self) -> bool {
         self.0.is_none()
+    }
+}
+
+/// The collections with a window that this pass showed while an egui widget of the app had the focus, with that widget and the
+/// collection's rows.
+#[derive(Default)]
+pub(crate) struct PageKeys(Vec<(Id, Id, Rect)>);
+
+/// Where the collection `id` keeps its [`PagedFrom`].
+fn paged_slot(id: Id) -> Id {
+    memory::sub(id, "paged from")
+}
+
+/// As the pass ends: each collection whose rows are under the focused egui widget turns its pages in the next pass, by the page
+/// keys that nothing took.
+fn turn_pages(ctx: &Context) {
+    let page = |event: &egui::Event| match event {
+        egui::Event::Key { key: egui::Key::PageUp, pressed: true, modifiers: egui::Modifiers::NONE, .. } => Some(NavMove::PageUp),
+        egui::Event::Key { key: egui::Key::PageDown, pressed: true, modifiers: egui::Modifiers::NONE, .. } => Some(NavMove::PageDown),
+        _ => None,
+    };
+    let over = pass_state::with::<PageKeys, _>(ctx, |keys| std::mem::take(&mut keys.0));
+    let over: Vec<_> = over.into_iter().filter(|(list, widget, rows)| focus::is_drawn_over(ctx, *widget, *list, *rows)).collect();
+    if over.is_empty() {
+        return;
+    }
+    let pages: Vec<_> = keys::unclaimed_events(ctx).iter().filter_map(page).map(|mv| (mv, MoveMods::PLAIN)).collect();
+    for (list, widget, _) in over.into_iter().filter(|_| !pages.is_empty()) {
+        memory::with_session::<PagedFrom, _>(ctx, paged_slot(list), |paged| paged.0 = Some(widget));
+        steps::scroll_owner::queue_moves(ctx, list, pages.clone());
     }
 }
 
@@ -530,32 +560,26 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Page Up and Page Down on an egui widget that the app drew by itself in the `rows` in view, or over them, turn the page, as
-    /// they do on a component in a row: the widget keeps the focus while it is drawn, and then the collection has it. The next
-    /// pass scrolls.
+    /// they do on a component in a row: the widget keeps the focus while it is drawn, and then the collection has it. The keys
+    /// are the widget's first, and those of all the app draws after the collection: what they leave is read as the pass ends
+    /// (`turn_pages`).
     pub(super) fn page_for_widget(&self, core: &mut CxCore<'_>, rows: Rect) {
         if self.window.is_none() {
             return;
         }
-        let (ctx, slot) = (core.ctx.clone(), crate::runtime::memory::sub(core.id, "paged from"));
+        let (ctx, slot) = (core.ctx.clone(), paged_slot(core.id));
         let paged = core.memory.recall_session::<PagedFrom>(slot).0;
         let focused = focus::host_widget(&ctx);
         let is_here = focused.is_some_and(|widget| focus::is_drawn_over(&ctx, widget, core.id, rows));
         if paged.is_some_and(|widget| focus::is_lost(&ctx, widget)) {
             focus::request(&ctx, focus::FocusTarget::Id(core.id));
         }
-        let page = |event: &egui::Event| match event {
-            egui::Event::Key { key: egui::Key::PageUp, pressed: true, modifiers: egui::Modifiers::NONE, .. } => Some(NavMove::PageUp),
-            egui::Event::Key { key: egui::Key::PageDown, pressed: true, modifiers: egui::Modifiers::NONE, .. } => Some(NavMove::PageDown),
-            _ => None,
-        };
-        let pages: Vec<_> =
-            if is_here { keys::unclaimed_events(&ctx).iter().filter_map(page).map(|mv| (mv, MoveMods::PLAIN)).collect() } else { Vec::new() };
-        let from = if pages.is_empty() { paged.filter(|_| is_here && paged == focused) } else { focused };
-        if from != paged {
-            core.memory.keep_session(slot, PagedFrom(from));
+        if paged.is_some() && !(is_here && paged == focused) {
+            core.memory.keep_session(slot, PagedFrom(None));
         }
-        if !pages.is_empty() {
-            steps::scroll_owner::queue_moves(&ctx, core.id, pages);
+        if let Some(widget) = focused {
+            pass_state::with::<PageKeys, _>(&ctx, |keys| keys.0.push((core.id, widget, rows)));
+            frame::register_end_sweep(&ctx, std::any::TypeId::of::<PageKeys>(), turn_pages);
         }
     }
 
