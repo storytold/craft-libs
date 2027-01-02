@@ -24,7 +24,7 @@ const LOADED_BYTES: usize = 512 << 20;
 const LOADED_BYTES_PER_BYTE: usize = 16;
 const LOADED_BYTES_PER_LAYER: usize = 16 << 10;
 const MAX_COUNTED_LAYERS: usize = 65_536;
-/// What a byte of text counts as, loaded or copied ([`held_bytes`]).
+/// What a byte of copied text counts as: what parsing it does (`TEXT` in `cos/read_work.rs`).
 const BYTES_PER_TEXT_BYTE: usize = 8;
 /// Most names a [`Store`] remembers, and the longest: no name this module looks for is longer.
 const MAX_NAMES: usize = 65_536;
