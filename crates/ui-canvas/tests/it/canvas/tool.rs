@@ -1090,6 +1090,10 @@ struct Probe {
     cancel_urls: Vec<String>,
     secondary_presses: usize,
     release_count: usize,
+    /// The document x a point at x = 96 snaps to in the release call, when set.
+    release_snap: Option<f64>,
+    /// The same snap in each drag call, when `release_snap` is set.
+    drag_snaps: Vec<f64>,
     log: Log,
 }
 
@@ -1115,6 +1119,8 @@ impl Probe {
             cancel_urls: Vec::new(),
             secondary_presses: 0,
             release_count: 0,
+            release_snap: None,
+            drag_snaps: Vec::new(),
             log: Rc::clone(log),
         }
     }
@@ -1166,11 +1172,17 @@ impl CanvasTool for Probe {
         self.note("drag");
         self.drags.push((pointer.pos, pointer.time));
         self.space_drags.push(cx.held(craft_keymap::Key::Space));
+        if self.release_snap.is_some() {
+            self.drag_snaps.push(cx.snap_to(Point::new(96.0, 0.0), craft_behavior::geometry::SnapKinds::ALL).x);
+        }
     }
 
-    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
+    fn release(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
         self.note("release");
         self.release_count += 1;
+        if self.release_snap.is_some() {
+            self.release_snap = Some(cx.snap_to(Point::new(96.0, 0.0), craft_behavior::geometry::SnapKinds::ALL).x);
+        }
     }
 
     fn hover(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {
@@ -5699,4 +5711,82 @@ fn a_qualified_region_does_not_steal_a_controls_drag_when_alt_is_pressed_later()
     fixture.move_to(at + Vec2::new(30.0, 20.0)).release_at(at + Vec2::new(30.0, 20.0));
     assert_eq!(fixture.tool().recorder.count(Call::Press), 0);
     assert_ne!(*crop.borrow(), before, "the control that received the ordinary press finishes its drag");
+}
+
+/// Where a point at x = 96 lands in the release call, with a guide at x = 100: a press with no modifiers, then a
+/// button-up carrying `at_release` while `held` is what the window holds in that frame. A button event that names
+/// no modifiers carries the held ones, so a differing button-up names its own.
+fn release_snap_with(held: Modifiers, at_release: Modifiers) -> Option<f64> {
+    let log = Log::default();
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
+    let mut main = Probe::new("main", &log);
+    main.release_snap = Some(0.0);
+    let mut rig = Rig::new(main, &log, Some(Snap::new(Arc::new(targets), SnapOptions::default())));
+    let at = rig.centre();
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    rig.fixture.hold(held).frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: at_release }]);
+    rig.main.borrow().release_snap
+}
+
+// Control is the suspend key on every OS: Ctrl elsewhere, the Control key on macOS.
+#[trial]
+fn a_release_snaps_with_the_modifiers_of_the_button_up() {
+    assert_eq!(release_snap_with(Modifiers::CTRL, Modifiers::SHIFT), Some(100.0), "Control is held but the button-up did not carry it");
+    assert_eq!(release_snap_with(Modifiers::NONE, Modifiers::CTRL), Some(96.0), "Control down at the release suspends snapping");
+}
+
+#[trial]
+fn a_move_delivered_with_the_button_up_snaps_with_its_modifiers() {
+    assert_eq!(move_snaps_with_button_up(false), [100.0], "Control is held but the button-up did not carry it");
+}
+
+#[trial]
+fn a_later_button_up_in_the_pass_keeps_the_move_on_the_gesture_modifiers() {
+    assert_eq!(move_snaps_with_button_up(true), [100.0], "the secondary button came up after the gesture's button");
+}
+
+/// The stand-in's key goes down and the button comes up with Control in the pass that starts the drag: the stand-in is
+/// chosen by the held key, and the selected tool's release at the hand-off snaps with the button-up's modifiers.
+#[trial]
+fn a_hand_off_in_the_pass_of_the_button_up_releases_with_its_modifiers() {
+    let log = Log::default();
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
+    let mut main = Probe::new("main", &log);
+    main.release_snap = Some(0.0);
+    let mut rig = Rig::new(main, &log, Some(Snap::new(Arc::new(targets), SnapOptions::default())));
+    rig.alt.borrow_mut().takes_over = true;
+    let at = rig.centre();
+    let to = at + Vec2::new(20.0, 0.0);
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    let up = Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::CTRL };
+    rig.fixture.hold(Modifiers::ALT).frame(vec![pointer::moved(to), up]);
+    assert!(rig.calls().iter().any(|call| call == "alt press"), "the held Alt hands the drag over: {:?}", rig.calls());
+    assert_eq!(rig.main.borrow().release_snap, Some(96.0), "the button-up carried Control, which suspends snapping");
+}
+
+/// Where the drag calls of a tool that takes every move snap x = 96, with a guide at x = 100, when a move and a
+/// button-up without Control arrive in one pass with Control held. With `secondary`, the secondary button is down during
+/// the gesture and comes up last in that pass.
+fn move_snaps_with_button_up(secondary: bool) -> Vec<f64> {
+    let log = Log::default();
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
+    let mut main = Probe::new("main", &log);
+    main.every_move = true;
+    main.release_snap = Some(0.0);
+    let mut rig = Rig::new(main, &log, Some(Snap::new(Arc::new(targets), SnapOptions::default())));
+    let at = rig.centre();
+    let to = at + Vec2::new(20.0, 0.0);
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    let up = Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT };
+    let mut events = vec![pointer::moved(to), up];
+    if secondary {
+        rig.fixture.frame(vec![pointer::secondary(at, true)]);
+        events.push(pointer::secondary(to, false));
+    }
+    rig.main.borrow_mut().drag_snaps.clear();
+    rig.fixture.hold(Modifiers::CTRL).frame(events);
+    rig.main.borrow().drag_snaps.clone()
 }

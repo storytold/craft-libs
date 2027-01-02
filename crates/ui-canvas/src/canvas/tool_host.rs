@@ -1026,6 +1026,7 @@ impl<'m> ToolHost<'m> {
             hover_scrolls: false,
             pending_drag: None,
             ended_session: false,
+            release_mods: false,
             hovered: false,
             answered: false,
             gesture_lines: None,
@@ -1654,6 +1655,8 @@ struct Run<'a, 't> {
     pending_drag: Option<DragRequest>,
     /// The gesture whose release or cancel is being delivered started a drag session.
     ended_session: bool,
+    /// The release of the gesture is being delivered: its calls run with the pointer's modifiers, not the ones held at the start of the pass.
+    release_mods: bool,
     /// The tool had a press or a drag call this pass: what it asked to show beside the pointer replaces the gesture's box.
     answered: bool,
     /// Where the snap lines and measures of the pass's last press or drag call sit in `requests`.
@@ -1681,7 +1684,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             .navigation(self.navigation)
             .pointer_motion(pointer::with_pass_pointer(self.ctx, |pass| pass.moved))
             .pointer(pointer)
-            .mods(self.mods)
+            .mods(pointer.filter(|_| self.release_mods).map_or(self.mods, |pointer| pointer.mods))
             .time(self.time)
             .slop(self.slop)
             .down(self.down)
@@ -2005,8 +2008,9 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// modifiers) and which takes it over
     /// ([`CanvasTool::takes_over`]): the selected tool's gesture ends at `pointer` as its release does, and the
     /// stand-in's begins there with a press of the same button, latched until the button comes up. A stand-in that
-    /// does not claim that press leaves the rest of the press spent.
-    fn hand_off(&mut self, pointer: ToolPointer) {
+    /// does not claim that press leaves the rest of the press spent. The selected tool's release carries `release`: the
+    /// button-up's modifiers when the button came up in this pass, else the pass's.
+    fn hand_off(&mut self, pointer: ToolPointer, release: Mods) {
         let Some(active) = self.state.gesture else { return };
         if active.stand_in.is_some() || !active.mods.is_none() || !self.stand_ins {
             return;
@@ -2020,7 +2024,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }) else {
             return;
         };
-        self.end(pointer);
+        self.end(pointer.mods(release));
         let id = next_gesture_id(self.ctx);
         self.ending = Some(id);
         self.pending_drag = None;
@@ -2324,13 +2328,21 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 if self.state.gesture.is_none() && !self.state.spent {
                     self.begin(press_pointer(start, start.origin, start.time, press, self.kind, self.verified_kind));
                 }
-                self.hand_off(press_pointer(start, pos, self.time, press, self.kind, self.verified_kind).mods(self.mods));
+                // The button came up in the pass that starts the drag: the release follows a pass later, and the moves of
+                // this pass already carry the button-up's modifiers.
+                // `release` names only the pass's last button-up, so a button no longer held counts too.
+                self.release_mods = frame.release == Some(start.button) || !frame.buttons.contains(craft_behavior::Buttons::of(start.button));
+                let release = if self.release_mods { press.mods } else { self.mods };
+                self.hand_off(press_pointer(start, pos, self.time, press, self.kind, self.verified_kind).mods(self.mods), release);
                 self.drag_moves(start, pos, press);
+                self.release_mods = false;
             }
             PressPhase::Release { start, pos, click, .. } => {
                 if self.state.gesture.is_none() && !self.state.spent {
                     self.begin(press_pointer(start, start.origin, start.time, press, self.kind, self.verified_kind));
                 }
+                // The moves of this pass already carry the button-up's modifiers, so their drag calls run with them too.
+                self.release_mods = true;
                 self.every_move(start, press);
                 let pointer = press_pointer(start, pos, self.time, press, self.kind, self.verified_kind);
                 if let Some(active) = self.state.gesture {
@@ -2350,6 +2362,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
                     }
                 }
                 self.end(pointer);
+                self.release_mods = false;
                 self.state.spent = false;
                 // A secondary press the tool refused, or took to move the view (`CanvasTool::secondary_navigates`, the
                 // momentary Hand), asks for the menu when it comes up as a click: a right drag pans, orbits or does
