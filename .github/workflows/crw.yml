@@ -109,8 +109,8 @@ jobs:
           retention-days: 90
           # Raw files do not get smaller.
           compression-level: 0
-          # A rerun of this job replaces them.
-          overwrite: true
+          # A rerun of this job adds an artifact of the same name, and the newest one is read. `overwrite` would remove the
+          # first one before the upload, and a failed upload would then lose both.
       # Any other run stores what arrived for its own next attempt ("Re-run failed jobs"), under a name that no other run
       # reads. An incomplete set does not replace one of this run that could not be read.
       - name: Store the CC0 sample files for a rerun of this job
@@ -122,4 +122,3 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
-          overwrite: true
