@@ -439,6 +439,7 @@ struct Input<P> {
 
 struct Pool {
     /// Built for every thread count, also 1: rayon calls outside `install` run on the global pool (all cores).
+    /// `None` on wasm32, which cannot start threads: rayon then runs on the calling thread.
     #[cfg(feature = "threads")]
     pool: Option<rayon::ThreadPool>,
 }
@@ -684,12 +685,16 @@ impl<P: Pixel> Core<P> {
         };
         #[cfg(feature = "threads")]
         let pool = Pool {
-            pool: Some(
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
-                    .build()
-                    .map_err(|e| Error::InvalidConfig(format!("cannot build the {threads}-thread pool: {e}")))?,
-            ),
+            pool: if cfg!(target_arch = "wasm32") {
+                None
+            } else {
+                Some(
+                    rayon::ThreadPoolBuilder::new()
+                        .num_threads(threads)
+                        .build()
+                        .map_err(|e| Error::InvalidConfig(format!("cannot build the {threads}-thread pool: {e}")))?,
+                )
+            },
         };
         #[cfg(not(feature = "threads"))]
         let pool = Pool {};
