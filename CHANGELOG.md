@@ -703,6 +703,29 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A window that a menu or another popup is lifted into shows the system's closed hand for `PaintedCursor::Grabbing`
   instead of the arrow.
 
+### craft-pathops: an end that stands nearest a point has no length to go
+
+- `extend_length_to` gives exactly 0 when the end is less than 0.0001 pt away from the place nearest the point. Before, it
+  gave a rest of up to a few millionths of a point, so an app that extended a path to the same point again moved the end
+  and, in a straight line or along an arc, could add an anchor.
+- With `ExtendMode::Arc`, the length is measured on the circle that the end follows. Before, the end stopped a fraction of a
+  point beside the nearest place, or well short of it when the point was near the center of the circle.
+- `extend_open` cuts a curve more exactly when it shortens a path. Before, a straight line that went on from the cut could
+  end up to about 0.1 pt beside the place nearest a point that was 10,000 pt away.
+
+### craft-pathops: dashes divided again by the same lengths stay whole
+
+- `divide_dashes` without `fit` gives a rest shorter than 0.0001 pt at the end of a run to the piece before it. Before, a
+  dash cut from a curve could measure a few millionths of a point more than the dash length, and dividing it again cut a
+  piece of that length off its end.
+- A dash or a gap shorter than 0.0002 pt is still a piece of its own, also at the end of a run: only a rest shorter than
+  half a dash and half a gap joins the piece before it.
+- `divide_dashes` divides a path when `room` is exactly the number of pieces. Before, it refused a path that ends with a
+  dash when `room` was too small for the gap after that dash.
+- `divide_dashes` counts a stretch of segments that are not divided toward `room` and returns `None` when there is no room
+  for it. Before, it could return more than `room` pieces. Dashes and gaps of a billionth of a point or less, which are
+  never cut, do not count.
+
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 
 - `cut_out` and `run_around`, which cut pieces out of paths for a Shape Builder, take every segment that they do not cut
