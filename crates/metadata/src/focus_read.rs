@@ -213,7 +213,17 @@ fn heif_inner(r: &mut Reader, head: Vec<u8>) -> io::Result<Option<Metadata>> {
         }
     }
     let exif = craft_heif::items::read(&buf).ok().and_then(|(exif, _)| exif);
-    Ok(exif.map(|tiff| crate::read_exif(&tiff)))
+    Ok(exif.and_then(|tiff| crate::try_read_exif_with(&tiff, &item_options(&tiff, r.bytes)).ok()))
+}
+
+/// The decoder's options for a HEIF's Exif item of which `fetched` bytes of the file were read. An item
+/// can be put together from the same bytes of the file many times over, so its length is not what
+/// reading it cost: the value budget follows the smaller of the two, in the shape the TIFF reader
+/// uses (8 × / + 1 MiB). For an item that uses each of its bytes once that is the item's length, and
+/// the budget is the one a whole-file read decodes it with.
+fn item_options(item: &[u8], fetched: u64) -> craft_tiff::ParseOptions {
+    let data = (crate::strip_exif_header(item).len() as u64).min(fetched);
+    craft_tiff::ParseOptions { value_budget: Some(data.saturating_mul(8).saturating_add(1 << 20)), ..Default::default() }
 }
 
 /// A TIFF raw, decoded from a buffer of its length holding only the ranges [`plan`] asked for.
@@ -580,6 +590,53 @@ mod tests {
         let (r, asked) = read(&file);
         assert_eq!(r.unwrap().focus, whole);
         assert!(asked < file.len() as u64 / 2, "read {asked} of {} bytes", file.len());
+    }
+
+    /// A HEIF whose Exif item is put together from the same megabyte of the file sixteen times over: the
+    /// item is far larger than what was read, and the decoder's value budget follows what was read, as it
+    /// does for a TIFF. Its 12 MB maker note is within a whole-file read's budget and past a header read's.
+    #[test]
+    fn a_heif_item_larger_than_what_was_read_is_decoded_within_what_was_read() {
+        const CHUNK: usize = 1 << 20;
+        const EXTENTS: usize = 16;
+        let mut exif = crate::focus::synthetic_arw(3, 0);
+        // the maker-note entry of the Exif IFD (type 7, 156 bytes): say it runs 12 MB, over the repeats
+        let entry = [&t::MAKER_NOTE.to_le_bytes()[..], &7u16.to_le_bytes(), &156u32.to_le_bytes()].concat();
+        let at = exif.windows(entry.len()).position(|w| w == entry.as_slice()).unwrap() + 4;
+        exif[at..at + 4].copy_from_slice(&(12u32 << 20).to_le_bytes());
+        // one extent's bytes: HEIF's 4-byte offset to the TIFF stream (0), the stream, zeros
+        let mut chunk = [&[0u8; 4][..], &exif].concat();
+        chunk.resize(CHUNK, 0);
+        let bx = |kind: &[u8; 4], payload: &[u8]| [&u32::try_from(payload.len() + 8).unwrap().to_be_bytes()[..], kind, payload].concat();
+        let full = |kind: &[u8; 4], version: u8, payload: &[u8]| bx(kind, &[&[version, 0, 0, 0][..], payload].concat());
+        let infe = |id: u16, kind: &[u8; 4]| full(b"infe", 2, &[&id.to_be_bytes()[..], &[0, 0], kind, &[0]].concat());
+        let iinf = [&2u16.to_be_bytes()[..], &infe(1, b"hvc1"), &infe(2, b"Exif")].concat();
+        let iref = bx(b"cdsc", &[2u16.to_be_bytes(), 1u16.to_be_bytes(), 1u16.to_be_bytes()].concat());
+        // (the file up to the `mdat` payload has one length whatever offset the extents name)
+        let head = |chunk_at: u32| {
+            // `iloc` version 1, 4-byte offsets and lengths: item 2, in the file, sixteen extents over one range
+            let mut iloc = vec![0x44, 0x00, 0, 1, 0, 2, 0, 0, 0, 0, 0, EXTENTS as u8];
+            for _ in 0..EXTENTS {
+                iloc.extend_from_slice(&chunk_at.to_be_bytes());
+                iloc.extend_from_slice(&(CHUNK as u32).to_be_bytes());
+            }
+            let boxes = [
+                full(b"hdlr", 0, &[&[0u8; 4][..], b"pict", &[0; 13]].concat()),
+                full(b"pitm", 0, &1u16.to_be_bytes()),
+                full(b"iinf", 0, &iinf),
+                full(b"iref", 0, &iref),
+                full(b"iloc", 1, &iloc),
+            ];
+            [bx(b"ftyp", b"heic\0\0\0\0mif1heic"), full(b"meta", 0, &boxes.concat()), (CHUNK as u32 + 8).to_be_bytes().to_vec(), b"mdat".to_vec()]
+                .concat()
+        };
+        let file = [head(u32::try_from(head(0).len()).unwrap()), chunk].concat();
+        let item = craft_heif::items::read(&file).unwrap().0.unwrap();
+        assert!(item.len() > 8 * file.len(), "the item is many times the file");
+        assert!(crate::read_exif(&item).focus.is_some(), "a whole-file read has the budget for the maker note");
+        let (r, asked) = read(&file);
+        assert!(asked <= file.len() as u64);
+        assert_eq!(r.unwrap().focus, None, "the header read's budget is what it read");
     }
 
     #[test]
