@@ -218,12 +218,14 @@ pub(super) struct PageOutput {
 /// - `Slider`: a `SliderField` over the range with the unit, whole numbers; a drag is a gesture, a typed value or an
 ///   arrow a `Set`.
 /// - `Angle`: an `AngleDial` beside a number field, −180..=180; with the instance's `useGlobalLight` on its edits go to
-///   the shared light angle.
+///   the shared light angle. A stored value past half a turn (a shared light angle of 200 typed on Drop Shadow, shown
+///   on Bevel & Emboss) shows in both as the same direction within −180..=180 (−160), and nothing is written until an
+///   edit, whose value before is the stored one.
 /// - `AngleRange`: as `Angle`, with the number field over the field's range (the dial keeps −180..=180); a value the
 ///   field commits as a full turn either way, ±360°, is stored as 0.
-/// - `GradientAngle`: the `Angle` row with a Reset Alignment `Button` right of the number field, always enabled; a click
-///   sets the `offset` point back to (0, 0) in one `Set`, and makes no edit when the shown point is there already (a
-///   value that is no finite point shows as the default, and a missing default as (0, 0)).
+/// - `GradientAngle`: the `AngleRange` row over −360..=360 with a Reset Alignment `Button` right of the number field,
+///   always enabled; a click sets the `offset` point back to (0, 0) in one `Set`, and makes no edit when the shown point
+///   is there already (a value that is no finite point shows as the default, and a missing default as (0, 0)).
 /// - `Color`: a `Swatch`; a click or Space reports `pick_color`.
 /// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key. The mode under the
 ///   pointer in the open list is proposed (an `Update`), as the keys' lead is, and closing the list without a pick
@@ -439,7 +441,9 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 _ => None,
             };
             let value = shown.number(key).unwrap_or(0.0);
-            // Wide angles keep the stored binding so the dial can distinguish equivalent external writes.
+            // Wide angles keep the stored binding so the dial can distinguish equivalent external writes. A narrow field
+            // shows a stored value past half a turn as the same direction inside its range, so a step moves it one
+            // degree rather than to the range's end.
             let dial_binding = if wide { value } else { half_turn(value) };
             let edits = Field::new(label.clone())
                 .id_salt(key)
@@ -448,7 +452,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                         .show(ui, |ui, _| {
                             let dial =
                                 AngleDial::new(Bind::given(dial_binding)).normalize_display(wide).label(label.clone()).id_salt("dial").show(ui);
-                            let number = NumberField::new(label.clone(), Bind::given(Some(value)))
+                            let number = NumberField::new(label.clone(), Bind::given(Some(dial_binding)))
                                 .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
                                 .unit_kind(UnitKind::Degrees)
                                 .range(range.clone())
@@ -476,7 +480,11 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 if let Some(alert) = alert {
                     out.range_alert = Some(alert);
                 }
-                let dial = if wide { dial } else { dial_from_stored(ui, dial, dial_binding, value) };
+                let (dial, number) = if wide {
+                    (dial, number)
+                } else {
+                    (dial_from_stored(ui, dial, dial_binding, value), dial_from_stored(ui, number, dial_binding, value))
+                };
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
                 push_edit(&mut out.edit, style_edit(&number, input.style, |v| param(StyleValue::Number(*v))));
                 // Reset Alignment centres the point and leaves every other value alone. A point the page shows at the
@@ -702,12 +710,14 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
     }
 }
 
-/// The degree field's range of an angle field, and whether it is an `AngleRange` (a full turn typed in it is stored as
-/// 0). An `AngleRange` with a bound that is not finite, or its `min` above its `max`, takes −180..=180.
+/// The degree field's range of an angle field, and whether it is wide, an `AngleRange` or a `GradientAngle` (a full turn
+/// typed in it is stored as 0). An `AngleRange` with a bound that is not finite, or its `min` above its `max`, takes
+/// −180..=180; a `GradientAngle` takes −360..=360, the reference application's range for Gradient Overlay.
 fn angle_field(kind: &FieldKind) -> (std::ops::RangeInclusive<f64>, bool) {
     match kind {
         FieldKind::AngleRange { min, max } if min.is_finite() && max.is_finite() && min <= max => (*min..=*max, true),
         FieldKind::AngleRange { .. } => (ANGLE_RANGE, true),
+        FieldKind::GradientAngle { .. } => (-TURN..=TURN, true),
         _ => (ANGLE_RANGE, false),
     }
 }
@@ -721,10 +731,10 @@ fn half_turn(degrees: f64) -> f64 {
     (degrees + TURN / 2.0).rem_euclid(TURN) - TURN / 2.0
 }
 
-/// The dial's edit with the stored value as the value it started from where the dial was given that value brought
-/// within half a turn (`pointed` for `stored`), so a Cancel or an undo restores the stored 270, not the −90 the dial
-/// showed. A gesture that began on an earlier pass finds the value it started from in the dial's session slot, which
-/// its end empties.
+/// The dial's (or the degree field's) edit with the stored value as the value it started from where it was given that
+/// value brought within half a turn (`pointed` for `stored`), so a Cancel or an undo restores the stored 270, not the
+/// −90 the dial showed. A gesture that began on an earlier pass finds the value it started from in the widget's session
+/// slot, which its end empties.
 fn dial_from_stored(ui: &Ui, mut dial: EditResponse<f64>, pointed: f64, stored: f64) -> EditResponse<f64> {
     let started = dial.response.id.with("stored");
     let begun = |before: Mixed<f64>| match before {
