@@ -55,6 +55,10 @@ craft_ui::words! {
         no_label: "timeline.noLabel" = "None";
         empty: "timeline.empty" = "Drop media here to create sequence.";
         overview: "timeline.overview" = "Overview";
+        /// The panel's time ruler, the slider that moves the playhead.
+        time_ruler: "timeline.timeRuler" = "Time ruler";
+        /// The panel's marker strip over the ruler.
+        markers: "timeline.markers" = "Markers";
         mix: "timeline.mix" = "Mix";
         source_patch: "timeline.sourcePatch" = "Source patch";
         scroll_time: "timeline.scrollTime" = "Time scroll bar";
