@@ -17,7 +17,7 @@ use egui::ViewportId;
 use serde::{Serialize, Serializer};
 
 use super::AgentSettings;
-use crate::control::ControlRequest;
+use crate::control::{ConnectionId, ControlRequest};
 use crate::security;
 use crate::server::{Listening, ServerLimits};
 use work::{Job, Outcome, Report, Work};
@@ -163,6 +163,8 @@ pub struct AgentLink {
     jobs: Arc<dyn Jobs>,
     /// The limits of the servers it starts.
     limits: ServerLimits,
+    /// Where the servers it starts report an ended connection.
+    disconnected: Option<mpsc::Sender<ConnectionId>>,
     work: Arc<Work>,
     /// Runs [`Work::run`] on one lane of `jobs`; made with the first job. Every submission has the
     /// same key, so runs never overlap and one waiting run covers every job pushed before it.
@@ -195,6 +197,7 @@ impl AgentLink {
             noted: None,
             jobs: Arc::new(ThreadJobs),
             limits: ServerLimits::default(),
+            disconnected: None,
             work: Arc::default(),
             queue: None,
             status: AgentLinkStatus::default(),
@@ -215,6 +218,14 @@ impl AgentLink {
     #[must_use]
     pub fn limits(mut self, limits: ServerLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Sends `disconnected` the id of each agent's connection that has ended, for every server the link starts, as
+    /// the `disconnected` sender of [`crate::server::ServeOptions`] gets it. Call it before the first sync.
+    #[must_use]
+    pub fn disconnected(mut self, disconnected: mpsc::Sender<ConnectionId>) -> Self {
+        self.disconnected = Some(disconnected);
         self
     }
 
@@ -363,6 +374,7 @@ impl AgentLink {
             retry: self.retry,
             shown: if retrying { self.status.problem.clone() } else { None },
             limits: self.limits,
+            disconnected: self.disconnected.clone(),
             host: host.clone(),
         };
         self.submit(Job::Start(start), host);

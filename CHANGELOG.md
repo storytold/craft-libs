@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-automation: a sign-in and a long request can be canceled, and requests name their connection
+
+- `ControlClient::connect_until` and `connect_challenged_until` sign in like `connect` and `connect_challenged`, with a
+  deadline for the whole sign-in and a `cancelled` function that ends it.
+- `ControlClient::call_until` also asks `cancelled` before and while it sends the request and while a reply arrives in
+  parts.
+- A reply has one deadline, `CALL_TIMEOUT` after the request has been sent, however many parts it arrives in. A call
+  that passes it fails with "timed out waiting for the reply".
+- When a server refuses a request before all of it was sent, the call returns the refusal and `is_broken` stays false,
+  if the refusal can still be read. Windows drops it when the server resets the connection; the call then returns the
+  error of the failed write, as it always did before.
+- `ControlRequest::connection` is the `ConnectionId` of the connection a request came on. `ServeOptions::disconnected`
+  and `AgentLink::disconnected` take a sender that gets this id when the connection has ended. Apps that use neither
+  see no change.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`
