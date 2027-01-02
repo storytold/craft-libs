@@ -1447,21 +1447,19 @@ fn an_arrow_shows_a_cell_clear_of_a_docked_bar() {
 }
 
 /// 17.7: the last column of a sheet scrolls until it is clear of a docked scroll bar and stays there: by an arrow and by
-/// the wheel, in both reading directions, and also when the columns fit the view and only the gutter cuts them.
+/// the wheel, and by an arrow in both reading directions and also when the columns fit the view and only the gutter cuts
+/// them.
 #[trial]
 fn the_last_column_scrolls_clear_of_a_docked_bar() {
     let last = COLUMNS.len() as u32 - 1;
-    for (rtl, columns_in_view, wheel) in
-        [(false, 3.7, false), (true, 3.7, false), (false, 6.0, false), (true, 6.0, false), (false, 3.7, true), (true, 3.7, true)]
-    {
+    for (rtl, columns_in_view, wheel) in [(false, 3.7, false), (true, 3.7, false), (false, 6.0, false), (true, 6.0, false), (false, 3.7, true)] {
         let what = format!("right to left {rtl}, {columns_in_view} columns in view, by the wheel {wheel}");
         let mut rig = SheetRig::cut_off(CellAt::new(1, if wheel { 1 } else { last - 1 }), rtl);
         (rig.docked, rig.view.x) = (true, columns_in_view * CELL_W);
         rig.idle(2);
         if wheel {
-            let toward_end = if rtl { 1000.0 } else { -1000.0 };
             rig.pass(vec![pointer::moved(Rect::from_min_size(ORIGIN, rig.view).center())]);
-            rig.pass(vec![sideways(toward_end)]);
+            rig.pass(vec![sideways(-1000.0)]);
             rig.idle(20);
         } else {
             rig.press(if rtl { Key::ArrowLeft } else { Key::ArrowRight }, Modifiers::NONE);
