@@ -54,7 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Reads the sample files that a run on main stored.
+      # Reads the sample files that a run on main or an earlier attempt of this run stored.
       actions: read
     steps:
       - name: Harden runner
@@ -78,13 +78,14 @@ jobs:
         if: steps.decoder.outputs.changed != 'false'
         with:
           toolchain: stable
-      - name: Get the CC0 sample files that main stored
+      - name: Get the CC0 sample files that an earlier attempt or main stored
         id: stored
         if: steps.decoder.outputs.changed != 'false'
-        run: python3 scripts/fetch-stored-files.py crw-samples "$RUNNER_TEMP/crw-samples"
+        run: python3 scripts/fetch-stored-files.py crw-samples "$RUNNER_TEMP/crw-samples" --run-name crw-samples-of-this-run
         env:
           GH_TOKEN: ${{ github.token }}
-      # Checks each file against its pinned hash and downloads only a file that is missing or different.
+      # Checks each file against its pinned hash and downloads only a file that is missing or different. It fails when a
+      # file is still missing after 11 minutes. The files that arrived are stored below.
       - name: Check the pinned CC0 sample files, and fetch missing ones (raw.pixls.us or web.archive.org)
         id: samples
         if: steps.decoder.outputs.changed != 'false'
@@ -94,10 +95,12 @@ jobs:
         env:
           CRAFT_CRW_SAMPLES: ${{ runner.temp }}/crw-samples
           CRAFT_CRW_REQUIRE_SAMPLES: "1"
-      # Only main stores them, when they changed or the stored ones are over 30 days old. This comes after the test, so a
-      # failed upload does not keep it from running, and a failed test does not keep the checked files from being stored.
+      # Main stores them for every later run, when a file arrived or the stored ones are over 30 days old. This comes after
+      # the test, so a failed upload does not keep it from running, and a failed test does not keep the files from being
+      # stored. They are stored also when some are still missing, and the next run then downloads only those. The exception
+      # is when the stored files could not be read: an incomplete set could then replace a larger one.
       - name: Store the CC0 sample files
-        if: github.ref == 'refs/heads/main' && !cancelled() && steps.samples.outcome == 'success' && (steps.stored.outputs.state != 'fresh' || steps.samples.outputs.downloaded != '0')
+        if: github.ref == 'refs/heads/main' && !cancelled() && (steps.samples.outputs.downloaded > 0 || steps.stored.outputs.state == 'old') && (steps.samples.outcome == 'success' || steps.stored.outputs.unread == 'false')
         uses: actions/upload-artifact@v7.0.2
         with:
           name: crw-samples
@@ -107,4 +110,16 @@ jobs:
           # Raw files do not get smaller.
           compression-level: 0
           # A rerun of this job replaces them.
+          overwrite: true
+      # Any other run stores what arrived for its own next attempt ("Re-run failed jobs"), under a name that no other run
+      # reads.
+      - name: Store the CC0 sample files for a rerun of this job
+        if: github.ref != 'refs/heads/main' && !cancelled() && steps.samples.outputs.downloaded > 0 && (steps.samples.outcome == 'success' || steps.stored.outputs.unread == 'false')
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: crw-samples-of-this-run
+          path: ${{ runner.temp }}/crw-samples
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
           overwrite: true

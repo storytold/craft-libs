@@ -117,97 +117,212 @@ class ScriptTests(unittest.TestCase):
 class CrwTests(unittest.TestCase):
     def setUp(self):
         # The stubbed failures stay out of the CI log, where they would read as real ones.
-        for target, name in ((sys, "stdout"), (crw.time, "sleep"), (crw.urllib.request, "urlopen")):
+        for target, name in ((sys, "stdout"), (crw.time, "sleep"), (crw.time, "monotonic"), (crw.urllib.request, "urlopen")):
             patcher = patch.object(target, name, **({"new_callable": io.StringIO} if name == "stdout" else {}))
             setattr(self, name, patcher.start())
             self.addCleanup(patcher.stop)
+        # The clock moves only in a wait, in a request that times out, and in a slow transfer.
+        self.now = 0
+        self.monotonic.side_effect = lambda: self.now
+        self.sleep.side_effect = self.wait
+
+    def wait(self, seconds):
+        self.now += seconds
+        self.rounds.append([])
 
     def busy(self, code=503):
         error = urllib.error.HTTPError(URL, code, "unavailable", {}, None)
         self.addCleanup(error.close)
         return error
 
-    def fetch(self, *urls, failures=None):
-        return crw.fetch(urls, RAW, Counter() if failures is None else failures)
+    def slow(self):
+        """A response that sends one byte every 29 seconds and never ends."""
+        def read1(_size):
+            self.now += 29
+            return b"r"
+
+        response = MagicMock()
+        response.__enter__.return_value.read1.side_effect = read1
+        return response
 
     def serve(self, answers):
-        """Answer each URL with its bytes, its response, or its error."""
+        """Answer each URL, or every URL of a host, with its bytes, its response, or its error. A list has one answer for
+        each request, and the last one stays."""
+        answers = {key: list(answer) if isinstance(answer, list) else [answer] for key, answer in answers.items()}
+
         def urlopen(url, timeout):
-            answer = answers[url]
+            self.rounds[-1].append(url)
+            turns = answers[url if url in answers else crw.host(url)]
+            answer = turns.pop(0) if len(turns) > 1 else turns[0]
+            if isinstance(answer, TimeoutError):
+                self.now += timeout
             if isinstance(answer, Exception):
                 raise answer
             return io.BytesIO(answer) if isinstance(answer, bytes) else answer
 
-        self.urlopen.reset_mock()
+        self.now, self.rounds = 0, [[]]
+        self.sleep.reset_mock()
         self.urlopen.side_effect = urlopen
 
+    def fetch(self, *samples):
+        """Fetch samples, each given as its URLs and named like the first one. Returns the names of those that arrived and
+        the errors of the others."""
+        arrived = {}
+        errors = crw.fetch([crw.Sample(urls[0], urls, RAW) for urls in samples],
+                           lambda sample, data: arrived.update({sample.name: data}))
+        self.assertEqual(set(arrived.values()) - {b"raw"}, set())
+        return list(arrived), errors
+
+    @staticmethod
+    def hosts(name):
+        return f"https://example.invalid/{name}", f"https://mirror.invalid/{name}"
+
     def asked(self):
-        return [call.args[0] for call in self.urlopen.call_args_list]
+        return [url for urls in self.rounds for url in urls]
 
     def test_an_outage_of_three_minutes_is_waited_out(self):
-        self.urlopen.side_effect = [self.busy(), urllib.error.URLError("no route"), TimeoutError("timed out"),
-                                    ConnectionResetError("reset"), self.busy(429), self.busy(), io.BytesIO(b"raw")]
-        self.assertEqual(self.fetch(URL), b"raw")
+        self.serve({URL: [self.busy(), urllib.error.URLError("no route"), TimeoutError("timed out"),
+                          ConnectionResetError("reset"), self.busy(429), self.busy(), b"raw"]})
+        self.assertEqual(self.fetch((URL,)), ([URL], {}))
         delays = [call.args[0] for call in self.sleep.call_args_list]
         self.assertEqual(len(delays), 6)
         self.assertGreaterEqual(sum(delays), 180)
 
-    def test_the_seventh_failure_is_reported(self):
-        for error in (self.busy(), urllib.error.URLError("no route")):
+    def test_the_total_time_ends_the_rounds(self):
+        for error in (self.busy(), urllib.error.URLError("no route"), TimeoutError("timed out")):
             with self.subTest(error=error):
-                self.urlopen.reset_mock()
-                self.urlopen.side_effect = error
-                with self.assertRaises(type(error)):
-                    self.fetch(URL)
-                self.assertEqual(self.urlopen.call_count, 7)
+                self.serve({"example.invalid": error, "mirror.invalid": error})
+                arrived, errors = self.fetch(self.hosts("a"), self.hosts("b"))
+                self.assertEqual(arrived, [])
+                self.assertEqual([type(found) for found in errors.values()], [type(error)] * 2)
+                self.assertLessEqual(self.now, crw.TOTAL)
+                # The hosts are asked until no other round fits.
+                self.assertGreater(self.now, crw.TOTAL - crw.LONGEST_WAIT - 1)
+
+    def test_a_request_that_starts_late_ends_with_the_total_time(self):
+        # Both hosts are silent for 30 s, and the second request starts 10 s before the end.
+        self.serve({URL: TimeoutError("timed out"), MIRROR: TimeoutError("timed out")})
+        with patch.object(crw, "TOTAL", 40):
+            arrived, errors = self.fetch((URL, MIRROR), self.hosts("b"))
+        self.assertEqual((arrived, list(errors)), ([], [URL, self.hosts("b")[0]]))
+        self.assertEqual(self.asked(), [URL, MIRROR])
+        self.assertEqual(self.now, 40)
+
+    def test_no_request_starts_after_the_total_time(self):
+        # The first host takes the whole time: 20 s without an answer, or a transfer that ends after its third byte.
+        for answer, total, end in ((TimeoutError("timed out"), 20, 20), (self.slow(), 60, 87)):
+            with self.subTest(total=total), patch.object(crw, "TOTAL", total):
+                self.serve({URL: answer, MIRROR: b"raw"})
+                arrived, errors = self.fetch((URL, MIRROR))
+                self.assertEqual((arrived, [type(error) for error in errors.values()]), ([], [TimeoutError]))
+                self.assertEqual((self.asked(), self.now), ([URL], end))
+
+    def test_a_silent_host_costs_one_timeout_in_a_round(self):
+        names = [self.hosts(name) for name in "abcd"]
+        for silence in (TimeoutError("timed out"), urllib.error.URLError(TimeoutError("timed out")),
+                        urllib.error.URLError(ConnectionRefusedError("refused")), ConnectionResetError("reset")):
+            with self.subTest(silence=silence):
+                # The mirror answers at once that it is busy, so it is asked for every file.
+                self.serve({"example.invalid": silence, "mirror.invalid": self.busy()})
+                self.fetch(*names)
+                self.assertGreater(len(self.rounds), 2)
+                for urls in self.rounds[:-1]:
+                    self.assertEqual(Counter(map(crw.host, urls)), {"example.invalid": 1, "mirror.invalid": 4})
+
+    def test_a_file_that_never_comes_does_not_keep_the_others_from_arriving(self):
+        never, others = self.hosts("never"), [self.hosts(name) for name in "abc"]
+        for error in (TimeoutError("timed out"), self.busy(), self.busy(404)):
+            with self.subTest(error=error):
+                self.serve({"example.invalid": TimeoutError("timed out"), "mirror.invalid": b"raw", never[1]: error})
+                arrived, errors = self.fetch(never, *others)
+                self.assertEqual(arrived, [urls[0] for urls in others])
+                self.assertEqual(list(errors), [never[0]])
+
+    def test_the_wait_is_short_again_after_a_file_arrived(self):
+        self.serve({URL: [self.busy(), self.busy(), self.busy(), b"raw"], MIRROR: self.busy()})
+        self.assertEqual(self.fetch((URL,), (MIRROR,))[0], [URL])
+        # Up to one second of chance is added to each wait.
+        self.assertEqual([int(call.args[0]) for call in self.sleep.call_args_list][:5], [5, 10, 20, 5, 10])
+
+    def test_a_slow_transfer_leaves_time_for_the_other_host(self):
+        self.serve({URL: self.slow(), MIRROR: b"raw"})
+        self.assertEqual(self.fetch((URL, MIRROR)), ([URL], {}))
+        self.assertEqual(self.asked(), [URL, MIRROR])
+        self.assertLess(self.now, crw.TOTAL / 2)
 
     def test_a_file_that_no_host_has_is_not_retried(self):
-        self.urlopen.side_effect = self.busy(404)
-        with self.assertRaises(urllib.error.HTTPError):
-            self.fetch(URL, MIRROR)
+        self.serve({"example.invalid": self.busy(404), "mirror.invalid": self.busy(404)})
+        arrived, errors = self.fetch((URL, MIRROR))
+        self.assertEqual((arrived, [error.code for error in errors.values()]), ([], [404]))
         self.assertEqual(self.asked(), [URL, MIRROR])
         self.sleep.assert_not_called()
 
     def test_a_sample_the_first_host_does_not_serve_comes_from_the_second(self):
         # An outage, a removed file, a broken transfer and other bytes under the same URL.
         broken = MagicMock()
-        broken.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"r", 2)
+        broken.__enter__.return_value.read1.side_effect = http.client.IncompleteRead(b"r", 2)
         for answer in (TimeoutError("timed out"), self.busy(404), broken, io.BytesIO(b"<html>")):
             with self.subTest(answer=answer):
                 self.serve({URL: answer, MIRROR: b"raw"})
-                self.assertEqual(self.fetch(URL, MIRROR), b"raw")
+                self.assertEqual(self.fetch((URL, MIRROR)), ([URL], {}))
                 self.assertEqual(self.asked(), [URL, MIRROR])
                 self.sleep.assert_not_called()
 
     def test_a_host_that_failed_is_asked_last_for_the_next_sample(self):
-        self.serve({URL: TimeoutError("timed out"), MIRROR: b"raw"})
-        failures = Counter()
-        for _ in range(3):
-            self.assertEqual(self.fetch(URL, MIRROR, failures=failures), b"raw")
-        self.assertEqual(self.asked(), [URL, MIRROR, MIRROR, MIRROR])
+        a, b, c = (self.hosts(name) for name in "abc")
+        self.serve({"example.invalid": self.busy(), "mirror.invalid": b"raw"})
+        self.assertEqual(self.fetch(a, b, c), ([a[0], b[0], c[0]], {}))
+        self.assertEqual(self.asked(), [*a, b[1], c[1]])
 
     def test_a_missing_file_does_not_end_the_wait_for_the_other_host(self):
-        self.urlopen.side_effect = [self.busy(), self.busy(404), io.BytesIO(b"raw")]
-        self.assertEqual(self.fetch(URL, MIRROR), b"raw")
+        self.serve({URL: [self.busy(), b"raw"], MIRROR: self.busy(404)})
+        self.assertEqual(self.fetch((URL, MIRROR)), ([URL], {}))
         self.assertEqual(self.asked(), [URL, MIRROR, URL])
 
     def test_a_host_that_answers_404_is_asked_again_while_the_other_is_down(self):
-        down = TimeoutError("timed out")
-        self.urlopen.side_effect = [down, self.busy(404), down, io.BytesIO(b"raw")]
-        self.assertEqual(self.fetch(URL, MIRROR), b"raw")
+        self.serve({URL: TimeoutError("timed out"), MIRROR: [self.busy(404), b"raw"]})
+        self.assertEqual(self.fetch((URL, MIRROR)), ([URL], {}))
         self.assertEqual(self.asked(), [URL, MIRROR, URL, MIRROR])
 
     def test_other_bytes_from_every_host_are_refused(self):
         self.serve({URL: b"other", MIRROR: b"other"})
-        with self.assertRaisesRegex(OSError, "SHA-256 mismatch"):
-            self.fetch(URL, MIRROR)
-        self.assertEqual(self.urlopen.call_count, 14)
+        arrived, errors = self.fetch((URL, MIRROR))
+        self.assertEqual(arrived, [])
+        self.assertRegex(str(errors[URL]), "SHA-256 mismatch")
+        self.assertGreater(len(self.rounds), 2)
 
     def test_a_response_over_the_size_limit_is_refused(self):
         self.serve({URL: b"raw", MIRROR: b"raw"})
-        with patch.object(crw, "MAX_BYTES", 2), self.assertRaisesRegex(OSError, "size"):
+        with patch.object(crw, "MAX_BYTES", 2):
             # The digest of the three bytes that are read is the pinned one.
-            self.fetch(URL, MIRROR)
+            arrived, errors = self.fetch((URL, MIRROR))
+        self.assertEqual(arrived, [])
+        self.assertRegex(str(errors[URL]), "size")
+
+    def test_files_that_arrived_stay_and_are_counted_when_another_one_is_missing(self):
+        samples = [{"name": name, "source": self.hosts(name)[0], "archive": self.hosts(name)[1], "sha256": RAW,
+                    "license": "CC0-1.0"} for name in ("first.crw", "never.crw", "last.crw")]
+        write = crw.write
+
+        def full_disk(path, data):
+            if path.name == "last.crw":
+                raise OSError("no space left")
+            write(path, data)
+
+        for writer, error, names in ((write, SystemExit, ["first.crw", "last.crw"]), (full_disk, OSError, ["first.crw"])):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as outputs:
+                output = Path(outputs) / "output"
+                self.serve({"example.invalid": self.busy(404), "mirror.invalid": b"raw",
+                            self.hosts("never.crw")[1]: self.busy(404)})
+                with (patch.object(crw.json, "loads", return_value=samples), patch.object(sys, "argv", ["fetch", folder]),
+                      patch.object(crw, "write", writer), patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
+                      self.assertRaises(error) as raised):
+                    crw.main()
+                self.assertEqual(output.read_text(encoding="utf-8"), f"downloaded={len(names)}\n")
+                self.assertEqual(sorted(path.name for path in Path(folder).iterdir()), names)
+                # The exit status is 1, and the message names the missing file.
+                if error is SystemExit:
+                    self.assertRegex(raised.exception.code, r"\A1 of 3 sample files are missing:\n  never\.crw: .*404")
 
     def test_a_cached_file_with_other_bytes_is_replaced_from_the_archive(self):
         samples = [{"name": name, "source": URL, "archive": MIRROR, "sha256": RAW, "license": "CC0-1.0"}
@@ -230,6 +345,7 @@ class CrwTests(unittest.TestCase):
 
     def test_files_that_the_manifest_does_not_name_are_removed_on_request(self):
         samples = [{"name": "kept.crw", "source": URL, "archive": MIRROR, "sha256": RAW, "license": "CC0-1.0"}]
+        self.serve({})
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "kept.crw").write_bytes(b"raw")
             (Path(folder) / "former.crw").write_bytes(b"raw")
@@ -375,6 +491,8 @@ class StoredTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.artifacts, self.archives, self.failures, self.asked = [], {}, 0, []
+        # The artifacts by the number of the run that stored them. The tests run as a later attempt of run 7.
+        self.runs = {7: [], 8: []}
 
     def gh(self, command, stdout, **_):
         """Stand in for `gh api PATH`: a failed request leaves a part of an answer."""
@@ -385,17 +503,19 @@ class StoredTests(unittest.TestCase):
             # Longer than a whole answer, so bytes that stay in the file break the next one.
             stdout.write(b"part of an answer" * 1000)
             raise subprocess.CalledProcessError(1, command)
-        listed = command[2] == "repos/o/r/actions/artifacts?per_page=100&name=samples"
-        stdout.write(json.dumps({"artifacts": self.artifacts}).encode() if listed
-                     else self.archives[command[2].removeprefix("repos/o/r/actions/artifacts/")])
+        lists = {"artifacts?per_page=100&name=samples": self.artifacts,
+                 **{f"runs/{run}/artifacts?per_page=100&name=own": artifacts for run, artifacts in self.runs.items()}}
+        path = command[2].removeprefix("repos/o/r/actions/")
+        stdout.write(json.dumps({"artifacts": lists[path]}).encode() if path in lists
+                     else self.archives[path.removeprefix("artifacts/")])
 
-    def store(self, number, files, age=timedelta(days=1), branch="main", repository=1, expired=False, size=100):
+    def store(self, number, files, age=timedelta(days=1), branch="main", repository=1, expired=False, size=100, run=None):
         packed = io.BytesIO()
         with zipfile.ZipFile(packed, "w") as archive:
             for name, data in files.items():
                 archive.writestr(name, data)
         self.archives[f"{number}/zip"] = packed.getvalue()
-        self.artifacts.append({
+        (self.artifacts if run is None else self.runs[run]).append({
             "id": number, "size_in_bytes": size, "expired": expired,
             "created_at": (self.NOW - age).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "workflow_run": {"repository_id": 1, "head_repository_id": repository, "head_branch": branch},
@@ -433,13 +553,59 @@ class StoredTests(unittest.TestCase):
         self.assertEqual(self.files(), {"a": b"raw"})
         self.assertEqual(len(self.asked), 4)
 
-    def run_main(self):
+    def run_main(self, *options, attempt=2):
         output = self.folder / "output"
         output.unlink(missing_ok=True)
-        with (patch.object(sys, "argv", ["fetch", "samples", str(self.destination)]),
-              patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "o/r"})):
+        with (patch.object(sys, "argv", ["fetch", "samples", str(self.destination), *options]),
+              patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "7",
+                                      "GITHUB_RUN_ATTEMPT": str(attempt)})):
             stored.main()
         return output.read_text(encoding="utf-8")
+
+    def test_the_files_of_an_earlier_attempt_come_before_those_of_main(self):
+        def main_has():
+            self.store(1, {"a": b"main", "b": b"main"})
+
+        def own(number, files, **options):
+            self.store(number, files, branch="other", run=7, **options)
+
+        cases = {
+            "both have files": (lambda: (main_has(), own(2, {"a": b"own", "c": b"own"})),
+                                {"a": b"own", "b": b"main", "c": b"own"}, "(fresh|old)", "false"),
+            "only this run has files": (lambda: own(2, {"a": b"own"}), {"a": b"own"}, "none", "false"),
+            "two attempts stored some": (lambda: (own(2, {"a": b"second"}), own(3, {"a": b"first"}, age=timedelta(days=2))),
+                                         {"a": b"second"}, "none", "false"),
+            "the newest ones are removed": (lambda: (main_has(), own(2, {"a": b"own"}, expired=True)),
+                                            {"a": b"main", "b": b"main"}, "(fresh|old)", "false"),
+            "another run of a pull request has files": (
+                lambda: (main_has(), self.store(2, {"a": b"other", "c": b"other"}, branch="other", run=8)),
+                {"a": b"main", "b": b"main"}, "(fresh|old)", "false"),
+            # The one request for the list of this run fails.
+            "GitHub does not answer for this run": (lambda: (main_has(), own(2, {"c": b"own"}), setattr(self, "failures", 1)),
+                                                    {"a": b"main", "b": b"main"}, "(fresh|old)", "true"),
+            "the files of main are damaged": (
+                lambda: (main_has(), own(2, {"a": b"own"}), self.archives.update({"1/zip": b"<html>"})),
+                {"a": b"own"}, "none", "true"),
+        }
+        for name, (prepare, files, state, unread) in cases.items():
+            with self.subTest(name):
+                self.artifacts.clear()
+                self.runs[7].clear()
+                self.failures = 0
+                shutil.rmtree(self.destination, ignore_errors=True)
+                prepare()
+                # `main` takes the age from the computer's clock, and NOW is a fixed day.
+                self.assertRegex(self.run_main("--run-name", "own"), rf"\Astate={state}\nunread={unread}\n\Z")
+                self.assertEqual(self.files(), files)
+
+    def test_only_a_rerun_with_the_option_asks_for_the_files_of_this_run(self):
+        self.store(1, {"a": b"own"}, run=7)
+        for options, attempt, requests in ((("--run-name", "own"), 1, 1), ((), 2, 1), (("--run-name", "own"), 2, 3)):
+            with self.subTest(options=options, attempt=attempt):
+                self.asked.clear()
+                self.run_main(*options, attempt=attempt)
+                self.assertEqual(len(self.asked), requests)
+                self.assertEqual(self.files(), {"a": b"own"} if requests == 3 else None)
 
     def test_without_usable_files_the_job_goes_on_and_nothing_is_left(self):
         def outage():
@@ -474,22 +640,24 @@ class StoredTests(unittest.TestCase):
                 self.artifacts.clear()
                 self.failures = 0
                 prepare()
-                self.assertEqual(self.run_main(), "state=none\n")
+                # Without files on main, nothing is unread: an incomplete set may be stored.
+                unread = "false" if name in ("nothing stored", "only a pull request stored some") else "true"
+                self.assertEqual(self.run_main(), f"state=none\nunread={unread}\n")
                 self.assertIsNone(self.files())
         with patch.object(stored, "MAX_UNPACKED", 2):
             self.artifacts.clear()
             self.store(1, {"a": b"raw"})
-            self.assertEqual(self.run_main(), "state=none\n")
+            self.assertEqual(self.run_main(), "state=none\nunread=true\n")
             self.assertIsNone(self.files())
 
     def test_files_that_are_there_are_kept(self):
         self.store(1, {"a": b"raw"})
         self.destination.mkdir(parents=True)
         # An empty folder is filled. `main` takes the age from the computer's clock, and NOW is a fixed day.
-        self.assertRegex(self.run_main(), r"\Astate=(fresh|old)\n\Z")
+        self.assertRegex(self.run_main(), r"\Astate=(fresh|old)\nunread=false\n\Z")
         self.assertEqual(self.files(), {"a": b"raw"})
         (self.destination / "a").write_bytes(b"mine")
-        self.assertEqual(self.run_main(), "state=none\n")
+        self.assertEqual(self.run_main(), "state=none\nunread=true\n")
         self.assertEqual(self.files(), {"a": b"mine"})
 
 
@@ -676,6 +844,18 @@ opt-level = 3
 
 
 class CrwWorkflowTests(unittest.TestCase):
+    def test_the_files_are_stored_under_the_names_that_are_read(self):
+        workflow = (SCRIPTS.parent / ".github/workflows/crw.yml").read_text(encoding="utf-8")
+        read = re.findall(r'fetch-stored-files\.py (\S+) "\S+" --run-name (\S+)$', workflow, flags=re.M)
+        self.assertEqual(len(read), 1)
+        main, own = read[0]
+        self.assertNotEqual(main, own)
+        # Only main stores files under the name that every run reads.
+        steps = re.findall(r"        if: github\.ref (==|!=) 'refs/heads/main' && .*\n        uses: actions/upload-artifact@.*\n"
+                           r"        with:\n          name: (\S+)$", workflow, flags=re.M)
+        self.assertEqual(steps, [("==", main), ("!=", own)])
+        self.assertEqual(workflow.count("actions/upload-artifact@"), 2)
+
     def test_the_crw_decoder_reaches_its_dependencies_and_not_every_package(self):
         root = SCRIPTS.parent
         found = package.closure(package.toml_at(root, "HEAD", "Cargo.lock"), "craft-crw")
