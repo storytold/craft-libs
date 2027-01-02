@@ -22,7 +22,7 @@ struct Style {
     decorated: u32,
 }
 
-/// A font entry of the style table, for the Latin script (R84): the `font` record id, the
+/// What a font entry of the style table gives one script (R84): the `font` record id, the
 /// character set, the size in points and the style flags.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FontEntry {
@@ -32,14 +32,17 @@ pub(crate) struct FontEntry {
     pub(crate) style: u32,
 }
 
-/// The styles of a drawing: for each style id, the fill and outline records, font entry,
-/// alignment, presence of indents and presence of tab, bullet, hyphenation or drop cap entries it
+/// The fonts of a font entry, in the order of [`crate::script::Script::ALL`].
+pub(crate) type ScriptFonts = [FontEntry; 3];
+
+/// The styles of a drawing: for each style id, the fill and outline records, the font of each
+/// script, alignment, presence of indents and presence of tab, bullet, hyphenation or drop cap entries it
 /// gives, its parents' included.
 #[derive(Default)]
 pub(crate) struct Styles {
     fills: HashMap<u32, u32>,
     outlines: HashMap<u32, u32>,
-    fonts: HashMap<u32, FontEntry>,
+    fonts: HashMap<u32, ScriptFonts>,
     aligns: HashMap<u32, u32>,
     indents: HashMap<u32, u32>,
     decorated: HashMap<u32, u32>,
@@ -74,8 +77,8 @@ impl Styles {
         self.outlines.get(&id).copied()
     }
 
-    /// The font entry that style `id` gives.
-    pub(crate) fn font(&self, id: u32) -> Option<FontEntry> {
+    /// The fonts that style `id` gives.
+    pub(crate) fn fonts(&self, id: u32) -> Option<ScriptFonts> {
         self.fonts.get(&id).copied()
     }
 
@@ -174,7 +177,7 @@ fn indents(r: &mut Rd, take: &mut dyn FnMut(usize) -> bool) -> Option<HashMap<u3
 /// and, for the Latin, East Asian and other scripts in turn, the `font` record id (u16) and
 /// character set (u16) of each, then the size of each (one before version 10), then the style
 /// flags of each. Gives the entries, and each table id's place among them.
-fn fonts(r: &mut Rd, version: u16, take: &mut dyn FnMut(usize) -> bool) -> Option<(Vec<FontEntry>, HashMap<u32, u32>)> {
+fn fonts(r: &mut Rd, version: u16, take: &mut dyn FnMut(usize) -> bool) -> Option<(Vec<ScriptFonts>, HashMap<u32, u32>)> {
     let (size, fonts_at, size_at, style_at) = if version >= 1000 { (60, 24, 36, 48) } else { (44, 16, 28, 32) };
     let n = r.u32()? as usize;
     if n > r.left() / size || !take(n) {
@@ -184,13 +187,18 @@ fn fonts(r: &mut Rd, version: u16, take: &mut dyn FnMut(usize) -> bool) -> Optio
     let mut places = HashMap::new();
     for _ in 0..n {
         let e = r.bytes(size)?;
-        let mut f = Rd::at(e, fonts_at);
-        let (font, charset) = (f.u16()?, f.u16()?);
+        let (mut fonts, mut sizes, mut styles) = (Rd::at(e, fonts_at), Rd::at(e, size_at), Rd::at(e, style_at));
         // Style tables come from version 7 on, whose coordinates are i32 in 1/254000 inch (R5).
-        let size = f64::from(Rd::at(e, size_at).i32()?) * 72.0 / 254_000.0;
-        let style = u32_at(e, style_at)?;
+        let points = |size: i32| f64::from(size) * 72.0 / 254_000.0;
+        let shared = points(Rd::at(e, size_at).i32()?);
+        let mut script = || {
+            let (font, charset) = (fonts.u16()?, fonts.u16()?);
+            let size = if version >= 1000 { points(sizes.i32()?) } else { shared };
+            Some(FontEntry { font, charset, size, style: styles.u32()? })
+        };
+        let entry = [script()?, script()?, script()?];
         places.entry(u32_at(e, 0)?).or_insert(u32::try_from(entries.len()).ok()?);
-        entries.push(FontEntry { font, charset, size, style });
+        entries.push(entry);
     }
     Some((entries, places))
 }

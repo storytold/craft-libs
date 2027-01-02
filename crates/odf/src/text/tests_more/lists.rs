@@ -338,6 +338,20 @@ fn a_further_paragraph_written_from_the_model_stays_in_its_item() {
     );
 }
 
+/// The same goes for a quoted one: it was written outside the list, which then started again.
+#[test]
+fn a_quoted_further_paragraph_written_from_the_model_stays_in_its_item() {
+    let d = craft_markdown::import("> 1. One\n>     - Sub\n>\n>    More\n>\n> 2. Two\n");
+    let saved = crate::text::tests::export_model(&d).unwrap();
+    let xml = crate::text::tests::content_of(&saved);
+    assert_eq!(xml.matches("<text:list xml:id").count(), 1, "one list: {xml}");
+    assert!(xml.contains("Sub</text:p></text:list-item></text:list><text:p"), "{xml}");
+    assert!(xml.contains("More</text:p></text:list-item><text:list-item><text:p"), "{xml}");
+    let back = import(&saved).unwrap();
+    let more = back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text == "More").unwrap();
+    assert_eq!((more.props.numbering, more.props.list_item), (None, Some(0)));
+}
+
 /// A list item's further paragraph opening or closing a section kept as read ends the list there,
 /// as an item doing so does: the section opens before it, or closes after it, not somewhere past.
 #[test]
@@ -427,6 +441,98 @@ fn zero_indent_multi_paragraph_header_survives_model_export() {
         assert_eq!(p.props.list_item, Some(0));
         assert!(p.props.numbering.is_none());
     }
+}
+
+/// A list whose text is an inch in, a table, then `rest`, where list style `Near`'s text is half an
+/// inch in and headings of level 1 are numbered.
+fn after_a_table(rest: &str) -> Document {
+    let list = |name: &str, margin: &str| {
+        format!(
+            r#"<text:list-style style:name="{name}"><text:list-level-style-number text:level="1" style:num-format="1"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment fo:margin-left="{margin}" fo:text-indent="0in"/></style:list-level-properties></text:list-level-style-number></text:list-style>"#
+        )
+    };
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph" style:default-outline-level="1"/><text:outline-style style:name="Outline"><text:outline-level-style text:level="1" style:num-format="1"/></text:outline-style>{}{}</office:styles></office:document-styles>"#,
+        list("Far", "1in"),
+        list("Near", "0.5in")
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_X}><office:body><office:text><text:list text:style-name="Far"><text:list-item><text:p>One</text:p></text:list-item></text:list><table:table table:name="T"><table:table-column/><table:table-row><table:table-cell><text:p>Cell</text:p></table:table-cell></table:table-row></table:table>{rest}</office:text></office:body></office:document-content>"#
+    );
+    import(&package(&content, Some(&styles))).unwrap()
+}
+
+/// `d` with its paragraph `text` made a further paragraph of an item, half an inch in.
+fn moved_out(mut d: Document, text: &str) -> Document {
+    let i = d.body.iter().position(|b| b.as_para().is_some_and(|p| p.text == text)).unwrap();
+    let at = craft_wordmodel::Pos::body(i, 0);
+    let p = d.para_mut(at.story, &at.path).unwrap();
+    p.props.list_item = Some(0);
+    p.props.indent_left = Some(36.0);
+    d
+}
+
+/// The header of a list after a table, less far in than the list before the table, stays its
+/// list's in ODT written from the model.
+#[test]
+fn a_list_header_after_a_table_written_from_the_model_stays_in_its_list() {
+    let d = after_a_table(
+        r#"<text:list text:style-name="Near"><text:list-header><text:p>Header</text:p></text:list-header><text:list-item><text:p>Two</text:p></text:list-item></text:list>"#,
+    );
+    let saved = crate::text::tests::export_model(&d).unwrap();
+    let xml = crate::text::tests::content_of(&saved);
+    assert_eq!(xml.matches("<text:list-header>").count(), 1, "{xml}");
+    let back = import(&saved).unwrap();
+    let header = back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text == "Header").unwrap();
+    assert_eq!((header.props.numbering, header.props.list_item), (None, Some(0)), "{xml}");
+}
+
+/// A paragraph moved out of its item after a table is no header of what is not a list written
+/// anew: a list kept as read, which stays as it was, or a heading the outline numbers.
+#[test]
+fn a_paragraph_moved_out_after_a_table_leaves_a_kept_list_and_a_heading_alone() {
+    let kept = r#"<text:list xml:id="as-read" text:style-name="Near"><text:list-item><text:p>Two</text:p></text:list-item></text:list>"#;
+    let d = moved_out(after_a_table(&format!("<text:p>Out</text:p>{kept}")), "Out");
+    let xml = crate::text::tests::content_of(&export(&d).unwrap());
+    assert!(xml.contains(r#"<text:list xml:id="as-read""#), "{xml}");
+    assert_eq!(xml.matches("<text:list-header>").count(), 0, "{xml}");
+    let d = moved_out(after_a_table(r#"<text:p>Out</text:p><text:h text:style-name="Heading_20_1" text:outline-level="1">Head</text:h>"#), "Out");
+    let xml = crate::text::tests::content_of(&crate::text::tests::export_model(&d).unwrap());
+    assert!(xml.contains(">Head</text:h>"), "{xml}");
+    assert_eq!(xml.matches("<text:list-header>").count(), 0, "{xml}");
+}
+
+/// A paragraph moved out of its item after a table is no header of a list in a section kept as read
+/// that starts after it: the list written anew starts in the section. Without the section it is.
+#[test]
+fn a_paragraph_moved_out_after_a_table_is_no_header_of_a_list_in_a_kept_section() {
+    let list = r#"<text:list text:style-name="Near"><text:list-item><text:p>Two</text:p></text:list-item><text:list-item><text:p>Three</text:p></text:list-item></text:list>"#;
+    let saved = |rest: &str| {
+        let mut d = moved_out(after_a_table(&format!("<text:p>Out</text:p>{rest}")), "Out");
+        // Edited, so the list is written from the model; the section's first paragraph is as read.
+        let i = d.body.iter().position(|b| b.as_para().is_some_and(|p| p.text == "Three")).unwrap();
+        d.insert_text(&craft_wordmodel::Pos::body(i, 0), "Edited ", &Default::default()).unwrap();
+        crate::text::tests::content_of(&export(&d).unwrap())
+    };
+    let xml = saved(list);
+    assert_eq!(xml.matches("<text:list-header>").count(), 1, "{xml}");
+    let xml = saved(&format!(r#"<text:section text:name="S">{list}</text:section>"#));
+    assert_eq!(xml.matches("<text:list-header>").count(), 0, "{xml}");
+    let at = |what: &str| xml.find(what).unwrap_or_else(|| panic!("{what} in {xml}"));
+    let order = [">Out<", "<text:section", ">Two<", "Edited ", "</text:section>"].map(at);
+    assert!(order.is_sorted(), "{order:?} {xml}");
+}
+
+/// Two paragraphs in a row moved out of their item after a table are both body text in ODT written
+/// from the model.
+#[test]
+fn two_paragraphs_moved_out_after_a_table_written_from_the_model_are_body_text() {
+    let d = moved_out(moved_out(after_a_table("<text:p>Out</text:p><text:p>Too</text:p>"), "Out"), "Too");
+    let saved = crate::text::tests::export_model(&d).unwrap();
+    let back = import(&saved).unwrap();
+    let rows: Vec<_> = back.body.iter().filter_map(|b| b.as_para()).map(|p| (p.text.as_str(), p.props.list_item)).collect();
+    let xml = crate::text::tests::content_of(&saved);
+    assert_eq!(rows, [("One", None), ("Out", None), ("Too", None)], "{xml}");
 }
 
 /// A sublist's header, written from the model, stays with the sublist's items in the item the

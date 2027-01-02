@@ -101,6 +101,31 @@ impl Drop for RealFonts {
     }
 }
 
+/// Another program has the copy open that a crash left aside, with a folder in its place, while the
+/// user makes a new build available. The next change after that deletes it. In a folder of the test.
+#[test]
+fn a_copy_a_withdrawal_left_aside_is_deleted_once_it_is_closed() {
+    let f = Fixture::new();
+    let copy = withdrawal_stopped(&f);
+    let aside = copy.with_file_name(format!(".craft-{}.removing", copy.file_name().unwrap().to_string_lossy()));
+    std::fs::rename(&copy, &aside).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+    let held = hold(&aside);
+    let new = font("My Sans", "Regular", 600);
+    f.install(&[&new]);
+    let copies = f.store.make_available(SOURCE, "My Sans").unwrap();
+    // The result names only the copy that is there to use; the ledger lists both.
+    assert_eq!(contents(&copies), std::slice::from_ref(&new));
+    assert!(f.store.available_files(SOURCE, "My Sans").contains(&copy) && aside.is_file());
+
+    // A change to another family settles this one too.
+    drop(held);
+    f.install(&[&font("Other Sans", "Regular", 500)]);
+    f.store.make_available(SOURCE, "Other Sans").unwrap();
+    assert!(!aside.exists() && copy.is_dir());
+    assert_eq!(contents(&f.store.available_files(SOURCE, "My Sans")), [new]);
+}
+
 #[test]
 #[ignore = "changes the user's fonts: runs only on a CI runner, with CRAFT_FONT_STORE_REAL_INSTALL=1"]
 fn a_family_for_every_program_waits_for_its_files_in_use() {

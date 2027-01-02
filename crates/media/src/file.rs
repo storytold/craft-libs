@@ -19,43 +19,13 @@ fn eof() -> io::Error {
 
 /// Open `path` for reading without blocking on a FIFO that was swapped in after the metadata check
 /// (`O_NONBLOCK`; it changes nothing for a regular file, and the callers check the handle's type).
-/// `O_NONBLOCK` has no std constant (no libc dependency here): it is 0o4000 on most Linux targets,
-/// 0x80 on Linux MIPS, 0x4000 on Linux SPARC and 4 on the BSD family, and the open stays a plain
-/// one on any other target.
 fn open_nonblocking(path: &Path) -> io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        #[cfg(all(
-            any(target_os = "linux", target_os = "android"),
-            any(target_arch = "mips", target_arch = "mips32r6", target_arch = "mips64", target_arch = "mips64r6")
-        ))]
-        o.custom_flags(0x80);
-        #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64")))]
-        o.custom_flags(0x4000);
-        #[cfg(all(
-            any(target_os = "linux", target_os = "android"),
-            not(any(
-                target_arch = "mips",
-                target_arch = "mips32r6",
-                target_arch = "mips64",
-                target_arch = "mips64r6",
-                target_arch = "sparc",
-                target_arch = "sparc64"
-            ))
-        ))]
-        o.custom_flags(0o4000);
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd",
-            target_os = "dragonfly"
-        ))]
-        o.custom_flags(0x4);
+        o.custom_flags(libc::O_NONBLOCK);
     }
     o.open(path)
 }
@@ -273,9 +243,21 @@ mod tests {
         let dir = craft_media_testkit::private_dir("file-fifo");
         let fifo = dir.join("pipe");
         if !std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
-            return; // no mkfifo here
+            return craft_media_testkit::skip_test("named pipe", "mkfifo does not run");
         }
         assert!(FileReader::open(&fifo).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Every Unix system opens a media file with its own `O_NONBLOCK`.
+    #[cfg(unix)]
+    #[test]
+    fn a_media_file_is_opened_without_blocking() {
+        let dir = craft_media_testkit::private_dir("file-nonblocking");
+        let path = dir.join("clip.bin");
+        std::fs::write(&path, b"0123456789").unwrap();
+        let flags = rustix::fs::fcntl_getfl(open_nonblocking(&path).unwrap()).unwrap();
+        assert!(flags.contains(rustix::fs::OFlags::NONBLOCK), "{flags:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -288,6 +270,8 @@ mod tests {
         if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
             let f = super::open_nonblocking(&fifo).unwrap();
             assert!(!f.metadata().unwrap().is_file());
+        } else {
+            craft_media_testkit::skip_test("named pipe", "mkfifo does not run");
         }
         std::fs::remove_dir_all(&dir).ok();
     }

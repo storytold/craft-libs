@@ -1,7 +1,7 @@
 //! The W and H fields' units: [`SizeUnit`], the [`Conversion`] between box and field values, and the field limits.
 
 use super::{OpenRow, TransformField, TransformRow};
-use craft_behavior::geometry::quad::{BoxState, Homography, SKEW_LIMIT};
+use craft_behavior::geometry::quad::{BoxState, Homography, Parts, Reading, SKEW_LIMIT};
 use craft_behavior::kurbo::{Affine, Rect, Size, Vec2};
 use craft_behavior::{NumberCodec, RulerUnits};
 use craft_ui::canvas::{CanvasRulers, RulerText};
@@ -86,12 +86,46 @@ pub(super) struct Conversion {
     pub(super) position_decimals: Option<fn(UnitKind) -> usize>,
     /// The step of a length field for its unit; `None` takes the number field's own.
     pub(super) length_steps: Option<fn(UnitKind) -> f64>,
+    /// The unit of a number typed without one into a length field, for the field's unit; `None` takes the field's unit.
+    pub(super) bare_lengths: Option<fn(UnitKind) -> Option<UnitKind>>,
+}
+
+/// The length of the side of `rect` along `axis` (0: W, 1: H).
+fn side_of(rect: Rect, axis: usize) -> f64 {
+    (if axis == 0 { rect.width() } else { rect.height() }).abs()
+}
+
+/// [`Conversion::has_length`] against the start box `start`.
+fn has_length(start: Rect, state: &BoxState, skew_v: f64, axis: usize) -> bool {
+    if side_of(start, axis) >= NO_SCALE {
+        let parts = state.parts(start, skew_v);
+        return (if axis == 0 { parts.w } else { parts.h }).abs() >= NO_SCALE;
+    }
+    let q = &state.quad;
+    let edges = if axis == 0 { [(0, 1), (3, 2)] } else { [(0, 3), (1, 2)] };
+    edges.into_iter().any(|(from, to)| q[from].distance(q[to]) >= NO_SCALE)
+}
+
+impl OpenRow {
+    /// The reading of the row against the box before the transform, `start`: the open box's, with a flat side's share of
+    /// its W or H. The fields and the session's `parts` both come from it.
+    pub(super) fn parts(&self, start: Rect) -> Parts {
+        let TransformRow { state, skew_v, half_turn_scales, .. } = &self.open;
+        let mut parts = state.parts_read(start, Reading::new(*skew_v, *half_turn_scales));
+        for (axis, side) in [&mut parts.w, &mut parts.h].into_iter().enumerate() {
+            if let Some(share) = self.flat[axis].filter(|_| has_length(start, state, *skew_v, axis)) {
+                // Adding 0 turns the -0 of a flipped side into 0.
+                *side = *side * share + 0.0;
+            }
+        }
+        parts
+    }
 }
 
 impl Conversion {
     /// The length of the box's side before the transform along `axis` (0: W, 1: H).
     fn side(&self, axis: usize) -> f64 {
-        (if axis == 0 { self.rect.width() } else { self.rect.height() }).abs()
+        side_of(self.rect, axis)
     }
 
     /// Whether the size field of `axis` has a side of `state`, read with the V skew `skew_v`, to scale. Against a start box
@@ -103,13 +137,7 @@ impl Conversion {
     /// Whether `state`, read with the V skew `skew_v`, has a length along `axis`, whatever the unit. A straight line has
     /// none across it.
     fn has_length(&self, state: &BoxState, skew_v: f64, axis: usize) -> bool {
-        if self.side(axis) >= NO_SCALE {
-            let parts = state.parts(self.rect, skew_v);
-            return (if axis == 0 { parts.w } else { parts.h }).abs() >= NO_SCALE;
-        }
-        let q = &state.quad;
-        let edges = if axis == 0 { [(0, 1), (3, 2)] } else { [(0, 3), (1, 2)] };
-        edges.into_iter().any(|(from, to)| q[from].distance(q[to]) >= NO_SCALE)
+        has_length(self.rect, state, skew_v, axis)
     }
 
     /// Whether both sides of `state`, read with the V skew `skew_v`, have a length and run along one line, as in a box that
@@ -191,14 +219,8 @@ impl Conversion {
         Some(rule(kind)).filter(|step| step.is_finite() && *step > 0.0).map(|step| step.max(least))
     }
 
-    fn parts(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool) -> craft_behavior::geometry::quad::Parts {
-        let mut parts = state.parts(self.rect, skew_v);
-        if half_turn_scales {
-            parts.w = -parts.w;
-            parts.h = -parts.h;
-            parts.angle = (parts.angle + 360.0).rem_euclid(360.0) - 180.0;
-        }
-        parts
+    fn parts(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool) -> Parts {
+        state.parts_read(self.rect, Reading::new(skew_v, half_turn_scales))
     }
 
     pub(super) fn shown_row(&self, row: &TransformRow, field: TransformField) -> f64 {
@@ -306,7 +328,11 @@ impl Conversion {
         let typed = field.axis().filter(|axis| self.has_side(&row.state, row.skew_v, *axis));
         let one_length = typed.is_some() && self.one_length(&row.state, row.skew_v);
         let tells = |axis: usize| typed == Some(axis) || (self.side(axis) >= NO_SCALE && !one_length);
-        let half_turn_scales = row.half_turn_scales
+        // Beyond a quarter turn a mirrored W reads as a mirrored H half a turn on, and the other way round. The sign stays
+        // on the side that has it, and the angle with it, whether the sign or the angle was typed.
+        let one_mirrored = wanted_w * wanted_h < 0.0 && tells(0) && tells(1) && !self.one_length(&row.state, row.skew_v);
+        let other_mirrored = one_mirrored && wanted_w * raw.w < 0.0 && wanted_h * raw.h < 0.0;
+        let half_turn_scales = (row.half_turn_scales || other_mirrored)
             && if tells(0) && wanted_w != 0.0 && raw.w != 0.0 {
                 wanted_w.is_sign_negative() != raw.w.is_sign_negative()
             } else if tells(1) && wanted_h != 0.0 && raw.h != 0.0 {
@@ -314,15 +340,18 @@ impl Conversion {
             } else {
                 false
             };
-        TransformRow { state, skew_v, half_turn_scales }
+        let turns = matches!(field, TransformField::Angle | TransformField::SkewH | TransformField::SkewV);
+        let typed = row.typed || (turns && value != self.shown_row(row, field));
+        TransformRow { state, skew_v, typed, half_turn_scales, flat: None }
     }
 
     /// What `field` shows for `row`: a flat side's share of the open box's value, and the open box's value for the rest.
     pub(super) fn shown_open(&self, row: &OpenRow, field: TransformField) -> f64 {
-        let open = self.shown_row(&row.open, field);
-        // Adding 0 turns the -0 of a flipped side into 0.
-        let side = field.axis().filter(|axis| self.has_side(&row.open.state, row.open.skew_v, *axis));
-        side.and_then(|axis| row.flat[axis]).map_or(open, |share| open * share + 0.0)
+        match field {
+            TransformField::W => row.parts(self.rect).w * self.per_factor(0),
+            TransformField::H => row.parts(self.rect).h * self.per_factor(1),
+            _ => self.shown_row(&row.open, field),
+        }
     }
 
     /// `row` after `field` is set to `value`. A W or H of 0, or too small to scale back up from, flattens its side,
@@ -412,10 +441,23 @@ impl Conversion {
                 }
                 .max(NO_SIDE);
                 let resolution = self.pixels_per_inch.unwrap_or_else(|| pixels_per_inch(self.rulers.x, points));
-                units.document_reader(kind, side, resolution, points)
+                let reader = units.document_reader(kind, side, resolution, points);
+                match self.bare_factor(kind, resolution, points) {
+                    Some(factor) => reader.bare(factor),
+                    None => reader,
+                }
             }
         };
         NumberCodec::new(reader, decimals)
+    }
+
+    /// How many of the length unit `kind` a number typed without a unit counts, where the host's rule names another unit
+    /// for `kind`. `None` for a percentage and for a rule that names a unit that is no length.
+    fn bare_factor(&self, kind: UnitKind, resolution: f64, points: f64) -> Option<f64> {
+        let rule = self.bare_lengths.filter(|_| kind != UnitKind::Percent)?;
+        let bare = rule(kind).filter(|bare| *bare != UnitKind::Percent)?;
+        let pixels = |unit: UnitKind| unit.to_pixels(1.0, NO_SIDE, resolution, points);
+        Some(pixels(bare)? / pixels(kind)?).filter(|factor| factor.is_finite() && *factor > 0.0)
     }
 }
 

@@ -50,6 +50,35 @@ fn closed_combo_steps_for_each_arrow_in_one_frame() {
     assert_eq!(font(&mut fixture), "Garamond", "the two ArrowUp presses should advance through Georgia");
 }
 
+/// The wheel over a closed combo steps one option a whole notch: part notches of lines or points add up across a
+/// gesture's shares, and a share of two lines steps two options.
+#[trial]
+fn the_wheel_steps_a_closed_combo_once_per_whole_notch() {
+    use craft_ui::testing::pointer::{trackpad, wheel_lines};
+
+    let focused = || {
+        let mut fixture = Fixture::story(&Story::new("combo_wheel", combo));
+        fixture.settle().key(Key::Tab, Modifiers::NONE).settle();
+        let field = fixture.by_label("Font").expect("the combo field");
+        fixture.frame(vec![moved(field.center())]);
+        fixture
+    };
+    // A quarter of a line, and a quarter of the 40 points of a notch.
+    for quarter in [wheel_lines(0.25), trackpad(10.0)] {
+        let mut fixture = focused();
+        for _ in 0..3 {
+            fixture.frame(vec![quarter.clone()]);
+        }
+        assert_eq!(font(&mut fixture), "Arial", "part of a notch steps nothing: {quarter:?}");
+        fixture.frame(vec![quarter.clone()]);
+        assert_eq!(font(&mut fixture), "Georgia", "four quarters step one option: {quarter:?}");
+    }
+
+    let mut fixture = focused();
+    fixture.frame(vec![wheel_lines(2.0)]);
+    assert_eq!(font(&mut fixture), "Garamond", "two lines step two options");
+}
+
 #[trial]
 fn the_hovered_option_is_previewed_until_the_pointer_leaves_the_list() {
     let mut fixture = Fixture::story(&Story::new("combo_preview", previewing));
@@ -117,6 +146,27 @@ fn keys_in_the_open_list_put_the_option_in_and_escape_puts_the_typed_text_back()
     fixture.settle();
     assert!(!list_open(&mut fixture), "Escape closes the list");
     assert_eq!(font(&mut fixture), "G", "and puts back the typed text");
+}
+
+/// One Enter picks the option the keys put in the field and closes the list, whether the text before it was typed or not.
+#[trial]
+fn enter_on_an_option_the_keys_reached_closes_the_list() {
+    for typed in [false, true] {
+        let mut fixture = Fixture::story(&Story::new("combo_enter", combo));
+        fixture.settle().key(Key::Tab, Modifiers::NONE);
+        if typed {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("G").settle();
+            fixture.key(Key::ArrowDown, Modifiers::NONE);
+        } else {
+            fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+            fixture.key(Key::ArrowUp, Modifiers::NONE);
+        }
+        fixture.settle();
+        let keyed = font(&mut fixture);
+        assert!(["Garamond", "Georgia"].contains(&keyed.as_str()) && list_open(&mut fixture), "typed {typed}: the keys reach an option: {keyed}");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((font(&mut fixture), list_open(&mut fixture)), (keyed, false), "typed {typed}: Enter picks it and closes the list");
+    }
 }
 
 /// A combo reused for a second object with the same text drops the first object's typed draft, or the option its

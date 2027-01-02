@@ -143,6 +143,15 @@ pub(super) fn language(lang: ProofLang) -> Option<&'static Language> {
     LANGUAGES.iter().find(|l| l.lang == lang)
 }
 
+/// The Hunspell names `lang`'s spelling dictionary is looked for by, best first; none for English
+/// (`english::pack_names`) and the languages without spelling.
+pub(crate) fn spelling_names(lang: ProofLang) -> Vec<String> {
+    match lang.spelling_locale() {
+        Some(locale) => pack_lang::names_with_aliases(locale),
+        None => language(lang).map(|l| l.slot.names().iter().map(|n| (*n).to_string()).collect()).unwrap_or_default(),
+    }
+}
+
 /// Search `dir` for Hunspell dictionaries before the system locations (File › Options ›
 /// Proofing › Dictionaries folder, #1063); `None` clears it. The dictionaries load again from
 /// the new search path, and text is checked again.

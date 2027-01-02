@@ -14,7 +14,7 @@ use crate::object::dict::keys::{
 };
 use crate::object::{Dict, Name, ObjectIdentifier};
 use crate::sync::HashMap;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp;

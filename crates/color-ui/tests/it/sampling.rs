@@ -168,7 +168,7 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     tool.press_at(at);
     assert!(events(&tool).is_empty(), "a press only starts the carry");
     tool.release_at(at);
-    assert_eq!(events(&tool), [SamplerEvent::add([100.0, 50.0])]);
+    assert_eq!(events(&tool), [SamplerEvent::add([100.5, 50.5])]);
     let outside = doc_to_screen(&tool, [320.5, 50.5]);
     tool.press_at(at).release_at(outside);
     assert!(events(&tool).is_empty(), "released off the canvas places none");
@@ -182,7 +182,7 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     tool.press_at(on).release_at(on);
     assert!(events(&tool).is_empty(), "a click on the point's own pixel moves nothing");
     tool.press_at(near).release_at(near);
-    assert_eq!(events(&tool), [SamplerEvent::moved(0, [102.0, 50.0])]);
+    assert_eq!(events(&tool), [SamplerEvent::moved(0, [102.5, 50.5])]);
     let outside = doc_to_screen(&tool, [320.5, 50.5]);
     tool.drag_from(on, outside - on);
     assert_eq!(events(&tool), [SamplerEvent::removed(0)], "a point dropped off the canvas is removed");
@@ -193,7 +193,7 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     assert_eq!(events(&tool), [SamplerEvent::removed(0)]);
     let empty = doc_to_screen(&tool, [200.5, 150.5]);
     tool.press_at(empty).release_at(empty);
-    assert_eq!(events(&tool), [SamplerEvent::add([200.0, 150.0])]);
+    assert_eq!(events(&tool), [SamplerEvent::add([200.5, 150.5])]);
     tool.fixture().hold(Modifiers::NONE);
 
     // At the limit nothing is carried and one notice is set.
@@ -204,6 +204,19 @@ fn a_new_point_lands_at_the_release_and_a_dragged_point_moves_on_release() {
     assert!(events(&tool).is_empty(), "no point is placed at the limit");
     assert!(tool.tool_mut().take_error().is_some(), "the refused press sets a notice");
     assert!(tool.tool_mut().take_error().is_none(), "once");
+}
+
+#[trial]
+fn a_point_is_taken_from_its_pixels_centre_however_small_the_reach_is() {
+    // Zoomed in, the pointer's reach is less than a document pixel: it lies around the pixel's centre, the same to
+    // every side, and not around the pixel's top-left corner (photocraft#33272).
+    let mut samplers = ColorSamplers::new();
+    samplers.add([30.2, 20.9], [60, 40]).unwrap();
+    let reach = 0.25;
+    for off in [[0.0, 0.0], [0.2, 0.0], [-0.2, 0.0], [0.0, 0.2], [0.0, -0.2]] {
+        assert_eq!(samplers.hit([30.5 + off[0], 20.5 + off[1]], reach), Some(0), "{off:?} off the centre");
+    }
+    assert_eq!(samplers.hit([30.0, 20.0], reach), None, "the pixel's corner is out of reach");
 }
 
 /// A capture that has no answer until `ready` is set.

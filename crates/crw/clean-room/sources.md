@@ -134,3 +134,7 @@ checked out, diffed, logged or read.
   ColorChecker Classic L*a*b* values (D50), credited there to X-Rite's release. Reference
   data only, the chart's measured colours; no camera or decoder content. Used for the EOS D60
   colour matrices.
+- 2026-12-28 — **Fetch** `https://web.archive.org/cdx/search/cdx` (the capture index of
+  `raw.pixls.us`) and **Download** the Internet Archive's captures of the 11 CC0 files: every file
+  matched the SHA-256 pinned in `crates/crw/tests/samples.json`, where each capture is now the
+  second download source. No decoder content.

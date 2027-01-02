@@ -43,7 +43,8 @@ pub trait DocumentSettings: Clone + PartialEq + Debug + Default + Serialize + De
         let _ = (field, memory);
     }
     /// Sets the resolutions print and screen presets open at in `setup`, in pixels per inch, each the host gave
-    /// ([`NewDocumentDialog::print_resolution`](super::NewDocumentDialog::print_resolution)); nothing by default.
+    /// ([`NewDocumentDialog::print_resolution`](super::NewDocumentDialog::print_resolution)); nothing by default. A
+    /// preset marked with [`DocumentPreset::listed_resolution`] keeps its own resolution.
     fn set_resolutions(setup: &mut Self::Setup, print: Option<f64>, screen: Option<f64>) {
         let _ = (setup, print, screen);
     }
@@ -253,9 +254,11 @@ pub struct RasterSetup {
     pub clipboard: Option<PixelSize>,
     /// The app's background colour.
     pub background: [f32; 3],
-    /// The resolution print presets open at, in pixels per inch.
+    /// The resolution print presets open at, in pixels per inch. A preset marked with
+    /// [`DocumentPreset::listed_resolution`] keeps its own resolution.
     pub print_ppi: f64,
-    /// The resolution screen presets open at, in pixels per inch.
+    /// The resolution screen presets open at, in pixels per inch. A preset marked with
+    /// [`DocumentPreset::listed_resolution`] keeps its own resolution.
     pub screen_ppi: f64,
     /// The unit print presets show their resolution in: pixels per inch or per centimetre.
     pub print_resolution_unit: UnitKind,

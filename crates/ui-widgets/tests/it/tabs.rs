@@ -4,8 +4,11 @@
 use craft_behavior::{SelectionChange, keyed};
 use craft_ui::contract::{CollectionEvent, Props as _, Role, ShowCollection as _};
 use craft_ui::runtime::egui::access::AccessTree;
-use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip};
+use craft_ui::runtime::env::with_env;
+use craft_ui::style::Adjust;
+use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip, TabStyle};
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Frames, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Ui};
@@ -56,6 +59,37 @@ fn overflowing_document_tabs_remain_readable_and_list_every_document() {
             "overflow menu lists {name}"
         );
     }
+}
+
+/// A document tab with a list text is listed by it and keeps its own label; one without is listed by its label.
+#[trial]
+fn the_overflow_list_names_a_document_by_its_list_text() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let title = |i: usize| format!("Document {i} @ 100% (RGB/8)");
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs: Vec<_> = (0..12)
+            .map(|i| {
+                let tab = DocumentTab::new(i, title(i));
+                if i == 3 { tab } else { tab.list_label(format!("Document {i}")) }
+            })
+            .collect();
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    fixture.room(egui::vec2(600.0, 100.0)).settle();
+    assert!(fixture.by_label(&title(0)).is_some(), "the tab keeps its label");
+    let more = fixture.by_label("More tabs").expect("overflow button");
+    fixture.click(&more).settle();
+    let tree = fixture.tree();
+    let listed: Vec<String> = [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO]
+        .into_iter()
+        .flat_map(|role| tree.with_role(role))
+        .filter_map(|key| tree.name_of(key).map(str::to_owned))
+        .collect();
+    for i in 0..12 {
+        let name = if i == 3 { title(i) } else { format!("Document {i}") };
+        assert!(listed.contains(&name), "the list has {name}: {listed:?}");
+    }
+    assert_eq!(listed.len(), 12, "one entry per document: {listed:?}");
 }
 
 #[trial]
@@ -735,6 +769,91 @@ fn a_double_click_on_the_empty_strip_asks_for_a_new_document() {
     assert!(!seen.contains(&DocumentTabsEvent::EmptyDoubleClick), "{seen:?}");
 }
 
+/// A component with one part that fills it and takes drags but no clicks.
+#[derive(craft_ui::contract::Component)]
+#[component(unregistered)]
+struct DragOnlyCover {
+    #[common]
+    common: craft_ui::contract::Common,
+}
+
+impl craft_ui::contract::Component for DragOnlyCover {
+    const ROLE: Role = Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: DragOnlyCoverStyleKey) -> Self::Style {
+        Self::Style::default()
+    }
+
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::empty()
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        cx.part(craft_behavior::PartKey::new("handle"), rect).sense(craft_behavior::Sense::DRAG).exact_hit().pointer_only("a test drag handle");
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// A part that only drags and lies over the strip's empty room leaves the strip the click of a press on it. Such a press
+/// and one in the room beside the part are no double click of the room and ask for no new document.
+#[trial]
+fn a_drag_only_part_cannot_start_a_double_click_in_the_empty_strip() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = Rc::clone(&seen);
+    let edge = Rc::new(Cell::new(Pos2::ZERO));
+    let cover_edge = Rc::clone(&edge);
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [DocumentTab::new(0_usize, "One")];
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        let at = out.response.rect.center();
+        cover_edge.set(at);
+        let cover = Rect::from_min_size(at - egui::vec2(0.0, 10.0), egui::vec2(60.0, 20.0));
+        DragOnlyCover { common: craft_ui::contract::Common::new() }.show_at(ui, cover);
+        events.borrow_mut().extend(out.events);
+    });
+    fixture.room(egui::vec2(640.0, 120.0)).settle();
+    let at = edge.get();
+    let (covered, beside) = (at + egui::Vec2::X, at - egui::Vec2::X);
+    let tab = fixture.by_label("One").expect("the tab is visible").rect;
+    assert!(beside.x > tab.right(), "the handle overlaps empty room");
+    fixture.click_at(covered).click_at(beside).settle();
+    assert!(!seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the press on the handle does not start a double click");
+    fixture.advance(1.0).idle(1).click_at(beside).click_at(beside).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the space beside the handle takes a double click");
+}
+
+/// The second press of a double click on the last document tab's close button goes down in the empty room that the
+/// closed tab leaves. It is no double click of that room and asks for no new document.
+#[trial]
+fn a_double_click_on_the_last_tabs_close_button_asks_for_no_new_document() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut names = vec!["One", "Two"];
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs: Vec<_> = names.iter().map(|name| DocumentTab::new(*name, *name)).collect();
+        let out = DocumentTabs::new("Documents", &tabs).selected("One").show(ui);
+        names.retain(|name| !out.events.contains(&DocumentTabsEvent::CloseRequested(*name)));
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(egui::Vec2::new(640.0, 120.0)).settle();
+    let close = fixture.by_label("Close Two").expect("the last tab's close button").center();
+    fixture.click_at(close).click_at(close).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::CloseRequested("Two")), "the first click closes the tab: {:?}", seen.borrow());
+    assert!(!seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the second press is no double click: {:?}", seen.borrow());
+    fixture.advance(1.0).idle(1);
+    fixture.click_at(close).click_at(close).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the closed tab leaves empty room there: {:?}", seen.borrow());
+}
+
 #[trial]
 fn document_tabs_classify_an_empty_context_release_before_a_later_move() {
     use craft_ui::tabs::{DocumentTab, DocumentTabs};
@@ -803,6 +922,31 @@ fn a_document_tab_shows_its_own_tooltip() {
     }
 }
 
+/// A tab whose tooltip is its own title shows the title once, also when the strip cuts it, and publishes no description
+/// that repeats its name, also while it is modified.
+#[trial]
+fn a_document_tabs_tooltip_that_is_its_title_shows_once() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    const TITLE: &str = "Poster.vc @ 50% (CMYK/Preview)";
+    for width in [640.0, 100.0] {
+        let mut fixture = Fixture::new(|ui| {
+            let tabs = [DocumentTab::new(0_usize, TITLE).tooltip(TITLE).modified(true)];
+            let _ = DocumentTabs::new("Documents", &tabs).show(ui);
+        });
+        fixture.room(egui::Vec2::new(width, 120.0)).settle();
+        let whole = |fixture: &Fixture| fixture.texts().iter().filter(|run| run.text == TITLE && !run.elided).count();
+        let resting = whole(&fixture);
+        assert_eq!(resting == 0, width < 200.0, "the strip cuts the title at {width} pt only");
+        let tab = fixture.by_role(Role::TAB).first().cloned().expect("the tab");
+        assert_eq!(fixture.tree().description_of(tab.node), None, "the title is not described again at {width} pt");
+        fixture.frame(vec![moved(tab.rect.center())]).advance(DELAY).settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        assert_eq!(whole(&fixture), resting + 1, "the tooltip shows the title at {width} pt: {texts:?}");
+        assert!(!texts.iter().any(|text| text.matches(TITLE).count() > 1), "and shows it once: {texts:?}");
+    }
+}
+
 /// A modified document tab with a name part shows the `*` right after the name, inside its text, and takes the mark's
 /// room once, as the same tab whose `*` follows the whole label does.
 #[trial]
@@ -864,7 +1008,8 @@ fn a_spaced_mark_sits_one_space_after_the_title() {
     assert!((clean_tab.width() - plain_tab.width()).abs() < 0.5, "and no trailing space: {clean_tab:?} against {plain_tab:?}");
 }
 
-/// A middle click on a document tab asks to close it, unless the tab cannot close; it does not show the tab.
+/// A middle click on a document tab asks to close it, unless the tab cannot close; it does not show the tab. One on the
+/// tab's close button asks once, as one on the name does.
 #[trial]
 fn a_middle_click_closes_a_closable_document_tab() {
     use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
@@ -884,6 +1029,11 @@ fn a_middle_click_closes_a_closable_document_tab() {
     middle_click(&mut fixture, "Two");
     assert_eq!(*seen.borrow(), [DocumentTabsEvent::CloseRequested(1)], "the middle-clicked tab closes and is not shown");
     seen.borrow_mut().clear();
+    for (name, document) in [("Close Two", 1), ("Close One", 0)] {
+        middle_click(&mut fixture, name);
+        assert_eq!(*seen.borrow(), [DocumentTabsEvent::CloseRequested(document)], "a middle click on the button {name}");
+        seen.borrow_mut().clear();
+    }
     middle_click(&mut fixture, "Combine");
     assert!(!seen.borrow().iter().any(|event| matches!(event, DocumentTabsEvent::CloseRequested(_))), "{:?}", seen.borrow());
 }
@@ -1403,6 +1553,27 @@ fn compact_document_height_keeps_large_and_panel_tabs_unchanged() {
     assert_eq!(rects(&fixture), standard, "turning compact height off restores the original document tabs");
 }
 
+/// Large Tabs makes a document tab taller and nothing else: in every look its title and the tab keep their widths.
+#[trial]
+fn large_document_tabs_only_grow_taller() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    const TITLE: &str = "Poster draft one";
+    for look in [DocumentTabLook::Whole, DocumentTabLook::Shrinking, DocumentTabLook::Semibold, DocumentTabLook::Underline] {
+        let [standard, large] = [false, true].map(|large| {
+            let mut fixture = Fixture::new(move |ui| {
+                let tabs = [DocumentTab::new(0, TITLE), DocumentTab::new(1, "Second sheet")];
+                let _ = DocumentTabs::new("Documents", &tabs).selected(0).large(large).show(ui);
+            });
+            fixture.root_value(look).room(egui::vec2(800.0, 100.0)).settle();
+            let title = fixture.texts().iter().find(|run| run.text == TITLE).expect("the title is painted whole").rect.size();
+            (title, fixture.by_label(TITLE).expect("document tab").rect.size())
+        });
+        assert_eq!(large.0, standard.0, "{look:?}: a large tab's title keeps its size");
+        assert_eq!(large.1.x, standard.1.x, "{look:?}: a large tab keeps its width");
+        assert!(large.1.y > standard.1.y, "{look:?}: a large tab is taller: {standard:?} -> {large:?}");
+    }
+}
+
 #[trial]
 fn an_overflowed_document_tab_does_not_restore_standard_height_in_compact_mode() {
     use craft_ui::tabs::{DocumentTab, DocumentTabHeight, DocumentTabs};
@@ -1480,11 +1651,11 @@ fn a_compact_underlined_document_tab_keeps_its_underline_inside() {
     assert!(underline <= rect.bottom() + 0.5, "underline {underline} fits within tab {rect:?}");
 }
 
-/// Under `TabTitleWidth::Regular` a standard-size semibold document tab's title draws in the label's semibold face even
-/// where the app embeds the tab-title face: the shown title and an unselected modified one are as wide, and their tabs
-/// as wide, as where the stack has no tab-title family. With the value unset the titles keep the condensed face.
-/// Switching the value on a mounted strip refits its tabs both ways. Large semibold tabs and tabs in another look keep
-/// their widths. The stand-in condensed face is Abel, as above.
+/// Under `TabTitleWidth::Regular` a semibold document tab's title, standard-size or large, draws in the label's semibold
+/// face even where the app embeds the tab-title face: the shown title and an unselected modified one are as wide, and
+/// their tabs as wide, as where the stack has no tab-title family. With the value unset the titles keep the condensed
+/// face. Switching the value on a mounted strip refits its tabs both ways. Tabs in another look keep their widths. The
+/// stand-in condensed face is Abel, as above.
 #[trial]
 fn a_regular_width_semibold_document_tab_title_leaves_the_tab_title_face() {
     use craft_ui::fonts::{EmbeddedFace, I18nScripts, SystemFonts, UiFonts};
@@ -1521,25 +1692,28 @@ fn a_regular_width_semibold_document_tab_title_leaves_the_tab_title_face() {
     // The width of the modified tab's `*`, painted as its own run; NaN where it is not painted.
     let mark = |fixture: &Fixture| fixture.texts().iter().find(|run| run.text.trim() == "*").map_or(f32::NAN, |run| run.rect.width());
     let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
-    let plain_fixture = mount(DocumentTabLook::Semibold, false, &[]);
-    let (plain, plain_mark) = (read(&plain_fixture), mark(&plain_fixture));
-    let mut fixture = mount(DocumentTabLook::Semibold, false, &[TAB]);
-    let (condensed, condensed_mark) = (read(&fixture), mark(&fixture));
-    fixture.root_value(TabTitleWidth::Regular).settle();
-    let (regular, regular_mark) = (read(&fixture), mark(&fixture));
-    fixture.root_value(TabTitleWidth::Condensed).settle();
-    let back = read(&fixture);
-    assert!(condensed_mark.is_finite() && regular_mark.is_finite(), "the modified tab's * is painted: {condensed_mark} {regular_mark}");
-    assert!((regular_mark - plain_mark).abs() < 0.01, "a regular-width * is in the label's semibold face: {regular_mark} vs {plain_mark}");
-    for at in 0..2 {
-        let (c, r, p, b) = (condensed[at], regular[at], plain[at], back[at]);
-        assert!([c, r, p, b].iter().all(|w| w.0.is_finite() && w.1.is_finite()), "tab {at} is painted whole: {c:?} {r:?} {p:?} {b:?}");
-        assert!(c.0 < r.0 - 2.0, "unset, tab {at}'s title draws in the condensed face: {c:?} vs {r:?}");
-        assert!(c.1 < r.1 - 2.0, "the strip widens tab {at} for its regular-width title: {c:?} vs {r:?}");
-        assert!(near(r, p), "tab {at}'s regular-width title is in the label's semibold face: {r:?} vs {p:?}");
-        assert!(near(b, c), "setting Condensed again narrows tab {at} back: {b:?} vs {c:?}");
+    for large in [false, true] {
+        let plain_fixture = mount(DocumentTabLook::Semibold, large, &[]);
+        let (plain, plain_mark) = (read(&plain_fixture), mark(&plain_fixture));
+        let mut fixture = mount(DocumentTabLook::Semibold, large, &[TAB]);
+        let (condensed, condensed_mark) = (read(&fixture), mark(&fixture));
+        fixture.root_value(TabTitleWidth::Regular).settle();
+        let (regular, regular_mark) = (read(&fixture), mark(&fixture));
+        fixture.root_value(TabTitleWidth::Condensed).settle();
+        let back = read(&fixture);
+        assert!(condensed_mark.is_finite() && regular_mark.is_finite(), "the modified tab's * is painted: {condensed_mark} {regular_mark}");
+        assert!((regular_mark - plain_mark).abs() < 0.01, "a regular-width * is in the label's semibold face: {regular_mark} vs {plain_mark}");
+        for at in 0..2 {
+            let (c, r, p, b) = (condensed[at], regular[at], plain[at], back[at]);
+            assert!([c, r, p, b].iter().all(|w| w.0.is_finite() && w.1.is_finite()), "tab {at} is painted whole: {c:?} {r:?} {p:?} {b:?}");
+            assert!(c.0 < r.0 - 2.0, "unset, tab {at}'s title draws in the condensed face: {c:?} vs {r:?}");
+            assert!(c.1 < r.1 - 2.0, "the strip widens tab {at} for its regular-width title: {c:?} vs {r:?}");
+            assert!(near(r, p), "tab {at}'s regular-width title is in the label's semibold face: {r:?} vs {p:?}");
+            assert!(near(b, c), "setting Condensed again narrows tab {at} back: {b:?} vs {c:?}");
+        }
     }
-    for (look, large) in [(DocumentTabLook::Whole, false), (DocumentTabLook::Semibold, true)] {
+    for large in [false, true] {
+        let look = DocumentTabLook::Whole;
         let mut fixture = mount(look, large, &[TAB]);
         let before = read(&fixture);
         fixture.root_value(TabTitleWidth::Regular).settle();
@@ -2722,6 +2896,104 @@ fn large_text_tabs_have_bigger_labels_and_a_wider_gap() {
     assert!(large_width > width, "the large labels are set larger or stronger: {large_width} against {width}");
 }
 
+/// A strip of text tabs as wide as its labels shows them all, whole: the room after the last label counts for nothing.
+/// A narrower strip sends a tab to the overflow menu.
+#[trial]
+fn text_tabs_whose_labels_fit_all_show() {
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Views").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+    });
+    fixture.room(egui::vec2(600.0, 100.0)).settle();
+    let label = |fixture: &Fixture, title: &str| fixture.texts().iter().find(|run| run.text == title).map(|run| run.rect);
+    let first = label(&fixture, TITLES[0]).expect("the first label shows");
+    let last = label(&fixture, TITLES[2]).expect("the last label shows");
+    let (start, end) = (fixture.by_label(TITLES[0]).expect("the first tab").rect.left(), last.right());
+
+    fixture.room(egui::vec2((end - start).ceil() + 1.0, 100.0)).settle();
+    assert_eq!(label(&fixture, TITLES[0]).map(|rect| rect.width()), Some(first.width()));
+    assert_eq!(label(&fixture, TITLES[2]).map(|rect| rect.width()), Some(last.width()), "the last label is whole");
+    let tab = fixture.by_label(TITLES[2]).expect("the last tab").rect;
+    assert!(tab.right() <= start + (end - start).ceil() + 1.5, "the last tab stays inside the strip: {tab:?}");
+
+    fixture.room(egui::vec2(end - start - last.width() / 2.0, 100.0)).settle();
+    assert_eq!(label(&fixture, TITLES[2]), None, "a tab whose label does not fit goes to the menu");
+}
+
+/// A text tab that shows its icon alone keeps the room after it, so the icon stands before the middle of the tab. In a
+/// strip too narrow for that room the icon stays inside the tab.
+#[trial]
+fn an_icon_only_text_tab_keeps_the_room_after_its_icon() {
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::tabs::TabShows;
+    let mut fixture = Fixture::new(|ui| {
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        let _ = TabStrip::new("Views")
+            .kind(TabKind::Text)
+            .show_items(ui, &source, &mut |_, _| Tab::new("All the fonts").icon(IconSpec::disc()).shows(TabShows::Icon));
+    });
+    let shown = |fixture: &mut Fixture, room: f32| {
+        fixture.room(egui::vec2(room, 100.0)).settle();
+        let icon = fixture.frame_shapes().iter().find_map(|shape| match shape {
+            egui::Shape::Circle(circle) => Some(circle.visual_bounding_rect()),
+            _ => None,
+        });
+        (fixture.by_label("All the fonts").expect("the tab").rect, icon.expect("the icon is painted"))
+    };
+    let (tab, icon) = shown(&mut fixture, 600.0);
+    assert!(icon.center().x < tab.center().x - 1.0, "{icon:?} in {tab:?}");
+    let (narrow, held) = shown(&mut fixture, icon.width() + 2.0);
+    assert!(narrow.width() < tab.width() && narrow.expand(0.5).contains_rect(held), "{held:?} in {narrow:?}");
+}
+
+/// A strip whose text tabs become shorter shrinks to them while a tab is in the overflow menu.
+#[trial]
+fn an_overflowed_text_tab_does_not_keep_the_taller_height() {
+    use craft_ui::tabs::TextTabHeight;
+    let mut fixture = Fixture::new(|ui| {
+        let source = keyed(&[0_usize, 1, 2], |key: &usize| *key);
+        let _ = TabStrip::new("Views").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+    });
+    let height = |fixture: &Fixture| fixture.by_label(TITLES[0]).expect("the first tab").rect.height();
+    fixture.root_value(TextTabHeight::Row).room(egui::vec2(600.0, 100.0)).settle();
+    let row = height(&fixture);
+    fixture.root_value(TextTabHeight::Toolbar).settle();
+    assert!(height(&fixture) > row, "a toolbar's tabs are taller");
+    let first = fixture.by_label(TITLES[0]).expect("the first tab").rect.width();
+    fixture.room(egui::vec2(first * 2.0, 100.0)).settle();
+    assert!(fixture.by_label(TITLES[2]).is_none(), "the last tab is in the menu");
+    fixture.root_value(TextTabHeight::Row).settle();
+    fixture.frame(Vec::new()).settle();
+    assert_eq!(height(&fixture), row);
+}
+
+static LARGE_LABEL: Adjust<TabStyle> = Adjust::new("test.large-tab-label", |style, _| style.label.scale = 3.0);
+
+/// A text tab taller than its line keeps the underline's room under a label an app made larger, as one of its line's
+/// height does.
+#[trial]
+fn a_tall_text_tab_keeps_the_underlines_room_under_a_larger_label() {
+    use craft_ui::tabs::TextTabHeight;
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |scope| _ = scope.adjust(&LARGE_LABEL),
+            |ui| {
+                let source = keyed(&[0_usize, 1], |key: &usize| *key);
+                let _ = TabStrip::new("Views").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+            },
+        );
+    });
+    let mut height = |tall: TextTabHeight| {
+        fixture.root_value(tall).room(egui::vec2(900.0, 200.0)).settle();
+        fixture.by_label(TITLES[0]).expect("the first tab").rect.height()
+    };
+    let line = height(TextTabHeight::Line);
+    let tall = [TextTabHeight::Row, TextTabHeight::Toolbar].map(&mut height);
+    assert!(tall.iter().all(|tall| *tall >= line - 0.01), "{tall:?} against {line}");
+}
+
 /// The icon trials' tabs: each tab's name and its icon.
 const ICON_TABS: [(&str, &str); 5] =
     [("Folders", "folder"), ("Images", "image"), ("Search", "search"), ("Layers", "layers"), ("Settings", "settings")];
@@ -3055,7 +3327,9 @@ fn an_overflowing_fitting_strip_shows_the_shown_tab_whole() {
     }
 }
 
-/// A disabled tab that peeks out takes no click, as a disabled tab in the strip takes none; an enabled one is picked.
+/// A disabled tab that peeks out takes no click, as a disabled tab in the strip takes none; an enabled one is picked. A
+/// tab that is disabled while a secondary press is down on it asks for no menu, and neither does one in a strip that is
+/// disabled before the press comes up on the tab.
 #[trial]
 fn a_disabled_tab_that_peeks_out_takes_no_click() {
     use craft_behavior::{DisplayOrder, ItemSource};
@@ -3082,14 +3356,16 @@ fn a_disabled_tab_that_peeks_out_takes_no_click() {
     let enabled = Rc::new(Cell::new(false));
     let picked = Rc::new(Cell::new(None));
     let source = Source { titles: (0..12).map(view_title).collect(), enabled: enabled.clone() };
-    let seen = picked.clone();
+    let (menus, strip_on) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
+    let (seen, asked, on) = (picked.clone(), menus.clone(), strip_on.clone());
     let mut fixture = Fixture::new(move |ui| {
         ui.set_max_width(700.0);
-        let strip = TabStrip::new("Documents").kind(TabKind::Document).shown(0);
+        let strip = TabStrip::new("Documents").kind(TabKind::Document).shown(0).enabled(on.get());
         let out = strip.show_items(ui, &source, &mut |key, _| Tab::new(view_title(*key)));
         if out.picked.is_some() {
             seen.set(out.picked);
         }
+        asked.set(asked.get() + usize::from(out.menu.is_some()));
     });
     fixture.root_value(DocumentTabLook::Fitting);
     fixture.room(egui::vec2(900.0, 100.0)).settle();
@@ -3108,6 +3384,31 @@ fn a_disabled_tab_that_peeks_out_takes_no_click() {
     let at = peek(&fixture);
     fixture.click(&at).settle();
     assert!(picked.get().is_some_and(|key: usize| key > 0), "the enabled tab is picked: {:?}", picked.get());
+
+    let at = peek(&fixture).center();
+    for (stays, requests) in [(true, 1), (false, 0)] {
+        enabled.set(true);
+        fixture.advance(1.0).frame(vec![moved(at)]).settle();
+        menus.set(0);
+        fixture.frame(vec![secondary(at, true)]);
+        enabled.set(stays);
+        fixture.frame(vec![]);
+        fixture.frame(vec![secondary(at, false)]).settle();
+        assert_eq!(menus.get(), requests, "the tab stays enabled: {stays}");
+    }
+
+    enabled.set(true);
+    fixture.settle();
+    let start = peek(&fixture).rect.left_center();
+    let (beside, inside) = (start - egui::vec2(1.0, 0.0), start + egui::vec2(1.0, 0.0));
+    for (stays, requests) in [(true, 1), (false, 0)] {
+        fixture.advance(1.0).frame(vec![moved(beside)]).settle();
+        menus.set(0);
+        fixture.frame(vec![secondary(beside, true)]);
+        strip_on.set(stays);
+        fixture.frame(vec![secondary(inside, false)]).settle();
+        assert_eq!(menus.get(), requests, "the strip stays enabled: {stays}");
+    }
 }
 
 /// A tab dragged onto the tab that peeks out drops before it, as on any tab of the row; it is not torn off.
@@ -3277,6 +3578,172 @@ fn a_secondary_release_over_the_tab_that_peeks_out_is_not_in_the_empty_room() {
     assert!(seen.borrow().is_empty(), "a release over the tab that peeks out opens no empty-strip menu: {:?}", seen.borrow());
 }
 
+/// A secondary click on the tab that peeks out asks for its menu at the pointer and picks nothing. Where another tab has
+/// taken its place by the release, the request names that one and is no click on it.
+#[trial]
+fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let menus = Rc::new(RefCell::new(Vec::new()));
+    let picked = Rc::new(Cell::new(false));
+    let swapped = Rc::new(Cell::new(None::<usize>));
+    let width = Rc::new(Cell::new(900.0));
+    let (seen, picks, swap, wide) = (menus.clone(), picked.clone(), swapped.clone(), width.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(wide.get());
+        let mut tabs: Vec<_> = (0..12_usize).map(|at| DocumentTab::new(at, view_title(at))).collect();
+        if let Some(at) = swap.get() {
+            tabs.swap(at, at + 1);
+        }
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        for event in out.events {
+            match event {
+                DocumentTabsEvent::ContextMenu(request) => seen.borrow_mut().push((request.key, request.click, request.pointer)),
+                DocumentTabsEvent::Picked(_) => picks.set(true),
+                _ => {}
+            }
+        }
+    });
+    fixture.root_value(DocumentTabLook::Fitting);
+    fixture.room(egui::vec2(1100.0, 300.0)).settle();
+    let strip = fitted(&fixture, 12, &[]);
+    let hidden = strip.tabs.iter().map(|(at, _)| *at).max().expect("some tabs show") + 1;
+    let at = peek_node(&fixture, hidden).center();
+    fixture.frame(vec![moved(at)]).frame(vec![secondary(at, true)]);
+    assert!(menus.borrow().is_empty(), "the press alone asks for no menu");
+    fixture.frame(vec![secondary(at, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, true, Some(at))], "the click asks once for the menu of the tab that peeks out");
+
+    let end = peek_node(&fixture, hidden).right_center();
+    let (inside, past) = (end - egui::vec2(1.5, 0.0), end + egui::vec2(1.5, 0.0));
+    fixture.advance(1.0).frame(vec![moved(inside)]).frame(vec![secondary(inside, true)]);
+    fixture.frame(vec![secondary(past, false)]).settle();
+    assert_eq!(menus.take(), [], "a release past the tab that peeks out asks for no menu of it");
+
+    let start = peek_node(&fixture, hidden).left_center();
+    let (before, inside) = (start - egui::vec2(1.0, 0.0), start + egui::vec2(1.0, 0.0));
+    fixture.advance(1.0).frame(vec![moved(before)]).frame(vec![secondary(before, true)]);
+    fixture.frame(vec![secondary(inside, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, false, Some(inside))], "a press beside the tab that is released on it asks for its menu");
+    let far = start - egui::vec2(40.0, 0.0);
+    fixture.advance(1.0).frame(vec![moved(far)]).frame(vec![secondary(far, true)]);
+    fixture.frame(vec![moved(inside), secondary(inside, false)]).settle();
+    assert_eq!(menus.take(), [], "a release farther away than a click may move asks for none");
+    fixture.advance(1.0).frame(vec![moved(at)]).frame(vec![secondary(at, true), secondary(at, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, true, Some(at))], "a click within one frame asks once");
+    fixture.advance(1.0).frame(vec![moved(at)]).frame(vec![secondary(at, true)]);
+    fixture.key(Key::Escape, Modifiers::NONE).frame(vec![secondary(at, false)]).settle();
+    assert_eq!(menus.take(), [], "Escape ends the press, so its release asks for no menu");
+    // Nothing takes a secondary press on the overflow button beside the tab: Escape ends that press, too.
+    let (edge, beside) = (end - egui::vec2(1.0, 0.0), end + egui::vec2(1.0, 0.0));
+    for (escape, asked) in [(false, vec![(hidden, false, Some(edge))]), (true, vec![])] {
+        fixture.advance(1.0).frame(vec![moved(beside)]).frame(vec![secondary(beside, true)]);
+        if escape {
+            fixture.key(Key::Escape, Modifiers::NONE);
+        }
+        fixture.frame(vec![secondary(edge, false)]).settle();
+        assert_eq!(menus.take(), asked, "a press on the overflow button, ended by Escape: {escape}");
+    }
+    // So it does in the frame that the next press goes down in, whose own release asks for the menu.
+    fixture.advance(1.0).frame(vec![moved(beside)]).frame(vec![secondary(beside, true)]);
+    fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE), secondary(edge, false), secondary(beside, true)]);
+    assert_eq!(menus.take(), [], "the release of the press that Escape ended");
+    fixture.frame(vec![secondary(edge, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, false, Some(edge))], "the release of the next press");
+    // In a strip 2 px narrower that button is where the tab was clicked before: a press there is none on the tab.
+    fixture.advance(1.0).frame(vec![moved(edge)]).frame(vec![secondary(edge, true)]).frame(vec![secondary(edge, false)]);
+    width.set(898.0);
+    fixture.advance(1.0).settle();
+    assert_eq!(menus.take(), [(hidden, true, Some(edge))], "a click at the end of the tab");
+    let inner = peek_node(&fixture, hidden).right_center() - egui::vec2(1.0, 0.0);
+    fixture.frame(vec![secondary(edge, true)]).frame(vec![secondary(inner, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, false, Some(inner))], "a press beside the tab, where it was clicked before");
+    width.set(900.0);
+    fixture.advance(1.0).frame(vec![moved(at)]);
+
+    fixture.frame(vec![secondary(at, true)]);
+    swapped.set(Some(hidden));
+    fixture.frame(vec![]);
+    fixture.frame(vec![secondary(at, false)]).settle();
+    assert_eq!(menus.take(), [(hidden + 1, false, Some(at))], "the tab under the release is another than the one pressed");
+    assert!(!picked.get(), "a secondary click shows no tab");
+
+    // While the primary button is down on the tab, too, only a secondary press on the tab itself is a click on it.
+    swapped.set(None);
+    fixture.settle();
+    for (from, click) in [(before, false), (inside, true)] {
+        fixture.advance(1.0).frame(vec![moved(inside)]).frame(vec![press(inside)]);
+        fixture.frame(vec![moved(from), secondary(from, true)]);
+        fixture.frame(vec![moved(inside), release(inside), secondary(inside, false)]).settle();
+        assert_eq!(menus.take(), [(hidden, click, Some(inside))], "the secondary press went down on the tab: {click}");
+    }
+
+    // The tab under the secondary press counts, not the one that peeked out where the primary button went down.
+    for (at_release, under, click) in [(None, hidden, false), (Some(hidden), hidden + 1, true)] {
+        swapped.set(None);
+        fixture.advance(1.0).settle();
+        fixture.frame(vec![moved(inside)]).frame(vec![press(inside)]);
+        swapped.set(Some(hidden));
+        fixture.frame(vec![]).frame(vec![secondary(inside, true)]);
+        swapped.set(at_release);
+        fixture.frame(vec![]).frame(vec![release(inside), secondary(inside, false)]).settle();
+        assert_eq!(menus.take(), [(under, click, Some(inside))], "the tab under the release is the one under the secondary press: {click}");
+    }
+}
+
+/// A secondary press on the tab that peeks out whose release the window never got is no click on the tab: the host ends the
+/// press when it finds the button up. That holds also for a press that came in one frame with the release before it, whose
+/// own release the tab hears of a pass after the host added it.
+#[trial]
+fn a_lost_secondary_release_is_no_click_on_the_tab_that_peeks_out() {
+    use craft_host::target::ShellInfo;
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    use craft_ui::testing::windows::{FakeSystem, HeldButtons};
+    use std::sync::Arc;
+    for (lost, again, expected) in [(false, false, vec![true]), (true, false, vec![false]), (true, true, vec![true, false])] {
+        let system = Arc::new(FakeSystem::new());
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default(), system.clone())).unwrap();
+        // The whole strip is inside the window, so a press at its end lands on it.
+        frames.screen(egui::vec2(1100.0, 600.0));
+        let (strip, hovered) = (Cell::new(Rect::NOTHING), Cell::new(None));
+        let clicks = RefCell::new(Vec::new());
+        let mut show = |ui: &mut Ui| {
+            ui.set_max_width(900.0);
+            let tabs: Vec<_> = (0..12_usize).map(|at| DocumentTab::new(at, view_title(at))).collect();
+            let out =
+                with_env(ui, |env| _ = env.values.set(DocumentTabLook::Fitting), |ui| DocumentTabs::new("Documents", &tabs).selected(0).show(ui));
+            strip.set(out.response.rect);
+            hovered.set(out.hovered);
+            clicks.borrow_mut().extend(
+                out.events.iter().filter_map(|event| if let DocumentTabsEvent::ContextMenu(request) = event { Some(request.click) } else { None }),
+            );
+        };
+        frames.idle(3, &mut show);
+        // The tab that peeks out is the last one before the overflow button: the first tab found from the strip's end.
+        let mut at = strip.get().right_center();
+        while hovered.get().is_none() {
+            at.x -= 4.0;
+            assert!(at.x > strip.get().left(), "some tab is under the pointer");
+            frames.frame(vec![moved(at)], &mut show);
+        }
+        system.set_buttons_held(Some(HeldButtons::SECONDARY));
+        frames.frame(vec![secondary(at, true)], &mut show);
+        if again {
+            frames.frame(vec![secondary(at, false), secondary(at, true)], &mut show);
+        }
+        let events = if lost {
+            system.set_buttons_held(Some(HeldButtons::NONE));
+            vec![]
+        } else {
+            vec![secondary(at, false)]
+        };
+        frames.frame(events, &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!(*clicks.borrow(), expected, "lost: {lost}, a second press: {again}");
+    }
+}
+
 /// A click on the tab that peeks out picks the tab the press went down on: where another tab has taken its place by the
 /// release, nothing is picked.
 #[trial]
@@ -3380,4 +3847,27 @@ fn the_shrunk_width_of_fitting_tabs_keeps_the_last_tab_whole_where_none_is_shown
         assert!((width - last).abs() < 1.0, "{shown:?} measures as the last tab shown: {width} against {last}");
     }
     assert_eq!(lay(last), (3, false), "every tab shows in the width measured");
+}
+
+#[trial]
+fn profile_click_does_not_move_the_keyboard_ring_to_the_clicked_tab() {
+    use craft_ui::runtime::motion::{ControlMotion, Transition};
+    static PROFILE: ControlMotion = ControlMotion::new(Transition::new(100, [20, 0, 80, 100]), Transition::new(800, [20, 0, 80, 100]));
+    let mut root = craft_ui::runtime::env::RootEnv::default().motion(craft_behavior::MotionMode::Full);
+    root.control_motion = Some(&PROFILE);
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = TabStrip::new("Documents").shown(0).show_items(ui, &source, &mut |key, _| Tab::new(TITLES[*key]));
+    });
+    fixture.root(root).settle();
+    let one = fixture.by_label("One").expect("first tab").rect;
+    let two = fixture.by_label("Two").expect("second tab").rect;
+    fixture.key(Key::Tab, Modifiers::NONE).advance(0.2);
+    assert!(ringed(&rings(&fixture.frame_shapes()), one));
+    fixture.frame(vec![moved(two.center())]);
+    for event in [press(two.center()), release(two.center())] {
+        let shown = rings(&fixture.frame_shapes_with(vec![event]));
+        assert!(!ringed(&shown, two), "the clicked tab acquired the keyboard ring: {shown:?}");
+    }
 }

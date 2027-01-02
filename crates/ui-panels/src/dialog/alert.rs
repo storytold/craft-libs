@@ -4,10 +4,12 @@ use super::host::{DialogResult, StackDialog};
 use super::prompt::{Prompt, Reply, buttons};
 use super::stack::{DialogId, DialogStack, dialog_id};
 use crate::contract::{Bind, NoValue, Outcome};
+use crate::display::IconExtent;
 use crate::runtime::env::{Env, Label, WordTemplate};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 use crate::sections::DialogRole;
+use craft_behavior::IconId;
 use craft_theme::variant::Tone;
 use egui::{Context, Response, Ui};
 use serde_json::{Value, json};
@@ -41,6 +43,20 @@ pub struct Alert<'a> {
     /// The label of the OK button; "OK" in the language of the scope without it.
     #[prop(into)]
     ok_label: Option<Label>,
+    /// A decorative catalog icon beside the message.
+    #[prop]
+    icon: Option<IconId>,
+    /// The colour of the message icon. Defaults to the accent tone.
+    #[prop]
+    icon_tone: Tone,
+    /// The message icon's side: the icon side of the scope's control size by default, or `IconExtent::Message` for a
+    /// large warning beside the message.
+    #[prop]
+    icon_size: IconExtent,
+    /// Enter and Escape dismiss the alert only when fresh and unmodified; a held key or a modified one leaves it
+    /// open. A click on OK and Space on the focused OK button answer as usual. Off by default.
+    #[prop]
+    plain_dismissal_keys: bool,
     tone: Option<(Tone, Label)>,
     details: Option<(Label, Label)>,
     /// Whether Escape dismisses the alert. On by default.
@@ -61,6 +77,10 @@ impl<'a> Alert<'a> {
             title: title.into(),
             message: message.into(),
             ok_label: None,
+            icon: None,
+            icon_tone: Tone::Accent,
+            icon_size: IconExtent::Control,
+            plain_dismissal_keys: false,
             tone: None,
             details: None,
             close_on_escape: true,
@@ -101,6 +121,15 @@ impl<'a> Alert<'a> {
         Alert::new(title, range_sentence(alert, env, sentences))
     }
 
+    /// The alert that reports an invalid entry the field replaced with the closest value it takes, as a typed fraction
+    /// cut to its whole number ("Invalid numeric entry. ... Closest value inserted."), worded and written as
+    /// [`Alert::range`] words its range.
+    pub fn invalid_closest(title: impl Into<Label>, alert: &crate::text::RangeAlert, env: &Env) -> Alert<'static> {
+        let words = env.words::<crate::text::TextWords>();
+        let sentences = [&words.invalid_closest_integer, &words.invalid_closest_value, &words.invalid_closest_number];
+        Alert::new(title, range_sentence(alert, env, sentences))
+    }
+
     /// The alert that reports an entry a strict field refused, the field keeping the number in front of the fault
     /// ("Invalid numeric entry. A number between ... is required. Restored last valid value."), its range worded and
     /// written as [`Alert::range`] writes it.
@@ -122,8 +151,36 @@ impl<'a> Alert<'a> {
 
     /// What the alert shows, and its open state.
     fn split(self) -> (AlertContent, Option<Bind<'a, bool>>) {
-        let Alert { title, message, ok_label, tone, details, close_on_escape, show_close_button, open } = self;
-        (AlertContent { title, message, ok_label, tone, details, close_on_escape, show_close_button }, open)
+        let Alert {
+            title,
+            message,
+            ok_label,
+            icon,
+            icon_tone,
+            icon_size,
+            plain_dismissal_keys,
+            tone,
+            details,
+            close_on_escape,
+            show_close_button,
+            open,
+        } = self;
+        (
+            AlertContent {
+                title,
+                message,
+                ok_label,
+                icon,
+                icon_tone,
+                icon_size,
+                plain_dismissal_keys,
+                tone,
+                details,
+                close_on_escape,
+                show_close_button,
+            },
+            open,
+        )
     }
 }
 
@@ -157,6 +214,10 @@ struct AlertContent {
     title: Label,
     message: Label,
     ok_label: Option<Label>,
+    icon: Option<IconId>,
+    icon_tone: Tone,
+    icon_size: IconExtent,
+    plain_dismissal_keys: bool,
     tone: Option<(Tone, Label)>,
     details: Option<(Label, Label)>,
     close_on_escape: bool,
@@ -171,7 +232,14 @@ impl AlertContent {
             .alert()
             .close_on_escape(self.close_on_escape)
             .show_close_button(self.show_close_button)
-            .answers(buttons(env, vec![Reply::plain(ok, DialogRole::Accept)]));
+            .answers(
+                buttons(env, vec![Reply::plain(ok, DialogRole::Accept)])
+                    .into_iter()
+                    .map(|button| button.plain_dismissal_keys(self.plain_dismissal_keys)),
+            );
+        if let Some(icon) = &self.icon {
+            prompt = prompt.icon(icon.clone()).icon_tone(self.icon_tone).icon_size(self.icon_size);
+        }
         if let Some((tone, text)) = &self.tone {
             prompt = prompt.tone(*tone, text.clone());
         }

@@ -131,8 +131,15 @@ pub(in crate::fonts) fn cjk_ink_extent(data: &FontData) -> Option<CjkInk> {
     sample_cjk_ink(data, true)
 }
 
+/// Fits the CJK face `data` into `primary`'s rows ([`into_row`]); one that cannot fit sits on the baseline.
+pub(in crate::fonts) fn fit_cjk(primary: &FontData, data: &mut FontData) {
+    if !known_cjk_ink_extent(data).is_some_and(|ink| into_row(primary, data, ink, 1.0)) {
+        data.tweak.set_baseline_fallback(true);
+    }
+}
+
 /// Measures mapped CJK samples, including corner brackets, in a face already identified as CJK.
-pub(super) fn known_cjk_ink_extent(data: &FontData) -> Option<CjkInk> {
+fn known_cjk_ink_extent(data: &FontData) -> Option<CjkInk> {
     sample_cjk_ink(data, false)
 }
 

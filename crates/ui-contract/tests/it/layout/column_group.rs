@@ -1,9 +1,15 @@
-//! `ColumnGroup`: what a row's width report costs a measuring run.
+//! `ColumnGroup`: what a row's width report costs a measuring run, and the heights of rows whose columns settle over
+//! several sweeps.
 
-use craft_behavior::ColumnKey;
-use craft_ui::layout::{ColumnGroup, ambient_width};
-use craft_ui::testing::{Frames, measured_contributions, measuring_run, trial};
-use egui::Ui;
+use craft_behavior::{ColumnKey, ColumnWidth};
+use craft_ui::contract::{ContainerProps, Props as _, Show as _, ShowContainer as _};
+use craft_ui::layout::{BodyLayout, ColumnGroup, GridFit, ambient_width};
+use craft_ui::testing::{Fixture, Frames, measured_contributions, measuring_run, trial};
+use craft_ui_test_kit::body::Slab;
+use craft_ui_test_kit::contract::{Panel, Probe, Seen};
+use egui::{Rect, Ui, Vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// The column the rows report to.
 const MARKS: ColumnKey = ColumnKey::new("marks");
@@ -45,4 +51,57 @@ fn a_row_with_no_width_in_a_column_makes_no_contribution_once_the_column_has_an_
         assert!(read[..ROWS / 2].iter().all(|width| *width == 0.0), "rows before the one with content read the column empty: {read:?}");
         assert!(read[ROWS / 2..].iter().all(|width| *width == WIDE), "the row with content and the rows after it read its width: {read:?}");
     });
+}
+
+/// What the rows of a chain (`chain`) showed, from the first row down.
+type Links = [RefCell<Seen>; 3];
+/// A body that shows the rows of a chain.
+type Body = fn(&mut Ui, &Links);
+/// The column of each row of a chain.
+static LINKS: [ColumnKey; 3] = [ColumnKey::new("link 1"), ColumnKey::new("link 2"), ColumnKey::new("link 3")];
+/// The height of a line of a chain's row.
+const LINE: f32 = 10.0;
+
+/// Rows under one another, each in a container of its own. The last row gives its column a width and is two lines high.
+/// Any other row is so once the column of the row after it has a width, and is one line high until then. A row runs before
+/// the one it waits for, so each sweep of the rows finds the column of one more row, from the last row up.
+fn chain(ui: &mut Ui, rows: &Links) {
+    for (at, (seen, link)) in rows.iter().zip(&LINKS).enumerate() {
+        Panel::new().id_salt(("row", at)).show(ui, |ui, _| {
+            let linked = LINKS.get(at + 1).is_none_or(|next| ambient_width(ui.ctx(), next, 0.0).is_some_and(|width| width > 0.0));
+            let _ = ambient_width(ui.ctx(), link, if linked { WIDE } else { 0.0 });
+            Probe::new(seen).size(Vec2::new(WIDE, if linked { 2.0 * LINE } else { LINE })).id_salt("lines").show(ui);
+        });
+    }
+}
+
+/// A row shows at the height it measured, in a container whose rows share columns and in the cells of a grid, also when
+/// the columns take three sweeps to settle.
+#[trial]
+fn rows_that_wait_for_the_columns_of_later_rows_show_at_the_heights_they_measured() {
+    static CELLS: [ColumnWidth; 1] = [ColumnWidth::Content];
+    let bodies: [(&str, Body); 3] = [
+        ("a group's rows", |ui, rows| {
+            Slab::new(ContainerProps::new().label_column(true)).id_salt("group").show(ui, |ui, _| chain(ui, rows));
+        }),
+        ("a grid's cells", |ui, rows| {
+            Panel::new().layout(BodyLayout::grid(&CELLS)).id_salt("grid").show(ui, |ui, _| chain(ui, rows));
+        }),
+        ("a fixed grid's cells", |ui, rows| {
+            Panel::new().layout(BodyLayout::grid(&CELLS).fit(GridFit::Fixed)).id_salt("fixed").show(ui, |ui, _| chain(ui, rows));
+        }),
+    ];
+    for (what, show) in bodies {
+        let rows = Rc::<Links>::default();
+        let shown = Rc::clone(&rows);
+        let mut fixture = Fixture::new(move |ui| show(ui, &shown));
+        fixture.settle();
+        let rects: Vec<Rect> = rows.iter().map(|row| row.borrow().rect).collect();
+        assert!(rects.iter().all(|rect| rect.height() > 1.5 * LINE), "{what}: every row is two lines high: {rects:?}");
+        for pair in rects.windows(2) {
+            assert!(pair[1].top() >= pair[0].bottom() - 0.5, "{what}: a row starts below the one before it: {rects:?}");
+        }
+        let passes: Vec<usize> = (0..4).map(|_| fixture.frame(Vec::new()).passes()).collect();
+        assert_eq!(passes, [1; 4], "{what}: the rows are at rest");
+    }
 }

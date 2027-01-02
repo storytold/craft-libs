@@ -95,4 +95,5 @@ with their own boxes.
 The reader was written for DeckCraft (storytold/deckcraft#1137); the history of
 `crates/ppt-binary` names its authors. Its tests build `.ppt` files from records; no file made
 by PowerPoint is used. One optional test reads real PowerPoint 95 files from the directory
-`CRAFT_PPT95_SAMPLES` names, and does nothing when it is unset; no such file is in the repository.
+`CRAFT_PPT95_SAMPLES` names, and prints a `SKIPPED:` line when it is unset; no such file is in the
+repository.

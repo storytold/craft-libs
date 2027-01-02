@@ -15,15 +15,24 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 # The tablet v2 protocol (stable) and cursor-shape v1, for the pen reader. wayland-protocols builds cursor-shape v1 only
 # with both `staging` and `unstable`; 0.32.7 is the first whose cursor shapes include `DndAsk` and `AllResize`.
 wayland-protocols = { version = "0.32.7", features = ["client", "staging", "unstable"] }
-# Older compositors offer the wlroots data-control protocol in place of ext-data-control.
-wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # The pen reader's bounded wait on the connection's socket, the shared memory of its fallback cursor, and the clipboard's non-blocking pipes.
 rustix = { version = "1", features = ["event", "fs", "net", "pipe"] }
+# The time limit of the connection that asks whether the compositor offers the tablet protocol.
+craft-unix-connect = { workspace = true }
 
-# The pen reader's tests run an in-process compositor.
+# The bounded read of a clipboard owner's pipe and the copy through data control, which the BSDs use too.
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))'.dependencies]
+rustix = { version = "1", features = ["event", "fs"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32.7", features = ["client", "staging"] }
+# Older compositors offer the wlroots data-control protocol in place of ext-data-control.
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+# The pen reader's and the clipboard's tests run an in-process compositor.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 wayland-server = "0.31"
 wayland-protocols = { version = "0.32", features = ["server"] }
+wayland-protocols-wlr = { version = "0.3", features = ["server"] }
 
 # The workspace table with `unsafe_code` at `deny`: `lib.rs` allows it for this crate's FFI calls, and design-lint's
 # `contract/unsafe-allow` rule names this crate's source as one of the places that may. Cargo cannot override one
@@ -37,5 +46,6 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures
 cognitive_complexity = "deny"
 too_many_arguments = "deny"
 wildcard_imports = "deny"
+while_float = "deny"
 dbg_macro = "warn"
 todo = "warn"

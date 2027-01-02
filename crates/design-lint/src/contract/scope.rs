@@ -28,9 +28,6 @@ pub trait RuleScope {
     /// Whether the file belongs to a crate that links egui.
     fn egui_linked(&self, file: &Path) -> bool;
 
-    /// Whether the file belongs to a test target with `harness = false`.
-    fn harness_free(&self, file: &Path) -> bool;
-
     /// Whether `name` is on the closed list of types that need no `#[non_exhaustive]`.
     fn is_closed(&self, name: &str) -> bool;
 
@@ -47,7 +44,6 @@ pub struct StaticScope {
     allowed: Vec<(String, PathBuf)>,
     layers: Vec<(PathBuf, u8)>,
     egui_linked: Vec<PathBuf>,
-    harness_free: Vec<PathBuf>,
     closed: Vec<String>,
     types: BTreeMap<PathBuf, Types>,
 }
@@ -77,13 +73,6 @@ impl StaticScope {
     #[must_use]
     pub fn egui_linked(mut self, prefix: impl Into<PathBuf>) -> Self {
         self.egui_linked.push(prefix.into());
-        self
-    }
-
-    /// Files under `prefix` belong to a `harness = false` test target.
-    #[must_use]
-    pub fn harness_free(mut self, prefix: impl Into<PathBuf>) -> Self {
-        self.harness_free.push(prefix.into());
         self
     }
 
@@ -118,10 +107,6 @@ impl RuleScope for StaticScope {
 
     fn egui_linked(&self, file: &Path) -> bool {
         self.egui_linked.iter().any(|p| file.starts_with(p))
-    }
-
-    fn harness_free(&self, file: &Path) -> bool {
-        self.harness_free.iter().any(|p| file.starts_with(p))
     }
 
     fn is_closed(&self, name: &str) -> bool {

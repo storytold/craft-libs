@@ -1,5 +1,7 @@
 use super::index::{RectIndex, UNSHEAR, segment_footprint};
 use super::*;
+use crate::straight::{Held, Key, Straights, key_of};
+use crate::weld::stub_limits;
 
 /// The inputs' segments (in the sweep's frame), to tell which inputs an edge lies on.
 pub(super) struct Outlines {
@@ -21,13 +23,35 @@ impl Outlines {
 
     /// The inputs whose outlines pass through `p`, back to front (none when no outline does).
     pub(super) fn sources_at(&self, p: Point) -> Vec<usize> {
-        use kurbo::ParamCurveNearest;
         let tol = self.tol;
-        let mut out: Vec<usize> = self.segs.at(p, tol).filter(|(s, _)| s.nearest(p, 1e-9).distance_sq <= tol * tol).map(|(_, i)| *i).collect();
+        let mut out: Vec<usize> = self.segs.at(p, tol).filter(|(s, _)| nearest_for(s, p, tol).distance_sq <= tol * tol).map(|(_, i)| *i).collect();
         out.sort_unstable();
         out.dedup();
         out
     }
+}
+
+/// The point of `s` nearest `p`, found finely enough to compare its distance with `tol`.
+///
+/// kurbo takes the accuracy of a curve's nearest point in the curve's parameter, so the same accuracy
+/// is a longer way along a longer curve: 1e-9 is up to 5e-5 on a curve 16000 long.
+pub(crate) fn nearest_for(s: &PathSeg, p: Point, tol: f64) -> kurbo::Nearest {
+    /// The part of `tol` that the point found can lie from the nearest one.
+    const PART: f64 = 1.0 / 64.0;
+    /// About the least step between two parameters near 1.
+    const FINEST: f64 = 1e-15;
+    /// The accuracy on a short curve, in its parameter.
+    const COARSEST: f64 = 1e-9;
+    let accuracy = match s {
+        PathSeg::Cubic(c) => {
+            // A cubic runs at most three times its longest control leg per unit of its parameter.
+            let speed = 3.0 * (c.p1 - c.p0).hypot().max((c.p2 - c.p1).hypot()).max((c.p3 - c.p2).hypot());
+            (PART * tol / speed).clamp(FINEST, COARSEST)
+        }
+        // kurbo solves for these directly and does not read the accuracy.
+        PathSeg::Line(_) | PathSeg::Quad(_) => COARSEST,
+    };
+    kurbo::ParamCurveNearest::nearest(s, p, accuracy)
 }
 
 /// The area an input's fill covers: its closed subpaths (open ones bound no face).
@@ -92,7 +116,7 @@ fn half_seg_iter(edges: &[Edge], h: usize) -> impl Iterator<Item = Seg> + '_ {
     let forward = h.is_multiple_of(2);
     (0..segs.len()).filter_map(move |k| {
         let s = segs.get(if forward { k } else { segs.len() - 1 - k })?;
-        Some(if forward { *s } else { Seg { c: CubicBez::new(s.c.p3, s.c.p2, s.c.p1, s.c.p0), line: s.line } })
+        Some(if forward { *s } else { s.reversed() })
     })
 }
 
@@ -125,7 +149,7 @@ fn swept_seg_iter(edges: &[Edge], h: usize) -> impl Iterator<Item = Seg> + '_ {
             s.c.p3 -= d3;
             s.c.p2 -= d3;
         }
-        Some(if forward { s } else { Seg { c: CubicBez::new(s.c.p3, s.c.p2, s.c.p1, s.c.p0), line: s.line } })
+        Some(if forward { s } else { s.reversed() })
     })
 }
 
@@ -154,6 +178,7 @@ pub(super) fn leaving_angle(edges: &[Edge], h: usize, v: Point, r: f64) -> f64 {
                 continue;
             }
             let mut hi = t;
+            #[expect(clippy::while_float, reason = "each turn halves the stretch, and it ends when no number lies between its ends")]
             while hi > 0.0 {
                 let mid = 0.5 * (lo + hi);
                 if mid <= lo || mid >= hi {
@@ -225,23 +250,147 @@ pub(super) fn there_and_back(open: &BezPath, out: &mut BezPath) {
     out.close_path();
 }
 
-/// `path` back from the sweep's frame, its anchors within `tol` of an input anchor (`sorted` by x)
-/// put exactly on it, handles moving with them.
-pub(super) fn unshear(mut path: PathData, sorted: &[Point], tol: f64) -> PathData {
+/// The inputs' anchors, which results land on again when they come within a tolerance of them.
+pub(super) struct InputAnchors {
+    /// Each distinct anchor after the column and row of its cell in a grid of cells `2 * tol` wide,
+    /// sorted by the cell and then by x and y. Many anchors can share one x, as on an upright line,
+    /// so an order by x alone would leave them all to be read.
+    cells: Vec<((f64, f64), Point)>,
+    tol: f64,
+}
+
+impl InputAnchors {
+    pub(super) fn new(anchors: impl IntoIterator<Item = Point>, tol: f64) -> Self {
+        let mut cells: Vec<((f64, f64), Point)> =
+            anchors.into_iter().filter(|p| p.is_finite()).map(|p| ((cell_at(p.x, tol), cell_at(p.y, tol)), p)).collect();
+        cells.sort_by(|(c, p), (d, q)| c.0.total_cmp(&d.0).then(c.1.total_cmp(&d.1)).then_with(|| left_first(*p, *q)));
+        cells.dedup();
+        Self { cells, tol }
+    }
+
+    /// Of the anchors within the tolerance of `p` both across and down, the leftmost, and the one
+    /// with the least y of those.
+    pub(super) fn near(&self, p: Point) -> Option<Point> {
+        let tol = self.tol;
+        let (left, right) = (p.x - tol, p.x + tol);
+        let last_column = cell_at(right, tol);
+        // Wider than the tolerance: the distance down is rounded once more than these two are.
+        let (first_row, last_row) = (cell_at(p.y - 1.5 * tol, tol), cell_at(p.y + 1.5 * tol, tol));
+        // What each cell around `p` holds from `left` on, by x and then y.
+        let mut runs = Vec::new();
+        let mut i = self.cells.partition_point(|(c, _)| *c < (cell_at(left, tol), first_row));
+        while let Some(&(cell, _)) = self.cells.get(i)
+            && cell.0 <= last_column
+        {
+            #[cfg(test)]
+            super::index::note_work(1);
+            i = if cell.1 < first_row {
+                self.cells.partition_point(|(c, _)| *c < (cell.0, first_row))
+            } else if cell.1 > last_row {
+                self.cells.partition_point(|(c, _)| c.0 <= cell.0)
+            } else {
+                let start = self.cells.partition_point(|(c, q)| *c < cell || *c == cell && q.x < left);
+                let end = self.cells.partition_point(|(c, _)| *c <= cell);
+                runs.push(self.cells.get(start..end).unwrap_or_default());
+                end
+            };
+        }
+        // Read the runs as one, from the left, up to the first anchor in reach.
+        loop {
+            #[cfg(test)]
+            super::index::note_work(1);
+            let (q, rest, run) = runs
+                .iter_mut()
+                .filter_map(|run| {
+                    let all = *run;
+                    all.split_first().map(|(&(_, q), rest)| (q, rest, run))
+                })
+                .min_by(|a, b| left_first(a.0, b.0))?;
+            if q.x > right {
+                return None;
+            }
+            if (q.y - p.y).abs() <= tol {
+                return Some(q);
+            }
+            // Past the others at this x that are out of reach too: they are in order of y. (-0 and 0
+            // are two values here, as in the order.)
+            *run = past_leading(rest, |(_, r)| r.x.total_cmp(&q.x).is_eq() && (q.y > p.y || p.y - r.y > tol));
+        }
+    }
+}
+
+/// `items` from the first that `skip` does not hold for. `skip` holds for none after that one. The
+/// first item is looked at alone, so that a list with nothing to skip is not searched.
+pub(super) fn past_leading<T>(items: &[T], skip: impl Fn(&T) -> bool) -> &[T] {
+    if !items.first().is_some_and(&skip) {
+        return items;
+    }
+    items.get(items.partition_point(skip)..).unwrap_or_default()
+}
+
+/// The order of two points by x and then by y.
+fn left_first(p: Point, q: Point) -> std::cmp::Ordering {
+    p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y))
+}
+
+/// The column or row of `v` in a grid of cells `2 * tol` wide. Adding 0 turns -0 into 0, which sorts
+/// as it compares.
+fn cell_at(v: f64, tol: f64) -> f64 {
+    (v / (2.0 * tol).max(f64::MIN_POSITIVE)).floor() + 0.0
+}
+
+/// Where the vertices of a map go outside the sweep's frame: onto the inputs' anchors beside them,
+/// and onto the straight input edges that end there.
+pub(super) struct Places {
+    anchors: InputAnchors,
+    /// Where the points on straight edges go from there, by their [`key_of`].
+    held: HashMap<Key, Point>,
+}
+
+impl Places {
+    /// The places for the vertices of `edges`, a map of `shapes` swept with tolerance `eps` and refit to
+    /// `precision`. No vertex moves further than [`stub_limits`] for the two.
+    pub(super) fn new(shapes: &[Shape], edges: &[Edge], eps: f64, precision: f64) -> Self {
+        // The anchors that results land on again are up to the sweep's tolerance away.
+        let own = shapes.iter().flat_map(|s| &s.path.subpaths).flat_map(|sp| sp.anchors.iter().map(|a| a.p));
+        let anchors = InputAnchors::new(own, 2.0 * eps);
+        let outlines: Vec<BezPath> = shapes.iter().map(|s| s.path.to_bezpath()).collect();
+        let straights = Straights::of(&outlines);
+        let limits = stub_limits(eps, precision);
+        let pieces = edges.iter().flat_map(|e| &e.segs).filter(|s| s.line).map(|s| [UNSHEAR * s.c.p0, UNSHEAR * s.c.p3]);
+        // Several pieces end at each point.
+        let near = std::cell::RefCell::new(HashMap::new());
+        let at = |p: Point| *near.borrow_mut().entry(key_of(p)).or_insert_with(|| anchors.near(p).unwrap_or(p));
+        let held = Held::ends(pieces, at, &straights, limits).moved(limits);
+        Self { anchors, held }
+    }
+
+    /// The place of an anchor at `p`.
+    fn of(&self, p: Point) -> Point {
+        let p = self.anchors.near(p).unwrap_or(p);
+        self.held.get(&key_of(p)).copied().unwrap_or(p)
+    }
+}
+
+/// `path` back from the sweep's frame, its anchors put exactly on their `places`, handles moving
+/// with them.
+pub(super) fn unshear(mut path: PathData, places: &Places) -> PathData {
     path.transform(UNSHEAR);
     for a in path.subpaths.iter_mut().flat_map(|sp| sp.anchors.iter_mut()) {
-        let lo = sorted.partition_point(|q| q.x < a.p.x - tol);
-        if let Some(q) = sorted.get(lo..).unwrap_or_default().iter().take_while(|q| q.x <= a.p.x + tol).find(|q| (q.y - a.p.y).abs() <= tol) {
-            let d = *q - a.p;
-            a.p = *q;
-            a.h_in += d;
-            a.h_out += d;
+        let q = places.of(a.p);
+        if q != a.p {
+            // A handle on its anchor stays there: `h + d` can round to a point beside it.
+            let (d, straight) = (q - a.p, [a.h_in == a.p, a.h_out == a.p]);
+            a.p = q;
+            a.h_in = if straight[0] { q } else { a.h_in + d };
+            a.h_out = if straight[1] { q } else { a.h_out + d };
         }
     }
     path
 }
 
-pub(super) fn find(parent: &mut [usize], mut v: usize) -> usize {
+/// The root of `v` in the union-find forest `parent`, halving the paths it walks.
+pub(crate) fn find(parent: &mut [usize], mut v: usize) -> usize {
     while let Some(&p) = parent.get(v) {
         if p == v {
             break;

@@ -31,26 +31,33 @@ pub enum PlaceholderSize {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PlaceholderBlockStyle {
+    /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
-    fill: StyleColor,
-    /// The edge a block has where its fill does not show it.
-    edge: StyleColor,
+    pub metrics: Metrics,
+    /// The block's fill: `surface.control`, `state.hover` on an edgeless one.
+    pub fill: StyleColor,
+    /// The thin edge a block has where its fill does not show it: on a surface of the fill's own color, and on every surface
+    /// with `edged`.
+    pub edge: StyleColor,
     /// Whether a block has its edge on every surface, not only on one of its fill's own color, and keeps it whole where
-    /// the block fades.
-    edged: bool,
+    /// the block fades: at high contrast.
+    pub edged: bool,
     /// The height a control's or a thumbnail's block takes in the flow, and the token height of a text line. A line's
     /// block takes the height the text itself lays out at.
+    #[style(closed = "it is the height of what the block stands for, which the same tokens give; a `TokenAdjust` changes both")]
     height: f32,
-    /// The height it paints, centred in the height it takes.
-    bar: f32,
+    /// The block's own height, in the middle of the place it takes and at most as high: the type size for a text line, the
+    /// whole place for a control or a thumbnail.
+    pub bar: f32,
     /// The width a full block takes where the room is unbounded.
-    unbounded: f32,
-    corners: CornerRadius,
+    pub unbounded: f32,
+    /// The block's corners: `shape.radius.sm` for a text line, else `shape.radius.control`.
+    pub corners: CornerRadius,
 }
 
 /// A block of `surface.control` in the place of content that is still loading, as large as that content, so nothing
-/// moves when it arrives. It has an edge in high contrast and on a surface of its own color.
+/// moves when it arrives. It has an edge in high contrast and on a surface of its own color, unless it is
+/// [`edgeless`](PlaceholderBlock::edgeless).
 /// Blocks in a `Stack` make a placeholder card. It stands still, with or without reduced motion. It is decoration
 /// unless labelled: a labelled one is a busy progress indicator, so a list of blocks labels one of them, or none beside
 /// a `Spinner` that says the same.
@@ -66,13 +73,18 @@ pub struct PlaceholderBlock {
     /// the whole width.
     #[prop(quantity = "share of the room")]
     width: Option<f32>,
+    /// Fills the block with `state.hover` in place of `surface.control`, with an edge in high contrast only: for a
+    /// panel whose surface may be the control's own color, where the block would otherwise be an outline.
+    #[style_key]
+    #[prop(flag)]
+    edgeless: bool,
     opacity: f32,
 }
 
 impl PlaceholderBlock {
     /// A block in the place of `stands_for`: a square for a thumbnail, as wide as its room for anything else.
     pub fn new(stands_for: PlaceholderSize) -> Self {
-        PlaceholderBlock { common: Common::new(), stands_for, width: None, opacity: 1.0 }
+        PlaceholderBlock { common: Common::new(), stands_for, width: None, edgeless: false, opacity: 1.0 }
     }
 
     /// Fades the block as item `at`, counted from 0, of a column of `of` placeholders: the first shows whole and each
@@ -115,7 +127,7 @@ impl Component for PlaceholderBlock {
         };
         PlaceholderBlockStyle {
             metrics: Metrics::new(),
-            fill: cx.color(cx.tokens.color.surface.control),
+            fill: cx.color(if key.edgeless { cx.tokens.color.state.hover } else { cx.tokens.color.surface.control }),
             edge: empty_edge(cx),
             edged: cx.contrast() == Contrast::High,
             height,
@@ -172,7 +184,7 @@ impl Component for PlaceholderBlock {
         let draw = ui.draw();
         draw.faded(self.opacity, |draw| {
             draw.fill(&shape, cx.style.fill);
-            if !cx.style.edged && ground.is_some_and(|token| draw.role(|colors| colors.get(token)) == cx.style.fill) {
+            if !cx.style.edged && !self.edgeless && ground.is_some_and(|token| draw.role(|colors| colors.get(token)) == cx.style.fill) {
                 draw.stroke(&shape, StrokeWidth::Thin, cx.style.edge);
             }
         });

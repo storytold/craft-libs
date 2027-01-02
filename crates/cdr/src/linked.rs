@@ -1,10 +1,15 @@
 //! Placing the objects of linked groups: contours, brush strokes and the like (R95).
 
+use std::collections::HashMap;
+
+use kurbo::{Affine, ParamCurveExtrema};
+
 use crate::Warning;
-use crate::geometry::turns;
+use crate::crop::each_shown;
 use crate::limits::Budget;
-use crate::model::{Geometry, Guideline, Matrix, Object, Pt, Segment};
+use crate::model::{Geometry, Guideline, Matrix, Object, Path, Pt, Text, TextPath};
 use crate::riff::push;
+use crate::tiles::{carries_text, reach};
 
 /// A linked group.
 pub(crate) struct Linked {
@@ -73,7 +78,17 @@ impl Linked {
             let matrix = match o {
                 Object::Shape(s) => &mut s.matrix,
                 Object::Image(i) => &mut i.matrix,
-                Object::Text(t) => &mut t.matrix,
+                Object::Text(t) => {
+                    if let Some(p) = &mut t.on_path
+                        && !self.place_path(p, warn)
+                    {
+                        t.on_path = None;
+                        push(warn, Warning::UnsupportedObjects);
+                    }
+                    t.matrix = self.matrix.after(&t.matrix);
+                    unstretch(t);
+                    continue;
+                }
                 Object::Group { objects, .. } => {
                     stack.extend(objects);
                     continue;
@@ -93,6 +108,75 @@ impl Linked {
                 g.angle = (b * cos + d * sin).atan2(a * cos + c * sin).to_degrees();
             }
         }
+    }
+
+    /// Places the path of a text object with the group's matrix. The distances along it and from
+    /// it grow with its size, and a matrix that mirrors the path swaps its sides. A matrix that
+    /// changes the path's proportions changes both by its mean scale, with the unsupported-objects
+    /// warning, since the text's place then depends on the way the path runs. Returns false if an
+    /// axis collapses to zero or the result is not finite. [`settle_paths`] checks the path in its
+    /// last place.
+    fn place_path(&self, p: &mut TextPath, warn: &mut Vec<Warning>) -> bool {
+        let [a, b, c, d, ..] = self.matrix.0;
+        let (across, up) = (a.hypot(b), c.hypot(d));
+        if across == 0.0 || up == 0.0 {
+            return false;
+        }
+        // The directions of the two axes, so that no product overflows.
+        let [a, b, c, d] = [a / across, b / across, c / up, d / up];
+        if (across - up).abs() > 1e-6 * across.max(up) || (a * c + b * d).abs() > 1e-6 {
+            push(warn, Warning::UnsupportedObjects);
+        }
+        let scale = across.sqrt() * up.sqrt();
+        p.matrix = self.matrix.after(&p.matrix);
+        p.offset *= scale;
+        p.distance *= if a * d < b * c { -scale } else { scale };
+        p.matrix.0.into_iter().chain([p.offset, p.distance]).all(f64::is_finite)
+    }
+}
+
+/// Checks the paths of the texts in a linked group that lies in no other one, once the matrices of
+/// it and of the linked groups in it have placed them. A text whose path collapses to a point or
+/// lies past what an f64 holds is straight, with the unsupported-objects warning, and so is one past
+/// the limit of what a read measures, with that warning too. `own` gives the matrix each path had
+/// before, and whether text can lie along it there: a path that no group moved is not measured again.
+pub(crate) fn settle_paths(objects: &mut [Object], own: &HashMap<*const Geometry, (Matrix, bool)>, budget: &mut Budget, warn: &mut Vec<Warning>) {
+    let mut stack: Vec<&mut Object> = objects.iter_mut().collect();
+    while let Some(o) = stack.pop() {
+        let text = match o {
+            Object::Text(t) => t,
+            Object::Group { objects, .. } | Object::Clip { objects, .. } => {
+                stack.extend(objects);
+                continue;
+            }
+            Object::Shape(_) | Object::Image(_) => continue,
+        };
+        let Some(p) = &text.on_path else { continue };
+        let carries = match (own.get(&std::ptr::from_ref(&*p.geometry)), &*p.geometry) {
+            (Some((matrix, carries)), _) if *matrix == p.matrix => *carries,
+            (_, Geometry::Path(path)) if take_path(path, budget).is_err() => {
+                push(warn, Warning::TooDeep);
+                false
+            }
+            _ => carries_text(&p.geometry, &p.matrix),
+        };
+        if !carries {
+            text.on_path = None;
+            push(warn, Warning::UnsupportedObjects);
+        }
+    }
+}
+
+/// Moves the scale of a paragraph text's matrix to its frame: the scale sizes the frame and leaves
+/// the letters at the sizes of their styles (R114). A matrix that flattens a side stays as it is.
+pub(crate) fn unstretch(t: &mut Text) {
+    let Some((w, h)) = t.frame else { return };
+    let [a, b, c, d, e, f] = t.matrix.0;
+    let (across, down) = (a.hypot(b), c.hypot(d));
+    let frame = (w * across, h * down);
+    if [across, down, frame.0, frame.1].into_iter().all(|n| n.is_finite() && n > 0.0) {
+        t.frame = Some(frame);
+        t.matrix = Matrix([a / across, b / across, c / down, d / down, e, f]);
     }
 }
 
@@ -138,20 +222,28 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
             }
             Object::Image(i) => {
                 let (w, h) = (f64::from(i.raster.width), f64::from(i.raster.height));
-                for (b, m) in out.iter_mut().zip(then) {
-                    b.add_rect(&m.after(&i.matrix), w, h);
+                let matrices = then.map(|m| m.after(&i.matrix));
+                if let Some(clip) = &i.clip {
+                    take_path(clip, budget)?;
+                    each_shown(clip, w, h, |seg| {
+                        for (b, m) in out.iter_mut().zip(&matrices) {
+                            let r = (Affine::new(m.0) * seg).bounding_box();
+                            b.add_box(Some([r.x0, r.y0, r.x1, r.y1]));
+                        }
+                        any = true;
+                    });
+                } else if w > 0.0 && h > 0.0 {
+                    for (b, m) in out.iter_mut().zip(&matrices) {
+                        b.add_rect(m, [0.0, 0.0, w, h]);
+                    }
+                    any = true;
                 }
-                any = true;
                 continue;
             }
             Object::Text(_) => continue,
         };
         if let Geometry::Path(path) = &shape.geometry {
-            for sub in &path.subpaths {
-                if !budget.take_measured(sub.segments.len().saturating_add(1)) {
-                    return Err(PastLimit);
-                }
-            }
+            take_path(path, budget)?;
             any |= !path.subpaths.is_empty();
         } else {
             any = true;
@@ -161,6 +253,12 @@ fn boxes(objects: &[Object], then: &[Matrix; 4], budget: &mut Budget) -> Result<
         }
     }
     Ok(any.then_some(out))
+}
+
+/// Counts the subpaths and segments of `path` as measured.
+fn take_path(path: &Path, budget: &mut Budget) -> Result<(), PastLimit> {
+    let within = path.subpaths.iter().all(|sub| budget.take_measured(sub.segments.len().saturating_add(1)));
+    if within { Ok(()) } else { Err(PastLimit) }
 }
 
 /// A box on the page, in points.
@@ -208,71 +306,23 @@ impl Bounds {
         self.top = self.top.max(p.y);
     }
 
-    /// The rectangle from the origin to (`w`, `h`), placed by `m`.
-    fn add_rect(&mut self, m: &Matrix, w: f64, h: f64) {
-        for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+    /// The rectangle from (`x0`, `y0`) to (`x1`, `y1`), placed by `m`.
+    fn add_rect(&mut self, m: &Matrix, [x0, y0, x1, y1]: [f64; 4]) {
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
             self.add(m.apply(Pt { x, y }));
         }
     }
 
-    /// The ellipse around `center` with radii `rx` and `ry`, placed by `m`.
-    fn add_ellipse(&mut self, m: &Matrix, center: Pt, rx: f64, ry: f64) {
-        let Pt { x, y } = m.apply(center);
-        let [a, b, c, d, ..] = m.0;
-        let (dx, dy) = ((a * rx).hypot(c * ry), (b * rx).hypot(d * ry));
-        self.add(Pt { x: x - dx, y: y - dy });
-        self.add(Pt { x: x + dx, y: y + dy });
-    }
-
+    /// The box of `geometry` as `m` places it.
     fn add_geometry(&mut self, m: &Matrix, geometry: &Geometry) {
-        match geometry {
-            // The box of a rounded rectangle is the one around the ellipses that round its corners.
-            Geometry::Rect { w, h, radii } => {
-                let most = w.abs().min(h.abs()) / 2.0;
-                for (r, (x, y)) in radii.iter().zip([(*w, 0.0), (*w, *h), (0.0, *h), (0.0, 0.0)]) {
-                    let r = r.abs().min(most);
-                    let inward = |at: f64, side: f64| if at == 0.0 { r.copysign(side) } else { at - r.copysign(side) };
-                    self.add_ellipse(m, Pt { x: inward(x, *w), y: inward(y, *h) }, r, r);
-                }
-            }
-            Geometry::Ellipse { w, h } => {
-                let (rx, ry) = (w / 2.0, h / 2.0);
-                self.add_ellipse(m, Pt { x: rx, y: ry }, rx, ry);
-            }
-            Geometry::Path(path) => {
-                for sub in &path.subpaths {
-                    let mut from = m.apply(sub.start);
-                    self.add(from);
-                    for segment in &sub.segments {
-                        let to = match segment {
-                            Segment::Line(p) => m.apply(*p),
-                            Segment::Cubic(p, q, to) => {
-                                let (p, q, to) = (m.apply(*p), m.apply(*q), m.apply(*to));
-                                self.add_cubic([from, p, q, to]);
-                                to
-                            }
-                        };
-                        self.add(to);
-                        from = to;
-                    }
-                }
-            }
-        }
+        self.add_box(reach(geometry, m));
     }
 
-    /// The points of a cubic curve where it turns back in x or in y.
-    fn add_cubic(&mut self, [p0, p1, p2, p3]: [Pt; 4]) {
-        for along in [[p0.x, p1.x, p2.x, p3.x], [p0.y, p1.y, p2.y, p3.y]] {
-            for t in turns(along) {
-                if t > 0.0 && t < 1.0 {
-                    let u = 1.0 - t;
-                    let at = |v: [f64; 4]| {
-                        let [v0, v1, v2, v3] = v;
-                        u * u * u * v0 + 3.0 * u * u * t * v1 + 3.0 * u * t * t * v2 + t * t * t * v3
-                    };
-                    self.add(Pt { x: at([p0.x, p1.x, p2.x, p3.x]), y: at([p0.y, p1.y, p2.y, p3.y]) });
-                }
-            }
+    /// The box with these sides, when there is one: left, bottom, right and top.
+    fn add_box(&mut self, sides: Option<[f64; 4]>) {
+        if let Some([left, bottom, right, top]) = sides {
+            self.add(Pt { x: left, y: bottom });
+            self.add(Pt { x: right, y: top });
         }
     }
 }
@@ -281,7 +331,7 @@ impl Bounds {
 mod tests {
     use super::*;
     use crate::Limits;
-    use crate::model::{Flags, Paragraph, Path, Shape, SubPath, Text};
+    use crate::model::{Flags, Paragraph, Segment, Shape, SubPath};
 
     fn by(x: f64) -> Matrix {
         Matrix([1.0, 0.0, 0.0, 1.0, x, 0.0])
@@ -308,6 +358,54 @@ mod tests {
     fn arch() -> Geometry {
         let segments = vec![Segment::Cubic(Pt { x: -40.0, y: 80.0 }, Pt { x: 140.0, y: 80.0 }, Pt { x: 100.0, y: 0.0 })];
         Geometry::Path(Path { subpaths: vec![SubPath { start: Pt { x: 0.0, y: 0.0 }, segments, closed: false }] })
+    }
+
+    /// The path of a text on `geometry` once a linked group with `matrix` has placed it.
+    fn placed_path(geometry: Geometry, matrix: Matrix, limits: Limits) -> (Option<TextPath>, Vec<Warning>) {
+        let path = TextPath { geometry: geometry.into(), matrix: Matrix::IDENTITY, offset: 0.0, distance: 0.0, centered: false };
+        let mut objects = [Object::Text(Box::new(Text {
+            frame: None,
+            matrix: Matrix::IDENTITY,
+            on_path: Some(path),
+            paragraphs: Vec::new(),
+            opacity: 1.0,
+            blend: crate::model::Blend::Normal,
+            flags: Flags::default(),
+        }))];
+        let linked = Linked { matrix, bounds: None, nearer: 0.01, around: Matrix::IDENTITY, dropped: 0 };
+        let (mut warn, mut budget) = (Vec::new(), Budget::new(limits));
+        linked.place(&mut objects, &mut [], true, &mut budget, &mut warn);
+        settle_paths(&mut objects, &HashMap::new(), &mut budget, &mut warn);
+        let [Object::Text(text)] = objects else { panic!("{objects:?}") };
+        (text.on_path, warn)
+    }
+
+    /// A line from (0, 0) to (50, `y`).
+    fn line(y: f64) -> Geometry {
+        let segments = vec![Segment::Line(Pt { x: 50.0, y })];
+        Geometry::Path(Path { subpaths: vec![SubPath { start: Pt { x: 0.0, y: 0.0 }, segments, closed: false }] })
+    }
+
+    #[test]
+    fn a_group_that_flattens_a_path_leaves_its_text_straight() {
+        let onto_a_line = Matrix([1.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
+        let huge = Matrix([1e307, 0.0, 0.0, 1e307, 0.0, 0.0]);
+        for (geometry, matrix) in [(arch(), Matrix([0.0; 6])), (line(-50.0), onto_a_line), (arch(), huge)] {
+            assert_eq!(placed_path(geometry, matrix, Limits::default()), (None, vec![Warning::UnsupportedObjects]), "{matrix:?}");
+        }
+        // The same group leaves a level line its length, and only its place is not certain.
+        let (path, warn) = placed_path(line(0.0), onto_a_line, Limits::default());
+        assert_eq!((path.map(|p| p.matrix), warn), (Some(onto_a_line), vec![Warning::UnsupportedObjects]));
+    }
+
+    /// The path of a text counts toward what the linked groups of a read measure.
+    #[test]
+    fn a_text_path_past_the_limit_leaves_its_text_straight() {
+        // The text, and the start and the one curve of its path.
+        let (path, warn) = placed_path(arch(), by(5.0), Limits { coordinates: 3, ..Limits::default() });
+        assert_eq!((path.map(|p| p.matrix), warn), (Some(by(5.0)), vec![]));
+        let past = placed_path(arch(), by(5.0), Limits { coordinates: 2, ..Limits::default() });
+        assert_eq!(past, (None, vec![Warning::TooDeep, Warning::UnsupportedObjects]));
     }
 
     /// The box of a curve is measured along the curve, not at its control points, and the box of a
@@ -342,13 +440,34 @@ mod tests {
     #[test]
     fn rectangles_are_measured_to_their_edges() {
         for (w, h) in [(30.0, 20.0), (-30.0, 20.0), (30.0, -20.0), (-30.0, -20.0)] {
-            for radii in [[0.0; 4], [4.0, 0.0, 10.0, 2.0], [99.0; 4]] {
+            for radii in [[0.0; 4], [4.0, 0.0, 10.0, 2.0], [99.0; 4], [99.0, 0.0, 0.0, 0.0]] {
                 let mut b = Bounds::NOTHING;
                 b.add_geometry(&Matrix::IDENTITY, &Geometry::Rect { w, h, radii });
                 let want = Bounds::between(Pt { x: 0.0, y: 0.0 }, Pt { x: w, y: h }).unwrap();
                 assert!(b.apart(&want) < 1e-9, "{w} {h} {radii:?}: {b:?}");
             }
         }
+    }
+
+    /// A corner may be rounded past half a side when its neighbors leave room, and a turned
+    /// rectangle with such a corner is measured to that arc. Held to half a side, the box reaches
+    /// over 10 too far right, and the group's matrix, which makes it narrower, seems to fit the stored
+    /// box better than no matrix.
+    #[test]
+    fn a_corner_rounded_past_half_a_side_is_measured_to_its_arc() {
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        // The rounded corner points right. Its arc is 75 from (25, 75), which lies at x = -50 k.
+        let turned = Matrix([k, k, -k, k, 0.0, 0.0]);
+        let round = || Geometry::Rect { w: 100.0, h: 100.0, radii: [75.0, 0.0, 0.0, 0.0] };
+        let (a, b) = ((-100.0 * k, 0.0), (75.0 - 50.0 * k, 200.0 * k));
+        let mut measured = Bounds::NOTHING;
+        measured.add_geometry(&turned, &round());
+        let want = Bounds::between(Pt { x: a.0, y: a.1 }, Pt { x: b.0, y: b.1 }).unwrap();
+        assert!(measured.apart(&want) < 1e-9, "{measured:?}");
+
+        // Narrower by a tenth, with the left edge where it is.
+        let narrower = Matrix([0.9, 0.0, 0.0, 1.0, -10.0 * k, 0.0]);
+        assert_eq!(placed(vec![shape(round(), turned)], narrower, a, b, Limits::default()), (turned, vec![]));
     }
 
     /// Text, whose size is not known, takes up part of the group's box: the shape beside it need
@@ -360,6 +479,7 @@ mod tests {
             Object::Text(Box::new(Text {
                 frame: None,
                 matrix: Matrix::IDENTITY,
+                on_path: None,
                 paragraphs,
                 opacity: 1.0,
                 blend: crate::model::Blend::Normal,

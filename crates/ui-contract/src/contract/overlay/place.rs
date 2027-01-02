@@ -174,6 +174,9 @@ pub enum Place {
         /// inside its bounds, instead of being cut to the room left beside it: a task bar under a crop frame that
         /// fills the canvas.
         covers: bool,
+        /// The layer takes its side by the anchor of each pass, instead of keeping the side it took while its content
+        /// fits there: a bar under the selection, whose anchor moves while the bar stays open.
+        follows: bool,
     },
     /// Free-standing.
     Float(FloatPlace),
@@ -182,14 +185,14 @@ pub enum Place {
 impl Place {
     /// An anchored place.
     pub const fn anchored(anchor: Anchor, side: Side, align: Align) -> Self {
-        Place::Anchored { anchor, side, align, flips_across: false, offset: None, clear: None, avoid: None, covers: false }
+        Place::Anchored { anchor, side, align, flips_across: false, offset: None, clear: None, avoid: None, covers: false, follows: false }
     }
 
     /// The place, beside its anchor, lining up with the anchor's other end when that fits and the aligned end does not.
     pub const fn flipping_across(self) -> Self {
         match self {
-            Place::Anchored { anchor, side, align, offset, clear, avoid, covers, .. } => {
-                Place::Anchored { anchor, side, align, flips_across: true, offset, clear, avoid, covers }
+            Place::Anchored { anchor, side, align, offset, clear, avoid, covers, follows, .. } => {
+                Place::Anchored { anchor, side, align, flips_across: true, offset, clear, avoid, covers, follows }
             }
             float => float,
         }
@@ -209,6 +212,15 @@ impl Place {
     pub fn covering_anchor(mut self) -> Self {
         if let Place::Anchored { covers, .. } = &mut self {
             *covers = true;
+        }
+        self
+    }
+
+    /// The place of a layer whose anchor moves or changes while the layer stays open: it is on the preferred side
+    /// whenever that side has room, also after it was on the other one. No change off `Anchored`.
+    pub fn following_anchor(mut self) -> Self {
+        if let Place::Anchored { follows, .. } = &mut self {
+            *follows = true;
         }
         self
     }
@@ -274,17 +286,20 @@ pub struct Resize {
     /// bottom right corner alone. Off by default. Keyboard Size mode still moves the edges, and an OS window that the
     /// OS resizes keeps the OS's own edges.
     pub corners_only: bool,
+    /// Each corner grip that stands shows a mark of short diagonal lines, so the user sees where to drag. Off by
+    /// default.
+    pub corner_marks: bool,
 }
 
 impl Resize {
     /// The layer keeps its size.
-    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false, corners_only: false };
+    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false, corners_only: false, corner_marks: false };
     /// Grips on every free edge and corner.
-    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false, corners_only: false };
+    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false, corners_only: false, corner_marks: false };
 
     /// Grips on the given edges only.
     pub fn edges(edges: ResizeEdges) -> Resize {
-        Resize { edges, by_caller: false, corners_only: false }
+        Resize { edges, by_caller: false, corners_only: false, corner_marks: false }
     }
 }
 

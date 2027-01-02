@@ -36,11 +36,11 @@ use std::time::Duration;
 
 use craft_behavior::edit_history::Step;
 use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed};
-use craft_ui::canvas::{CanvasTool, HandTool, NavigationOptions, PickStep, RasterSource, ToolHost, ViewCommands, ZoomTool, tool_pick};
+use craft_ui::canvas::{CanvasTool, HandTool, NavigationOptions, PickStep, RasterSource, ViewCommands, ZoomTool, tool_pick};
 use craft_ui::contract::{Bind, Pattern, Remember as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{
     FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView, FullWindowWorkspace,
-    WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
+    WorkspaceCx, WorkspacePass, serde_fields, set_serde_field, whole_number,
 };
 use craft_ui::display::Divider;
 use craft_ui::layout_components::Row;
@@ -278,18 +278,13 @@ impl WideAngleWorkspace {
     }
 }
 
-/// An index a json value holds.
-fn json_index(value: &Value) -> Option<usize> {
-    value.as_u64().and_then(|index| usize::try_from(index).ok())
-}
-
 /// The constraint edit the action key `field` names, from its json `value`; `None` when the value does not fit.
 fn json_edit(field: &str, value: &Value) -> Option<WideAngleConstraintEdit> {
     match field {
         "add" => serde_json::from_value(value.clone()).ok().map(WideAngleConstraintEdit::Add),
-        "remove" => json_index(value).map(WideAngleConstraintEdit::Delete),
+        "remove" => whole_number(value).map(WideAngleConstraintEdit::Delete),
         "orient" => {
-            let index = json_index(value.get("index")?)?;
+            let index = whole_number(value.get("index")?)?;
             let orientation = serde_json::from_value(value.get("orientation")?.clone()).ok()?;
             Some(WideAngleConstraintEdit::Orient { index, orientation })
         }
@@ -567,6 +562,21 @@ impl FullWindowWorkspace for WideAngleWorkspace {
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the session the ones before it left. A refusal puts back the session, its undo
+    /// and redo steps and the Preview check as they were before the first, and drops the events of the list.
+    fn set_json_fields(&mut self, ctx: &egui::Context, source: &Self::Source, fields: &[(String, Value)]) -> Result<(), String> {
+        let before = (self.session.clone(), self.history.clone(), self.preview_on);
+        let queued = self.queued.len();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, source, field, value.clone()) {
+                (self.session, self.history, self.preview_on) = before;
+                self.queued.truncate(queued);
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn confirm(&mut self, _ctx: &egui::Context, _source: &Self::Source) -> Option<WideAngleSession> {
         Some(self.session.clone())
     }
@@ -593,23 +603,23 @@ fn pick(command: WideAngleCommands, fired: &Fired, body: &Body) -> Option<WideAn
     tool_pick(&visible, slot.id, &body.tool, &body.last_used, PickStep::of(fired), |_| true).map(|t| t.id)
 }
 
-/// Ends the gesture the active tool holds on the canvas, through the host that runs it, before the tool is replaced or
-/// the history steps.
+/// Ends the gesture on the canvas, the active tool's or a momentary one's, through the host that runs it, before the
+/// tool is replaced or the history steps.
 fn end_gesture(ctx: &egui::Context, body: &mut Body, reason: CancelReason) {
     let Some(canvas) = body.canvas else { return };
     // These tools request no URLs, so the cancel response has nothing to open.
     match body.tool {
         WideAngleTool::Constraint => {
-            let _ = ToolHost::new().cancel(ctx, canvas, &mut body.constraint, reason);
+            let _ = FullWindowCanvas::cancel(ctx, canvas, Some(&mut body.constraint), reason);
         }
         WideAngleTool::Hand => {
             if let Some(hand) = body.hand.as_mut() {
-                let _ = ToolHost::new().cancel(ctx, canvas, hand, reason);
+                let _ = FullWindowCanvas::cancel(ctx, canvas, Some(hand), reason);
             }
         }
         WideAngleTool::Zoom => {
             if let Some(zoom) = body.zoom.as_mut() {
-                let _ = ToolHost::new().cancel(ctx, canvas, zoom, reason);
+                let _ = FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason);
             }
         }
     }

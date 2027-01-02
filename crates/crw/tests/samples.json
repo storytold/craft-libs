@@ -3,6 +3,7 @@
     "name": "crw-canon-eos-d30.crw",
     "body": "Canon EOS D30",
     "source": "https://raw.pixls.us/getfile.php/1307/nice/Canon%20-%20EOS%20D30%20-%20RAW%20(3:2).CRW",
+    "archive": "https://web.archive.org/web/20250117000622id_/https://raw.pixls.us/data/Canon/EOS%20D30/CRW_2444.CRW",
     "sha256": "4ee482f2b6f9f1a8d370703ea04e9f2abaa49356973a7f56b229af93a78e8a2e",
     "license": "CC0-1.0",
     "expect": {
@@ -16,6 +17,7 @@
     "name": "crw-canon-eos-d60.crw",
     "body": "Canon EOS D60",
     "source": "https://raw.pixls.us/getfile.php/2010/nice/Canon%20-%20EOS%20D60%20-%20RAW%20(3:2).CRW",
+    "archive": "https://web.archive.org/web/20250116230528id_/https://raw.pixls.us/data/Canon/EOS%20D60/CRW_0099.CRW",
     "sha256": "2b98659ecff170af1dfe44f89b493139e75e995b2979686f6ff0847cfb56b97f",
     "license": "CC0-1.0",
     "expect": {
@@ -29,6 +31,7 @@
     "name": "crw-canon-eos-10d-a.crw",
     "body": "Canon EOS 10D",
     "source": "https://raw.pixls.us/getfile.php/2027/nice/Canon%20-%20EOS%2010D%20-%20RAW%20(3:2).CRW",
+    "archive": "https://web.archive.org/web/20250116234601id_/https://raw.pixls.us/data/Canon/EOS%2010D/CRW_7673.CRW",
     "sha256": "b0730eb3a67cc2281a32e0b2ee104199246928d954a68b7e5b72366514c73d02",
     "license": "CC0-1.0",
     "expect": {
@@ -42,6 +45,7 @@
     "name": "crw-canon-eos-10d-b.crw",
     "body": "Canon EOS 10D",
     "source": "https://raw.pixls.us/getfile.php/3164/nice/Canon%20-%20EOS%2010D%20-%20RAW%20(3:2).crw",
+    "archive": "https://web.archive.org/web/20250116234557id_/https://raw.pixls.us/data/Canon/EOS%2010D/crw_2127.crw",
     "sha256": "e879c94afdc64dabc88b01ce2d02628aa225259303ec71dd61f7fb0322bfea2d",
     "license": "CC0-1.0",
     "expect": {
@@ -55,6 +59,7 @@
     "name": "crw-canon-eos-10d-c.crw",
     "body": "Canon EOS 10D",
     "source": "https://raw.pixls.us/getfile.php/3165/nice/Canon%20-%20EOS%2010D%20-%20RAW%20(3:2).crw",
+    "archive": "https://web.archive.org/web/20250116234549id_/https://raw.pixls.us/data/Canon/EOS%2010D/crw_2455.crw",
     "sha256": "58144118854657df5cd2185df40fecf6b665fc6754fef0416c2f222b68b025c6",
     "license": "CC0-1.0",
     "expect": {
@@ -68,6 +73,7 @@
     "name": "crw-canon-eos-300d-a.crw",
     "body": "Canon EOS 300D",
     "source": "https://raw.pixls.us/getfile.php/1983/nice/Canon%20-%20EOS%20300D%20-%20RAW%20(3:2).crw",
+    "archive": "https://web.archive.org/web/20250116231857id_/https://raw.pixls.us/data/Canon/EOS%20300D/103_0333.crw",
     "sha256": "47da16e1668af5500eea63cf42cf2992d9cb3d32180b8d786f17f1e2a57f39f4",
     "license": "CC0-1.0",
     "expect": {
@@ -81,6 +87,7 @@
     "name": "crw-canon-eos-300d-b.crw",
     "body": "Canon EOS 300D",
     "source": "https://raw.pixls.us/getfile.php/3162/nice/Canon%20-%20EOS%20300D%20-%20RAW%20(3:2).CRW",
+    "archive": "https://web.archive.org/web/20250116231853id_/https://raw.pixls.us/data/Canon/EOS%20300D/CRW_8395.CRW",
     "sha256": "9e7f62239fe728046af28d0d4a8a722d35d40146a79794a5bda1775306af4383",
     "license": "CC0-1.0",
     "expect": {
@@ -94,6 +101,7 @@
     "name": "crw-canon-eos-digital-rebel.crw",
     "body": "Canon EOS Digital Rebel",
     "source": "https://raw.pixls.us/getfile.php/1308/nice/Canon%20-%20EOS%20Digital%20Rebel%20-%20RAW%20(3:2).CRW",
+    "archive": "https://web.archive.org/web/20250116235138id_/https://raw.pixls.us/data/Canon/EOS%20Digital%20Rebel/CRW_2390.CRW",
     "sha256": "d6a3131bfac390fde01b96882ec378211f04570c3252708b58f0d05b33a9fdfc",
     "license": "CC0-1.0",
     "expect": {
@@ -107,6 +115,7 @@
     "name": "crw-canon-powershot-g1.crw",
     "body": "Canon PowerShot G1",
     "source": "https://raw.pixls.us/getfile.php/2073/nice/Canon%20-%20PowerShot%20G1%20-%20RAW%20(4:3).crw",
+    "archive": "https://web.archive.org/web/20250116225427id_/https://raw.pixls.us/data/Canon/PowerShot%20G1/crw_1693.crw",
     "sha256": "f39be5acf14057ce04527fd8d0574e57ec8ed5fed082d7bfaff763075a44ee8a",
     "license": "CC0-1.0",
     "expect": {
@@ -120,6 +129,7 @@
     "name": "crw-canon-powershot-g5.crw",
     "body": "Canon PowerShot G5",
     "source": "https://raw.pixls.us/getfile.php/1746/nice/Canon%20-%20PowerShot%20G5%20-%20RAW%20(4:3).CRW",
+    "archive": "https://web.archive.org/web/20250116233639id_/https://raw.pixls.us/data/Canon/PowerShot%20G5/105_0506.CRW",
     "sha256": "bb084223d714871b99de4f549eaf00513e30a7080feeead700252c2008060196",
     "license": "CC0-1.0",
     "expect": "unsupported"
@@ -128,6 +138,7 @@
     "name": "crw-canon-powershot-g6.crw",
     "body": "Canon PowerShot G6",
     "source": "https://raw.pixls.us/getfile.php/4226/nice/Canon%20-%20PowerShot%20G6%20-%20RAW%20(4:3).CRW",
+    "archive": "https://web.archive.org/web/20250116235147id_/https://raw.pixls.us/data/Canon/PowerShot%20G6/CRW_2097.CRW",
     "sha256": "244378e1f5660b6cc6cefc93a75ed4928d0b28aa6304ff327b61c748538f4fef",
     "license": "CC0-1.0",
     "expect": {

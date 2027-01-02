@@ -123,10 +123,10 @@ fn trim_end(mut s: SubPath, cut: f64) -> Option<SubPath> {
         return None;
     }
     let mut left = cut;
+    #[expect(clippy::while_float, reason = "each turn but the last takes an anchor off `s`")]
     while left > 0.0 {
         let c = last_segment(&s)?;
         let len = c.arclen(ACCURACY);
-        let line = s.segment_is_line(s.segment_count() - 1);
         if left >= len {
             s.anchors.pop();
             left -= len;
@@ -136,13 +136,15 @@ fn trim_end(mut s: SubPath, cut: f64) -> Option<SubPath> {
             }
             continue;
         }
-        let part = c.subsegment(0.0..super::inv_arclen(&c, len - left, len));
-        let k = s.anchors.len();
-        if let Some(a) = s.anchors.get_mut(k - 2).filter(|_| !line) {
-            a.h_out = part.p1;
-        }
-        if let Some(a) = s.anchors.last_mut() {
-            *a = if line { Anchor::corner(part.p3) } else { Anchor { p: part.p3, h_in: part.p2, h_out: part.p3, kind: AnchorKind::Corner } };
+        let t = super::inv_arclen(&c, len - left, len);
+        let seg = s.segment_count() - 1;
+        if s.segment_is_line(seg) {
+            let p = s.segment_point(seg, t);
+            *s.anchors.last_mut()? = Anchor::corner(p);
+        } else {
+            let part = c.subsegment(0.0..t);
+            s.anchors[seg].h_out = part.p1;
+            *s.anchors.last_mut()? = Anchor { p: part.p3, h_in: part.p2, h_out: part.p3, kind: AnchorKind::Corner };
         }
         break;
     }

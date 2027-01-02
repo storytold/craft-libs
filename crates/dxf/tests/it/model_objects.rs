@@ -2,7 +2,7 @@
 
 use craft_dxf::model::objects::{DimAssoc, Group, ImageDef, MLineStyle, PlotSettings, Scale, SortEntsTable, SpatialFilter, dim_overrides};
 use craft_dxf::model::{Color, Document, Entity, EntityKind};
-use craft_dxf::{Tag, parse};
+use craft_dxf::{Tag, parse, write_ascii, write_binary};
 
 fn tags(text: &str) -> Vec<Tag> {
     let lines: Vec<&str> = text.split(['\n', '|']).map(str::trim).filter(|l| !l.is_empty()).map(|l| if l == "~" { "" } else { l }).collect();
@@ -88,6 +88,41 @@ fn objects_typed() {
     assert_eq!((p.margins, p.paper_size, p.origin, p.window), ([7.5, 20.0, 7.5, 20.0], [420.0, 297.0], [1.0, 2.0], [0.0, 0.0, 100.0, 50.0]));
     assert_eq!((p.scale, p.flags, p.paper_units, p.rotation, p.plot_type), ([1.0, 50.0], 688, 1, 1, 4));
     assert_eq!((p.style_sheet.as_str(), p.standard_scale, p.scale_factor, p.image_origin), ("monochrome.ctb", 0, 0.02, [3.0, 4.0]));
+}
+
+#[test]
+fn multiline_style_true_colors_win_over_their_indices() {
+    // The fill's 420 comes before its 62. The elements: a 420 after its 62, a 62 alone, a 420
+    // before its 62, and a 420 alone.
+    let t = tags(
+        "0|SECTION|2|OBJECTS|0|MLINESTYLE|5|41|100|AcDbMlineStyle|2|WALL|70|1|420|1193046|62|5|71|4
+49|1.0|62|1|420|16744448|6|BYLAYER|49|0.5|62|3|6|BYLAYER|49|-0.5|420|255|62|5|6|BYLAYER|49|-1.0|420|0|6|BYLAYER|0|ENDSEC|0|EOF",
+    );
+    let ascii = parse(write_ascii(&t).as_bytes()).expect("the ASCII copy parses");
+    let binary = parse(&write_binary(&t, true).expect("a binary copy")).expect("the binary copy parses");
+    for (name, t) in [("as built", &t), ("ASCII", &ascii), ("binary", &binary)] {
+        let d = Document::read(t);
+        let m = d.objects_of("MLINESTYLE").next().and_then(MLineStyle::read).expect("a style");
+        let colors: Vec<Color> = m.elements.iter().map(|e| e.color).collect();
+        assert_eq!(m.fill, Color::Rgb([0x12, 0x34, 0x56]), "{name}: the fill");
+        assert_eq!(colors, [Color::Rgb([255, 128, 0]), Color::Index(3), Color::Rgb([0, 0, 255]), Color::Rgb([0, 0, 0])], "{name}: the elements");
+    }
+}
+
+#[test]
+fn a_multiline_style_keeps_its_index_past_a_damaged_or_private_true_color() {
+    // The 420 of the fill and of the first element is no number, the second element is followed by
+    // an application's own group, and the third element's 62 is no number.
+    let t = tags(
+        "0|SECTION|2|OBJECTS|0|MLINESTYLE|5|41|100|AcDbMlineStyle|2|WALL|62|5|420|abc|71|3
+49|0.5|62|1|420|abc|6|BYLAYER|49|0.0|62|2|6|DASHED|102|{MYAPP|62|7|420|255|6|OTHER|49|9.0|102|}|49|-0.5|62|abc|6|BYLAYER|0|ENDSEC|0|EOF",
+    );
+    let d = Document::read(&t);
+    let m = d.objects_of("MLINESTYLE").next().and_then(MLineStyle::read).expect("a style");
+    assert_eq!(m.fill, Color::Index(5));
+    let colors: Vec<Color> = m.elements.iter().map(|e| e.color).collect();
+    assert_eq!(colors, [Color::Index(1), Color::Index(2), Color::ByLayer]);
+    assert_eq!(m.elements[1].linetype, "DASHED", "the application's linetype is not the element's");
 }
 
 #[test]

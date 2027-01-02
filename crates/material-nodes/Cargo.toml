@@ -1,0 +1,20 @@
+[package]
+name = "craft-material-nodes"
+description = "Function graphs and texture sampling of procedural materials, evaluated on the CPU"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-material-document = { workspace = true }
+craft-texture = { workspace = true, features = ["parallel"] }
+# Half-float storage of sampled images (MIT OR Apache-2.0).
+half = "2"
+rayon = { workspace = true }
+# Grows the stack for nested function calls (MIT OR Apache-2.0).
+stacker = "0.1.25"

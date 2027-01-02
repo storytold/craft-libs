@@ -6,7 +6,7 @@ use super::popups::with_popups;
 use super::props::Overlay;
 use crate::runtime::egui::areas::{self};
 use crate::runtime::egui::response;
-use crate::runtime::{keys, pointer};
+use crate::runtime::{keys, overlay, pointer};
 use craft_behavior::PointerButton;
 use egui::{Context, Id, Pos2, Rect, Response};
 
@@ -79,11 +79,14 @@ pub struct Opener {
     pub(crate) fired: bool,
     /// How the opener fired, for where the layer hangs.
     pub(crate) opening: Opening,
-    /// The opener is pressed with the primary button, for `Trigger::Hold`.
+    /// The opener is pressed with the primary button: `Trigger::Hold` counts from it, and a focus the press took is no
+    /// reason to close the layer.
     pub(crate) pressed: bool,
     /// A `Trigger::Click` opener's primary click completed in this pass: the release of the press that opened the
     /// layer, whose activation is that opening and no pick.
     pub(crate) clicked: bool,
+    /// An auto-repeat of a key held on the opener activated it in this pass, which toggles nothing and is no pick.
+    pub(crate) repeated: bool,
 }
 
 impl Opener {
@@ -145,9 +148,12 @@ impl Opener {
             let clicked = trigger == Trigger::Click && frame.release == Some(PointerButton::Primary) && response::pointer_clicked(anchor);
             (fired, opening, pressed_on && pass.primary_down, clicked)
         });
-        // Keyboard and accessibility clicks have no pointer press; their activation must still open the layer.
-        let activated = anchor.enabled() && response::clicked(anchor) && !response::pointer_clicked(anchor);
-        let fired = fired || (activated && matches!(trigger, Trigger::Click | Trigger::Press));
+        // Keyboard and accessibility clicks have no pointer press; their activation must still open the layer. The
+        // auto-repeats of a held key toggle nothing.
+        let activated =
+            matches!(trigger, Trigger::Click | Trigger::Press) && anchor.enabled() && response::clicked(anchor) && !response::pointer_clicked(anchor);
+        let repeated = activated && overlay::activated_by_repeat(&anchor.ctx, anchor.id);
+        let fired = fired || (activated && !repeated);
         Opener {
             id: anchor.id,
             rect: anchor.rect,
@@ -164,6 +170,7 @@ impl Opener {
             opening,
             pressed,
             clicked,
+            repeated,
         }
     }
 
@@ -181,8 +188,8 @@ impl Opener {
 
     /// The opener the layer's open slot says opened it, else the first.
     /// A layer decides its opening in the pass it opens and keeps it (`stored`, from its `LayerMemory`) while it stays open.
-    pub(crate) fn active(&self, ctx: &Context, stored: Option<Opening>) -> (&Opener, Opening) {
-        let by = with_popups(ctx, |popups| popups.opened_by.get(&self.id).copied());
+    pub(crate) fn active(&self, ctx: &Context, layer: Id, stored: Option<Opening>) -> (&Opener, Opening) {
+        let by = with_popups(ctx, |popups| popups.opened_by.get(&layer).filter(|(first, _)| *first == self.id).map(|&(_, by)| by));
         let found = by.and_then(|(id, trigger, opening)| {
             self.all().find(|opener| opener.id == id && opener.trigger == trigger).map(|opener| (opener, opening))
         });
@@ -252,7 +259,7 @@ pub(crate) fn anchor_floor(ctx: &Context, id: Id, overlay: &Overlay, exiting: bo
     }
     let width = match &overlay.opener {
         Some(first) => {
-            let (opener, opening) = first.active(ctx, stored_opening(ctx, id, overlay, exiting));
+            let (opener, opening) = first.active(ctx, id, stored_opening(ctx, id, overlay, exiting));
             let width = match (&opener.anchor, &opening) {
                 (Some(Anchor::Rect(rect)), _) | (None, Opening::At(rect)) => rect.width(),
                 (Some(Anchor::Response), _) | (None, Opening::Plain) => opener.rect.width(),

@@ -15,7 +15,7 @@ mod link;
 mod par;
 
 pub use link::black_point;
-pub(crate) use link::link_stages;
+pub(crate) use link::{fits_shadows, link_stages, same_tables};
 use par::{par_inplace, par_rows};
 
 /// Sample storage of a byte buffer for [`Transform::convert_bytes_many`].
@@ -82,8 +82,18 @@ struct Post {
 impl Post {
     #[inline]
     fn eval(&self, c: usize, x: f32) -> f32 {
+        self.at(c, Self::position(x))
+    }
+
+    /// Where `x` lies in a table.
+    #[inline]
+    fn position(x: f32) -> f32 {
+        x.clamp(0.0, 1.0).sqrt().sqrt() * (OUT_TABLE - 1) as f32
+    }
+
+    #[inline]
+    fn at(&self, c: usize, u: f32) -> f32 {
         let t = &self.tables[c];
-        let u = x.clamp(0.0, 1.0).sqrt().sqrt() * (OUT_TABLE - 1) as f32;
         let i = (u as usize).min(OUT_TABLE - 2);
         let f = u - i as f32;
         t[i] + (t[i + 1] - t[i]) * f
@@ -378,7 +388,19 @@ impl Transform {
 
     /// Lookup-table evaluation of one colour (what integer buffers use); slices as in
     /// [`Transform::eval`].
+    #[inline]
     pub fn eval_fast(&self, input: &[f32], out: &mut [f32]) -> Result<(), CmsError> {
+        if let (&[c, m, y, k], [r, g, b]) = (input, &mut *out)
+            && let Some(rgb) = self.fast_4_to_3([c, m, y, k])
+        {
+            [*r, *g, *b] = rgb;
+            return Ok(());
+        }
+        self.eval_fast_any(input, out)
+    }
+
+    /// [`Transform::eval_fast`] for any number of channels.
+    fn eval_fast_any(&self, input: &[f32], out: &mut [f32]) -> Result<(), CmsError> {
         self.check_io(input, out)?;
         self.fast(input, out);
         Ok(())
@@ -387,6 +409,44 @@ impl Transform {
     fn check_io(&self, input: &[f32], out: &[f32]) -> Result<(), CmsError> {
         check_len("transform input", input.len(), self.inputs)?;
         check_len("transform output", out.len(), self.outputs)
+    }
+
+    /// [`Transform::fast`] of a grid from four inks to three channels, which every pixel of a CMYK
+    /// document goes through on its way to the screen: the same arithmetic, in the same order, with
+    /// all sizes known when compiling. `None` for other transforms.
+    #[inline]
+    fn fast_4_to_3(&self, ink: [f32; 4]) -> Option<[f32; 3]> {
+        let Core::Grid(clut) = &self.core else { return None };
+        if clut.grid[..] != [GRID_4D; 4] || clut.outputs != 3 {
+            return None;
+        }
+        if let Some(w) = self.white_for(&ink) {
+            return w.try_into().ok();
+        }
+        const STRIDES: [usize; 4] = [3 * GRID_4D * GRID_4D * GRID_4D, 3 * GRID_4D * GRID_4D, 3 * GRID_4D, 3];
+        let pos = ink.map(|v| v.clamp(0.0, 1.0) * (GRID_4D - 1) as f32);
+        let node = pos.map(|p| (p as i32).min(GRID_4D as i32 - 2));
+        let frac: [f32; 4] = std::array::from_fn(|d| pos[d] - node[d] as f32);
+        let base: usize = (0..4).map(|d| node[d] as usize * STRIDES[d]).sum();
+        let ([p1, p2, p3], [w1, w2, w3]) = tetrahedron([STRIDES[1], STRIDES[2], STRIDES[3]], [frac[1], frac[2], frac[3]]);
+        // Four values, the last unused, so the compiler can work on all of them at once.
+        let cube = |base: usize| -> [f32; 4] {
+            let at = |p: usize| clut.data.get(base + p..base + p + 3).map_or([0.0; 4], |v| [v[0], v[1], v[2], 0.0]);
+            let (v0, v1, v2, v3) = (at(0), at(p1), at(p2), at(p3));
+            std::array::from_fn(|k| v0[k] + (v1[k] - v0[k]) * w1 + (v2[k] - v1[k]) * w2 + (v3[k] - v2[k]) * w3)
+        };
+        let mut mid = cube(base);
+        if frac[0] > 0.0 {
+            let hi = cube(base + STRIDES[0]);
+            mid = std::array::from_fn(|k| mid[k] + (hi[k] - mid[k]) * frac[0]);
+        }
+        Some(match &self.post {
+            Some(p) => {
+                let u = mid.map(Post::position);
+                [p.at(0, u[0]), p.at(1, u[1]), p.at(2, u[2])]
+            }
+            None => [mid[0], mid[1], mid[2]],
+        })
     }
 
     #[inline]
@@ -864,28 +924,34 @@ fn cached_in(src: &Profile, dst: &Profile, opts: TransformOptions, tables: bool)
     Ok(t)
 }
 
+/// The tetrahedron of a cube with strides `s` that holds the fractions `r`: the offsets of its
+/// nodes after the cube's first, and their weights.
+#[inline]
+fn tetrahedron([sx, sy, sz]: [usize; 3], [rx, ry, rz]: [f32; 3]) -> ([usize; 3], [f32; 3]) {
+    let far = sx + sy + sz;
+    if rx >= ry {
+        if ry >= rz {
+            ([sx, sx + sy, far], [rx, ry, rz])
+        } else if rx >= rz {
+            ([sx, sx + sz, far], [rx, rz, ry])
+        } else {
+            ([sz, sx + sz, far], [rz, rx, ry])
+        }
+    } else if rx >= rz {
+        ([sy, sx + sy, far], [ry, rx, rz])
+    } else if ry >= rz {
+        ([sy, sy + sz, far], [ry, rz, rx])
+    } else {
+        ([sz, sy + sz, far], [rz, ry, rx])
+    }
+}
+
 impl Clut {
     /// Tetrahedral interpolation in one cube (crate-internal fast paths).
     #[inline]
     pub(crate) fn tetra_pub(&self, base: usize, s: [usize; 3], r: [f32; 3], out: &mut [f32; 16]) {
         let d = &self.data;
-        let [rx, ry, rz] = r;
-        let [sx, sy, sz] = s;
-        let (p1, p2, p3, w1, w2, w3) = if rx >= ry {
-            if ry >= rz {
-                (sx, sx + sy, sx + sy + sz, rx, ry, rz)
-            } else if rx >= rz {
-                (sx, sx + sz, sx + sy + sz, rx, rz, ry)
-            } else {
-                (sz, sx + sz, sx + sy + sz, rz, rx, ry)
-            }
-        } else if rx >= rz {
-            (sy, sx + sy, sx + sy + sz, ry, rx, rz)
-        } else if ry >= rz {
-            (sy, sy + sz, sx + sy + sz, ry, rz, rx)
-        } else {
-            (sz, sy + sz, sx + sy + sz, rz, ry, rx)
-        };
+        let ([p1, p2, p3], [w1, w2, w3]) = tetrahedron(s, r);
         let o = self.outputs.min(MAX_CHANNELS);
         for k in 0..o {
             let v0 = d[base + k];

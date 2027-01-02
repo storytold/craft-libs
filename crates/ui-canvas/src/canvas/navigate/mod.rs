@@ -24,7 +24,8 @@ pub use options::{MiddleAutoscrollFeel, MiddleButton, MiddlePress, NavigationOpt
 pub use turn::{TurnAxis, wheel_turn};
 pub use wheel::{WheelAction, WheelInput, WheelNavigation};
 
-use super::{CanvasScrollbars, CanvasSpace, ViewTarget, clamped, frame_step};
+use super::{CanvasScrollbars, CanvasSpace, ViewTarget, ViewTurn, clamped, frame_step};
+use craft_behavior::geometry::crop::normalized_angle;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size, Vec2 as DocVec};
 use craft_behavior::{CanvasView, Wheel, WheelPhase, WheelUnit};
 use egui::{Pos2, Rangef, Rect, Vec2};
@@ -35,6 +36,17 @@ pub fn pan(view: &mut CanvasView, delta: Vec2) {
     let d = view.unmap_vec(delta);
     if d.x.is_finite() && d.y.is_finite() {
         view.center -= d;
+    }
+}
+
+/// Turns `view` by `degrees` clockwise on screen, keeping the document point under `at` where it is. A mirrored view's
+/// angle changes the other way.
+pub(crate) fn turn_about(view: &mut CanvasView, at: Pos2, degrees: f64) {
+    let still = view.to_doc(at);
+    view.rotation = normalized_angle(view.rotation + ViewTurn::screen_delta(degrees, view.flip_x));
+    let moved = still - view.to_doc(at);
+    if moved.x.is_finite() && moved.y.is_finite() {
+        view.center += moved;
     }
 }
 
@@ -220,6 +232,13 @@ impl FlickPan {
     /// Whether a glide runs: the app keeps passes coming while it does.
     pub fn gliding(&self) -> bool {
         self.velocity.is_some()
+    }
+
+    /// Ends the glide along the screen's x axis, its y axis or both: the view hit its limit there. What is left goes
+    /// on, unless it is slower than a glide ends at.
+    pub(crate) fn stop_axes(&mut self, x: bool, y: bool) {
+        self.velocity =
+            self.velocity.map(|v| Vec2::new(if x { 0.0 } else { v.x }, if y { 0.0 } else { v.y })).filter(|v| v.length() >= Self::MIN_SPEED);
     }
 
     /// Stops a glide and forgets the drag (the view hit a limit, a click, a key).

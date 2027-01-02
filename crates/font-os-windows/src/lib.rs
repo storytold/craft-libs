@@ -2,10 +2,12 @@
 //! on Windows 10 1809 and later: the per-user font registry (`HKCU\Software\Microsoft\Windows
 //! NT\CurrentVersion\Fonts`), `AddFontResourceW` and `RemoveFontResourceW` for the running
 //! session, and the `WM_FONTCHANGE` broadcast. It also lists the files of the fonts GDI has
-//! loaded ([`gdi_font_files`]), and gives a file's change time ([`change_time`]).
+//! loaded ([`gdi_font_files`]), hears that the session's fonts changed (`watch_font_changes`, on
+//! Windows only), and gives a file's change time ([`change_time`]).
 //!
-//! This is the one crate in `crates/` that may use `unsafe` (AGENTS.md): the session calls, the
-//! change time and the DirectWrite (COM) and GDI calls exist only as unsafe functions. Each one is a small function of its own with `allow(unsafe_code)`.
+//! This is one of the crates in `crates/` that may use `unsafe` (AGENTS.md): the session calls, the
+//! change time, the change notices and the DirectWrite (COM) and GDI calls exist only as unsafe
+//! functions. Each one is a small function of its own with `allow(unsafe_code)`.
 //! On other systems the calls report that they are unsupported, or do nothing.
 
 use std::io;
@@ -77,7 +79,12 @@ pub fn change_time(path: &Path) -> Option<i64> {
 }
 
 #[cfg(windows)]
+mod changes;
+#[cfg(windows)]
 mod gdi;
+
+#[cfg(windows)]
+pub use changes::{FontChanges, watch_font_changes};
 
 /// A font file loaded with GDI for this process only, for tests of code that lists GDI's fonts.
 #[cfg(all(windows, feature = "test-support"))]

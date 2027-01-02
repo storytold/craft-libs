@@ -4,8 +4,16 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 
-use crate::entry::{has_traversal_component, has_traversal_component_bytes};
+use crate::entry::{has_traversal_component, has_traversal_component_bytes, zip_file_has_no_data};
 use crate::{Budget, Error, MetadataReader, check_entry_count_seekable};
+
+mod descriptor;
+mod shared;
+mod unpack;
+mod verify;
+
+use shared::SharedReader;
+pub use verify::{OfferedEntry, VerifySink};
 
 /// Why an indexed seekable archive exceeded its caller's limits.
 #[derive(Debug, thiserror::Error)]
@@ -52,7 +60,9 @@ pub struct SeekableLimits {
 /// A seekable ZIP archive that indexes only the trailing metadata and streams entry payloads
 /// without buffering the archive or large entries in memory.
 pub struct SeekableArchive<R: Read + Seek> {
-    zip: zip::ZipArchive<MetadataReader<R>>,
+    zip: zip::ZipArchive<MetadataReader<SharedReader<R>>>,
+    /// The reader under `zip`, for bytes that are in no entry. Use it only while no entry is open.
+    reader: SharedReader<R>,
     budget: Budget,
     duplicate_names: Vec<String>,
 }
@@ -110,7 +120,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
     /// [`SeekableLimits::max_metadata_bytes`].
     pub fn open(mut reader: R, limits: SeekableLimits) -> Result<Self, Error> {
         check_entry_count_seekable(&mut reader, limits.max_entries)?;
-        let (meta_reader, indexing) = MetadataReader::new(reader, limits.max_metadata_bytes).map_err(|e| Error::NotZip(e.to_string()))?;
+        let reader = SharedReader::new(reader);
+        let (meta_reader, indexing) = MetadataReader::new(reader.clone(), limits.max_metadata_bytes).map_err(|e| Error::NotZip(e.to_string()))?;
         let zip = zip::ZipArchive::new(meta_reader).map_err(|e| Error::NotZip(e.to_string()))?;
         indexing.finish();
         let found = zip.len() as u64;
@@ -120,9 +131,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
         let (zip, duplicate_names) = if zip.has_duplicate_names() {
             let cd_start = zip.central_directory_start();
             let archive_offset = zip.offset();
-            let mut inner = zip.into_inner().into_inner();
-            let duplicates = collect_duplicate_names(&mut inner, cd_start, limits.max_metadata_bytes)?;
-            let (meta_reader, indexing) = MetadataReader::new(inner, limits.max_metadata_bytes).map_err(|e| Error::NotZip(e.to_string()))?;
+            let duplicates = collect_duplicate_names(&mut reader.clone(), cd_start, limits.max_metadata_bytes)?;
+            let (meta_reader, indexing) = MetadataReader::new(reader.clone(), limits.max_metadata_bytes).map_err(|e| Error::NotZip(e.to_string()))?;
             let zip =
                 zip::ZipArchive::with_config(zip::read::Config { archive_offset: zip::read::ArchiveOffset::Known(archive_offset) }, meta_reader)
                     .map_err(|e| Error::NotZip(e.to_string()))?;
@@ -131,7 +141,7 @@ impl<R: Read + Seek> SeekableArchive<R> {
         } else {
             (zip, Vec::new())
         };
-        Ok(Self { zip, budget: Budget::new("archive", limits.max_total_bytes), duplicate_names })
+        Ok(Self { zip, reader, budget: Budget::new("archive", limits.max_total_bytes), duplicate_names })
     }
 
     /// The number of distinct entry names.
@@ -229,8 +239,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
         self.zip.has_overlapping_files().map_err(|e| Error::NotZip(e.to_string()))
     }
 
-    /// The entry names in the archive's order, folders included. Non-UTF-8 names and names
-    /// containing path-traversal components are omitted.
+    /// The entry names in the archive's order, folders included. A name that is not UTF-8 is
+    /// read as code page 437. Names containing path-traversal components are omitted.
     pub fn names(&self) -> impl Iterator<Item = Cow<'_, str>> {
         self.zip.file_names().filter_map(Result::ok).filter(|name| !has_traversal_component(name))
     }
@@ -307,7 +317,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
         if declared > self.budget.remaining() {
             return Err(Error::BudgetSpent { name: name.to_string(), limit: self.budget.limit() });
         }
-        Ok(Some(EntryReader { file, budget: &mut self.budget, declared, limit: declared, read: 0, finished: false }))
+        let finished = zip_file_has_no_data(&file);
+        Ok(Some(EntryReader { file, budget: &mut self.budget, declared, limit: declared, read: 0, finished }))
     }
 
     /// Read all bytes of entry `name` into memory, or `None` when there is no such entry.
@@ -353,7 +364,7 @@ impl<R: Read + Seek> SeekableArchive<R> {
 /// Enforces the declared and caller-provided byte limits and charges the archive's [`Budget`]
 /// once the full entry has been read and its CRC-32 verified.
 pub struct EntryReader<'a, R: Read> {
-    file: zip::read::ZipFile<'a, MetadataReader<R>>,
+    file: zip::read::ZipFile<'a, MetadataReader<SharedReader<R>>>,
     budget: &'a mut Budget,
     declared: u64,
     limit: u64,

@@ -730,6 +730,19 @@ impl StackDialog for HyperlinkDialog {
         Ok(())
     }
 
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the values as they
+    /// were before the first, and with them the app's reason for refusing the held OK, when it shows one.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.form.clone(), self.held.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.form, self.held) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn id(&self) -> DialogId {
         dialog_id("hyperlink")
     }

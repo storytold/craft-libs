@@ -12,7 +12,7 @@ use craft_ui::style::TypeRole;
 use craft_ui::text::DetailText;
 use egui::Ui;
 
-use crate::account::AccountName;
+use crate::account::{AccountName, in_own_direction};
 use crate::look::{body, centered_plate};
 use crate::words::ArtCraftWords;
 use crate::{ARMED_AFTER, by_person};
@@ -74,7 +74,8 @@ impl StackDialog for IdentityDialog {
                 body(ui, |ui| {
                     Text::new(words.browser_signed_in.clone()).show(ui);
                     centered_plate(ui, |ui| {
-                        DetailText::new(name.as_str().to_owned(), words.not_you.clone())
+                        let shown = in_own_direction(&Env::of(ui), name.as_str().to_owned());
+                        DetailText::new(shown, words.not_you.clone())
                             .spoken(approved.clone())
                             .role(role)
                             .wraps()

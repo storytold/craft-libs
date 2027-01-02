@@ -208,7 +208,9 @@ fn key_in(names: &[&str], index: usize) -> Option<String> {
     Some(if earlier == 0 && !name.contains('\u{1f}') { name.to_owned() } else { format!("\u{1f}{}\u{1f}{name}", earlier + 1) })
 }
 
-/// Which step cells the rows show.
+/// Which step cells the rows show. A row without a cell that others of its kind have keeps the cell's room.
+/// The names of sets, of the actions in a set and of the steps in an action each start at the same place, unless the
+/// panel is so narrow that a row's indent gives way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum StepCells {

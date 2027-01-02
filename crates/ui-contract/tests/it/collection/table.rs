@@ -4,13 +4,14 @@ use super::kit::{Count, Dismissed, ROW_H, Row};
 use craft_behavior::{CanvasTransform, ColumnKey, ColumnWidth, ItemSource, Selection, SpanLayout};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnEvent, ColumnLayout, ColumnSpec, Common, Component,
-    ContainerProps, Cx, Props as _, Role, ShowCollection as _,
+    ContainerProps, Cx, Props as _, Role, Scroll, Show as _, ShowCollection as _, ShowContainer as _, scroll_position,
 };
 use craft_ui::style::StyleCx;
-use craft_ui::testing::layout::in_region;
+use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, input, pointer, trial};
+use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::PlainStyle;
-use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::RefCell;
 
 /// A list of rows at `ROW_H` with the collection props the trial gives, and the column layout it binds.
@@ -140,6 +141,50 @@ fn a_collections_header_cells_grip_and_items_take_keys_under_its_key() {
     }
 }
 
+#[trial]
+fn toggle_cells_use_only_the_current_pass_record() {
+    use craft_ui::contract::{RowToggle, ToggleColumn, put_toggle_names};
+    use craft_ui::testing::Fixture;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    const MARK: ColumnKey = ColumnKey::new("mark");
+    fn named(ctx: &egui::Context, item: egui::Id, rect: Rect) {
+        let cell = RowToggle { column: MARK, name: "Mark this row".into(), mixed: false, check_box: true, cell: item, key: None, tipped: false };
+        RowToggle::record(ctx, item, vec![cell], Some(rect.with_min_y(rect.center().y)));
+    }
+
+    let record = Rc::new(Cell::new(Some(named as fn(&egui::Context, egui::Id, Rect))));
+    let current = record.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let columns =
+            vec![ColumnSpec::new(ColumnKey::new("name"), "Name", ColumnWidth::Fixed(COL)), ColumnSpec::toggle(MARK, "Mark", ToggleColumn::default())];
+        Table::new(CollectionProps::new().columns(columns)).id_salt("table").show_items(ui, &Count(1), &mut |_, _| {
+            let row = Row::new().automation_key("row");
+            if let Some(record) = current.get() { row.record_toggles(record) } else { row }
+        });
+    });
+    fixture.settle();
+    let cell = fixture.tree().find_key("row.mark")[0];
+    let band = fixture.tree().bounds_of(cell).unwrap();
+    assert_eq!(fixture.tree().name_of(cell), Some("Mark this row"));
+    assert_eq!(fixture.tree().role_of(cell), Some(Role::CHECK_BOX));
+
+    record.set(Some(|ctx, item, rect| {
+        named(ctx, item, rect);
+        put_toggle_names(ctx, item, Vec::new());
+    }));
+    fixture.settle();
+    assert!(fixture.tree().find_key("row.mark").is_empty(), "an explicitly empty row suppresses the column fallback");
+
+    record.set(None);
+    fixture.settle();
+    let fallback = fixture.tree().find_key("row.mark")[0];
+    assert_eq!(fixture.tree().name_of(fallback), Some("Mark"));
+    assert_eq!(fixture.tree().role_of(fallback), Some(Role::SWITCH));
+    assert!(fixture.tree().bounds_of(fallback).unwrap().height() > band.height(), "the old row band must not clip the fallback");
+}
+
 fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&mut Ui)) {
     frames.frame(vec![input::key_press(key, mods)], &mut *show);
     frames.frame(vec![craft_ui::testing::focus::key_release(key, mods)], &mut *show);
@@ -193,6 +238,40 @@ fn focus_on_an_out_of_view_header_cell_scrolls_it_in() {
     events.borrow_mut().clear();
     pointer::click(&mut frames, Pos2::new((cell.start() + cell.end()) / 2.0, header_y), &mut show);
     assert_eq!(sorts(&events.borrow()), vec![last], "the header cell sits where the rows' sideways offset puts it");
+}
+
+/// Shift+Tab from the rows of a table that scrolls its own rows to its header scrolls the body around, which showed the
+/// lead row and cut the header off, back to the header cell. Regression: the table took the reveal and asked for none.
+#[trial]
+fn focus_on_a_header_cell_out_of_view_scrolls_the_body_around_to_it() {
+    const ABOVE: f32 = 300.0;
+    const LEAD: usize = 6;
+    let (rows, source) = (Rows::default(), Count(20));
+    let body = Id::unique("body around a table");
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        // Lower than the rows down to the lead row.
+        in_region(ui, Rect::from_min_size(ORIGIN, Vec2::new(VIEW.x, 4.0 * ROW_H)), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(body).show(ui, |ui, _| {
+                Block::new(Vec2::new(100.0, ABOVE)).show(ui);
+                let columns = vec![ColumnSpec::new(ColumnKey::new("a"), "a", ColumnWidth::Fixed(COL)).sortable()];
+                let items = CollectionProps::new().columns(columns).max_rows(10).keyboard_lead(Some(LEAD));
+                Table::new(items).id_salt("table").show_items(ui, &source, &mut |key, cx| {
+                    rows.note(*key, cx.rect);
+                    Row::new()
+                });
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    press(&mut frames, Key::Tab, Modifiers::NONE, &mut show);
+    frames.idle(3, &mut show);
+    let on_rows = scroll_position(&frames.ctx, body).y;
+    assert!(on_rows > f64::from(ABOVE + ROW_H), "the body shows the lead row and not the header: {on_rows}");
+    press(&mut frames, Key::Tab, Modifiers::SHIFT, &mut show);
+    frames.idle(3, &mut show);
+    let on_header = scroll_position(&frames.ctx, body).y;
+    assert!((on_header - f64::from(ABOVE)).abs() <= f64::from(ROW_H) / 2.0, "the body goes back to the header, at {ABOVE}: {on_header}");
 }
 
 /// Six removable columns wider together than the table: the header cells and remove controls past the table's end are
@@ -627,6 +706,44 @@ fn sideways_bar_moves_the_header_with_the_rows() {
         frames.frame(vec![pointer::press(hit)], &mut show);
         frames.frame(vec![pointer::release(hit)], &mut show);
         assert_eq!(sorts(&events.borrow()), [ColumnKey::new("f")]);
+    }
+}
+
+/// The bottom thumb moves columns that run past the view until the last one is clear of a docked vertical bar. Columns
+/// that fit the view do not scroll, also where the gutter cuts their rows.
+#[trial]
+fn sideways_bar_shows_the_last_column_clear_of_a_docked_bar() {
+    for columns in [6, 4] {
+        let (rows, source) = (Rows::default(), Count(100));
+        let clear = std::cell::Cell::new(Rect::NOTHING);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let specs = ["a", "b", "c", "d", "e", "f"]
+                    .into_iter()
+                    .take(columns)
+                    .map(|name| ColumnSpec::new(ColumnKey::new(name), name, ColumnWidth::Fixed(COL)))
+                    .collect();
+                let table = Table::new(CollectionProps::new().columns(specs).docked_bar(true)).id_salt("docked");
+                let out = table.show_items(ui, &source, &mut |key, cx| {
+                    rows.note(*key, cx.rect);
+                    Row::new()
+                });
+                clear.set(out.shown.first().expect("a row shows").visible_rect);
+            });
+        };
+        frames.idle(3, &mut show);
+        let before = rows.row(0);
+        assert!(clear.get().right() < ORIGIN.x + VIEW.x - 1.0, "premise: the gutter cuts the rows: {:?}", clear.get());
+        pointer::drag(&mut frames, ORIGIN + Vec2::new(45.0, VIEW.y - 3.0), Vec2::new(VIEW.x, 0.0), &mut show);
+        frames.idle(3, &mut show);
+        let after = rows.row(0);
+        if columns == 6 {
+            let end = after.left() + 6.0 * COL;
+            assert!((end - clear.get().right()).abs() < SAME, "the last column ends at {end}, and the rows show in {:?}", clear.get());
+        } else {
+            assert!((after.left() - before.left()).abs() < SAME, "columns that fit stay: {before:?} -> {after:?}");
+        }
     }
 }
 
