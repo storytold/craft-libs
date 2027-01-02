@@ -51,7 +51,7 @@ fn two_controls_that_report_in_the_same_pass_both_change_the_stroke() {
     let (shown, log) = (Rc::clone(&style), Rc::clone(&passes));
     let mut fixture = Fixture::new(move |ui| {
         let given = shown.borrow().clone();
-        let out = StrokeEditor::new("Stroke", Bind::given(given)).sections(StrokeSections::PANEL).show(ui);
+        let out = StrokeEditor::new("Stroke", Bind::given(given)).sections(StrokeSections::PANEL).caps_on_closed(true).show(ui);
         assert_eq!(out.events.len(), out.event_fields.len(), "each event has its field");
         assert_eq!(out.field, out.event_fields.first().copied());
         for event in out.events.iter() {

@@ -922,7 +922,8 @@ fn top_to_bottom(fixture: &Fixture, texts: &[&str]) -> Vec<String> {
 /// A change of the color mode drops the profile of the old mode. Escape in the open Color Mode list puts it back.
 #[trial]
 fn escape_in_the_color_mode_list_puts_the_profile_back() {
-    let start = DocumentOptions { profile: Some("display-p3".to_owned()), ..DocumentOptions::default() };
+    let mut start = DocumentOptions::default();
+    start.profile = Some("display-p3".to_owned());
     let held = Rc::new(RefCell::new(start.clone()));
     let shared = held.clone();
     let mut fixture = Fixture::new(move |ui| {

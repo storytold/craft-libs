@@ -619,6 +619,57 @@ fn scrub_width(bar: &mut Fixture) {
     }
 }
 
+/// Escape in the preset list that opened on Selection brings the selection's untouched frame back with the stored
+/// settings, after the arrow keys fitted the frame to other entries.
+#[trial]
+fn escape_in_the_preset_list_over_the_selection_brings_its_frame_back() {
+    for ratio in [CropRatio::Free, CropRatio::sides(1.0, 1.0)] {
+        let mut rig = selected(ratio);
+        let stored = rig.host.borrow().settings.clone();
+        let mut bar = bar_of(&rig);
+        let list = bar.by_role(Role::COMBO_BOX)[0];
+        bar.click(&list).settle();
+        for _ in 0..3 {
+            bar.key(Key::ArrowDown, Modifiers::NONE).settle();
+            rig.run();
+        }
+        {
+            let host = rig.host.borrow();
+            assert_ne!(host.settings, stored, "{ratio:?}: the arrow keys apply entries");
+            assert!(!host.tool.shows_selection_entry(&host.settings), "{ratio:?}: the list shows the applied entry");
+        }
+        bar.key(Key::Escape, Modifiers::NONE).settle();
+        rig.run();
+        let host = rig.host.borrow();
+        assert_eq!(host.settings, stored, "{ratio:?}: the stored settings are back");
+        assert!(host.tool.shows_selection_entry(&host.settings), "{ratio:?}: the list shows Selection again");
+        assert_eq!(host.tool.frame(), Some(CropBox::upright(SELECTION)), "{ratio:?}: the frame is the selection's");
+        assert!(!host.tool.session().pending(), "{ratio:?}: the selection's frame is untouched");
+    }
+}
+
+/// Escape in the preset list leaves a frame that was edited after the list applied an entry.
+#[trial]
+fn a_frame_edited_after_a_choice_stays_when_the_choice_is_canceled() {
+    let mut rig = selected(CropRatio::Free);
+    let stored = rig.host.borrow().settings.clone();
+    {
+        let mut guard = rig.host.borrow_mut();
+        let Host { tool, settings, document, .. } = &mut *guard;
+        *settings = CropSettings { ratio: CropRatio::sides(1.0, 1.0), ratio_fields: [1.0, 1.0], ..stored.clone() };
+        assert!(tool.refit(settings, document, &units(), false).is_some(), "the choice fits the frame");
+    }
+    rig.run();
+    let from = rig.at(200.0, 125.0);
+    rig.fixture.drag_at(from, Vec2::new(12.0, 8.0));
+    rig.run();
+    let edited = rig.frame();
+    let mut guard = rig.host.borrow_mut();
+    let Host { tool, document, .. } = &mut *guard;
+    assert!(!tool.cancel_refit(&stored, document), "the edited frame is not the choice's");
+    assert_eq!(tool.frame(), edited, "the frame stays");
+}
+
 #[trial]
 fn escape_while_scrubbing_a_ratio_field_over_the_selection_brings_the_stored_ratio_back() {
     for ratio in [CropRatio::sides(1.0, 1.0), CropRatio::sides(16.0, 9.0)] {

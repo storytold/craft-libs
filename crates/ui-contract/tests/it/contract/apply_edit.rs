@@ -1,7 +1,7 @@
 //! An edit that writes a state the component shows in another form: what each value sets, and what a cancel puts back.
 
 use craft_behavior::{Applied, CancelReason, EditEvent, EditEvents, GestureId, Mixed};
-use craft_ui::contract::apply_edit;
+use craft_ui::contract::{EditResponse, apply_edit};
 use craft_ui::testing::{Fixture, trial};
 use egui::Id;
 use std::cell::RefCell;
@@ -32,6 +32,32 @@ fn cancel(reason: CancelReason, before: Option<Mixed<u32>>) -> EditEvent<u32> {
     EditEvent::cancel(GestureId::new(1), reason, before)
 }
 
+/// The value to store after a pass is the one of its last event that decides it. A cancel to a mixed value takes back a
+/// value set before it in the pass, and a cancel after a change by the app leaves that value.
+#[trial]
+fn the_landed_value_of_a_pass_follows_its_last_cancel() {
+    let set = || EditEvent::set(Mixed::Mixed, 5, "Name".into(), None);
+    let cases = [
+        ("a cancel to a mixed value", vec![begin(1, 1), set(), cancel(CancelReason::Escape, Some(Mixed::Mixed))], None),
+        ("a cancel after a change by the app", vec![begin(1, 1), set(), cancel(CancelReason::HostChanged, None)], Some(5)),
+        ("a cancel after a change by the app alone", vec![begin(1, 1), cancel(CancelReason::HostChanged, None)], None),
+        ("a cancel to a value", vec![begin(1, 1), set(), cancel(CancelReason::Escape, Some(Mixed::Same(1)))], Some(1)),
+        ("a value set after the cancel", vec![begin(1, 1), cancel(CancelReason::Escape, Some(Mixed::Mixed)), set()], Some(5)),
+        ("a begin alone", vec![begin(1, 1)], None),
+    ];
+    for (case, events, landed) in cases {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let response = ui.allocate_response(egui::vec2(20.0, 20.0), egui::Sense::hover());
+            let edit = EditResponse::lifted(response, events.iter().cloned().collect::<EditEvents<u32>>(), None);
+            log.borrow_mut().push(edit.landed().copied());
+        });
+        fixture.settle();
+        assert_eq!(seen.borrow().last(), Some(&landed), "{case}");
+    }
+}
+
 /// Runs `passes` over [`START`], one in a frame with an idle frame after each. Returns the state they leave and what the
 /// last of them reported.
 fn run(passes: Vec<Pass>) -> (State, Applied) {
@@ -46,15 +72,14 @@ fn run(passes: Vec<Pass>) -> (State, Applied) {
             *state = set;
         }
         let events: EditEvents<u32> = events.into_iter().collect();
-        *applied = apply_edit(ui.ctx(), Id::new("name"), &events, state, |state, name| *state = (*name, name * 10));
+        *applied = apply_edit(ui.ctx(), Id::unique("name"), &events, state, |state, name| *state = (*name, name * 10));
     });
     for pass in passes {
         *queued.borrow_mut() = Some(pass);
         fixture.idle(2);
         assert!(queued.borrow().is_none(), "the pass ran");
     }
-    let held = *state.borrow();
-    held
+    *state.borrow()
 }
 
 #[trial]

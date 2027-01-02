@@ -242,7 +242,7 @@ impl Rows<'_> {
     }
 
     /// Keeps a control's edit: each value in the settings that the controls before it leave.
-    fn take<T>(&mut self, events: EditEvents<T>, set: Write<T>) {
+    fn take<T: Clone + 'static>(&mut self, events: EditEvents<T>, set: Write<T>) {
         let base = self.pass.edit.landed().unwrap_or(self.base).clone();
         self.pass.edit.extend(lift(events, &base, set));
     }

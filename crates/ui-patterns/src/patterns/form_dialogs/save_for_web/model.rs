@@ -331,7 +331,8 @@ pub enum ColorTableEdit {
     /// The preset's name at the time of the pick. The host replaces the current table with the preset's table,
     /// or restores the generated table if the preset has none. This event follows any [`ColorTableEdit::Restore`]
     /// from the same pick. In every pass, the host takes and applies table events before applying preset events
-    /// so the name still resolves.
+    /// so the name still resolves. Escape in the Format list or the Color Table list reports the preset again that was
+    /// picked when the list opened, when an entry of the list had replaced its table.
     ///
     /// The dialog requests the wanted variants with a new revision even if the settings stay equal. The host
     /// applies the event before encoding those variants.
@@ -805,8 +806,55 @@ impl SaveForWebOptions {
     /// count typed since) and drops the flag for another table, which ignores it, so settings that look the same
     /// compare equal.
     pub(super) fn pick_color_table(&mut self, table: ColorTable) {
-        self.auto_colors = table == ColorTable::Restrictive;
-        self.color_table = table;
+        (self.color_table, self.auto_colors) = Self::table_pick(table);
+    }
+
+    /// The color table and the automatic count that a pick of `table` gives.
+    pub(super) fn table_pick(table: ColorTable) -> (ColorTable, bool) {
+        (table, table == ColorTable::Restrictive)
+    }
+
+    /// `start` with each setting that differs between `left`, the settings that an edit left, and `now`: what a cancel of
+    /// the edit puts back when something else changed the settings since.
+    pub(super) fn merged(start: &Self, left: &Self, now: &Self) -> Self {
+        fn kept<T: Clone + PartialEq>(start: &T, left: &T, now: &T) -> T {
+            if now == left { start.clone() } else { now.clone() }
+        }
+        SaveForWebOptions {
+            format: kept(&start.format, &left.format, &now.format),
+            quality: kept(&start.quality, &left.quality, &now.quality),
+            blur: kept(&start.blur, &left.blur, &now.blur),
+            color_table: kept(&start.color_table, &left.color_table, &now.color_table),
+            colors: kept(&start.colors, &left.colors, &now.colors),
+            auto_colors: kept(&start.auto_colors, &left.auto_colors, &now.auto_colors),
+            dither: kept(&start.dither, &left.dither, &now.dither),
+            dither_amount: kept(&start.dither_amount, &left.dither_amount, &now.dither_amount),
+            transparency: kept(&start.transparency, &left.transparency, &now.transparency),
+            transparency_dither: kept(&start.transparency_dither, &left.transparency_dither, &now.transparency_dither),
+            transparency_dither_amount: kept(&start.transparency_dither_amount, &left.transparency_dither_amount, &now.transparency_dither_amount),
+            interlaced: kept(&start.interlaced, &left.interlaced, &now.interlaced),
+            web_snap: kept(&start.web_snap, &left.web_snap, &now.web_snap),
+            progressive: kept(&start.progressive, &left.progressive, &now.progressive),
+            optimized: kept(&start.optimized, &left.optimized, &now.optimized),
+            lossless: kept(&start.lossless, &left.lossless, &now.lossless),
+            embed_profile: kept(&start.embed_profile, &left.embed_profile, &now.embed_profile),
+            lossy: kept(&start.lossy, &left.lossy, &now.lossy),
+            anti_alias: kept(&start.anti_alias, &left.anti_alias, &now.anti_alias),
+            clip_to_artboard: kept(&start.clip_to_artboard, &left.clip_to_artboard, &now.clip_to_artboard),
+            include_artboard_fill: kept(&start.include_artboard_fill, &left.include_artboard_fill, &now.include_artboard_fill),
+            artboard: kept(&start.artboard, &left.artboard, &now.artboard),
+            matte: kept(&start.matte, &left.matte, &now.matte),
+            matte_kind: kept(&start.matte_kind, &left.matte_kind, &now.matte_kind),
+            convert_srgb: kept(&start.convert_srgb, &left.convert_srgb, &now.convert_srgb),
+            preview_color: kept(&start.preview_color, &left.preview_color, &now.preview_color),
+            metadata: kept(&start.metadata, &left.metadata, &now.metadata),
+            percent: kept(&start.percent, &left.percent, &now.percent),
+            size: kept(&start.size, &left.size, &now.size),
+            constrain_proportions: kept(&start.constrain_proportions, &left.constrain_proportions, &now.constrain_proportions),
+            resample: kept(&start.resample, &left.resample, &now.resample),
+            slices: kept(&start.slices, &left.slices, &now.slices),
+            html: kept(&start.html, &left.html, &now.html),
+        }
     }
 
     /// The options with what the color count hides left out, for comparing settings by what they show: an automatic

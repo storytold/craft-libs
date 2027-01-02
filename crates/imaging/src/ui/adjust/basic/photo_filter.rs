@@ -332,8 +332,9 @@ impl<'a> PhotoFilterEditor<'a> {
             let mut color = now.color;
             if let Some(edit) = &preset_edit {
                 edit.apply_to(&mut color, |color, entry| {
-                    if let Some(entry) = entry.filter(|entry| Some(*entry) != preset) {
-                        *color = entry.color();
+                    if let Some(entry) = entry {
+                        // The preset of the stored color gives that color with every digit.
+                        *color = if Some(*entry) == preset { now.color } else { entry.color() };
                     }
                 });
             }

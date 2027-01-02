@@ -35,9 +35,10 @@ pub struct CropRatioChange {
     /// The swap button between the two fields was pressed: the app calls `CropTool::swap_frame` in place of
     /// `CropTool::refit`.
     pub swapped: bool,
-    /// Escape cancelled a scrub of a ratio field that began over the Selection entry: the stored ratio, ratio fields
-    /// and size are back in the settings. The app calls `CropTool::cancel_refit` instead of `CropTool::refit`, so the
-    /// list shows Selection again and the frame is not fitted to the restored ratio.
+    /// Escape cancelled a scrub of a ratio field that began over the Selection entry, or closed the preset list that
+    /// opened on it: the stored ratio, ratio fields and size are back in the settings. The app calls
+    /// `CropTool::cancel_refit` instead of `CropTool::refit`, so the list shows Selection again and the frame is the
+    /// selection's, not fitted to the restored ratio.
     pub cancelled: bool,
 }
 
@@ -223,7 +224,7 @@ impl<'a> CropBar<'a> {
             report.delete_preset = list.delete_preset;
             report.selection = list.selection;
             if settings.ratio == CropRatio::Size {
-                let cells = size_cells::show(ui, &mut settings.size, SizeLimits::CROP, document, &units, &words);
+                let cells = size_cells::show(ui, cx, &mut settings.size, SizeLimits::CROP, document, &units, &words);
                 if cells.changed {
                     report.ratio = Some(CropRatioChange { editing: false, swapped: cells.swapped, cancelled: false });
                 }

@@ -585,6 +585,61 @@ fn escape_in_a_guide_layout_length_puts_the_percentage_back() {
     }
 }
 
+/// New Guide Layout on `values`, settled.
+fn open_guide_layout(values: GuideLayoutValues) -> (Fixture, Rc<RefCell<DialogHost>>, DialogId) {
+    let dialog =
+        HostedGuideLayoutDialog::new(values, |values| GuideLayoutDialog::new(guide_units(), GuideRect::new(0.0, 0.0, 3000.0, 2000.0), values));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(dialog);
+    fixture.settle();
+    (fixture, host, id)
+}
+
+/// A number typed into a field turns the preset to Custom. Escape puts the number and the preset back; Enter keeps both.
+#[trial]
+fn escape_in_a_field_of_a_guide_layout_preset_puts_the_preset_back() {
+    let mut values = GuideLayoutValues::default();
+    GuideLayoutPreset::EightColumns.apply(&mut values.options);
+    for key in [Key::Escape, Key::Enter] {
+        let (mut fixture, host, id) = open_guide_layout(values);
+        let before = listed(&host, id);
+        let field = fixture.by_label("Gutter").expect("the gutter of the columns");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+        let typed = listed(&host, id);
+        assert_ne!(typed["preset"], before["preset"], "{key:?}: the typed gutter turns the preset to Custom");
+        // Tab ends the edit as Enter does, and leaves the dialog open.
+        let key = if key == Key::Enter { Key::Tab } else { key };
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(listed(&host, id), if key == Key::Escape { before } else { typed }, "{key:?}");
+    }
+}
+
+/// Escape leaves a length that the app sets during the typing, also when only its unit differs from the typed one.
+#[trial]
+fn a_guide_length_that_the_app_sets_in_another_unit_during_the_typing_stays() {
+    for label in ["Width", "Gutter"] {
+        let layout = |width, gutter| {
+            let mut values = GuideLayoutValues::default();
+            values.options.columns = GuideGroup::new(true, 3, Some(width), gutter);
+            open_guide_layout(values)
+        };
+        let (_, app, app_id) = layout(GuideLength::pixels(50.0), GuideLength::pixels(50.0));
+        let set = listed(&app, app_id)["columns"].clone();
+        let (mut fixture, host, id) = layout(GuideLength::percent(20.0), GuideLength::percent(1.5));
+        let field = fixture.by_label(label).expect("the length field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+        assert_ne!(listed(&host, id)["columns"], set, "{label}: the typed length keeps the percentage");
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "columns", set.clone()).expect("the dialog takes the columns");
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(listed(&host, id)["columns"], set, "{label}: the lengths of the app stay");
+    }
+}
+
 /// New Guide Layout opened on a preset with rows of the user's own keeps both after a refused list.
 #[trial]
 fn a_refused_list_leaves_the_guide_layout_preset_and_its_rows() {

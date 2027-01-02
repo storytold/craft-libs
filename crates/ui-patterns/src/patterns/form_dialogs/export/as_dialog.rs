@@ -1624,11 +1624,29 @@ impl Pass<'_> {
         let words = self.words;
         let chosen = self.formats.iter().position(|format| format.id == options.format).unwrap_or(0);
         let entries: Vec<Entry<usize>> = self.formats.iter().enumerate().map(|(at, format)| Entry::new(at, format.name)).collect();
-        let mut now = chosen;
-        choose(ui, &words.format, "format", &entries, &mut now);
-        if now != chosen {
-            self.switch(options, now);
-        }
+        Field::new(words.format.clone()).id_salt("format").show(ui, |ui, cx| {
+            let picked = Select::new(words.format.clone(), Bind::given(chosen), &entries).show(ui);
+            // A format sets the quality and Lossless too. Escape puts all three back, except what the app set since.
+            let mut part = (options.format.clone(), options.quality, options.lossless);
+            let edited = cx.memory::<EditedPart<(String, u8, bool)>>();
+            edited.take_in(&part, |start, left, now| {
+                let format = if left.0 == now.0 { &start.0 } else { &now.0 };
+                (format.clone(), if left.1 == now.1 { start.1 } else { now.1 }, if left.2 == now.2 { start.2 } else { now.2 })
+            });
+            let base = options.clone();
+            let wrote = edited.land(&picked.events.clone().map(Some), false, &mut part, |part, at| {
+                if self.formats.get(at).is_some_and(|format| format.id != part.0) {
+                    let mut switched = base.clone();
+                    (switched.format, switched.quality, switched.lossless) = part.clone();
+                    self.switch(&mut switched, at);
+                    *part = (switched.format, switched.quality, switched.lossless);
+                }
+            });
+            if wrote {
+                (options.format, options.quality, options.lossless) = part;
+            }
+        });
+        let now = self.formats.iter().position(|format| format.id == options.format).unwrap_or(chosen);
         let format = self.formats.get(now)?;
 
         if format.lossless {

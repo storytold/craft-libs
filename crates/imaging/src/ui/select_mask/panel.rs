@@ -192,13 +192,21 @@ impl<'a> SelectMaskPanel<'a> {
                 rows.slider(ui, Track::new(&words.amount, base.amount, 0.0..=100.0).unit(UnitKind::Percent).enabled(base.decontaminate), |s, v| {
                     s.amount = v
                 });
-                let decontaminate = rows.base.decontaminate;
+                // The check box above can change both the output and the targets in this pass.
+                let (decontaminate, output) = {
+                    let left = rows.edit.landed().unwrap_or(rows.base);
+                    (left.decontaminate, left.output)
+                };
                 let targets: Vec<(OutputTo, &Label)> = OutputTo::ALL
                     .into_iter()
                     .filter(|target| target.allowed(decontaminate))
                     .map(|target| (target, output_label(&words, target)))
                     .collect();
-                rows.choose(ui, &words.output_to, base.output, &targets, |s, v| s.output = v);
+                rows.choose(ui, &words.output_to, output, &targets, |s, v| {
+                    s.output = v;
+                    // Escape gives the target from before, which the check box may not allow any more.
+                    s.follow_decontaminate();
+                });
             });
 
             if let Some(error) = error {
@@ -206,7 +214,7 @@ impl<'a> SelectMaskPanel<'a> {
             }
         });
         let edit = rows.edit;
-        if let Some(value) = edit.value() {
+        if let Some(value) = edit.landed() {
             refine.clone_from(value);
         }
         SelectMaskPanelOutput { response: shown.output, edit, view_changed, selection_edit, pick_color }
@@ -246,7 +254,7 @@ struct Rows<'p> {
 
 impl Rows<'_> {
     /// Keeps a control's edit: each value in the refinement that the controls before it leave.
-    fn take<T>(&mut self, events: EditEvents<T>, set: Setter<T>) {
+    fn take<T: Clone + 'static>(&mut self, events: EditEvents<T>, set: Setter<T>) {
         let base = self.edit.landed().unwrap_or(self.base).clone();
         self.edit.extend(lift(events, &base, set));
     }

@@ -2630,10 +2630,17 @@ fn the_jpeg_quality_name_and_the_quality_follow_each_other() {
 /// Escape in the open Format list puts back every setting that the change of the format replaced.
 #[trial]
 fn escape_in_the_format_list_puts_the_settings_back() {
-    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    // Each other format lands on a preset with settings of its own.
+    let presets = [WebFormat::Gif, WebFormat::Png8, WebFormat::Png24].map(|format| {
+        let mut options = gif(16);
+        (options.format, options.quality) = (format, 80);
+        WebPreset::new(format!("{format:?} 16"), options).switched_from([WebFormat::Jpeg])
+    });
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).presets(presets.to_vec()));
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 45.into()).unwrap();
     fixture.settle();
     let start = current(&host);
+    assert_eq!((start.format, start.quality), (WebFormat::Jpeg, 45), "the dialog starts on a JPEG of the user's own");
     let list = fixture.by_label("Format").expect("the Format list");
     fixture.click(&list).settle();
     // The list stops at its ends, so one of the two keys reaches another format.
@@ -2644,6 +2651,44 @@ fn escape_in_the_format_list_puts_the_settings_back() {
     assert_ne!(current(&host).format, start.format, "an arrow key applies another format");
     fixture.key(Key::Escape, Modifiers::NONE).idle(4);
     assert_eq!(current(&host), start, "Escape puts the settings back");
+}
+
+/// Escape in the open Format list or Color Table list asks the host again for the color table of the preset that was
+/// picked when the list opened, and keeps a setting that the app changed while the list was open.
+#[trial]
+fn escape_in_a_list_that_replaced_the_presets_color_table_asks_for_it_again() {
+    for name in ["Format", "Color Table"] {
+        let preset = WebPreset::new("GIF 16", gif(16));
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(vec![preset.clone()]));
+        let picker = fixture.by_label("Preset").expect("the Preset list");
+        fixture.click(&picker).settle();
+        let entry = fixture.by_label("GIF 16").expect("the preset entry");
+        fixture.click(&entry).settle();
+        let picked = (ColorTableEdit::Preset("GIF 16".into()), Vec::new());
+        assert_eq!(table_events(&host).last(), Some(&picked), "{name}: the pick asks for the preset's table");
+
+        let mut start = current(&host);
+        let list = fixture
+            .by_role(Role::COMBO_BOX)
+            .into_iter()
+            .find(|list| fixture.tree().name_of(list.node).is_some_and(|label| label.starts_with(name)))
+            .unwrap_or_else(|| panic!("the {name} list"));
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+        assert_ne!(current(&host), start, "{name}: the arrow key applies another entry");
+        assert!(table_events(&host).iter().any(|(edit, _)| matches!(edit, ColorTableEdit::Restore)), "{name}: which drops the preset's table");
+        host.borrow_mut()
+            .get_mut::<HostedSaveForWeb>()
+            .expect("open")
+            .set_json_field(fixture.ctx(), "interlaced", (!start.interlaced).into())
+            .unwrap();
+        start.interlaced = !start.interlaced;
+        fixture.idle(4);
+        fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+        assert_eq!(current(&host), start, "{name}: Escape puts back what the list changed");
+        let events = table_events(&host);
+        assert_eq!(events.last(), Some(&picked), "{name}: and asks for the preset's table again: {events:?}");
+    }
 }
 
 /// Escape in the open quality name list puts back the quality from before the list opened, not the quality of the

@@ -35,7 +35,7 @@ use craft_behavior::Anchor9;
 use craft_behavior::edit_history::{EditHistory, Step};
 use craft_behavior::geometry::quad::{BoxAllow, BoxRules, BoxState, Homography, Parts, Reading, TransformMode};
 use craft_behavior::kurbo::{Point, Rect};
-use craft_behavior::{EditEvent, Mixed};
+use craft_behavior::{CancelReason, EditEvent, Mixed};
 use craft_ui::contract::Entry;
 use craft_ui::runtime::env::Label;
 
@@ -912,8 +912,9 @@ impl<W: TransformWarp> TransformSession<W> {
                 self.before = None;
             }
             EditEvent::Cancel { before, reason, .. } => {
-                // A draft that another change moved during the gesture stays as it is.
-                let moved = before.is_none() && reason.document_moved();
+                // A draft that the app changed during the gesture stays as it is. An Undo or a Redo steps the draft only
+                // after the cancel, so it starts from the draft before the gesture.
+                let moved = before.is_none() && reason == CancelReason::HostChanged;
                 if let Some(before) = self.before.take().filter(|_| !moved) {
                     self.draft = before;
                 }

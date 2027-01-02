@@ -195,9 +195,7 @@ impl<'a> AppearanceGroup<'a> {
                 Entry::new(ModeChoice::Light, words.mode_light.clone()),
                 Entry::new(ModeChoice::Dark, words.mode_dark.clone()),
             ];
-            if let Some(mode) = pick(ui, &words.mode, "mode", mode, &modes, now_caption, only(|own| own.mode.is_some())) {
-                now.change.mode = Some(mode);
-            }
+            pick(ui, &words.mode, "mode", &mut now.change.mode, mode, &modes, (now_caption, only(|own| own.mode.is_some())));
             let dark = match mode {
                 ModeChoice::Light => false,
                 ModeChoice::Dark => true,
@@ -210,9 +208,8 @@ impl<'a> AppearanceGroup<'a> {
                 action = Some(AppearanceAction::Import);
             }
             let sizes = [Entry::new(Size::Compact, words.compact.clone()), Entry::new(Size::Comfortable, words.comfortable.clone())];
-            if let Some(size) = pick(ui, &words.size, "size", edited.size.unwrap_or_default(), &sizes, None, only(|own| own.size.is_some())) {
-                now.change.size = Some(size);
-            }
+            let size_only = only(|own| own.size.is_some());
+            pick(ui, &words.size, "size", &mut now.change.size, edited.size.unwrap_or_default(), &sizes, (None, size_only));
             if text_size {
                 let steps = [
                     Entry::new(TextSize::Tiny, words.text_tiny.clone()),
@@ -221,9 +218,8 @@ impl<'a> AppearanceGroup<'a> {
                     Entry::new(TextSize::Large, words.text_large.clone()),
                 ];
                 let text_only = only(|own| own.text_size.is_some());
-                if let Some(step) = pick(ui, &words.text_size, "text_size", edited.text_size.unwrap_or_default(), &steps, None, text_only) {
-                    now.change.text_size = Some(step);
-                }
+                let shown = edited.text_size.unwrap_or_default();
+                pick(ui, &words.text_size, "text_size", &mut now.change.text_size, shown, &steps, (None, text_only));
             }
             let contrasts = [
                 Entry::new(ContrastChoice::System, words.contrast_system.clone()),
@@ -231,19 +227,15 @@ impl<'a> AppearanceGroup<'a> {
                 Entry::new(ContrastChoice::High, words.contrast_high.clone()),
             ];
             let contrast_only = only(|own| own.contrast.is_some());
-            if let Some(contrast) = pick(ui, &words.contrast, "contrast", edited.contrast.unwrap_or_default(), &contrasts, None, contrast_only) {
-                now.change.contrast = Some(contrast);
-            }
+            let contrast = edited.contrast.unwrap_or_default();
+            pick(ui, &words.contrast, "contrast", &mut now.change.contrast, contrast, &contrasts, (None, contrast_only));
             let motions = [
                 Entry::new(MotionChoice::System, words.motion_system.clone()),
                 Entry::new(MotionChoice::Full, words.motion_full.clone()),
                 Entry::new(MotionChoice::Reduced, words.motion_reduced.clone()),
             ];
-            if let Some(motion) =
-                pick(ui, &words.motion, "motion", edited.motion.unwrap_or_default(), &motions, None, only(|own| own.motion.is_some()))
-            {
-                now.change.motion = Some(motion);
-            }
+            let motion_only = only(|own| own.motion.is_some());
+            pick(ui, &words.motion, "motion", &mut now.change.motion, edited.motion.unwrap_or_default(), &motions, (None, motion_only));
             (now != before).then_some((before, now))
         });
         // Once per pass, after the real run: the edit the body decided is written.
@@ -311,18 +303,17 @@ fn untouched(own: &SuiteChoice, change: &SelectionChange) -> SuiteChoice {
     }
 }
 
-/// A row of `label` and a select over `entries`, `after` it a caption and `only` at the row's end; the option picked
-/// this pass.
+/// A row of `label` and a select over `entries` that shows `current` and writes its picks to `change`. Escape in the open
+/// list leaves `change` as it was, also unset. `notes` are a caption after the select and one at the row's end.
 fn pick<T: craft_behavior::Value + 'static>(
     ui: &mut Ui,
     label: &Label,
     key: &'static str,
+    change: &mut Option<T>,
     current: T,
     entries: &[Entry<T>],
-    after: Option<Label>,
-    only: Option<Label>,
-) -> Option<T> {
-    let mut picked = None;
+    (after, only): (Option<Label>, Option<Label>),
+) {
     let field = Field::new(label.clone()).id_salt(key);
     let field = match only {
         Some(only) => field.trailing(move |ui, _| {
@@ -332,11 +323,11 @@ fn pick<T: craft_behavior::Value + 'static>(
     };
     field.show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
-            picked = Select::new(label.clone(), Bind::given(current.clone()), entries).id_salt(key).show(ui).landed().cloned();
+            let picked = Select::new(label.clone(), Bind::given(current.clone()), entries).id_salt(key).show(ui);
+            picked.apply_to(change, |change, value| *change = Some(value.clone()));
             if let Some(after) = &after {
                 Text::new(after.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             }
         });
     });
-    picked
 }

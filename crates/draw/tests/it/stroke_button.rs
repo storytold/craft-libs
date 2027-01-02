@@ -2,8 +2,10 @@
 //! change of width. Its number fields over two strokes: an empty field gives each stroke its own style back.
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_draw::ui::stroke::{LineStyle, StrokeButton, StrokeStyle};
+use craft_draw::ui::stroke::{LineCap, LineStyle, StrokeButton, StrokeStyle};
 use craft_ui::contract::{Bind, Show as _};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, vec2};
 use std::cell::RefCell;
@@ -51,6 +53,19 @@ fn popover_closes_on_a_change_from_outside_only() {
     }
     fixture.idle(3);
     assert!(!host.borrow().open, "another line style from outside (Undo, another control) closes it");
+}
+
+/// Escape in a number field takes back the typed number alone: a cap that is picked in the same pass stays.
+#[trial]
+fn escape_in_a_number_field_keeps_what_another_control_set() {
+    let (mut fixture, host) = opened();
+    let miter = fixture.by_label("Miter limit").expect("the editor shows the miter limit");
+    fixture.click(&miter).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+    assert_eq!(host.borrow().style, StrokeStyle { miter_limit: 7.0, ..StrokeStyle::default() }, "the typed number applies");
+    let square = fixture.by_label("Square").expect("the Square cap");
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &square), key_press(Key::Escape, Modifiers::NONE)]).settle();
+    assert_eq!(host.borrow().style, StrokeStyle { cap: LineCap::Square, ..StrokeStyle::default() });
 }
 
 /// Two strokes under one button.

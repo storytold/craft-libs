@@ -288,6 +288,9 @@ impl Found {
 
     /// Takes the events of the control `field`: each value set by `set` in the style that the controls before it leave.
     fn edit<T>(&mut self, field: StrokeField, style: &StrokeStyle, events: EditEvents<T>, set: impl Fn(&mut StrokeStyle, T)) {
+        if events.is_empty() {
+            return;
+        }
         let base = self.left(style);
         let edits = events.map(|value| {
             let mut next = base.clone();

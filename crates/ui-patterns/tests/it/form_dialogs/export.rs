@@ -451,6 +451,35 @@ fn stepped_formats() -> Vec<ExportFormat> {
     vec![ExportFormat::new("jpg", "JPG").quality(true).quality_scale(1..=7), ExportFormat::new("webp", "WebP").quality(true)]
 }
 
+/// Escape in the open Format list puts back the format and the quality that the other format's steps replaced, and keeps
+/// a quality that the app set while the list was open.
+#[trial]
+fn escape_in_the_export_format_list_puts_the_quality_back() {
+    for (app, left) in [(None, 85), (Some(5), 5)] {
+        let options = Rc::new(RefCell::new(ExportOptions::default()));
+        options.borrow_mut().format = "webp".to_owned();
+        options.borrow_mut().quality = 85;
+        let shared = Rc::clone(&options);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shared.borrow_mut();
+            let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
+        });
+        fixture.settle();
+        let held = || (options.borrow().format.clone(), options.borrow().quality);
+        assert_eq!(held(), ("webp".to_owned(), 85), "the dialog opens on the given settings");
+        let format = fixture.by_label("Format").expect("the format select");
+        fixture.click(&format).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(held(), ("jpg".to_owned(), 7), "the arrow key applies JPG, which holds the quality to its steps");
+        if let Some(quality) = app {
+            options.borrow_mut().quality = quality;
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(held(), ("webp".to_owned(), left), "the quality of the app: {app:?}");
+    }
+}
+
 /// A format that names Quality steps captions the two ends of its row and holds an edit to them, and
 /// opens a quality outside them on the nearer end. A format that names none keeps the 1 to 100 row,
 /// captions and all.

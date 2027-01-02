@@ -114,10 +114,10 @@ fn escape_in_the_crop_preset_list_puts_the_settings_and_the_entry_back() {
             let mut held = shown.borrow_mut();
             let (settings, chosen) = &mut *held;
             let out = CropPresetList::new(settings, &document).selection_entry(true).selection_chosen(*chosen).show(ui);
-            if out.selection {
-                *chosen = true;
-            } else if out.ratio.is_some() {
-                *chosen = false;
+            assert!(!out.selection, "no test picks the Selection entry");
+            if let Some(change) = out.ratio {
+                // A canceled choice goes back to the selection's frame, as `CropTool::cancel_refit` does.
+                *chosen = change.cancelled;
             }
         });
         fixture.settle();
@@ -142,10 +142,8 @@ fn escape_in_the_preset_list_of_the_bar_puts_the_stored_ratio_back() {
         let (settings, chosen) = &mut *held;
         Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
             let out = CropBar::new(settings, &document).selection_entry(true).selection_chosen(*chosen).show(ui);
-            if out.selection {
-                *chosen = true;
-            } else if out.ratio.is_some() {
-                *chosen = false;
+            if let Some(change) = out.ratio {
+                *chosen = change.cancelled;
             }
         });
     });
@@ -174,6 +172,25 @@ fn escape_in_a_size_field_puts_the_stored_size_back() {
         fixture.key(Key::Escape, Modifiers::NONE).settle();
         assert_eq!(host.borrow().settings, start, "{label}: Escape takes {typed} back");
     }
+}
+
+/// Escape leaves a length that the app sets during the typing, also when only its unit differs from the typed one.
+#[trial]
+fn a_length_that_the_app_sets_in_another_unit_during_the_typing_stays() {
+    let sized = |length| {
+        let size = CropSizeFields { width: Some(length), resolution: "300".to_owned(), ..CropSizeFields::default() };
+        CropSettings { ratio: CropRatio::Size, size, ..CropSettings::default() }
+    };
+    let (mut fixture, host) = strict_bar(sized(CropLength::new(2.0, UnitKind::Inches)), "en");
+    let field = fixture.by_label("Width").expect("the Width field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+    assert_eq!(host.borrow().settings, sized(CropLength::new(5.0, UnitKind::Inches)), "the typed length applies");
+    let app = sized(CropLength::new(5.0, UnitKind::Centimeters));
+    host.borrow_mut().settings = app.clone();
+    fixture.settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().settings, app, "the length of the app stays");
 }
 
 /// The bar over `settings`, under the `locale`'s number format, collecting the range and the invalid-entry reports.

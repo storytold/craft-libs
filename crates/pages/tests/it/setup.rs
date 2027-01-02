@@ -206,8 +206,11 @@ fn escape_in_the_paper_list_puts_a_custom_size_back() {
     // Custom size is the last entry.
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     assert_ne!(*state.borrow(), start, "the arrow key applies a named paper");
+    state.borrow_mut().mirrored = true;
+    fixture.settle();
     fixture.key(Key::Escape, Modifiers::NONE).settle();
-    assert_eq!(*state.borrow(), start, "Escape puts the custom size back");
+    let left = PageSetup { mirrored: true, ..start };
+    assert_eq!(*state.borrow(), left, "Escape puts the custom size back and keeps the mirrored margins that the app set");
 }
 
 /// Mirror margins checked while a deleted width is open stays when the edit ends, and the width is the exact one from

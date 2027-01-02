@@ -4,7 +4,7 @@ use super::options::{CropLength, FIELD_MAX, LENGTH_MIN, ResolutionUnit, trim_num
 use super::{CropBarWords, CropDocument, CropSizeFields};
 use craft_behavior::{Applied, EditEvent, IconId, NumberCodec};
 use craft_ui::buttons::IconButton;
-use craft_ui::contract::{Bind, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::form::Field;
 use craft_ui::menu::Menu;
 use craft_ui::pickers::Select;
@@ -182,6 +182,7 @@ impl Lengths {
 /// W, swap, H, Resolution and its unit.
 pub(super) fn show(
     ui: &mut Ui,
+    cx: &mut BodyCx<'_>,
     size: &mut CropSizeFields,
     limits: SizeLimits,
     document: &CropDocument,
@@ -203,14 +204,15 @@ pub(super) fn show(
     });
     let menu = menu.as_deref();
     let width = LengthCell { salt: "size-width", caption: &words.width, menu };
-    changed |= width.show(ui, &mut size.width, &mut size.width_unit, lengths, entry_ppi, &limits, units, (&mut out_of_range, &mut invalid_entry));
+    let entering = Entering { lengths, entry_ppi, limits: &limits, units };
+    changed |= width.show(ui, cx, &mut size.width, &mut size.width_unit, entering, (&mut out_of_range, &mut invalid_entry));
     if clicked(&IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).show(ui)) {
         size.swap();
         changed = true;
         swapped = true;
     }
     let height = LengthCell { salt: "size-height", caption: &words.height, menu };
-    changed |= height.show(ui, &mut size.height, &mut size.height_unit, lengths, entry_ppi, &limits, units, (&mut out_of_range, &mut invalid_entry));
+    changed |= height.show(ui, cx, &mut size.height, &mut size.height_unit, entering, (&mut out_of_range, &mut invalid_entry));
 
     let unit = size.resolution_unit;
     let (low, high) = limits.resolution_bounds(unit);
@@ -265,9 +267,29 @@ fn resolution_of(text: &str) -> Option<f64> {
     text.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
 }
 
-/// The length and the unit of an empty field from before the running edit of W or H, which Escape puts back.
+/// The length of W or H and the unit of the field while it is empty.
+type CellLength = (Option<CropLength>, Option<UnitKind>);
+
+/// The running edit of W or H.
 #[derive(Clone, Default)]
-struct LengthStart(Option<(Option<CropLength>, Option<UnitKind>)>);
+struct LengthEdit {
+    /// What Escape puts back: the length from before the edit, or the one that the app set during it. `None` while no edit
+    /// runs.
+    start: Option<CellLength>,
+    /// The length that the last pass left.
+    left: CellLength,
+}
+
+/// What W and H are read with.
+#[derive(Clone, Copy)]
+struct Entering<'a> {
+    /// How typed text converts: at the crop's own resolution.
+    lengths: Lengths,
+    /// The resolution at which the range of `limits` applies.
+    entry_ppi: f64,
+    limits: &'a SizeLimits,
+    units: &'a Units,
+}
 
 /// One of W and H: a length field over a length kept in its own unit.
 struct LengthCell<'a> {
@@ -286,19 +308,37 @@ impl LengthCell<'_> {
     /// other decimal mark keeps the number in front of it and is reported in the second. With
     /// `limits.length_by_resolution_field` only a value over the range is clamped: one under it, also the number in
     /// front of the other decimal mark (`0,5`), brings back the length from before the edit and is reported in the
-    /// second. The range is at `entry_ppi`; typed text converts at the crop's own resolution, `lengths`'.
-    #[expect(clippy::too_many_arguments, reason = "the cell's inputs")]
+    /// second.
     fn show(
+        &self,
+        ui: &mut Ui,
+        cx: &mut BodyCx<'_>,
+        value: &mut Option<CropLength>,
+        empty_unit: &mut Option<UnitKind>,
+        entering: Entering<'_>,
+        alerts: (&mut Option<RangeAlert>, &mut Option<RangeAlert>),
+    ) -> bool {
+        let LengthEdit { mut start, left } = cx.memory_at::<LengthEdit>(self.salt).clone();
+        // The field compares numbers only, so it does not see the app change 5 inches to 5 centimetres.
+        if start.is_some() && left != (*value, *empty_unit) {
+            start = Some((*value, *empty_unit));
+        }
+        let changed = self.edit(ui, value, empty_unit, entering, alerts, &mut start);
+        *cx.memory_at::<LengthEdit>(self.salt) = LengthEdit { start, left: (*value, *empty_unit) };
+        changed
+    }
+
+    /// The field of [`show`](Self::show). `start` is what Escape puts back while an edit runs.
+    fn edit(
         &self,
         ui: &mut Ui,
         value: &mut Option<CropLength>,
         empty_unit: &mut Option<UnitKind>,
-        lengths: Lengths,
-        entry_ppi: f64,
-        limits: &SizeLimits,
-        units: &Units,
+        entering: Entering<'_>,
         alerts: (&mut Option<RangeAlert>, &mut Option<RangeAlert>),
+        start: &mut Option<CellLength>,
     ) -> bool {
+        let Entering { lengths, entry_ppi, limits, units } = entering;
         let (out_of_range, invalid_entry) = alerts;
         let unit = value.map_or(empty_unit.unwrap_or(UnitKind::Pixels), |length| length.unit);
         // The unit a typed length is read in: the field's, or inches for a Columns field, whose bare numbers count
@@ -317,7 +357,7 @@ impl LengthCell<'_> {
         let mut short = None;
         let mut picked = None;
         let mut put_back = None;
-        Field::new(self.caption.clone()).id_salt(self.salt).show(ui, |ui, cx| {
+        Field::new(self.caption.clone()).id_salt(self.salt).show(ui, |ui, _| {
             let shown = LengthUnits::new(unit, unit, lengths.pixels_per_inch);
             // An options bar's field: a drag on its body selects the text, it never scrubs (photocraft#16814).
             let mut field = NumberField::length(self.caption.clone(), Bind::given(value.map(|length| length.value)), shown)
@@ -339,13 +379,12 @@ impl LengthCell<'_> {
                 EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => before.same().copied(),
                 _ => None,
             });
-            let start = cx.memory::<LengthStart>();
             for event in &field.edit.events {
                 match event {
-                    EditEvent::Begin { .. } => start.0 = Some(put_back.take().unwrap_or((*value, *empty_unit))),
+                    EditEvent::Begin { .. } => *start = Some(put_back.take().unwrap_or((*value, *empty_unit))),
                     // Without a value from before the edit, the app changed the length and it stays.
-                    EditEvent::Cancel { before, .. } => put_back = start.0.take().filter(|_| before.is_some()),
-                    EditEvent::Commit { .. } => (start.0, put_back) = (None, None),
+                    EditEvent::Cancel { before, .. } => put_back = start.take().filter(|_| before.is_some()),
+                    EditEvent::Commit { .. } => (*start, put_back) = (None, None),
                     EditEvent::Set { .. } => put_back = None,
                     _ => {}
                 }

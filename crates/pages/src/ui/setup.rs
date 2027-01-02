@@ -422,18 +422,23 @@ impl Rows<'_> {
         entries.push(Entry::new(PaperChoice::Custom, words.custom_size.clone()));
         Field::new(words.paper_size.clone()).id_salt("paper").show(ui, |ui, _| {
             let picked = Select::new(words.paper_size.clone(), Bind::given(choice), &entries).show(ui);
-            let mut next = (setup.clone(), custom);
-            let applied = picked.apply_to(&mut next, |(setup, custom), choice| {
+            // The size of the paper alone, so Escape keeps what another control set while the list was open.
+            let size = |setup: &PageSetup| (setup.width, setup.height, setup.orientation);
+            let mut next = (size(setup), custom);
+            let applied = picked.apply_to(&mut next, |(held, custom), choice| {
                 *custom = *choice == PaperChoice::Custom;
                 if let PaperChoice::Named(index) = choice
                     && let Some(paper) = papers.get(*index)
                 {
-                    let (width, height) = setup.orientation.turn((paper.width, paper.height));
-                    setup.set_size(width, height);
+                    let mut sized = setup.clone();
+                    (sized.width, sized.height, sized.orientation) = *held;
+                    let (width, height) = sized.orientation.turn((paper.width, paper.height));
+                    sized.set_size(width, height);
+                    *held = size(&sized);
                 }
             });
             if applied != Applied::Unchanged {
-                (*setup, form.memory::<CustomSize>().0) = next;
+                ((setup.width, setup.height, setup.orientation), form.memory::<CustomSize>().0) = next;
             }
         });
         let sides = MIN_PAGE_SIDE..=MAX_PAGE_SIDE;

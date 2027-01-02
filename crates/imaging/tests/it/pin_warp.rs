@@ -1,7 +1,7 @@
 //! Puppet Warp: the session on a recording solver, the pins on a canvas and the options bar.
 
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{CanvasView, Cursor, CursorIcon, EditEvent};
+use craft_behavior::{CancelReason, CanvasView, Cursor, CursorIcon, EditEvent, GestureId, Mixed};
 use craft_imaging::ui::warp::pin::{Pin, PinEdit, PinMeshView, PinSolver, PinWarp, PinWarpOptions, PinWarpSession, PinWarpSettings};
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -57,6 +57,32 @@ fn pin(x: f64, y: f64) -> Pin {
 
 fn session() -> PinWarpSession {
     PinWarpSession::new(&PinWarpSettings::default())
+}
+
+/// A canceled gesture leaves the pins only when the app changed them since. An Undo that ends the gesture, which gives no
+/// value from before either, puts back the pins that the gesture began on.
+#[trial]
+fn a_canceled_gesture_keeps_the_pins_only_after_a_change_by_the_app() {
+    let (start, dragged) = (vec![pin(50.0, 50.0)], vec![pin(80.0, 60.0)]);
+    let cases = [
+        (CancelReason::HostChanged, None, &dragged),
+        (CancelReason::UndoDuringGesture, None, &start),
+        (CancelReason::Escape, Some(Mixed::Same(start.clone())), &start),
+    ];
+    for (reason, before, left) in cases {
+        let case = format!("{reason:?}");
+        let (mut solver, id) = (Fake::flat(), GestureId::new(1));
+        let mut session = PinWarpSession::from_pins(start.clone(), &PinWarpSettings::default());
+        let events = [
+            EditEvent::begin(id, Mixed::Same(start.clone()), "Move Pin".into(), None),
+            EditEvent::update(id, dragged.clone()),
+            EditEvent::cancel(id, reason, before),
+        ];
+        for event in events {
+            session.apply(PinEdit::Pins(event), &mut solver).expect("the session takes the event");
+        }
+        assert_eq!(session.pins(), left.as_slice(), "{case}");
+    }
 }
 
 fn set(s: &mut PinWarpSession, f: &mut Fake, pins: Vec<Pin>) {

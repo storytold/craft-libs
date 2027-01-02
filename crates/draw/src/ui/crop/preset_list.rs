@@ -108,24 +108,29 @@ impl<'a> CropPresetList<'a> {
         let response = pick.response().clone();
         let mut out = CropPresetListOutput { response, ratio: None, new_preset: false, delete_preset: false, selection: false };
         let choice = pick.value().copied();
-        // The settings from before the list opened are the stored ones, which are not empty while Selection is chosen.
-        let mut next = stored.clone();
+        // The list sets the ratio, the ratio fields and the size, so the edit keeps only these for Escape. They come from
+        // the stored settings, which are not empty while Selection is chosen.
+        let parts = |settings: &CropSettings| (settings.ratio, settings.ratio_fields, settings.size.clone());
+        let mut next = parts(&stored);
         let applied = pick.apply_to(&mut next, |next, choice| {
             if !matches!(choice, CropPresetChoice::NewPreset | CropPresetChoice::DeletePreset) {
+                let mut chosen = stored.clone();
+                (chosen.ratio, chosen.ratio_fields, chosen.size) = next.clone();
                 if selection_chosen {
-                    next.clear();
+                    chosen.clear();
                 }
-                next.choose(*choice, document, user_presets);
+                chosen.choose(*choice, document, user_presets);
+                *next = parts(&chosen);
             }
         });
         let back_to_selection = choice.is_none() && pick.landed() == Some(&CropPresetChoice::Selection);
         match choice {
-            // Escape in the open list: the settings from before, and the Selection entry when the list opened on it. The
-            // settings can be the same while the chosen entry is not.
+            // Escape in the open list puts the ratio and the size from before back. When the list opened on Selection, the
+            // app puts the selection's frame back too, also when the settings are the same.
             None if back_to_selection || applied == craft_behavior::Applied::Restored => {
-                out.selection = back_to_selection;
-                out.ratio = Some(CropRatioChange { editing: false, swapped: false, cancelled: out.selection });
-                *settings = next;
+                out.ratio = Some(CropRatioChange { editing: false, swapped: false, cancelled: back_to_selection });
+                *settings = stored;
+                (settings.ratio, settings.ratio_fields, settings.size) = next;
             }
             None | Some(CropPresetChoice::NewPreset | CropPresetChoice::DeletePreset) => {
                 out.new_preset = choice == Some(CropPresetChoice::NewPreset);

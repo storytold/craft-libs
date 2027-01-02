@@ -112,15 +112,21 @@ impl<'a> ArtboardProperties<'a> {
                         .inner
                         .unwrap_or_default()
                 };
-                let resized = |size: (f64, f64)| Rect::new(rect.x0, rect.y0, rect.x0 + size.0, rect.y0 + size.1);
-                let moved = |at: (f64, f64)| Rect::new(at.0, at.1, at.0 + width, at.1 + height);
+                // Each field edits the rect that the controls before it leave in the same pass.
+                let left = |events: &EditEvents<Rect>| events.landed().copied().unwrap_or(rect);
+                let resized = |at: Rect, size: (f64, f64)| Rect::new(at.x0, at.y0, at.x0 + size.0, at.y0 + size.1);
+                let moved = |at: Rect, to: (f64, f64)| Rect::new(to.0, to.1, to.0 + at.width(), to.1 + at.height());
                 Row::new().fill_width().show(ui, |ui, _| {
-                    rect_events.extend(field(ui, &words.width, &words.width_name, width, &SIDE).map(|v| resized((v, height))));
-                    rect_events.extend(field(ui, &words.height, &words.height_name, height, &SIDE).map(|v| resized((width, v))));
+                    let base = left(&rect_events);
+                    rect_events.extend(field(ui, &words.width, &words.width_name, width, &SIDE).map(|v| resized(base, (v, base.height()))));
+                    let base = left(&rect_events);
+                    rect_events.extend(field(ui, &words.height, &words.height_name, height, &SIDE).map(|v| resized(base, (base.width(), v))));
                 });
                 Row::new().fill_width().show(ui, |ui, _| {
-                    rect_events.extend(field(ui, &words.x, &words.x, rect.x0, &OFFSET).map(|v| moved((v, rect.y0))));
-                    rect_events.extend(field(ui, &words.y, &words.y, rect.y0, &OFFSET).map(|v| moved((rect.x0, v))));
+                    let base = left(&rect_events);
+                    rect_events.extend(field(ui, &words.x, &words.x, rect.x0, &OFFSET).map(|v| moved(base, (v, base.y0))));
+                    let base = left(&rect_events);
+                    rect_events.extend(field(ui, &words.y, &words.y, rect.y0, &OFFSET).map(|v| moved(base, (base.x0, v))));
                 });
                 Field::new(words.background.clone()).show(ui, |ui, _| {
                     let cells = background_cells(ui, &words, background);

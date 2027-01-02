@@ -780,7 +780,10 @@ impl<T> EditResponse<T> {
     /// that a cancel (Escape) puts back. `None` when nothing was edited, and for a cancel that puts no single value back:
     /// the value was mixed, or the app changed it during the edit.
     pub fn landed(&self) -> Option<&T> {
-        self.events.landed()
+        // A cancel to a mixed value also takes back what the events before it carry. One after a change by the app takes
+        // nothing back.
+        let last = self.events.iter().rev().find(|event| event.landed().is_some() || matches!(event, EditEvent::Cancel { before: Some(_), .. }));
+        last.and_then(EditEvent::landed)
     }
 
     /// Writes the pass's edit to `state`, which the component shows in another form (a preset that sets several fields, a
