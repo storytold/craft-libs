@@ -475,6 +475,9 @@ fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> S
         {
             return g;
         }
+        if uri.ends_with("/diagram") {
+            s.drawing = drawn_diagram(imp, part, gd, &s, depth).map(Box::new);
+        }
     }
     // Something we don't model: keep its XML and show a preview picture when it has one.
     let preview = {
@@ -627,6 +630,51 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
         }
     }
     Some(g)
+}
+
+/// SmartArt without a drawing part: the shapes its layout gives, as a group.
+fn drawn_diagram(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) -> Option<Shape> {
+    if depth > 8 {
+        return None;
+    }
+    let rel_ids = gd.child(Local("relIds"))?;
+    let target = |id: &str| part.rels.by_id(rel_ids.attr_local(id).unwrap_or("")).filter(|r| !r.external).map(|r| r.target.clone());
+    let data_name = target("r:dm")?;
+    let data = imp.pkg.xml(&data_name)?;
+    let layout = imp.pkg.xml(&target("r:lo")?)?;
+    let colours = target("r:cs").and_then(|t| imp.pkg.xml(&t));
+    let styles = target("r:qs").and_then(|t| imp.pkg.xml(&t));
+    let x = frame.xfrm?;
+    let (tree, level) =
+        super::diagram::tree(&data.root, &layout.root, colours.as_ref().map(|d| &d.root), styles.as_ref().map(|d| &d.root), (x.w, x.h), &imp.drawn);
+    // Its pictures are those of the data part.
+    let dpart = Part::new(imp.pkg, &data_name, &data);
+    let mut sub = IdCtx { fresh: true, ..Default::default() };
+    let shapes = sp_tree(imp, &dpart, &mut sub, &tree, depth + 1);
+    let mut children = Vec::with_capacity(shapes.len());
+    for (mut s, level) in shapes.into_iter().zip(level) {
+        let mut beside = None;
+        if level && let Some(b) = s.xfrm {
+            // The text area of the turned shape, with the text level in it.
+            let a = text_area(&s.geom, b.w, b.h);
+            let c = b.affine() * a.center();
+            let side = ((b.rot / 90.0).round() as i64).rem_euclid(2) == 1;
+            let (w, h) = if side { (a.height(), a.width()) } else { (a.width(), a.height()) };
+            let t = Xfrm { rot: -b.rot, ..Xfrm::new(c.x - w / 2.0, c.y - h / 2.0, w, h) };
+            beside = text_on_rect(imp, &mut sub, &mut s, t);
+        }
+        children.push(s);
+        children.extend(beside);
+    }
+    if children.is_empty() {
+        return None;
+    }
+    // Not shapes of the file, and the same each time it is read.
+    for s in &mut children {
+        s.id = ShapeId(0);
+    }
+    let kind = ShapeKind::Group { children, child: Xfrm::new(0.0, 0.0, x.w, x.h) };
+    Some(Shape { name: frame.name.clone(), xfrm: frame.xfrm, kind, ..Default::default() })
 }
 
 /// A SmartArt drawing shape (`dsp:sp`) keeps its text rectangle in `dsp:txXfrm`, apart from the

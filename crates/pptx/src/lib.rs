@@ -551,6 +551,11 @@ pub struct Shape {
     /// On a SmartArt group: the diagram's text outline, from which its shapes are regenerated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagram: Option<Diagram>,
+    /// On a SmartArt graphic saved without a drawing of it, as PowerPoint 2007 does: the drawing its
+    /// layout gives, as a group of shapes without an id. Only for showing it; a save writes the
+    /// graphic as it came.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<Box<Shape>>,
 }
 
 impl Default for Shape {
@@ -579,6 +584,7 @@ impl Default for Shape {
             tags: vec![],
             raw_ext: None,
             diagram: None,
+            drawing: None,
         }
     }
 }
