@@ -1,5 +1,7 @@
 //! Photo Filter: its presets, value and editor.
 
+use std::sync::Arc;
+
 use craft_behavior::EditEvent;
 use craft_theme::Srgba;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
@@ -343,15 +345,27 @@ impl<'a> PhotoFilterEditor<'a> {
             run.slider_row(ui, cx, &density, now.density, |now, density| PhotoFilter { density, ..*now });
             let out_of_range = run.take_out_of_range().filter(|_| !context.is_dialog());
             // The select's edit is the same gesture on the value, so a preview that Escape cancels puts the colour back.
-            // Closing the list is not the editor's Enter or Escape, and picking the entry already shown is no edit.
+            // Closing the list is not the editor's Enter or Escape, and picking the entry already shown is no edit. The
+            // edit is named "Filter" in both contexts, whatever the select's caption reads ("Filter:" in the panel), and
+            // carries the Density the row shows, not a stored one outside the layer's range that a gesture began with.
             if let Some(mut picked) = preset_edit {
                 picked.submitted = false;
                 picked.escaped = false;
                 picked.events = std::mem::take(&mut picked.events)
                     .into_iter()
                     .filter(|event| !matches!(event, EditEvent::Set { after, .. } if *after == preset))
+                    .map(|mut event| {
+                        if let EditEvent::Begin { label, .. } | EditEvent::Set { label, .. } = &mut event {
+                            *label = Arc::from(words.filter.as_str());
+                        }
+                        event
+                    })
                     .collect();
-                run.push(cx, picked, |base, entry| PhotoFilter { color: entry.map_or(base.color, PhotoFilterPreset::color), ..*base });
+                run.push(cx, picked, |base, entry| PhotoFilter {
+                    color: entry.map_or(base.color, PhotoFilterPreset::color),
+                    density: now.density,
+                    ..*base
+                });
             }
             let preserve = Checkbox::new(Bind::given(now.preserve_luminosity)).label(preserve_label.clone()).show(ui);
             run.push(cx, preserve, |now, on| PhotoFilter { preserve_luminosity: *on, ..*now });

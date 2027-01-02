@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::Mixed;
+use craft_behavior::{EditEvent, Mixed};
 use craft_imaging::ui::adjust::{AdjustContext, PhotoFilter, PhotoFilterEditor};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Role};
@@ -99,6 +99,62 @@ fn the_properties_panel_keeps_the_select_disabled_under_color() {
     // The panel's captions end in a colon.
     assert!(checked(&fixture, "Color:"));
     assert!(fixture.tree().is_disabled_key(select(&fixture).node), "the panel's select is disabled with Color selected");
+}
+
+/// The names of the edits an editor reported, in order.
+type Names = Rc<RefCell<Vec<String>>>;
+
+/// The Properties panel's editor over `start`, with the host's value and the names of the edits it reported.
+fn panel_with_names(start: PhotoFilter) -> (Fixture, Rc<RefCell<PhotoFilter>>, Names) {
+    let host = Rc::new(RefCell::new(start));
+    let held = Rc::clone(&host);
+    let names = Names::default();
+    let seen = Rc::clone(&names);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = held.borrow_mut();
+        let out = PhotoFilterEditor::new("Photo Filter", Bind::bound(&mut *value)).context(AdjustContext::properties(true)).show(ui);
+        for event in &out.edit.events {
+            if let EditEvent::Begin { label, .. } | EditEvent::Set { label, .. } = event {
+                seen.borrow_mut().push(label.to_string());
+            }
+        }
+    });
+    fixture.room(vec2(400.0, 600.0));
+    fixture.settle();
+    (fixture, host, names)
+}
+
+/// In the Properties panel the select is captioned "Filter:", but a preset edit is still named "Filter", picked with a
+/// click or chosen with the keys, so a host tells a preset pick by its name.
+#[trial]
+fn a_properties_preset_edit_is_named_filter() {
+    let (mut fixture, host, names) = panel_with_names(PhotoFilter::default());
+    pick(&mut fixture, "Cooling Filter (80)");
+    assert!(host.borrow().color.same_rgb8(measured_cooling_80()), "the click picked the preset");
+    let target = select(&fixture);
+    fixture.click(&target).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!host.borrow().color.same_rgb8(measured_cooling_80()), "the keys chose another preset");
+    let names = names.borrow();
+    assert!(names.len() >= 2, "both picks are edits: {names:?}");
+    assert!(names.iter().all(|name| name == "Filter"), "every preset edit is named Filter: {names:?}");
+}
+
+/// A layer stored with Density 0, below the panel's 1..100: a preset chosen with the keys carries the Density the row
+/// shows, in its preview and its commit, and does not write the 0 back.
+#[trial]
+fn a_properties_preset_chosen_with_the_keys_keeps_the_density_in_range() {
+    let stored = PhotoFilter { density: 0.0, ..PhotoFilter::default() };
+    let (mut fixture, host, _names) = panel_with_names(stored);
+    let target = select(&fixture);
+    fixture.click(&target).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(!host.borrow().color.same_rgb8(stored.color), "the arrow key previews another preset");
+    assert!(host.borrow().density >= 1.0, "the preview carries a Density inside the layer's range, not {}", host.borrow().density);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!host.borrow().color.same_rgb8(stored.color), "Enter chose the previewed preset");
+    assert!(host.borrow().density >= 1.0, "the pick carries a Density inside the layer's range, not {}", host.borrow().density);
 }
 
 /// Under Color with a custom colour: the arrow keys in the open list preview a preset, and Escape puts the custom
