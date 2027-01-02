@@ -369,10 +369,10 @@ fn a_percent_field_gives_the_point_its_own_level_back() {
     }
 }
 
-/// Shows the curve editor in percent with the point at level 63 selected, and types 40 percent, which is level 102, into
-/// Input.
-fn typed_percent() -> (Fixture, Rc<RefCell<Curve>>) {
-    let curve = Rc::new(RefCell::new(Curve::smooth(vec![[0.0, 0.0], [63.0, 63.0], [255.0, 255.0]])));
+/// Shows the curve editor in percent with the point at input level 63 and level `output` selected, and types 40 percent,
+/// which is level 102, into Input.
+fn typed_percent(output: f32) -> (Fixture, Rc<RefCell<Curve>>) {
+    let curve = Rc::new(RefCell::new(Curve::smooth(vec![[0.0, 0.0], [63.0, output], [255.0, 255.0]])));
     let shared = curve.clone();
     let mut fixture = Fixture::new(move |ui| {
         let _ = CurveEditor::new("Curve", Bind::bound(&mut *shared.borrow_mut())).percent().selection(Some(1)).show(ui);
@@ -382,15 +382,23 @@ fn typed_percent() -> (Fixture, Rc<RefCell<Curve>>) {
     let input = fixture.by_label("Input").expect("the Input field");
     fixture.click(&input).settle();
     fixture.key(egui::Key::A, egui::Modifiers::COMMAND).type_text("40").settle();
-    assert_eq!(curve.borrow().points().map(|points| points[1]), Some([102.0, 63.0]), "the typed number applies");
+    assert_eq!(curve.borrow().points().map(|points| points[1]), Some([102.0, output]), "only the input changes");
     (fixture, curve)
+}
+
+/// Typing into Input and Escape leave an output between two levels exactly as it is.
+#[trial]
+fn an_output_between_levels_stays_exact_through_an_input_edit() {
+    let (mut fixture, curve) = typed_percent(63.25);
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert_eq!(curve.borrow().points().map(|points| points[1]), Some([63.0, 63.25]));
 }
 
 /// Assistive technology sets Input to the percent that the curve already shows, in the frame in which the typed number
 /// is deleted. The deletion first puts the point back, and the set then moves it.
 #[trial]
 fn a_number_set_after_a_deletion_in_one_frame_moves_the_point() {
-    let (mut fixture, curve) = typed_percent();
+    let (mut fixture, curve) = typed_percent(63.0);
     let input = fixture.by_label("Input").expect("the Input field");
     fixture.key(egui::Key::A, egui::Modifiers::COMMAND);
     let set = access_request_on(AccessActionKind::SetValue(40.0), &input);
@@ -401,7 +409,7 @@ fn a_number_set_after_a_deletion_in_one_frame_moves_the_point() {
 /// Escape in Input puts the point's input back and keeps the output that assistive technology set during the typing.
 #[trial]
 fn an_output_set_while_the_input_is_typed_stays() {
-    let (mut fixture, curve) = typed_percent();
+    let (mut fixture, curve) = typed_percent(63.0);
     let (input, output) = (fixture.by_label("Input").expect("the Input field"), fixture.by_label("Output").expect("the Output field"));
     // Setting Output moves the focus to it. The focus returns to Input in the same frame, so the typing stays open.
     let set = access_request_on(AccessActionKind::SetValue(80.0), &output);
@@ -415,7 +423,7 @@ fn an_output_set_while_the_input_is_typed_stays() {
 /// during the typing.
 #[trial]
 fn a_point_goes_back_only_as_far_as_its_neighbor_allows() {
-    let (mut fixture, curve) = typed_percent();
+    let (mut fixture, curve) = typed_percent(63.0);
     *curve.borrow_mut() = Curve::smooth(vec![[80.0, 0.0], [102.0, 63.0], [255.0, 255.0]]);
     fixture.settle();
     fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();

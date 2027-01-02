@@ -493,7 +493,11 @@ impl FieldsRow<'_> {
                     return None;
                 }
                 to[axis] = self.to_level(value);
-                self.rules.moved(base, i, to)
+                let moved = self.rules.moved(base, i, to)?;
+                // The rules round both numbers of the point. The one of the other field keeps its exact level.
+                let other = 1 - axis;
+                let after = Coordinate { point: i, level: to[other] }.put_back(&moved, other);
+                (after != *base).then_some(after)
             };
             for event in &report.events {
                 if let Some(event) = lift(event, &now, &mut root.memory::<Memory>().fields[axis], axis, self.at, make) {

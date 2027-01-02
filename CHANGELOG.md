@@ -23,8 +23,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   The cancel gives back only what the number field changed, and the changes of the other controls stay. This holds for
   Export As, Save for Web, New Document, Image Size, the shape size dialog, the text columns dialog, `PageSetupDialog`,
   `PageRangeOptions`, `CurveEditor`, `GradientFillEditor`, `PatternFillEditor` and `PictureFillEditor`. When the sides
-  of Export As or Save for Web are linked during the edit, the height follows the width that is given back. When the page
-  of `PageSetupDialog` is turned during the edit, the size and the margins that are given back are turned too.
+  of Export As or Save for Web are linked during the edit, the height follows the width that is given back. When
+  another control changes one of two linked sides during the edit, both sides keep that change. When the page of
+  `PageSetupDialog` is turned during the edit, the size and the margins that are given back are turned too.
 - A canceled edit gives back the exact value also where the field shows a rounded or limited one: the pixels and the
   scale of Export As, the size of Save for Web, both sides of a linked size, the alpha of a color row, and the zoom of
   Content-Aware Fill when the view is outside the range of its field.

@@ -1005,6 +1005,23 @@ fn an_export_width_set_while_the_height_ends_empty_stays() {
     assert_eq!(options.borrow().size, ExportSize::pixels(70, 50));
 }
 
+/// A linked width that is set in the frame in which Height is left empty keeps its height, also where that height is the
+/// typed one.
+#[trial]
+fn a_linked_export_width_set_while_the_height_ends_empty_keeps_its_height() {
+    let options = Rc::new(RefCell::new(ExportOptions::default()));
+    let mut fixture = export_as(PixelSize::new(300, 100), &options);
+    let [width, height] = ["Width", "Height"].map(|label| fixture.by_label(label).expect("the size field"));
+    fixture.click(&height).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").idle(2);
+    assert_eq!(options.borrow().size, ExportSize::pixels(153, 51), "the width follows the typed height");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    let mut events = vec![access_request_on(AccessActionKind::SetValue(152.0), &width), access_request_on(AccessActionKind::Focus, &height)];
+    events.extend([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)));
+    fixture.frame(events).settle();
+    assert_eq!(options.borrow().size, ExportSize::pixels(152, 51));
+}
+
 /// Constrain Proportions checked while a typed width is open still holds when the width is left empty: the height follows
 /// the restored width.
 #[trial]

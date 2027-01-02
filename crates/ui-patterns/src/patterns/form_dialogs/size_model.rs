@@ -195,8 +195,9 @@ impl SizePart {
     }
 
     /// The part `start` with what another control changed since the edit `left` the part, where `now` is the current part.
-    pub(super) fn merged(start: &Self, left: &Self, now: &Self) -> Self {
-        let current = merged_pixels(start.current, left.current, now.current);
+    /// The flag `linked` is true when the sides were linked for that change.
+    pub(super) fn merged(start: &Self, left: &Self, now: &Self, linked: bool) -> Self {
+        let current = merged_pixels(start.current, left.current, now.current, linked);
         let typed = if now.typed == left.typed { &start.typed } else { &now.typed };
         // A side typed in the meantime describes the merged size too: only the other side differs.
         let typed = typed.clone().map(|typed| if typed.size == now.current { Typed { size: current, ..typed } } else { typed });
@@ -214,8 +215,12 @@ impl SizePart {
     }
 }
 
-/// The size `start` with the sides that differ between `left` and `now`.
-pub(super) fn merged_pixels(start: PixelSize, left: PixelSize, now: PixelSize) -> PixelSize {
+/// The size `start` with the sides that differ between `left` and `now`. A change of `linked` sides sets both of them, also
+/// where one is rounded to the pixels that it had, so the result is then `now`.
+pub(super) fn merged_pixels(start: PixelSize, left: PixelSize, now: PixelSize, linked: bool) -> PixelSize {
+    if linked && now != left {
+        return now;
+    }
     let width = if now.width == left.width { start.width } else { now.width };
     let height = if now.height == left.height { start.height } else { now.height };
     PixelSize::new(width, height)
@@ -254,7 +259,8 @@ impl LinkedSize {
         set: impl Fn(&mut LinkedSize, f64),
     ) {
         let mut part = self.part();
-        edited.take_in(&part, SizePart::merged);
+        let linked = self.is_linked();
+        edited.take_in(&part, |start, left, now| SizePart::merged(start, left, now, linked));
         let base = self.clone();
         let wrote = edited.land(events, empty, &mut part, |part, number| {
             let mut size = base.clone();

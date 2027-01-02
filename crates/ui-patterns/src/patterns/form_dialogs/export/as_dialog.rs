@@ -171,7 +171,7 @@ impl SizeEdit {
     fn merged(start: &Self, left: &Self, now: &Self, source: PixelSize) -> Self {
         let current = now.size.output(source);
         let opening = start.size.output(source);
-        let merged = merged_pixels(opening, left.size.output(source), current);
+        let merged = merged_pixels(opening, left.size.output(source), current, left.lock && now.lock);
         if merged == current {
             return *now;
         }

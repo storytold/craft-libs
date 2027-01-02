@@ -381,8 +381,9 @@ impl TextColumnsDialog {
 
 impl TextColumnsDialog {
     /// Applies a field's events: every `Update` shows in the dialog. Escape, an end without a number and deleted text take
-    /// back what the gesture changed. `get` reads the field's number from the columns, and `set` writes it into them.
-    fn edit(&mut self, (events, is_empty): Typed, get: impl Fn(&Self) -> Option<f64>, set: impl Fn(&mut Self, f64)) {
+    /// back what the gesture changed. `get` reads the field's number from the columns, and `set` writes it into them. The
+    /// number is `None` where the columns of the selection differ.
+    fn edit(&mut self, (events, is_empty): Typed, get: impl Fn(&Self) -> Option<f64>, set: impl Fn(&mut Self, Option<f64>)) {
         for (at, event) in events.iter().enumerate() {
             let is_emptied = is_empty && at + 1 == events.len();
             let running = self.runs.iter().position(|run| event.id() == Some(run.id)).map(|at| self.runs.remove(at));
@@ -397,13 +398,13 @@ impl TextColumnsDialog {
                         run.before = (self.edited.clone(), get(self));
                     }
                     match value {
-                        Some(number) if !is_emptied => set(self, *number),
+                        Some(number) if !is_emptied => set(self, Some(*number)),
                         _ => self.put_back(&run, &get, &set),
                     }
                     run.left = (self.edited.clone(), get(self));
                     self.runs.push(run);
                 }
-                EditEvent::Commit { after: Some(number), .. } | EditEvent::Set { after: Some(number), .. } => set(self, *number),
+                EditEvent::Commit { after: Some(number), .. } | EditEvent::Set { after: Some(number), .. } => set(self, Some(*number)),
                 EditEvent::Commit { .. } | EditEvent::Cancel { .. } => {
                     if let Some(run) = running {
                         self.put_back(&run, &get, &set);
@@ -417,16 +418,14 @@ impl TextColumnsDialog {
     /// Takes back what the gesture `run` changed. Columns whose count, spacing and widths nothing else changed are again
     /// exactly the ones from before it, and Line between and Apply to stay as they are now. After a change by another
     /// number field, only the number of the gesture's own field goes back, unless the other change wrote that number too.
-    fn put_back(&mut self, run: &FieldRun, get: impl Fn(&Self) -> Option<f64>, set: impl Fn(&mut Self, f64)) {
+    fn put_back(&mut self, run: &FieldRun, get: impl Fn(&Self) -> Option<f64>, set: impl Fn(&mut Self, Option<f64>)) {
         // `columns` with the choices that no number field edits.
         let with_choices =
             |columns: &TextColumns| TextColumns { line_between: self.edited.line_between, apply: self.edited.apply, ..columns.clone() };
         if self.edited == with_choices(&run.left.0) {
             self.edited = with_choices(&run.before.0);
-        } else if get(self) == run.left.1
-            && let Some(number) = run.before.1
-        {
-            set(self, number);
+        } else if get(self) == run.left.1 {
+            set(self, run.before.1);
         }
     }
 
@@ -447,7 +446,10 @@ impl TextColumnsDialog {
     }
 
     fn edit_number(&mut self, typed: Typed) {
-        self.edit(typed, Self::count_number, |me, count| me.set_count(count.max(0.0) as u32));
+        self.edit(typed, Self::count_number, |me, count| match count {
+            Some(count) => me.set_count(count.max(0.0) as u32),
+            None => me.edited.count = None,
+        });
     }
 
     /// The columns as edited so far.
@@ -509,7 +511,7 @@ impl TextColumnsDialog {
                     })
                     .inner
                     .unwrap_or_default();
-                self.edit(edit, |me| me.edited.spacing.map(f64::from), |me, spacing| me.edited.spacing = Some(spacing as f32));
+                self.edit(edit, |me| me.edited.spacing.map(f64::from), |me, spacing| me.edited.spacing = spacing.map(|points| points as f32));
             }
         });
         if self.word.is_some() {
@@ -667,10 +669,26 @@ impl TextColumnsDialog {
         }
         let cell = |me: &Self, row: usize| me.rows().get(row).copied();
         for (i, typed) in width_edits {
-            self.edit(typed, |me| cell(me, i).map(|(width, _)| f64::from(width)), |me, width| me.set_width(i, width as f32));
+            self.edit(
+                typed,
+                |me| cell(me, i).map(|(width, _)| f64::from(width)),
+                |me, width| {
+                    if let Some(width) = width {
+                        me.set_width(i, width as f32);
+                    }
+                },
+            );
         }
         for (i, typed) in spacing_edits {
-            self.edit(typed, |me| cell(me, i).map(|(_, spacing)| f64::from(spacing)), |me, spacing| me.set_spacing_after(i, spacing as f32));
+            self.edit(
+                typed,
+                |me| cell(me, i).map(|(_, spacing)| f64::from(spacing)),
+                |me, spacing| {
+                    if let Some(spacing) = spacing {
+                        me.set_spacing_after(i, spacing as f32);
+                    }
+                },
+            );
         }
     }
 }

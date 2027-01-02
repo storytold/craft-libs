@@ -134,6 +134,22 @@ fn a_web_size_field_left_empty_keeps_the_exact_size() {
     }
 }
 
+/// A linked width that is set in the frame in which Height is left empty keeps its height, also where that height is the
+/// typed one.
+#[trial]
+fn a_linked_web_width_set_while_the_height_ends_empty_keeps_its_height() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", PixelSize::new(300, 100), texture()));
+    let [width, height] = ["Width", "Height"].map(|label| fixture.by_label(label).expect("the size field"));
+    fixture.click(&height).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").idle(4);
+    assert_eq!(current(&host).size, Some(PixelSize::new(153, 51)), "the width follows the typed height");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    let mut events = vec![access_request_on(AccessActionKind::SetValue(152.0), &width), access_request_on(AccessActionKind::Focus, &height)];
+    events.extend([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)));
+    fixture.frame(events).idle(4);
+    assert_eq!(current(&host).size, Some(PixelSize::new(152, 51)));
+}
+
 /// Constrain proportions checked while a typed width is open still holds when the width is left empty: the height follows
 /// the restored width.
 #[trial]

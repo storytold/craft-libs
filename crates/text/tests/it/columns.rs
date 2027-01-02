@@ -71,6 +71,28 @@ fn a_canceled_spacing_keeps_a_width_set_in_the_meantime() {
     }
 }
 
+/// Escape in the Spacing of text boxes with different spacings leaves the spacings different, also when assistive
+/// technology sets the number of columns in the same frame.
+#[trial]
+fn a_canceled_mixed_spacing_stays_mixed_when_the_number_changes() {
+    let dialog = Rc::new(RefCell::new(TextColumnsDialog::new(TextColumns { count: Some(2), ..TextColumns::default() })));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(2);
+    let fields = fixture.by_role(Role::SPIN_BUTTON);
+    let (number, spacing) = (fields[0], fields[1]);
+    fixture.click(&spacing).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("50pt").settle();
+    assert_eq!(dialog.borrow().edited().spacing, Some(50.0), "the typed spacing applies");
+    // Setting the number moves the focus to it. The focus returns in the same frame, so the typing stays open.
+    let set = access_request_on(AccessActionKind::SetValue(3.0), &number);
+    let focus = access_request_on(AccessActionKind::Focus, &spacing);
+    fixture.frame(vec![set, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
+    assert_eq!(*dialog.borrow().edited(), TextColumns { count: Some(3), ..TextColumns::default() });
+}
+
 /// Columns with their own widths are the same again when the number typed into Number is deleted in the same frame in
 /// which Tab leaves the field.
 #[trial]

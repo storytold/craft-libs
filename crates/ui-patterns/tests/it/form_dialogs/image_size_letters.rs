@@ -8,7 +8,7 @@ use craft_ui::patterns::form_dialogs::{
     CanvasSize, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues,
 };
 use craft_ui::runtime::env::UnitKind;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, vec2};
@@ -95,6 +95,22 @@ fn a_linked_width_left_empty_puts_both_sides_back() {
     let result = confirm(&mut fixture, &host);
     assert!(result.linked, "the sides are linked again");
     assert_eq!(result.size, PixelSize::new(1200, 100), "the sides from before the typing are back");
+}
+
+/// A linked Width that is set in the frame in which Height is left empty keeps its height, also where that height is the
+/// typed one.
+#[trial]
+fn a_linked_width_set_while_the_height_ends_empty_keeps_its_height() {
+    let host = image_host();
+    let mut fixture = open_fixture(&host);
+    // 452 pixels of height make a width of 603, and a width of 602 makes the same height.
+    type_over(&mut fixture, "Height", "452");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    let [width, height] = ["Width", "Height"].map(|label| fixture.by_label(label).expect("the number field"));
+    let mut events = vec![access_request_on(AccessActionKind::SetValue(602.0), &width), access_request_on(AccessActionKind::Focus, &height)];
+    events.extend([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)));
+    fixture.frame(events).idle(3);
+    assert_eq!(confirm(&mut fixture, &host).size, PixelSize::new(602, 452));
 }
 
 /// Canvas Size was not measured: it keeps taking every character.
