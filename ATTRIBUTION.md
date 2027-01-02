@@ -38,6 +38,16 @@ QR Code symbols. Its Code 128 encoder is new code. The table of bar and space wi
 `crates/barcode/src/code128.rs` holds the symbology's published values (ISO/IEC 15417), taken from
 Wikipedia's [Code 128 article](https://en.wikipedia.org/w/index.php?title=Code_128&oldid=1380899430).
 
+## Shared VBA runtime
+
+The interpreter, its original tests and examples come from the
+[community craft-vba source](https://github.com/Matheus-TestUser1/craft-vba/tree/63c4e1364f56d7f627840e9d9e9c5f3b2d48f71f).
+Original craft-vba and community contributors retain credit under MIT OR Apache-2.0.
+The proposed migration preserves licences and notices under `crates/vba`. The original synthetic
+example `crates/vba/examples/date_random_v37.bas` comes from
+[GridCraft's date and random demo](https://github.com/Matheus-TestUser1/gridcraft/blob/b899b21c158dba6420b4c164132f9d2d5f307ba2/examples/vba/date_random_v37/LanguageDemo.bas)
+under the same licence. The [dependency record](crates/vba/ATTRIBUTION.md) identifies sources and notices.
+
 ## UFO filename comparison
 
 `craft-font-source` uses the unmodified [`caseless` 0.2.2](https://crates.io/crates/caseless/0.2.2)
