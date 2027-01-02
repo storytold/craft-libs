@@ -63,7 +63,7 @@ jobs:
       profile: ${{ steps.profile.outputs.profile }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1

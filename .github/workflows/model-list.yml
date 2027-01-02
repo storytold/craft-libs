@@ -44,13 +44,13 @@ jobs:
       failures: ${{ steps.links.outputs.failures }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.1
         with:
           toolchain: stable
       - run: cargo build --release --locked -p craft-model-list --features check --bin model-list-check
@@ -76,7 +76,7 @@ jobs:
       ids: ${{ steps.ids.outputs.ids }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -84,7 +84,7 @@ jobs:
           persist-credentials: false
           # For a pull request, the first parent of the checked-out commit is the base branch.
           fetch-depth: 2
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.1
         with:
           toolchain: stable
       - run: cargo build --release --locked -p craft-model-list --features check --bin model-list-check
@@ -132,13 +132,13 @@ jobs:
         id: ${{ fromJSON(needs.entries.outputs.ids) }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.1
         with:
           toolchain: stable
       - run: cargo build --release --locked -p craft-model-list --features check --bin model-list-check
@@ -167,7 +167,7 @@ jobs:
       issues: write
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
       - name: Open an issue, or update the open one
