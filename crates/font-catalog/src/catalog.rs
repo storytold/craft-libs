@@ -25,6 +25,8 @@ pub type Lister = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 /// How deep the scan goes below a font folder.
 const MAX_DEPTH: usize = 12;
+/// How deep the font store's folders are walked.
+const MAX_STORE_DEPTH: usize = 16;
 /// The most folder entries one scan looks at.
 const MAX_ENTRIES: usize = 200_000;
 /// The most bytes the scan reads from one file (its tables, or a suitcase's resource fork).
@@ -2165,9 +2167,14 @@ impl Catalog {
         let mut store_confined = false;
         for (root, source) in &roots {
             let held = *source == Source::App && held_app_dirs.contains(root);
+            // The store has its own entry limit, so a large system font tree can't use it up.
+            let others = (*source == Source::Store).then(|| std::mem::take(&mut walk.entries));
             let in_store = *source == Source::Store;
             let confined = walk.dir(root, *source, 0, Found { named: false, held, in_store });
             store_confined |= in_store && confined;
+            if let Some(others) = others {
+                walk.entries = others;
+            }
         }
         #[cfg(test)]
         crate::confined::walked();
@@ -2342,8 +2349,16 @@ fn store_manifest_files(dir: &Path, confinement: Option<&Confinement>) -> Option
     Some(files)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`real_path`] was called on this thread.
+    static CANONICALIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The real path of `path`, or `path` as given when it can't be found.
 fn real_path(path: &Path) -> PathBuf {
+    #[cfg(test)]
+    CANONICALIZE_CALLS.with(|c| c.set(c.get() + 1));
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -2487,9 +2502,11 @@ pub(crate) struct Walk {
     /// The key of the font store, none until the walk finds that the store exists.
     store_key: Option<PathBuf>,
     seen_dirs: HashSet<PathBuf>,
-    /// The keys of the folders in `store_dirs`.
+    /// The keys of the folders the store's walk listed.
     seen_store_dirs: HashSet<PathBuf>,
     seen_files: HashSet<PathBuf>,
+    /// The keys of the files the store's walk reached, also those a walk of a system folder around the store found first.
+    store_files: HashSet<PathBuf>,
     /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
     /// the folder walk found first.
     named_files: HashSet<PathBuf>,
@@ -2538,9 +2555,9 @@ impl Walk {
 
     /// Walks `dir` and its subfolders. With [`Found::named`] (a folder a lister or the font service named) every file
     /// found in it counts as named, a link's target outside the folder included, and a folder the walk of the font
-    /// folders already listed is listed again to mark its files. With [`Found::in_store`] the folder is recorded as one of
-    /// the store's. A folder inside the store that another walk listed first is listed again to record the folders in it;
-    /// one outside the store is not. Tells whether `dir` is a confined folder or in one.
+    /// folders already listed is listed again to mark its files. With [`Found::in_store`] a folder another walk listed
+    /// first is listed again to mark its files as the store's, counting its entries toward the store's limit; only one
+    /// inside the store is recorded as one of the store's folders. Tells whether `dir` is a confined folder or in one.
     pub(crate) fn dir(&mut self, dir: &Path, source: Source, depth: usize, found: Found) -> bool {
         let Found { named, in_store, .. } = found;
         // Another program can create the store during the walk.
@@ -2565,47 +2582,54 @@ impl Walk {
         let is_store = self.store_key.as_ref() == Some(&key);
         let new = self.seen_dirs.insert(key.clone());
         let inside_store = self.store_key.as_ref().is_some_and(|store| key.starts_with(store));
-        let newly_in_store = in_store && (new || inside_store) && self.seen_store_dirs.insert(key.clone());
+        let newly_in_store = in_store && self.seen_store_dirs.insert(key.clone());
         let newly_named = named && self.named_dirs.insert(key);
         if !new && !newly_named && !newly_in_store {
             return confined;
         }
         // Stamped before it is listed: a font installed meanwhile changes it after this.
         let stamp = (dir.to_path_buf(), modified(dir));
-        if newly_in_store {
+        if newly_in_store && (new || inside_store) {
             self.store_dirs.push(stamp.clone());
         }
         if new {
             self.dirs.push(stamp);
         }
         let Ok(entries) = std::fs::read_dir(dir) else { return confined };
-        let mut paths: Vec<(PathBuf, bool)> = Vec::new();
+        let mut paths: Vec<(PathBuf, bool, bool)> = Vec::new();
         for e in entries.flatten() {
-            // Listing a folder again counts nothing more toward the limit.
-            if new {
+            // Listing a folder again counts nothing more toward the limit, except for the store's walk, with its own.
+            if new || newly_in_store {
                 self.entries += 1;
             }
             if self.entries > MAX_ENTRIES {
                 break;
             }
             let path = e.path();
+            let link = e.file_type().is_ok_and(|t| t.is_symlink());
             if is_store && is_store_working_folder(&e.file_name()) {
                 continue;
             }
             let is_dir = e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && path.is_dir()));
-            paths.push((path, is_dir));
+            paths.push((path, is_dir, link));
         }
         paths.sort();
-        for (path, is_dir) in paths {
+        for (path, is_dir, link) in paths {
             // By where the entry is, not where it leads: also a confined folder that is itself an entry here.
             let held = path.file_name().is_some_and(|name| self.confined(&real.join(name)));
             let found = Found { named, held, in_store };
             if is_dir {
-                if depth < MAX_DEPTH {
+                let max_depth = if source == Source::Store { MAX_STORE_DEPTH } else { MAX_DEPTH };
+                if depth < max_depth {
                     self.dir(&path, source, depth + 1, found);
                 }
             } else {
-                self.file(path, source, false, found);
+                // A file that is no link has its folder's real path and its own name: no need to ask about each one.
+                let real_file = match path.file_name() {
+                    Some(name) if !link => real.join(name),
+                    _ => real_path(&path),
+                };
+                self.record(path, &real_file, source, false, found);
             }
         }
         confined
@@ -2616,11 +2640,16 @@ impl Walk {
     /// font service found through a link.
     fn file(&mut self, path: PathBuf, source: Source, by_name: bool, found: Found) {
         let real = real_path(&path);
-        let confined = self.confined(&real);
+        self.record(path, &real, source, by_name, found);
+    }
+
+    /// [`Walk::file`] for a file whose real path is known.
+    fn record(&mut self, path: PathBuf, real: &Path, source: Source, by_name: bool, found: Found) {
+        let confined = self.confined(real);
         if !confined && (found.held || self.given(&path)) {
             return;
         }
-        let key = self.key_of(&real);
+        let key = self.key_of(real);
         if self.in_working_folder(&key) {
             return;
         }
@@ -2630,6 +2659,9 @@ impl Walk {
         }
         if by_name {
             self.explicitly_named_files.insert(key.clone());
+        }
+        if found.in_store {
+            self.store_files.insert(key.clone());
         }
         if self.seen_files.insert(key.clone()) {
             self.files.push(WalkedFile { path, key, source, first, confined });
@@ -2644,7 +2676,8 @@ impl Walk {
         // Only regular files: opening a FIFO named like a font blocks until something writes to it.
         let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
         let mut stamp = FileStamp::of(&meta);
-        let hidden = hide_unnamed && *source == Source::System && !self.is_named(key);
+        let in_store = self.store_files.contains(key);
+        let hidden = hide_unnamed && *source == Source::System && !in_store && !self.is_named(key);
         #[cfg(test)]
         saved::looked();
         let unchanged = cached.is_some_and(|c| {
@@ -2682,19 +2715,26 @@ impl Walk {
                     }
                 }
                 Ok(false) => Faces::None,
-                Err(_) => Faces::Failed { refused: false },
+                // Tried again like a font that couldn't be opened.
+                Err(error) => Faces::Failed { refused: is_refused(&error) },
             }
         };
         Some(Look { stamp, hidden, found })
     }
 
-    /// Whether a scan reads `file` as a font: a lister named it, or it is one by its name or as a suitcase. An error when
-    /// it can be a suitcase and its resource fork can't be looked at now.
-    fn is_scanned(&self, file: &WalkedFile) -> std::io::Result<bool> {
-        if self.explicitly_named_files.contains(&file.key) || scan::is_font_file(&file.path) {
+    /// Whether a scan reads `file` as a font: a lister named it, it is one by its name or as a suitcase, or it is a file
+    /// of the store with a font header. An error when it can be a suitcase and its resource fork can't be looked at now,
+    /// or when a store file can't be opened for its header.
+    fn is_scanned(&self, file: &WalkedFile) -> Result<bool, FontFileError> {
+        let WalkedFile { path, key, confined, .. } = file;
+        if self.explicitly_named_files.contains(key) || scan::is_font_file(path) || crate::suitcase::check_suitcase(path)? {
             return Ok(true);
         }
-        crate::suitcase::check_suitcase(&file.path)
+        // Not all of the store's files have a font extension. A `.part` file is a font still being installed.
+        if !self.store_files.contains(key) || path.extension().is_some_and(|e| e == "part") {
+            return Ok(false);
+        }
+        scan::has_font_header(path, self.confinement.as_ref().filter(|_| *confined))
     }
 
     /// Whether a lister or the font service named the file with `key`, a folder it was found in or a folder holding it.
@@ -2707,4 +2747,56 @@ impl Walk {
 /// `.SF NS`, `.Aqua Kana`), as Photoshop hides them.
 pub fn is_private_family(family: &str) -> bool {
     family.starts_with('.')
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    /// A walk asks the file system for the real path of each folder and link, not of every regular file in them.
+    #[test]
+    fn walk_canonicalizes_folders_not_each_file() {
+        let dir = std::env::temp_dir().join(format!("craft-font-catalog-walk-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        for i in 0..20 {
+            std::fs::write(dir.join(format!("A{i}.ttf")), b"x").unwrap();
+            std::fs::write(sub.join(format!("B{i}.ttf")), b"x").unwrap();
+        }
+        let mut walk = Walk::new(false, None);
+        CANONICALIZE_CALLS.with(|c| c.set(0));
+        walk.dir(&dir, Source::Store, 0, Found { in_store: true, ..Found::default() });
+        let calls = CANONICALIZE_CALLS.with(|c| c.get());
+        assert_eq!(walk.files.len(), 40);
+        assert!(calls <= 2, "{calls} canonicalize calls for 2 folders");
+        for WalkedFile { path, key, .. } in &walk.files {
+            assert_eq!(key, &walk.key(path));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The store's walk through a link into a folder another walk listed first marks the files there as the store's and
+    /// counts them toward its own limit.
+    #[cfg(unix)]
+    #[test]
+    fn the_store_walk_lists_an_already_walked_folder_behind_a_link() {
+        let dir = std::env::temp_dir().join(format!("craft-font-catalog-walk-linked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (system, store) = (dir.join("system"), dir.join("store"));
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(system.join("bare"), b"x").unwrap();
+        std::os::unix::fs::symlink(&system, store.join("link")).unwrap();
+        let mut walk = Walk::new(false, Some(store.clone()));
+        walk.dir(&system, Source::System, 0, Found::default());
+        walk.entries = 0;
+        walk.dir(&store, Source::Store, 0, Found { in_store: true, ..Found::default() });
+        assert_eq!(walk.files.len(), 1);
+        assert!(walk.files.iter().all(|file| walk.store_files.contains(&file.key)));
+        // The link in the store and the file behind it.
+        assert_eq!(walk.entries, 2);
+        assert_eq!(walk.store_dirs.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
