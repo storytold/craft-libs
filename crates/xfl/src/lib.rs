@@ -43,7 +43,7 @@ pub mod text;
 pub mod tween;
 
 /// Largest single entry inflated (bytes).
-pub const MAX_ENTRY: usize = 256 * 1024 * 1024;
+pub const MAX_ENTRY: usize = 1024 * 1024 * 1024;
 /// Most bytes one archive hands out, over every read (the import's memory budget).
 pub const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
 /// Most entries an archive may list (files and folders).
