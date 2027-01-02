@@ -10,8 +10,8 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, EditResponse, Focus as _,
-    MeasureCx, Overlay, OverlayUi, Overlays as _, PartsCx, Pointer as _, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, cancel_rename, commit_rename, request_rename, reset_scroll, scroll_position,
+    MeasureCx, Overlay, OverlayUi, Overlays as _, PartsCx, Pointer as _, Props as _, Role, Scroll, SelectMode, SettledLead, Show as _,
+    ShowCollection as _, ShowContainer as _, cancel_rename, commit_rename, request_rename, reset_scroll, scroll_position,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::{Flags, StyleCx};
@@ -474,6 +474,8 @@ struct Sheet<'a> {
     hidden_row: Option<u32>,
     /// A focusable part in the rows' space, from the sheet's top left corner.
     note: Option<Rect>,
+    /// Where the pointer of a drag of the sheet's own is.
+    drag_at: Option<Pos2>,
 }
 
 /// The part of `Sheet::note`.
@@ -495,6 +497,7 @@ impl<'a> Sheet<'a> {
             unlocked: &|_| true,
             hidden_row: None,
             note: None,
+            drag_at: None,
         }
     }
 
@@ -573,6 +576,10 @@ impl Collection for Sheet<'_> {
 
     fn cell_space<'s>(&'s self, space: CellSpace<'s, usize>) -> CellSpace<'s, usize> {
         space.merges(self.merges).selectable(self.unlocked)
+    }
+
+    fn drag_scroll_pointer(&self, _: &Cx<'_, Self>) -> Option<Pos2> {
+        self.drag_at
     }
 }
 
@@ -1081,6 +1088,8 @@ struct SheetRig {
     keeps: bool,
     /// The row the host binds the keyboard lead to.
     bound: Option<usize>,
+    /// What the sheet reports when the row of its lead leaves.
+    settled: SettledLead,
     view: Vec2,
     rtl: bool,
     /// Whether the scroll bar has a gutter of its own beside the cells.
@@ -1089,6 +1098,8 @@ struct SheetRig {
     secondary_picks: bool,
     /// The position of a hidden row. The sheet has no frozen column then.
     hidden_row: Option<u32>,
+    /// Where the pointer of a drag of the sheet's own is.
+    drag_at: Option<Pos2>,
     /// The cells that the last pass showed, each with its whole rect.
     shown: Vec<(CellAt<usize>, Rect)>,
     /// The part of the first shown row that no gutter cuts.
@@ -1109,11 +1120,13 @@ impl SheetRig {
             selection,
             keeps: true,
             bound: None,
+            settled: SettledLead::Reported,
             view: VIEW,
             rtl: false,
             docked: false,
             secondary_picks: false,
             hidden_row: None,
+            drag_at: None,
             shown: Vec::new(),
             clear: Rect::NOTHING,
         };
@@ -1135,8 +1148,25 @@ impl SheetRig {
     }
 
     fn pass(&mut self, events: Vec<egui::Event>) {
-        let SheetRig { frames, log, rows, columns, merges, selection, keeps, bound, view, docked, secondary_picks, hidden_row, shown, clear, .. } =
-            self;
+        let SheetRig {
+            frames,
+            log,
+            rows,
+            columns,
+            merges,
+            selection,
+            keeps,
+            bound,
+            settled,
+            view,
+            docked,
+            secondary_picks,
+            hidden_row,
+            drag_at,
+            shown,
+            clear,
+            ..
+        } = self;
         let (log, source): (&'static Log, _) = (*log, keyed(rows, |row| *row));
         log.selected_cells.borrow_mut().clear();
         frames.frame(events, |ui| {
@@ -1144,7 +1174,8 @@ impl SheetRig {
             let mut held = selection.clone();
             in_region(ui, Rect::from_min_size(ORIGIN, *view), |ui| {
                 let mut sheet = Sheet::new().column_total(*columns).merges(merges.as_slice()).selection(Bind::bound(&mut held)).id_salt("sheet");
-                sheet.hidden_row = *hidden_row;
+                sheet.items = sheet.items.settled_lead(*settled);
+                (sheet.hidden_row, sheet.drag_at) = (*hidden_row, *drag_at);
                 if bound.is_some() {
                     sheet.items = sheet.items.keyboard_lead(*bound);
                 }
@@ -1589,6 +1620,40 @@ fn the_lead_stays_on_the_shown_part_of_a_merged_cell() {
     rig.select(CellAt::new(4, 2));
     rig.press(Key::ArrowDown, Modifiers::COMMAND);
     assert_eq!(rig.log.leads().last(), Some(&5), "the lead went to the cell that the host selected");
+}
+
+/// Page Down and Page Up move the active cell by the rows that fit the view less one, also in a sheet whose first row is
+/// hidden.
+#[trial]
+fn a_page_key_moves_by_a_view_of_rows_past_a_hidden_first_row() {
+    for hidden_row in [None, Some(0), Some(1)] {
+        let mut rig = SheetRig::new(0..60, CellAt::new(2, 1));
+        (rig.hidden_row, rig.view.y) = (hidden_row, 9.5 * ROW_H);
+        rig.idle(2);
+        rig.press(Key::PageDown, Modifiers::NONE);
+        assert_eq!(rig.active(), CellAt::new(10, 1), "hidden row {hidden_row:?}: Page Down moves by 8 of the 9 rows that fit");
+        rig.press(Key::PageUp, Modifiers::NONE);
+        assert_eq!(rig.active(), CellAt::new(2, 1), "hidden row {hidden_row:?}: Page Up moves back by as many");
+    }
+}
+
+/// A drag held past the end of the rows scrolls a sheet whose first row is hidden as fast as one that shows them all, and
+/// a drag over the middle scrolls neither.
+#[trial]
+fn a_drag_at_the_edge_scrolls_a_sheet_whose_first_row_is_hidden() {
+    let scrolled = |hidden_row: Option<u32>, y: f32| {
+        let mut rig = SheetRig::new(0..60, CellAt::new(2, 1));
+        rig.hidden_row = hidden_row;
+        rig.idle(2);
+        let before = rig.scrolled().y;
+        rig.drag_at = Some(ORIGIN + Vec2::new(1.5 * CELL_W, y));
+        rig.idle(20);
+        rig.scrolled().y - before
+    };
+    let (all, hidden) = (scrolled(None, VIEW.y + 5.0), scrolled(Some(0), VIEW.y + 5.0));
+    assert!(all > 1.0, "premise: a drag past the end scrolls the sheet: {all}");
+    assert!((hidden - all).abs() < SAME, "the sheet with a hidden first row scrolls by {hidden}, and the other by {all}");
+    assert_eq!(scrolled(Some(0), VIEW.y / 2.0), 0.0, "a drag over the middle scrolls nothing");
 }
 
 /// 17.7: a click on a part of a merged cell that the view cuts off scrolls by what shows the merged cell whole. One that
@@ -2041,6 +2106,125 @@ fn a_selected_lead_that_leaves_the_source_moves_the_lead_and_leaves_the_selectio
     let leads: Vec<usize> =
         events.borrow().iter().filter_map(|event| if let CollectionEvent::LeadMoved { key, .. } = event { Some(*key) } else { None }).collect();
     assert_eq!(leads.last(), Some(&13), "the lead moves to the key now in its place");
+}
+
+/// A lead whose row leaves the source goes to the row now in its place. With `SettledLead::Silent` the collection reports
+/// that move only where a key had placed the lead. Revealing the row the lead is already on keeps it keyed, so an app
+/// can scroll to the row a key reached. Revealing a different row takes over the lead. That lead stays the app's when
+/// its row leaves. A key's own move in the same pass is reported with either setting.
+#[trial]
+fn a_lead_whose_row_leaves_is_reported_as_the_collection_asks() {
+    for (report, pointers, and_a_key, apps) in
+        [(SettledLead::Reported, vec![13], vec![14, 15], vec![11]), (SettledLead::Silent, vec![], vec![15], vec![])]
+    {
+        let (log, rows, reveal) = (Log::new(), RefCell::new((10_usize..17).collect::<Vec<_>>()), Cell::new(None));
+        let asked = Cell::new(report);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let rows = rows.borrow();
+            let source = keyed(&rows, |row| *row);
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let mut list = Probe::new(SelectMode::Single).id_salt("list");
+                list.items = list.items.settled_lead(asked.get());
+                list.reveal = reveal.get();
+                log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+            });
+        };
+        let remove = |row: usize| rows.borrow_mut().retain(|held| *held != row);
+        let moves = || {
+            let moves = log.leads();
+            log.events.borrow_mut().clear();
+            moves
+        };
+        frames.idle(3, &mut show);
+        pointer::click(&mut frames, log.rect(12).center(), &mut show);
+        assert_eq!(moves(), [12], "{report:?}: the click moves the lead");
+        remove(12);
+        frames.idle(2, &mut show);
+        assert_eq!(moves(), pointers, "{report:?}: the row the pointer placed the lead on left");
+        remove(13);
+        press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+        assert_eq!(moves(), and_a_key, "{report:?}: the key goes on from the row in its place");
+        remove(15);
+        frames.idle(2, &mut show);
+        assert_eq!(moves(), [16], "{report:?}: the row a key placed the lead on left");
+        reveal.set(Some(16));
+        frames.idle(1, &mut show);
+        reveal.set(None);
+        remove(16);
+        frames.idle(2, &mut show);
+        assert_eq!(moves(), [14], "{report:?}: revealing the keyed row kept its lead keyed");
+        for row in [11, 14] {
+            reveal.set(Some(row));
+            frames.idle(1, &mut show);
+        }
+        reveal.set(None);
+        remove(14);
+        frames.idle(2, &mut show);
+        assert_eq!(moves(), apps, "{report:?}: the row the app placed the lead on left");
+        asked.set(SettledLead::Silent);
+        remove(11);
+        frames.idle(2, &mut show);
+        assert!(moves().is_empty(), "{report:?}, then silent: no key placed the lead on the row in its place");
+    }
+}
+
+/// A lead that the app binds to another row, or to none, is no longer the one a key placed, also after the app has taken the
+/// binding away. Its row leaves without a report under `SettledLead::Silent`.
+#[trial]
+fn a_lead_the_app_has_bound_is_no_keys_lead() {
+    for (bound, removed, next) in [(Some(14_usize), 14, 16), (None, 12, 14)] {
+        let (log, rows, keyboard_lead) = (Log::new(), RefCell::new((10_usize..17).collect::<Vec<_>>()), Cell::new(None));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let rows = rows.borrow();
+            let source = keyed(&rows, |row| *row);
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                let mut list = Probe::new(SelectMode::Single).id_salt("list");
+                list.items = list.items.settled_lead(SettledLead::Silent);
+                if let Some(lead) = keyboard_lead.get() {
+                    list.items = list.items.keyboard_lead(lead);
+                }
+                log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+            });
+        };
+        frames.idle(3, &mut show);
+        pointer::click(&mut frames, log.rect(11).center(), &mut show);
+        log.events.borrow_mut().clear();
+        press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+        assert_eq!(log.leads(), [12], "the key places the lead");
+        log.events.borrow_mut().clear();
+
+        keyboard_lead.set(Some(bound));
+        frames.idle(1, &mut show);
+        keyboard_lead.set(None);
+        frames.idle(1, &mut show);
+        rows.borrow_mut().retain(|row| *row != removed);
+        frames.idle(2, &mut show);
+        assert!(log.leads().is_empty(), "the app bound the lead to {bound:?}: the lead goes to the row in its place unreported");
+        press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+        assert_eq!(log.leads(), [next], "the key goes on from that row");
+    }
+}
+
+/// The lead of a sheet that went to a cell the host made active is not one a key placed, also where a key had placed the
+/// lead before. Its row leaves without a report under `SettledLead::Silent`, and the row of a key's lead leaves with one.
+#[trial]
+fn a_sheets_lead_on_the_hosts_cell_is_no_keys_lead() {
+    for (host, leaves, moves) in [(None, 2, vec![3]), (Some(4), 4, vec![])] {
+        let mut rig = SheetRig::new(0..8, CellAt::new(1, 1));
+        rig.settled = SettledLead::Silent;
+        rig.press(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(rig.active(), CellAt::new(2, 1), "the key places the lead");
+        if let Some(row) = host {
+            rig.select(CellAt::new(row, 1));
+            rig.idle(1);
+        }
+        rig.log.events.borrow_mut().clear();
+        rig.rows.retain(|row| *row != leaves);
+        rig.idle(2);
+        assert_eq!(rig.log.leads(), moves, "the host made the cell in row {host:?} active, and row {leaves} left");
+    }
 }
 
 /// A lead whose key leaves the source moves to the host's current item without a report: the host is there already

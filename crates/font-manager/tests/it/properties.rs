@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
 use craft_font_manager::picker::{
-    FamilyInfos, FilterLayout, FontCase, FontFigures, FontFilters, FontPicker, FontPickerSettings, FontProperties, FontScript, Grade, family_rows,
+    FamilyInfos, FilterLayout, FontCase, FontFigures, FontFilters, FontPick, FontPicker, FontPickerSettings, FontProperties, FontScript, Grade,
+    family_rows,
 };
 use craft_font_manager::{Catalog, FontEnv};
 use craft_ui::contract::{Bind, Show as _};
@@ -1025,14 +1026,16 @@ fn queued_wheel_end_dropped(open: bool, host_changed: bool) {
     let bound = Rc::clone(&family);
     let filters = Rc::new(RefCell::new(FontFilters::default()));
     let filtered = Rc::clone(&filters);
-    let picks = Rc::new(RefCell::new(Vec::<String>::new()));
+    let picks = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&picks);
     let catalog = catalog_of(&[face("Book"), face("Middle"), face("Poster")]);
     let mut fx = Fixture::new(move |ui| {
         let mut filters = filtered.borrow_mut();
         let mut family = bound.borrow_mut();
         let out = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).show(ui);
-        seen.borrow_mut().extend(out.picked);
+        if let Some(picked) = out.picked {
+            seen.borrow_mut().push((picked, out.picked_by));
+        }
         craft_ui::buttons::Button::new("Next").show(ui);
     });
     let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).jobs(jobs.clone()).build();
@@ -1063,7 +1066,11 @@ fn queued_wheel_end_dropped(open: bool, host_changed: bool) {
         assert!(picks.borrow().is_empty(), "the host's family cancels the open wheel run (open: {open})");
         assert_eq!(family.borrow().as_str(), "Poster", "the host's family stays (open: {open})");
     } else {
-        assert_eq!(*picks.borrow(), ["Middle"], "dropping the queued end commits the open wheel run (open: {open})");
+        assert_eq!(
+            *picks.borrow(),
+            [("Middle".to_owned(), Some(FontPick::Step))],
+            "dropping the queued end commits the open wheel run (open: {open})"
+        );
     }
 }
 

@@ -99,6 +99,43 @@ pub enum DesktopKind {
     Other,
 }
 
+/// Compositors and window managers that tile, matched against the `XDG_CURRENT_DESKTOP` entries.
+const TILING: &[&str] = &["sway", "hyprland", "i3", "niri", "river", "bspwm", "awesome", "dwl", "qtile", "herbstluftwm", "leftwm", "xmonad", "dwm"];
+
+impl DesktopKind {
+    /// The desktop kind that the environment variables `var` reads name. A tiling compositor's own socket variable
+    /// decides first, then the first of `XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP` and `DESKTOP_SESSION` that is set
+    /// and not blank, then `KDE_FULL_SESSION` and `GNOME_DESKTOP_SESSION_ID`. An empty variable counts as unset.
+    /// `ubuntu:GNOME` and `Budgie:GNOME` count as GNOME.
+    pub fn from_vars(var: &dyn Fn(&str) -> Option<String>) -> DesktopKind {
+        // A compositor's own socket variable names it even when the desktop variables are missing.
+        let set = |k: &str| var(k).is_some_and(|v| !v.is_empty());
+        if ["SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"].into_iter().any(set) {
+            return DesktopKind::Tiling;
+        }
+        for key in ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"] {
+            let Some(v) = var(key).map(|v| v.to_ascii_lowercase()).filter(|v| !v.trim().is_empty()) else { continue };
+            if v.split(':').map(str::trim).any(|entry| TILING.contains(&entry)) {
+                return DesktopKind::Tiling;
+            }
+            return if v.contains("gnome") {
+                DesktopKind::Gnome
+            } else if v.contains("kde") || v.contains("plasma") {
+                DesktopKind::Kde
+            } else {
+                DesktopKind::Other
+            };
+        }
+        if set("KDE_FULL_SESSION") {
+            DesktopKind::Kde
+        } else if set("GNOME_DESKTOP_SESSION_ID") {
+            DesktopKind::Gnome
+        } else {
+            DesktopKind::Other
+        }
+    }
+}
+
 /// What a double click on a title bar does (macOS: System Settings).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -410,4 +447,30 @@ pub fn configure_event_loop<T: 'static>(builder: &mut winit::event_loop::EventLo
         builder.with_x11();
     }
     let _ = (builder, automated, prefer_x11);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DesktopKind;
+
+    #[test]
+    fn the_environment_names_the_desktop_kind() {
+        let sessions: [(&[(&str, &str)], DesktopKind); 11] = [
+            (&[], DesktopKind::Other),
+            (&[("KDE_FULL_SESSION", ""), ("GNOME_DESKTOP_SESSION_ID", "")], DesktopKind::Other),
+            (&[("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")], DesktopKind::Gnome),
+            (&[("XDG_CURRENT_DESKTOP", "KDE")], DesktopKind::Kde),
+            (&[("XDG_CURRENT_DESKTOP", "niri")], DesktopKind::Tiling),
+            (&[("XDG_CURRENT_DESKTOP", "X-Cinnamon"), ("GNOME_DESKTOP_SESSION_ID", "x")], DesktopKind::Other),
+            (&[("XDG_CURRENT_DESKTOP", " "), ("DESKTOP_SESSION", "plasma")], DesktopKind::Kde),
+            (&[("XDG_CURRENT_DESKTOP", "GNOME"), ("NIRI_SOCKET", "/run/niri.sock")], DesktopKind::Tiling),
+            (&[("XDG_CURRENT_DESKTOP", "GNOME"), ("NIRI_SOCKET", "")], DesktopKind::Gnome),
+            (&[("KDE_FULL_SESSION", "true"), ("GNOME_DESKTOP_SESSION_ID", "x")], DesktopKind::Kde),
+            (&[("GNOME_DESKTOP_SESSION_ID", "x")], DesktopKind::Gnome),
+        ];
+        for (vars, kind) in sessions {
+            let var = |name: &str| vars.iter().find(|(key, _)| *key == name).map(|(_, value)| (*value).to_owned());
+            assert_eq!(DesktopKind::from_vars(&var), kind, "{vars:?}");
+        }
+    }
 }

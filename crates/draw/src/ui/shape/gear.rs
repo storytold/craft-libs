@@ -1,4 +1,4 @@
-//! [`BoxConstraintsPopover`]: the Rectangle and Ellipse tools' gear.
+//! [`BoxConstraintsPopover`]: the Rectangle, Ellipse and Triangle tools' gear.
 
 use std::sync::Arc;
 
@@ -22,12 +22,14 @@ use egui::{Response, Ui};
 
 /// A Shape tool's gear: a button that opens the box constraints of a drag. The popover holds the radios
 /// Unconstrained, Square, Fixed Size and Proportional, each size's W and H beside its radio and enabled only while it
-/// is chosen, and the From Center check box. Fixed Size takes whole pixels (0 to 300,000), Proportional up to three
+/// is chosen, and the From Center check box. The tool's [`kind`](Self::kind) words it: the Rectangle's (the default)
+/// as above, the Triangle's with Equilateral in Square's place and its Proportional fields empty while they are
+/// greyed (storytold/photocraft#13361). Fixed Size takes whole pixels (0 to 300,000), Proportional up to three
 /// decimals (0 to 99,999); an emptied field is `None`, which draws as Unconstrained, and a value typed past its range
 /// is clamped and reported once in [`BoxConstraintsOutput::out_of_range`]. Escape closes it and keeps the values. Its
 /// `open` flag is read and written through the binding, so give it `Bind::bound`.
 ///
-/// The tool's [`kind`](Self::kind) words the Square radio: the Ellipse's reads Circle. A host that draws its paths with
+/// The Ellipse's Square radio reads Circle. A host that draws its paths with
 /// the Path Options gives them to [`path_options`](Self::path_options), and the popover then leads with their Thickness
 /// and Color.
 #[must_use = "show the popover with `show`"]
@@ -144,14 +146,21 @@ impl Body<'_> {
         self.out_of_range = None;
         let (words, units, ppi, value) = (self.words, self.units, self.pixels_per_inch, self.value);
         let chosen = value.constraint;
-        let square = if self.kind == ShapeKind::Ellipse { &words.circle } else { &words.square };
+        // The Triangle's Proportional fields are empty while greyed out and show the ratio once it is chosen.
+        let ratio_shown = self.kind != ShapeKind::Triangle || chosen == BoxConstraint::Proportional;
+        let shown_ratio = |part: Option<f64>| part.filter(|_| ratio_shown);
+        let square = match self.kind {
+            ShapeKind::Triangle => &words.equilateral,
+            ShapeKind::Ellipse => &words.circle,
+            _ => &words.square,
+        };
         let fixed = [
             NumberCell::whole_pixels(units, ppi, "fixed-width", &words.fixed_width, value.fixed.0, BoxConstraints::FIXED),
             NumberCell::whole_pixels(units, ppi, "fixed-height", &words.fixed_height, value.fixed.1, BoxConstraints::FIXED),
         ];
         let ratio = [
-            NumberCell::plain(units, None, RATIO_DECIMALS, "ratio-width", &words.ratio_width, value.ratio.0, BoxConstraints::RATIO),
-            NumberCell::plain(units, None, RATIO_DECIMALS, "ratio-height", &words.ratio_height, value.ratio.1, BoxConstraints::RATIO),
+            NumberCell::plain(units, None, RATIO_DECIMALS, "ratio-width", &words.ratio_width, shown_ratio(value.ratio.0), BoxConstraints::RATIO),
+            NumberCell::plain(units, None, RATIO_DECIMALS, "ratio-height", &words.ratio_height, shown_ratio(value.ratio.1), BoxConstraints::RATIO),
         ];
         let (mut fixed_edits, mut ratio_edits) = (Pair::default(), Pair::default());
         let group = RadioGroup::new(words.shape_options.clone(), Bind::given(chosen)).show(ui, |ui, _| {

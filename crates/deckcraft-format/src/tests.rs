@@ -167,6 +167,22 @@ fn a_member_that_inflates_past_its_declared_size_stops_at_the_limit() {
 }
 
 #[test]
+fn a_deflated_member_without_data_is_empty() {
+    let name = media_entry(1);
+    let bytes = craft_zip::deflated_entry_without_data_sample(&name, 0);
+    let mut p = Package::open(&bytes).unwrap();
+    assert_eq!(p.read_max(&name, 0).unwrap(), b"");
+    let mut left = 30;
+    assert_eq!(p.read_charged(&name, &mut left).unwrap(), b"");
+    assert_eq!(left, 30);
+
+    // A checksum that is not the one of no bytes.
+    let bytes = craft_zip::deflated_entry_without_data_sample(&name, 1);
+    let err = Package::open(&bytes).unwrap().read(&name).unwrap_err();
+    assert!(matches!(err, FormatError::Damaged(ref m) if m.starts_with("media/1: ")), "{err}");
+}
+
+#[test]
 fn corrupt_members_are_charged_for_what_they_inflated() {
     let a = b"PICTURE-AAAAAAAAAAAA";
     let b = b"PICTURE-BBBBBBBBBBBB";

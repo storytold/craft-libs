@@ -1,6 +1,7 @@
 use craft_image_codecs::{ChannelLayout, CodecError, Format, Image, caps, decode, decode_as, detect, encode, from_extension};
 
-const SAMPLE: &[u8] = br#"/* XPM */
+/// An icon of 2 x 2 pixels in red, green and transparent. The key of a transparent pixel is a space.
+pub const SAMPLE: &[u8] = br#"/* XPM */
 static char *icon[] = {
 "2 2 3 1",
 ". c #ff0000",

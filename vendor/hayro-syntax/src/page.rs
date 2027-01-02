@@ -811,7 +811,7 @@ impl<'a> Resources<'a> {
     // PdfCraft patch: ISO 32000-2, 7.8.3 and Table 93 require the page origin.
     pub fn for_form(resources: Option<Dict<'a>>, parent: Self) -> Self {
         let properties =
-            resources.as_ref().map_or_else(|| parent.page_properties.clone(), |dict| dict.get::<Dict<'_>>(PROPERTIES).unwrap_or_default());
+            resources.as_ref().map_or_else(|| parent.page_properties.clone(), |dict| dict.get_shared::<Dict<'_>>(PROPERTIES).unwrap_or_default());
         let mut result = Self::from_parent(resources.unwrap_or_default(), parent);
         result.properties = properties;
         result
@@ -819,13 +819,15 @@ impl<'a> Resources<'a> {
 
     /// Create a new `Resources` object.
     pub(crate) fn new(resources: Dict<'a>, parent: Option<Self>, ctx: &ReaderContext<'a>) -> Self {
-        let ext_g_states = resources.get::<Dict<'_>>(EXT_G_STATE).unwrap_or_default();
-        let fonts = resources.get::<Dict<'_>>(FONT).unwrap_or_default();
-        let color_spaces = resources.get::<Dict<'_>>(COLORSPACE).unwrap_or_default();
-        let x_objects = resources.get::<Dict<'_>>(XOBJECT).unwrap_or_default();
-        let patterns = resources.get::<Dict<'_>>(PATTERN).unwrap_or_default();
-        let shadings = resources.get::<Dict<'_>>(SHADING).unwrap_or_default();
-        let properties = resources.get::<Dict<'_>>(PROPERTIES).unwrap_or_default();
+        // Craft patch (shared resources): a form can share a category with the page it is on.
+        let category = |key: &[u8]| resources.get_shared::<Dict<'_>>(key).unwrap_or_default();
+        let ext_g_states = category(EXT_G_STATE);
+        let fonts = category(FONT);
+        let color_spaces = category(COLORSPACE);
+        let x_objects = category(XOBJECT);
+        let patterns = category(PATTERN);
+        let shadings = category(SHADING);
+        let properties = category(PROPERTIES);
 
         // PdfCraft patch: generic child resources retain the page origin.
         let page_properties = parent.as_ref().map_or_else(|| properties.clone(), |parent| parent.page_properties.clone());
@@ -846,7 +848,8 @@ impl<'a> Resources<'a> {
     }
 
     fn get_resource<T: ObjectLike<'a>>(&self, name: &Name<'_>, dict: &Dict<'a>) -> Option<T> {
-        dict.get::<T>(name.deref())
+        // Craft patch (shared resources): a font or graphics state can have the name `Resources`.
+        dict.get_recorded::<T>(name.deref())
     }
 
     /// Get the parent in the resource, chain, if available.
@@ -1183,8 +1186,11 @@ mod page_tree_tests {
 #[cfg(test)]
 mod resources_scope_tests {
     use super::Resources;
-    use crate::object::{Dict, FromBytes, Name};
+    use crate::Pdf;
+    use crate::object::dict::keys::{BASE_FONT, RESOURCES};
+    use crate::object::{Dict, FromBytes, Name, Object};
     use crate::reader::ReaderContext;
+    use core::fmt::Write;
 
     #[test]
     fn explicit_scope_replaces_all_categories_and_absence_inherits() {
@@ -1202,6 +1208,143 @@ mod resources_scope_tests {
             assert!(own.get_ext_g_state(&state).is_none(), "nor another missing resource category");
             assert!(own.parent().is_none());
         }
+    }
+
+    /// A PDF whose page (3) has the entries `page` and whose page tree (2) has the entries `tree`.
+    /// `objects` are each the number, the generation as written in the file, and the body. Without
+    /// `table` the file has no cross-reference table, so it is read by scanning it.
+    fn pdf(page: &str, tree: &str, objects: &[(usize, &str, String)], table: bool) -> Pdf {
+        let mut all = vec![
+            (1, "0", "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+            (2, "0", format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {tree} >>")),
+            (3, "0", format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] {page} >>")),
+        ];
+        all.extend_from_slice(objects);
+        let mut data = String::from("%PDF-1.7\n");
+        let mut entries = String::new();
+        for (number, generation, body) in &all {
+            writeln!(entries, "{number} 1\n{:010} 00000 n ", data.len()).unwrap();
+            writeln!(data, "{number} {generation} obj\n{body}\nendobj").unwrap();
+        }
+        if table {
+            let xref = data.len();
+            write!(data, "xref\n0 1\n0000000000 65535 f \n{entries}trailer\n<< /Size 20 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF").unwrap();
+        } else {
+            data.push_str("trailer\n<< /Size 20 /Root 1 0 R >>\n");
+        }
+        Pdf::new(data.into_bytes()).unwrap()
+    }
+
+    /// A form XObject with the entries `entries`.
+    fn form(entries: &str) -> String {
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] {entries} /Length 0 >>\nstream\n\nendstream")
+    }
+
+    fn name(text: &[u8]) -> Name<'_> {
+        Name::from_bytes(text).unwrap()
+    }
+
+    /// Resource dictionary 5 names the forms 6 and 7, and form 6 names the dictionary again. Form 6
+    /// finds form 7 there, and it does not find itself. The dictionary is the page's or that of its
+    /// parent in the page tree, and it is named directly or through an object that holds a
+    /// reference. The file has a cross-reference table, or none, and then the generation in the
+    /// header of the dictionary can be one that no generation can be.
+    #[test]
+    fn a_form_finds_the_resources_it_shares_with_its_page() {
+        let shared = "/Resources 5 0 R";
+        let hop = "/Resources 8 0 R";
+        let past_the_range = "18446744073709551616";
+        for (page, tree, in_form, generation, table) in [
+            (shared, "", shared, "0", true),
+            ("", shared, shared, "0", true),
+            (hop, "", shared, "0", true),
+            (shared, "", hop, "0", true),
+            (shared, "", shared, "0", false),
+            (shared, "", shared, past_the_range, false),
+        ] {
+            let case = (page, tree, in_form, generation, table);
+            let objects = [
+                (5, generation, "<< /XObject << /F 6 0 R /G 7 0 R >> >>".to_string()),
+                (6, "0", form(in_form)),
+                (7, "0", form("")),
+                (8, "0", "5 0 R".to_string()),
+            ];
+            let pdf = pdf(page, tree, &objects, table);
+            let resources = pdf.pages()[0].resources().clone();
+            let outer = resources.get_x_object(&name(b"/F")).unwrap();
+            let inner = Resources::from_scope(outer.dict().get::<Dict<'_>>(RESOURCES), resources);
+            assert_eq!(inner.get_x_object(&name(b"/G")).map(|form| form.obj_id().obj_number), Some(7), "{case:?}");
+            assert!(inner.get_x_object(&name(b"/F")).is_none(), "the form does not find itself: {case:?}");
+        }
+    }
+
+    /// The page and its form have resource dictionaries of their own that name one dictionary for
+    /// each category. The form finds the entries of all seven there, and it does not find itself.
+    #[test]
+    fn a_form_finds_the_categories_it_shares_with_its_page() {
+        let categories = "/Resources << /XObject 5 0 R /Font 8 0 R /ExtGState 9 0 R /ColorSpace 10 0 R /Pattern 11 0 R /Shading 12 0 R /Properties 13 0 R >>";
+        let objects = [
+            (5, "0", "<< /F 6 0 R /G 7 0 R >>".to_string()),
+            (6, "0", form(categories)),
+            (7, "0", form("")),
+            (8, "0", "<< /A << /BaseFont /Courier >> >>".to_string()),
+            (9, "0", "<< /A << /CA 0.5 >> >>".to_string()),
+            (10, "0", "<< /A [/Pattern /DeviceRGB] >>".to_string()),
+            (11, "0", "<< /A << /PatternType 2 >> >>".to_string()),
+            (12, "0", "<< /A << /ShadingType 2 >> >>".to_string()),
+            (13, "0", "<< /A << /Type /OCG >> >>".to_string()),
+        ];
+        let pdf = pdf(categories, "", &objects, true);
+        let resources = pdf.pages()[0].resources().clone();
+        let outer = resources.get_x_object(&name(b"/F")).unwrap();
+        for inner in [
+            Resources::from_scope(outer.dict().get::<Dict<'_>>(RESOURCES), resources.clone()),
+            Resources::for_form(outer.dict().get::<Dict<'_>>(RESOURCES), Resources::from_scope(Some(Dict::default()), resources)),
+        ] {
+            let a = name(b"/A");
+            assert_eq!(inner.get_x_object(&name(b"/G")).map(|form| form.obj_id().obj_number), Some(7));
+            assert!(inner.get_x_object(&name(b"/F")).is_none(), "the form does not find itself");
+            assert_eq!(inner.get_font(&a).and_then(|font| font.get::<Name<'_>>(b"BaseFont")).as_deref(), Some(&b"Courier"[..]));
+            assert_eq!(inner.get_ext_g_state(&a).and_then(|state| state.get::<f32>(b"CA")), Some(0.5));
+            assert_eq!(inner.get_color_space(&a).and_then(Object::into_array).map(|space| space.iter::<Object<'_>>().count()), Some(2));
+            assert_eq!(inner.get_pattern(&a).and_then(Object::into_dict).and_then(|pattern| pattern.get::<i32>(b"PatternType")), Some(2));
+            assert_eq!(inner.get_shading(&a).and_then(Object::into_dict).and_then(|shading| shading.get::<i32>(b"ShadingType")), Some(2));
+            assert!(inner.properties.contains_key(b"A"));
+        }
+    }
+
+    /// A font that is named `Resources` in the `/Font` category does not find itself through the
+    /// resource dictionary it shares with the page.
+    #[test]
+    fn a_font_named_resources_does_not_find_itself() {
+        let objects = [
+            (5, "0", "<< /Font << /Resources 6 0 R /B << /BaseFont /Courier >> >> >>".to_string()),
+            (6, "0", "<< /Type /Font /Subtype /Type3 /Resources 5 0 R >>".to_string()),
+        ];
+        let pdf = pdf("/Resources 5 0 R", "", &objects, true);
+        let resources = pdf.pages()[0].resources().clone();
+        let font = resources.get_font(&name(b"/Resources")).unwrap();
+        let inner = Resources::from_scope(font.get::<Dict<'_>>(RESOURCES), resources);
+        let base = |font: Dict<'_>| font.get::<Name<'_>>(BASE_FONT).map(|name| name.to_vec());
+        assert_eq!(inner.get_font(&name(b"/B")).and_then(base).as_deref(), Some(&b"Courier"[..]));
+        assert!(inner.get_font(&name(b"/Resources")).is_none());
+    }
+
+    /// Font 6 names the page's `/Font` category, which names the font. The font finds the other
+    /// font there and not itself.
+    #[test]
+    fn a_font_does_not_find_itself_in_a_category_it_shares() {
+        let objects = [
+            (5, "0", "<< /T 6 0 R /B << /BaseFont /Courier >> >>".to_string()),
+            (6, "0", "<< /Type /Font /Subtype /Type3 /Resources << /Font 5 0 R >> >>".to_string()),
+        ];
+        let pdf = pdf("/Resources << /Font 5 0 R >>", "", &objects, true);
+        let resources = pdf.pages()[0].resources().clone();
+        let font = resources.get_font(&name(b"/T")).unwrap();
+        let inner = Resources::from_scope(font.get::<Dict<'_>>(RESOURCES), resources);
+        let base = |font: Dict<'_>| font.get::<Name<'_>>(BASE_FONT).map(|name| name.to_vec());
+        assert_eq!(inner.get_font(&name(b"/B")).and_then(base).as_deref(), Some(&b"Courier"[..]));
+        assert!(inner.get_font(&name(b"/T")).is_none());
     }
 }
 

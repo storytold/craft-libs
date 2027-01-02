@@ -10,7 +10,7 @@ use craft_font_manager::Catalog;
 #[cfg(feature = "font-picker")]
 use craft_font_manager::axes::{AxesButton, AxisSliders, OpticalSize};
 #[cfg(feature = "font-picker")]
-use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPickerSettings, FontScript, HostFontGroup, SampleText};
+use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPick, FontPickerSettings, FontScript, HostFontGroup, SampleText};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1085,6 +1085,13 @@ pub struct CharacterControlsOutput {
     pub style_picker: Option<egui::Id>,
     /// The family the pointer rested on in the open font list long enough for the app to load its preview.
     pub rested_family: Option<String>,
+    /// The key of the host's font row picked in this pass (only with `font-picker`).
+    /// Such a row is no family, so [`Self::edits`] has no edit for it.
+    pub host_picked: Option<String>,
+    /// How the font picker picked the family or the host row of this pass: a row of the open list, a typed name, or a
+    /// step of the closed field. `None` in a pass without such a pick.
+    #[cfg(feature = "font-picker")]
+    pub family_picked_by: Option<FontPick>,
     /// The colour swatch was clicked: the app opens its colour picker for this request (key [`COLOR_KEY`]) and sets
     /// the colour. Set for the one pass of the click.
     pub requests: HostRequests,
@@ -1386,7 +1393,9 @@ impl<'a> CharacterControls<'a> {
         let mut preview_size = Preview::Unchanged;
         let mut preview_face_style = Preview::Unchanged;
         let (mut size_picker, mut style_picker) = (None, None);
-        let mut rested_family = None;
+        let (mut rested_family, mut host_picked) = (None, None);
+        #[cfg(feature = "font-picker")]
+        let mut family_picked_by = None;
         let mut requests = HostRequests::new();
         let mut picker_id = None;
         let mut out_of_range: Option<RangeAlert> = None;
@@ -1410,6 +1419,11 @@ impl<'a> CharacterControls<'a> {
             preview_family = family.preview;
             preview_style = family.preview_style;
             rested_family = family.rested;
+            host_picked = family.host_picked;
+            #[cfg(feature = "font-picker")]
+            {
+                family_picked_by = family.picked_by;
+            }
             picker_id = family.picker;
             edits.extend(family.edits);
             let style = Field::new(words.style.clone()).side(hidden_side()).show(ui, |ui, _| {
@@ -1753,6 +1767,9 @@ impl<'a> CharacterControls<'a> {
             size_picker,
             style_picker,
             rested_family,
+            host_picked,
+            #[cfg(feature = "font-picker")]
+            family_picked_by,
             requests,
             picker: picker_id,
             out_of_range,

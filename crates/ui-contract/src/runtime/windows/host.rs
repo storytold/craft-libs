@@ -754,6 +754,15 @@ impl WindowHost {
         minimized(viewport) || owners_below(&self.ctx, viewport).into_iter().any(minimized)
     }
 
+    /// Whether `viewport`'s window shows on the desktop and takes the pointer there. A window that is hidden, minimized or
+    /// waits for its first paint does not, nor does one that passes the pointer to the windows behind it.
+    pub(super) fn takes_pointer(&self, viewport: ViewportId) -> bool {
+        let absent = PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| {
+            record.is_hidden() || record.awaiting_first_paint || record.hidden_by_app() || record.lets_pointer_through()
+        });
+        !absent.unwrap_or(false) && !self.is_minimized_with_owner(viewport)
+    }
+
     /// The app's open windows from the one at the back to the one in front, as the app's own order has them, without those
     /// that only show a layer of another.
     pub(super) fn back_to_front(&self) -> Vec<ViewportId> {
@@ -786,20 +795,13 @@ impl WindowHost {
 
     /// The shown windows under `point`, the topmost first.
     fn stacked_at(&self, point: DesktopPoint) -> Vec<ViewportId> {
+        let lifted = |viewport: ViewportId| PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.lifted) == Some(true);
         let under: Vec<ViewportId> = viewports::reported(&self.ctx)
             .into_iter()
-            .filter(|(viewport, _)| {
-                !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| {
-                    let hidden = record.is_hidden() || record.awaiting_first_paint || record.hidden_by_app();
-                    hidden || record.lifted || record.lets_pointer_through()
-                })
-                .unwrap_or(false)
-            })
             .filter_map(|(viewport, _)| self.facts(viewport).map(|facts| (viewport, facts)))
             .filter(|(viewport, facts)| {
                 let at = point.at_scale(self.place(*viewport).and_then(|place| place.scale));
-                // A window is minimized with the ones it is kept above.
-                !self.is_minimized_with_owner(*viewport) && facts.outer.unwrap_or(facts.inner).contains(at)
+                !lifted(*viewport) && self.takes_pointer(*viewport) && facts.outer.unwrap_or(facts.inner).contains(at)
             })
             .map(|(viewport, _)| viewport)
             .collect();

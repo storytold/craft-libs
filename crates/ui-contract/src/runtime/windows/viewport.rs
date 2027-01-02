@@ -1,6 +1,6 @@
 //! Viewport mounts: opening a mount's OS viewport and its close requests.
 
-use super::host::{monitors, scale_of};
+use super::host::{WindowHost, monitors, scale_of};
 use super::native::{WindowAction, act, fill_corners, keep_borderless, native_of, restack, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{SeeThrough, app_id, base_shell, os_of, refresh, see_through, shell_of, window_icon, window_info};
@@ -13,6 +13,7 @@ use craft_behavior::Monitor;
 use craft_behavior::placement::{Defaults, Placement, monitor_of, place};
 use craft_host::target::{Backend, Os, WindowChrome, WindowKind};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportId};
+use smallvec::SmallVec;
 
 /// What a viewport mount asks for.
 pub(crate) struct ViewportOpen<'a> {
@@ -1096,7 +1097,27 @@ pub(crate) fn place_popup(ctx: &Context, id: Id, rect: Rect) {
 
 /// The window the popup window `viewport` was opened from; `None` for any other window.
 pub(crate) fn popup_opener(ctx: &Context, viewport: ViewportId) -> Option<ViewportId> {
-    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.opener.filter(|_| !record.lifted && record.marks.is_none())).flatten()
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.popup_opener()).flatten()
+}
+
+/// Whether a popup window opened from `viewport`'s window, or from one of its popups, shows at the point `at` of that
+/// window. Such a popup lies over the window, whichever of them has the focus. One that does not show or passes the pointer
+/// to the windows behind it (a tooltip's) does not count ([`WindowHost::takes_pointer`]), nor does one without a reported
+/// place: a popup in its first pass, and every popup where the platform reports no window places (Wayland).
+pub(crate) fn under_popup(ctx: &Context, viewport: ViewportId, at: Pos2) -> bool {
+    // The open popup windows, each with the window it was opened from.
+    let mut popups: SmallVec<[(ViewportId, ViewportId); 4]> = SmallVec::new();
+    PerViewport::<Record>::each_viewport(ctx, |window, record| popups.extend(record.popup_opener().map(|opener| (window, opener))));
+    if popups.is_empty() {
+        return false;
+    }
+    let host = WindowHost::of(ctx);
+    let Some(point) = host.place(viewport).map(|place| place.to_desktop(at)) else { return false };
+    let opener_of = |window: ViewportId| popups.iter().find(|(popup, _)| *popup == window).map(|(_, opener)| *opener);
+    let opened_here =
+        |popup: ViewportId| std::iter::successors(opener_of(popup), |window| opener_of(*window)).take(popups.len()).any(|window| window == viewport);
+    let lies_there = |popup: ViewportId| host.place(popup).is_some_and(|place| place.inside(point).is_some());
+    popups.iter().any(|&(popup, _)| opened_here(popup) && lies_there(popup) && host.takes_pointer(popup))
 }
 
 /// Keeps the OS focus in the running viewport, the opener of the popup window of layer `id`, which opened without it: the
