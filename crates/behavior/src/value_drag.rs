@@ -1,5 +1,6 @@
 //! `ValueDrag`: the drag maths of sliders, dials, scrubbing number fields and rulers, written once (8.7).
 
+use crate::codec::decimals_for_step;
 use crate::flow::Axis;
 use crate::press::{PressPhase, PressState};
 use emath::Pos2;
@@ -43,6 +44,11 @@ impl DragModifiers {
     pub const fn new(fine: Option<DragModifier>, coarse: Option<DragModifier>) -> Self {
         Self { fine, coarse }
     }
+
+    /// The same bindings with no fine one, for a drag whose value shows no finer step.
+    pub const fn without_fine(self) -> Self {
+        Self { fine: None, coarse: self.coarse }
+    }
 }
 
 impl Default for DragModifiers {
@@ -60,6 +66,17 @@ enum Mapping {
     Relative { rate: f64, both_axes: bool },
 }
 
+/// How travel in value units changes the value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    /// The value moves with every bit of the travel.
+    Even,
+    /// One `step` for each [`STEP_TRAVEL`] points, rounded to the step's decimals unless `keeps_decimals`.
+    Steps { step: f64, keeps_decimals: bool },
+    /// Twice the value for each [`DOUBLE_TRAVEL`] points, in whole numbers.
+    Doubles,
+}
+
 /// Turns a press into a value. Components set it as data and call [`ValueDrag::value`] in `update`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValueDrag {
@@ -70,10 +87,21 @@ pub struct ValueDrag {
     fine: f64,
     coarse: Option<f64>,
     modifiers: DragModifiers,
+    change: Change,
 }
 
 /// The factor Alt (Option) applies to travel when a drag sets none.
 const FINE: f64 = 0.1;
+/// The factor Shift applies to a stepped drag ([`ValueDrag::steps`]) that sets none.
+const COARSE_STEPS: f64 = 10.0;
+/// The points of travel that make one step of a [`ValueDrag::steps`] drag.
+const STEP_TRAVEL: f64 = 2.0;
+/// The points of travel that double the value of a [`ValueDrag::doubles`] drag.
+const DOUBLE_TRAVEL: f64 = 100.0;
+/// The part of a step by which travel may fall short of it and still count: the noise of `f32` positions.
+const TRAVEL_NOISE: f64 = 1e-3;
+/// The decimals a stepped drag that keeps the value's own rounds to at least: few enough to drop the noise of a sum.
+const KEPT_DECIMALS: usize = 9;
 
 impl ValueDrag {
     /// The value follows the pointer on `track`: `range.start()` at `track.start`, `range.end()` at `track.end`.
@@ -88,6 +116,7 @@ impl ValueDrag {
             fine: FINE,
             coarse: None,
             modifiers: DragModifiers::default(),
+            change: Change::Even,
         }
     }
 
@@ -101,7 +130,39 @@ impl ValueDrag {
             fine: FINE,
             coarse: None,
             modifiers: DragModifiers::default(),
+            change: Change::Even,
         }
+    }
+
+    /// The value changes by one `step` for each 2 points of travel from the press, by ten with Shift and by a tenth with
+    /// Alt (Option). Results are rounded to the decimals of the step (of the tenth with Alt), so by 1 a drag from 12.4
+    /// goes to 13; [`keeps_decimals`](Self::keeps_decimals) turns that off. Where the pointer goes back to the press the
+    /// drag gives its start again. At an end of the range the value stops, and it moves back as soon as the pointer turns
+    /// round. A start outside the range stays until the pointer moves towards the range.
+    pub fn steps(step: f64, range: RangeInclusive<f64>) -> Self {
+        ValueDrag { change: Change::Steps { step, keeps_decimals: false }, ..ValueDrag::relative(1.0, range) }.coarse(COARSE_STEPS)
+    }
+
+    /// The value doubles for each 100 points the pointer travels to the right and upwards, and halves the other way, in
+    /// whole numbers: a zoom in percent. Modifiers change nothing. It stops at the ends of the range as
+    /// [`steps`](Self::steps) does. A value that is not positive once it is in the range stays as it is.
+    pub fn doubles(range: RangeInclusive<f64>) -> Self {
+        ValueDrag { change: Change::Doubles, ..ValueDrag::relative(1.0, range) }.both_axes(true).modifiers(DragModifiers::new(None, None))
+    }
+
+    /// Whether the steps of a [`steps`](Self::steps) drag are added to the value as it is: by 1, 665.5 goes to 666.5. Any
+    /// other drag ignores it.
+    pub const fn keeps_decimals(mut self, on: bool) -> Self {
+        if let Change::Steps { keeps_decimals, .. } = &mut self.change {
+            *keeps_decimals = on;
+        }
+        self
+    }
+
+    /// Whether the drag goes in steps ([`steps`](Self::steps)) or doubles the value ([`doubles`](Self::doubles)): it can
+    /// run without a change, and then gives exactly its start.
+    pub const fn is_stepped(&self) -> bool {
+        !matches!(self.change, Change::Even)
     }
 
     /// The axis the pointer travels on; the default is horizontal.
@@ -159,7 +220,7 @@ impl ValueDrag {
     /// value when the drag began. Horizontal travel mirrors when `rtl`.
     pub fn value(&self, start: f64, press: &PressState, rtl: bool) -> Option<f64> {
         let (travel, factor) = self.travel(press, rtl)?;
-        Some(self.fit(Segment::first(self, start, factor, rtl, press).value_at(travel)))
+        Some(self.reach(Segment::first(self, start, factor, rtl, press), travel).0)
     }
 
     /// [`ValueDrag::value`] where a fine or coarse modifier pressed or released mid-drag scales only the
@@ -167,19 +228,58 @@ impl ValueDrag {
     /// `segments` carries the drag's segments from pass to pass; start each drag with a fresh one.
     pub fn value_segmented(&self, start: f64, press: &PressState, rtl: bool, segments: &mut DragSegments) -> Option<f64> {
         let (travel, factor) = self.travel(press, rtl)?;
-        Some(self.fit(self.segment(start, press, rtl, travel, factor, segments)))
+        Some(self.segment(start, press, rtl, travel, factor, segments))
     }
 
-    /// Moves `segments` on to `travel` at `factor` and gives the value there, before it is kept in the range.
+    /// Moves `segments` on to `travel` at `factor` and gives the value there, kept in the range.
     fn segment(&self, start: f64, press: &PressState, rtl: bool, travel: f64, factor: f64, segments: &mut DragSegments) -> f64 {
-        let segment = match segments.segment {
+        let mut segment = match segments.segment {
             Some(segment) if segment.factor == factor => segment,
             // The factor changed since the last pass: the travel up to that pass keeps its factor.
-            Some(segment) => Segment { factor, travel: segments.last, value: segment.value_at(segments.last) },
+            Some(segment) => {
+                let value = if self.is_stepped() { self.reach(segment, segments.last).0 } else { segment.value_at(segments.last) };
+                Segment { factor, travel: segments.last, value }
+            }
             None => Segment::first(self, start, factor, rtl, press),
         };
+        let (value, past_end) = self.reach(segment, travel);
+        if past_end {
+            // Travel past an end of the range counts for nothing, so the value turns where the pointer does.
+            segment = Segment { factor, travel, value };
+        }
         *segments = DragSegments { segment: Some(segment), last: travel };
-        segment.value_at(travel)
+        value
+    }
+
+    /// The value of `segment` at `travel`, kept in the range, and whether a stepped drag would have left the range there.
+    fn reach(&self, segment: Segment, travel: f64) -> (f64, bool) {
+        if self.change == Change::Even {
+            return (self.fit(segment.value_at(travel)), false);
+        }
+        let (from, travel) = (segment.value, travel - segment.travel);
+        let base = self.fit(from);
+        let next = match self.change {
+            Change::Steps { step, keeps_decimals } => {
+                let steps = (travel.abs() / STEP_TRAVEL + TRAVEL_NOISE).floor().copysign(travel);
+                if steps == 0.0 {
+                    return (from, false);
+                }
+                // A coarse step has the decimals of the plain one.
+                let decimals = decimals_for_step(step * segment.factor.min(1.0));
+                let decimals = if keeps_decimals { decimals.max(KEPT_DECIMALS) } else { decimals };
+                rounded(base + steps * step * segment.factor, decimals)
+            }
+            _ if base > 0.0 => {
+                let next = (base * (travel / DOUBLE_TRAVEL).exp2()).round();
+                // Travel too short to reach the next whole number leaves a fraction alone.
+                if next == base.round() { base } else { next }
+            }
+            _ => base,
+        };
+        let fits = self.fit(next);
+        // A start outside the range does not jump to its end on travel away from the range.
+        let value = if fits == base { from } else { fits };
+        (value, fits != next)
     }
 
     /// The segments a drag begins with when it starts ([`PressPhase::DragStart`]): the travel up to there at the
@@ -330,6 +430,14 @@ impl DragSegments {
     }
 }
 
+/// `value` rounded to `decimals`, or as it is when it is too large to round.
+fn rounded(value: f64, decimals: usize) -> f64 {
+    let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(i32::MAX));
+    let rounded = (value * scale).round() / scale;
+    // No negative zero.
+    if rounded.is_finite() { rounded + 0.0 } else { value }
+}
+
 /// `value` moved by whole periods into `low..low + period`, as a wrapping slider or dial holds it. A period that is
 /// not finite and positive leaves the value as it is.
 pub fn wrap_value(value: f64, low: f64, period: f64) -> f64 {
@@ -444,6 +552,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// One drag: its name, its maths and its start, then where the pointer is in turn, with the modifiers held there, and
+    /// the value the drag gives.
+    type Row<'a> = (&'a str, ValueDrag, f64, &'a [(f32, Mods, f64)]);
+
+    #[test]
+    fn a_stepped_drag_counts_steps_from_the_press_and_turns_at_the_ends() {
+        let plain = Mods::NONE;
+        let steps = |step: f64, range: RangeInclusive<f64>| ValueDrag::steps(step, range);
+        let open = || steps(1.0, 0.0..=200.0);
+        let rows: &[Row<'_>] = &[
+            (
+                "whole steps from a fraction, and the start again at the press",
+                open(),
+                123.46,
+                &[(1.9, plain, 123.46), (2.0, plain, 124.0), (5.0, plain, 125.0), (-40.0, plain, 103.0), (0.0, plain, 123.46)],
+            ),
+            ("a tenth with Alt", open(), 123.46, &[(5.0, Mods::ALT, 123.7)]),
+            ("the decimals stay", open().keeps_decimals(true), 120.5, &[(5.0, plain, 122.5)]),
+            ("sixteenths", steps(0.0625, 0.0..=10.0), 1.0, &[(6.0, plain, 1.1875), (-2.0, plain, 0.9375)]),
+            ("no sum of rounding errors", steps(0.1, 0.0..=10.0), 0.3, &[(6.0, plain, 0.6), (14.0, plain, 1.0)]),
+            (
+                "a modifier counts from where it goes down or up",
+                open(),
+                10.0,
+                &[(4.0, plain, 12.0), (4.0, Mods::SHIFT, 12.0), (8.0, Mods::SHIFT, 32.0), (8.0, plain, 32.0), (6.0, plain, 31.0)],
+            ),
+            (
+                "no fine step without its binding",
+                open().modifiers(DragModifiers::default().without_fine()),
+                10.0,
+                &[(4.0, Mods::ALT, 12.0), (8.0, Mods::SHIFT, 32.0)],
+            ),
+            ("it turns at an end at once", steps(1.0, 0.0..=20.0), 18.0, &[(40.0, plain, 20.0), (60.0, plain, 20.0), (58.0, plain, 19.0)]),
+            ("equal ends", steps(1.0, 5.0..=5.0), 5.0, &[(20.0, plain, 5.0), (-20.0, plain, 5.0)]),
+            ("a start outside moves only inwards", steps(1.0, 0.0..=100.0), 250.0, &[(10.0, plain, 250.0), (8.0, plain, 99.0)]),
+            (
+                "twice the value for each 100 points",
+                ValueDrag::doubles(1.0..=6400.0),
+                30.574,
+                &[(1.0, plain, 30.574), (100.0, Mods::SHIFT, 61.0), (-100.0, plain, 15.0), (0.0, plain, 30.574)],
+            ),
+            ("doubling turns at an end at once", ValueDrag::doubles(1.0..=6400.0), 5000.0, &[(300.0, plain, 6400.0), (200.0, plain, 3200.0)]),
+            ("nothing to double", ValueDrag::doubles(0.0..=100.0), 0.0, &[(200.0, plain, 0.0)]),
+        ];
+        for (name, drag_of, start, path) in rows {
+            for rtl in [false, true] {
+                let mut segments = DragSegments::default();
+                for &(x, mods, expected) in *path {
+                    let to = pos2(if rtl { -x } else { x }, 0.0);
+                    let at = drag_of.value_segmented(*start, &drag(Pos2::ZERO, to, mods), rtl, &mut segments);
+                    assert_eq!(at, Some(expected), "{name}: {x} points, right to left: {rtl}");
+                }
+            }
+        }
+        let up = drag(Pos2::ZERO, pos2(0.0, -100.0), plain);
+        assert_eq!(ValueDrag::doubles(1.0..=6400.0).value(50.0, &up, true), Some(100.0), "up grows in either direction");
     }
 
     #[test]
