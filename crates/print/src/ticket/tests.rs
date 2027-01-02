@@ -922,7 +922,7 @@ fn without_the_rewrites_a_colour_job_is_noted_not_refused() {
     assert_eq!(unconverted_colour(&no_colour_option, &gray, false, Offered::default()).unwrap(), Some(GreyNote::ColorPages));
     // The refusal itself is the build's: the same colour ticket for a grayscale job is accepted
     // without the rewrites and refused with them, whatever the driver offers.
-    assert!(verify_job_options_for(&color, &gray, 1, Offered::default(), false).is_ok(), "without the rewrites it prints");
+    verify_job_options_for(&color, &gray, 1, Offered::default(), false).unwrap();
     assert!(verify_job_options_for(&color, &gray, 1, Offered::default(), true).is_err(), "with the rewrites it is refused");
     // The receipt says the pages stayed in colour; a job with nothing to say adds nothing.
     assert!(GreyNote::ColorPages.receipt().contains("in color"));
