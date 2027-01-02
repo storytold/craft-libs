@@ -12,8 +12,8 @@ use egui::{Response, Ui};
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-/// A flyout button over the screen modes of the shell's set, with `mode` marked: a click, Enter or Space cycles; a
-/// pointer Shift+click cycles backwards. A hold, a drag away or a right click lists the modes without cycling, each with
+/// A flyout button over the screen modes of the shell's set, with `mode` marked: a click, Enter or Space cycles and a
+/// pointer Shift+click cycles backwards; a hold, a drag away or a right click lists the modes without cycling, each with
 /// its icon and the key of the Cycle command. The face shows the icon of `mode` with the Cycle command's name and
 /// tooltip, and the accessible value names `mode`; disabled while Cycle is disabled.
 #[must_use = "show the button with `show`"]
