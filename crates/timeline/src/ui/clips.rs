@@ -2009,7 +2009,8 @@ impl<'a> ClipLane<'a> {
                 events.line = line.edit.map(|edit| (owner, edit));
             }
             // An adding tool's click on a clip's body that its line's parts left to the clip adds a key there, at the
-            // top level on the name band above the line, as production's click anywhere on an automation clip did.
+            // top level on the name band above the line, as production's click anywhere on an automation clip did. Where
+            // a key already stands at that time the click adds nothing.
             if events.line.is_none()
                 && self.tool.adds_keys()
                 && let LineOwner::Clip(clip) = owner
@@ -2018,7 +2019,7 @@ impl<'a> ClipLane<'a> {
                 && start.button == PointerButton::Primary
                 && cx.part_presses(CLIP.at(clip.0)) < 2
             {
-                events.line = Some((owner, value_line.add_at(axis, start.origin)));
+                events.line = value_line.add_at(axis, start.origin).map(|edit| (owner, edit));
             }
             if events.line_select.is_none() {
                 events.line_select = line.select.map(|change| (owner, change));
