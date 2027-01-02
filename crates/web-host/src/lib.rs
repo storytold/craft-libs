@@ -6,7 +6,7 @@
 //!
 //! | Kind | Direction | Fields |
 //! |---|---|---|
-//! | `ready` | app → host | `version`, `appVersion?`, `file?` (`true`: it reads a `File`/`Blob` in slices) |
+//! | `ready` | app → host | `version`, `appVersion?`, `file?` (`true`: it reads a `File`/`Blob` in slices), `chrome?` (the [`ChromeValue`]s it honours) |
 //! | `host` | host → app | `version`, `handoff?` (`true`: the host routes hand-offs), `export?` (`true`: it saves copies separately) |
 //! | `open` | host → app | `name?`, and `bytes` or `file` + `size` |
 //! | `attach-pdf` | host → app | `name`, `bytes`, `page` (from 1), `insertion` (`[x, y, z]`), `width`, `height` in drawing units |
@@ -55,6 +55,9 @@
 //! the page through that bridge when one hosts the app, and whose copies (Save a Copy, Export) and other non-Save intents go
 //! to it only when the host advertised `export` in its `host` message, and download otherwise.
 //! In page mode, each newly mounted canvas needs its own `host` reply with `export: true`.
+//!
+//! A host that owns the files can hide the app's title bar and File tab with `?chrome=none|notitlebar|nofiletab`
+//! or `data-chrome` on the canvas ([`Chrome`]); the app lists the values it honours in `ready`'s `chrome`.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -206,6 +209,93 @@ impl Mode {
             Some(Self::Page)
         } else {
             None
+        }
+    }
+}
+
+/// Which parts of its own frame the app draws, so a host that owns the file can hide its Open and Save As.
+/// Ctrl/Cmd+S still saves to the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Chrome {
+    /// The app draws its title bar.
+    pub title_bar: bool,
+    /// The app draws its File tab. Without it, Backstage never opens and an open one closes.
+    pub file_tab: bool,
+}
+
+impl Default for Chrome {
+    fn default() -> Self {
+        Self::FULL
+    }
+}
+
+impl Chrome {
+    /// Everything drawn, as without `chrome`.
+    pub const FULL: Self = Self { title_bar: true, file_tab: true };
+
+    /// The chrome from the URL query's first known `chrome=` value, else the canvas's `data-chrome`.
+    /// Values are matched as written, not percent-decoded, like `?host=parent` in [`Mode::detect`].
+    pub fn detect(query: &str, data_chrome: Option<&str>) -> Self {
+        let from_query = Self::first_known_query_value(query);
+        from_query.or_else(|| data_chrome.and_then(ChromeValue::parse)).map_or(Self::FULL, ChromeValue::chrome)
+    }
+
+    /// The first `chrome=` value in the query that is a known value; unknown ones are skipped.
+    fn first_known_query_value(query: &str) -> Option<ChromeValue> {
+        let query = query.strip_prefix('?').unwrap_or(query);
+        query.split('&').filter_map(|pair| pair.strip_prefix("chrome=")).find_map(ChromeValue::parse)
+    }
+
+    /// The chrome for one `chrome` value. An unknown value keeps everything.
+    pub fn from_value(value: &str) -> Self {
+        ChromeValue::parse(value).map_or(Self::FULL, ChromeValue::chrome)
+    }
+}
+
+/// A `chrome` value. An app lists the ones it honours in `ready`, so a host knows whether it still
+/// has to cover the app's frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChromeValue {
+    /// `none`: no title bar and no File tab.
+    None,
+    /// `notitlebar`: no title bar.
+    NoTitleBar,
+    /// `nofiletab`: no File tab.
+    NoFileTab,
+}
+
+impl ChromeValue {
+    /// The three values GridCraft reads. It never grows, so an app passing it to `ready` names only
+    /// what it was written for.
+    pub const GRIDCRAFT: [Self; 3] = [Self::None, Self::NoTitleBar, Self::NoFileTab];
+
+    /// The value as it is written in the URL and in `ready`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::NoTitleBar => "notitlebar",
+            Self::NoFileTab => "nofiletab",
+        }
+    }
+
+    /// The value written as `value`, or `None` when it is not one.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "notitlebar" => Some(Self::NoTitleBar),
+            "nofiletab" => Some(Self::NoFileTab),
+            _ => None,
+        }
+    }
+
+    /// What the app draws for this value.
+    pub const fn chrome(self) -> Chrome {
+        match self {
+            Self::None => Chrome { title_bar: false, file_tab: false },
+            Self::NoTitleBar => Chrome { title_bar: false, file_tab: true },
+            Self::NoFileTab => Chrome { title_bar: true, file_tab: false },
         }
     }
 }
@@ -409,6 +499,36 @@ mod tests {
         }
         assert!(!SaveKind::Export.deliverable(false), "no advertised export: the copy downloads");
         assert!(SaveKind::Export.deliverable(true));
+    }
+
+    #[test]
+    fn chrome_takes_gridcraft_values_and_keeps_everything_otherwise() {
+        let none = Chrome { title_bar: false, file_tab: false };
+        assert_eq!(Chrome::detect("?chrome=none", None), none);
+        assert_eq!(Chrome::detect("host=parent&chrome=notitlebar", None), Chrome { title_bar: false, file_tab: true });
+        assert_eq!(Chrome::detect("?a=1&chrome=nofiletab&host=parent", None), Chrome { title_bar: true, file_tab: false });
+        for query in ["", "?", "?host=parent", "?chrome=", "?chrome=None", "?chrome=bogus", "?xchrome=none", "?chrome", "?chrome=n%6Fne"] {
+            assert_eq!(Chrome::detect(query, None), Chrome::FULL, "{query:?}");
+        }
+        assert_eq!(Chrome::default(), Chrome::FULL);
+        for value in ChromeValue::GRIDCRAFT {
+            assert_eq!(ChromeValue::parse(value.as_str()), Some(value));
+            assert_eq!(Chrome::from_value(value.as_str()), value.chrome());
+            assert_ne!(value.chrome(), Chrome::FULL, "{value:?}");
+        }
+        assert_eq!(ChromeValue::parse("NONE"), None);
+    }
+
+    #[test]
+    fn chrome_reads_the_first_known_query_value_then_the_canvas_attribute() {
+        assert_eq!(Chrome::detect("?chrome=nofiletab&chrome=none", None), ChromeValue::NoFileTab.chrome());
+        assert_eq!(Chrome::detect("?chrome=notitlebar", Some("none")), ChromeValue::NoTitleBar.chrome(), "the query wins");
+        assert_eq!(Chrome::detect("?chrome=bogus", Some("none")), ChromeValue::None.chrome(), "an unknown query value masks nothing");
+        assert_eq!(Chrome::detect("?chrome=bogus&chrome=none", None), ChromeValue::None.chrome(), "an unknown value is skipped");
+        assert_eq!(Chrome::detect("?chrome=bogus&chrome=notitlebar", Some("none")), ChromeValue::NoTitleBar.chrome());
+        assert_eq!(Chrome::detect("?host=parent", Some("none")), ChromeValue::None.chrome());
+        assert_eq!(Chrome::detect("", Some("notitlebar")), ChromeValue::NoTitleBar.chrome());
+        assert_eq!(Chrome::detect("", Some("")), Chrome::FULL);
     }
 
     #[test]

@@ -4,15 +4,15 @@ The host messages between a Craft app's web build and the page that hosts it, as
 
 The crate has three parts:
 
-- **The contract** (all targets): the message kinds and their `<app>:<kind>` types, the contract version, how the hosting mode is read from the URL and the canvas, and the clean-up of file names a host passes in. Pure, tested natively.
-- **The bridge** (`web`, wasm32 only): `Host::connect(app, canvas)` finds the host, `listen` hears its messages, and `post_ready`, `post_save`, `post_save_kind`, `post_dirty`, `post_failed` and `post_handoff` answer it. Only the same-origin parent window is heard and answered; with a parent on another origin the app runs as if unframed.
+- **The contract** (all targets): the message kinds and their `<app>:<kind>` types, the contract version, how the hosting mode and the app's frame (`chrome`) are read from the URL and the canvas, and the clean-up of file names a host passes in. Pure, tested natively.
+- **The bridge** (`web`, wasm32 only): `Host::connect(app, canvas)` finds the host, `listen` hears its messages, and `post_ready` (or `post_ready_honouring_chrome`), `post_save`, `post_save_kind`, `post_dirty`, `post_failed` and `post_handoff` answer it. Only the same-origin parent window is heard and answered; with a parent on another origin the app runs as if unframed.
 - **The file service** (`files`, wasm32 only, deprecated): `BrowserFiles::new(wake, max_read)` wraps `craft_platform::browser_files::BrowserFiles`, which holds its picks and saves (`Files::save`). It installs `page_saves_for` so Save and Save As post the bytes through the connection `Host::connect` made, and a copy does so only when the host advertised export; when no page takes a write, the browser picker or download handles it. New code uses the platform service directly.
 
 ## Messages
 
 | Kind | Direction | Fields | Meaning |
 |---|---|---|---|
-| `ready` | app → host | `version`, `appVersion?`, `file?` | the app can take a document; `file: true` means it reads a `File`/`Blob` in slices |
+| `ready` | app → host | `version`, `appVersion?`, `file?`, `chrome?` | the app can take a document; `file: true` means it reads a `File`/`Blob` in slices; `chrome` lists the frame values it honours (see below) |
 | `host` | host → app | `version`, `handoff?`, `export?` | `handoff: true` means the host routes hand-offs. `export: true` means it stores copies separately |
 | `open` | host → app | `name?`, and `bytes` or `file` + `size` | open a document as File › Open would |
 | `fonts` | host → app | `indexes` | font indexes the host supplies: each `{bytes}` or `{url, sha256}` |
@@ -54,6 +54,18 @@ Compatibility with the bridges shipped before this crate:
 - `size` beside `file` is for hosts and older bridges; this crate takes a `Blob`'s length from the `Blob` itself.
 - A page host may dispatch an event while the app's handler runs (a `saved` answering the `save` it just posted). The bridge holds it and calls the handler again once the running call returns, so messages arrive one at a time and in order.
 - `version` is `"1"`. The earlier bridges put the app's own release in it (`"0.14.0"`), so a host treats a `version` it doesn't know as `"1"`. The crate sends the release as `appVersion`.
+
+## The app's own frame
+
+A host that shows the file name and owns the files can ask the app to leave out its own title bar and File tab, so the app's Open or Save As cannot replace the file the host thinks is open (storytold/craft-libs#610). The values are GridCraft's, on the frame's URL (`?host=parent&chrome=none`) or, for a page that runs the app directly, as `data-chrome` on the canvas:
+
+| Value | The app leaves out |
+|---|---|
+| `none` | the title bar and the File tab |
+| `notitlebar` | the title bar |
+| `nofiletab` | the File tab |
+
+Without the File tab, the Backstage view doesn't open either, from a shortcut or a command, and one that is open closes. Ctrl/Cmd+S still saves to the host. The first query `chrome=` that is one of these values wins, matched as written, and unknown ones are skipped; when the query has none, the canvas attribute does. The app keeps its whole frame only when neither names one of these values. `web::chrome(canvas)` reads it as a `Chrome` (`title_bar`, `file_tab`); it holds with or without a host, as GridCraft's does. An app that draws its frame by it sends `ready` with `host.post_ready_honouring_chrome(version, reads_files, &ChromeValue::GRIDCRAFT)` (the three values above, a set that never grows), and `ready` carries `chrome: ["none", "notitlebar", "nofiletab"]`. An app that honours only some of them passes just those, and `chrome` lists just those. A host covers for any value a `ready` doesn't list, and a value added to the contract later counts only for the apps that name it.
 
 ## Use in an app's web shell
 
