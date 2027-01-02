@@ -220,3 +220,18 @@ fn a_folder_listing_with_files_skips_hidden_entries_and_counts_links_to_folders(
     assert_eq!(entries_of(cache.entries(Path::new("/e"), 10)).0, [("a.txt".to_string(), false)]);
     assert!(matches!(broken.entries(Path::new("/e"), 10), Entries::Failed(_)), "an unreadable folder fails, never panics");
 }
+
+// A moved Desktop is where `user-dirs.dirs` says, not `$HOME/Desktop` (wordcraft#9122: a save to "Desktop" landed in the empty default folder).
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn user_dirs_names_a_moved_desktop_and_ignores_switched_off_ones() {
+    use super::directories::user_dirs_folder;
+    let home = Path::new("/home/u");
+    let text =
+        "# comment\nXDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"\nXDG_MUSIC_DIR=\"/data/music\"\nXDG_PICTURES_DIR=\"$HOME/\"\nXDG_VIDEOS_DIR=\"$HOME\"\n";
+    assert_eq!(user_dirs_folder(text, home, StandardFolder::Desktop), Some(p("/home/u/Schreibtisch")));
+    assert_eq!(user_dirs_folder(text, home, StandardFolder::Music), Some(p("/data/music")));
+    assert_eq!(user_dirs_folder(text, home, StandardFolder::Pictures), None, "the home folder itself means off");
+    assert_eq!(user_dirs_folder(text, home, StandardFolder::Movies), None, "the home folder itself means off");
+    assert_eq!(user_dirs_folder(text, home, StandardFolder::Documents), None, "an unlisted folder keeps its default");
+}
