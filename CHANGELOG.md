@@ -333,6 +333,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With Keep Formants on, the formants follow the pitch while a shift comes in. Before, they moved by the whole shift at
   once, up to 10 ms ahead of the pitch.
 
+### craft-timeline: a drag just above the divider between the video and the audio tracks moves the divider
+
+- In the header of the track above the divider, usually V1, the lowest points now belong to the divider. Before, a press
+  more than two points above the line changed the track's height.
+- That track's height edge is right above the divider's grab area, in the header. Over the lane, a press close to the
+  divider goes to the lane. The height edges of the other tracks are as before.
+- Apps change nothing: the drag reports `TimelineEdit::Divider`, as a drag on the divider's line does.
+
 ### craft-draw: a new anchor is a corner when Alt is held with Space at the release
 
 - With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
