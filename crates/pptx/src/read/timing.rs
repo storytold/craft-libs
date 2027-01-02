@@ -1,7 +1,7 @@
 //! Slide transitions (`p:transition`) and animations (`p:timing`).
 
 use crate::anim::{AnimClass, AnimStart, Animation, BuildRole, TextBuild, Transition, build_filled, paragraph_build_roles};
-use crate::{Shape, ShapeKind, TextBody, find_shape, find_shape_mut};
+use crate::{Shape, ShapeId, ShapeKind, TextBody, find_shape, find_shape_mut};
 
 use super::shapes::IdCtx;
 use super::{Imp, Part, Src, dml};
@@ -71,8 +71,11 @@ struct At {
     offset: u32,
 }
 
+/// How deep effects are looked for: a `.ppt` timeline's 64 time node levels, three elements each.
+const MAX_EFFECT_DEPTH: usize = 200;
+
 fn collect<'a>(e: &'a El, at: At, groups: &mut usize, out: &mut Vec<Found<'a>>, depth: usize) {
-    if depth > 64 || out.len() > 10_000 {
+    if depth > MAX_EFFECT_DEPTH || out.len() > 10_000 {
         return;
     }
     for c in e.elements() {
@@ -107,7 +110,7 @@ fn collect<'a>(e: &'a El, at: At, groups: &mut usize, out: &mut Vec<Found<'a>>, 
 /// How long an effect holds back an After Previous one, as the show timeline counts it.
 fn span_ms(a: &Animation) -> u32 {
     let iterations = if a.repeat == u32::MAX || a.repeat <= 1 { 1 } else { a.repeat.min(1_000) };
-    a.duration_ms.saturating_mul(if a.auto_reverse { 2 } else { 1 }).saturating_mul(iterations)
+    crate::anim::played_ms(a).saturating_mul(if a.auto_reverse { 2 } else { 1 }).saturating_mul(iterations)
 }
 
 /// Start times (ms after the click) that the flat effect list plays at, effect after effect.
@@ -129,9 +132,9 @@ fn flat_starts(anims: &[&Animation]) -> Vec<u32> {
 /// PowerPoint places each effect at the delays of all its enclosing time nodes, so a file may list
 /// effects out of time order (a countdown written first, then effects at 5 s placed only by their
 /// parent's delay). The flat list only knows "after/with previous" plus the effect's own delay, so
-/// a click group listed out of time order, whose flat reading disagrees with the file, is sorted by
-/// start time and its starts and delays rewritten to land every effect where PowerPoint plays it.
-/// Every other group is left untouched.
+/// a click group whose flat reading disagrees with the file (listed out of time order, or held back
+/// by delays on the nodes around its effects) is sorted by start time and its starts and delays
+/// rewritten to land every effect where PowerPoint plays it. Every other group is left untouched.
 fn place_by_parent_delays(out: &mut [(Animation, u32, String, bool)], at: &[(Option<u32>, usize, u32)]) {
     let mut groups: Vec<Vec<usize>> = vec![];
     let mut slot: std::collections::HashMap<(Option<u32>, usize), usize> = std::collections::HashMap::new();
@@ -148,11 +151,7 @@ fn place_by_parent_delays(out: &mut [(Animation, u32, String, bool)], at: &[(Opt
             continue;
         }
         let abs: Vec<u32> = idx.iter().map(|&i| at[i].2.saturating_add(out[i].0.delay_ms)).collect();
-        // Only a file that lists effects out of time order needs this: files PowerPoint or DeckCraft
-        // save are in order, and their reading stays exactly as before.
-        if abs.is_sorted() {
-            continue;
-        }
+        // Files PowerPoint or DeckCraft save read the same flat: their reading stays as before.
         let flat = flat_starts(&idx.iter().map(|&i| &out[i].0).collect::<Vec<_>>());
         if flat == abs {
             continue;
@@ -241,8 +240,7 @@ pub fn media_settings(timing: &El, ctx: &IdCtx, shapes: &mut [Shape]) {
 }
 
 /// Flatten the timing tree into the Animation Pane list.
-pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, shapes: &[Shape]) -> Vec<Animation> {
-    let _ = (imp, part);
+pub fn animations(lookup: &dyn Fn(u32) -> Option<ShapeId>, timing: &El, shapes: &[Shape]) -> Vec<Animation> {
     let Some(tn) = timing.child(Local("tnLst")) else { return vec![] };
     let mut found = vec![];
     collect(tn, At { trigger: None, group: 0, offset: 0 }, &mut 0, &mut found, 0);
@@ -265,7 +263,7 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, shapes: 
         let sub = c.attr_local("presetSubtype").and_then(value::to_u32_lossy).unwrap_or(0);
         let Some(tgt) = c.find(Local("spTgt")) else { continue };
         let Some(file_id) = tgt.attr_local("spid").and_then(value::to_u32_lossy) else { continue };
-        let Some(shape) = ctx.lookup(file_id) else { continue };
+        let Some(shape) = lookup(file_id) else { continue };
         let paragraph = tgt.path(&[Local("txEl"), Local("pRg")]).and_then(|p| p.attr_local("st").and_then(value::to_u32_lossy));
         let effect = maps::effect_for_preset(class, preset).unwrap_or_else(|| maps::fallback_effect(class));
         // PowerPoint writes Float Down as its own preset (47), not as Float with a direction.
@@ -288,7 +286,7 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, shapes: 
             duration_ms: max_dur(c, 0).unwrap_or(0),
             delay_ms: c.path(&[Local("stCondLst"), Local("cond")]).and_then(|d| ms_attr(d, "delay")).unwrap_or(0),
             paragraph,
-            trigger: f.trigger.and_then(|t| ctx.lookup(t)),
+            trigger: f.trigger.and_then(lookup),
             preset_id: Some(preset),
             preset_subtype: Some(sub),
             // PowerPoint's "Auto-reverse" is `autoRev` on the behaviour nodes (`p:cBhvr/p:cTn`); Color Pulse
