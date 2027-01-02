@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use craft_behavior::{EditedPart, Mixed, Reader};
+use craft_behavior::{EditedPart, Mixed, Reader, newer_or_start};
 use craft_theme::variant::Tone;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, Props as _, Remember as _, Show as _, ShowContainer as _};
@@ -414,6 +414,8 @@ fn size_field(
             *side = *CreateShapeOptions::SIZE.start();
         }
     };
+    // The field shows few digits. A side that the app set during the edit stays, also when it shows the same number.
+    edited.take_in(side_of(size, axis), newer_or_start);
     edited.lift(&out.edit.events, out.empty_draft, size, |size| side_of(size, axis), set);
     if let Some(kind) = out.unit.landed().copied() {
         *unit = kind;
@@ -525,7 +527,8 @@ fn body(
                         *radii = [value.clamp(*RADIUS_RANGE.start(), *RADIUS_RANGE.end()); 4];
                     }
                 };
-                cx.memory::<EditedPart<[f64; 4]>>().land(&out.edit.events, out.empty_draft, &mut values.radii, set);
+                // The triangle has one radius, which automation sets for the four values together, as the field does.
+                cx.memory::<EditedPart<[f64; 4]>>().land_whole(&out.edit.events, out.empty_draft, &mut values.radii, set);
             });
         }
         if matches!(kind, ShapeKind::Polygon | ShapeKind::Star) {
@@ -550,7 +553,7 @@ fn body(
                         *ratio = (value / 100.0).clamp(0.01, 1.0);
                     }
                 };
-                cx.memory::<EditedPart<f64>>().land(&out.edit.events, out.empty_draft, &mut values.star_ratio, set);
+                cx.memory::<EditedPart<f64>>().land_whole(&out.edit.events, out.empty_draft, &mut values.star_ratio, set);
             });
         }
         let center = Checkbox::new(Bind::given(values.from_center)).label(words.from_center.as_str().to_owned()).show(ui);

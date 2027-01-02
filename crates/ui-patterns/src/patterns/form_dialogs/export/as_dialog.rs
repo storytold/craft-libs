@@ -145,6 +145,12 @@ fn quality_range(format: &ExportFormat) -> std::ops::RangeInclusive<f64> {
     f64::from(*steps.start())..=f64::from(*steps.end())
 }
 
+/// `quality` held to the Quality steps of `format`.
+fn held_quality(format: &ExportFormat, quality: u8) -> u8 {
+    let steps = format.quality_steps();
+    quality.clamp(*steps.start(), *steps.end())
+}
+
 /// The captions under the two ends of a format's own Quality scale; none on the percent scale.
 fn quality_marks(format: &ExportFormat, words: &ExportWords) -> Vec<(f64, Label)> {
     if format.quality_scale.is_none() {
@@ -1630,7 +1636,15 @@ impl Pass<'_> {
             let mut part = (options.format.clone(), options.quality, options.lossless);
             let edited = cx.memory::<EditedPart<(String, u8, bool)>>();
             edited.take_in(&part, |start, left, now| {
-                (newer_or_start(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1), newer_or_start(&start.2, &left.2, &now.2))
+                let format = newer_or_start(&start.0, &left.0, &now.0);
+                let mut quality = newer_or_start(&start.1, &left.1, &now.1);
+                // A quality that the app set for the other format is held to the steps of the format from before.
+                if quality != start.1
+                    && let Some(format) = self.formats.iter().find(|known| known.id == format)
+                {
+                    quality = held_quality(format, quality);
+                }
+                (format, quality, newer_or_start(&start.2, &left.2, &now.2))
             });
             let base = options.clone();
             let wrote = edited.land(&picked.events.clone().map(Some), false, &mut part, |part, at| {
@@ -1660,7 +1674,7 @@ impl Pass<'_> {
                 let marks = quality_marks(format, words);
                 let field = if marks.is_empty() { field } else { field.marks_labelled(marks) };
                 let field = field.show(ui);
-                if let Some(value) = field.value() {
+                if let Some(value) = field.edit.events.landed() {
                     options.quality = value.round().clamp(*range.start(), *range.end()) as u8;
                 }
             });
@@ -1796,8 +1810,7 @@ impl Pass<'_> {
     fn switch(&self, options: &mut ExportOptions, index: usize) {
         let Some(format) = self.formats.get(index) else { return };
         options.format = format.id.to_owned();
-        let steps = format.quality_steps();
-        let clamp = |quality: u8| quality.clamp(*steps.start(), *steps.end());
+        let clamp = |quality: u8| held_quality(format, quality);
         match format.id {
             "jpg" => options.quality = clamp(self.defaults.jpeg_quality),
             "webp" => {

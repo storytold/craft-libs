@@ -210,6 +210,16 @@ fn a_page_set_after_a_deletion_in_one_frame_changes_the_range() {
         fixture.frame(vec![key_press(Key::Backspace, Modifiers::NONE), set]).settle();
         assert_eq!(range(), expected, "field {index} takes the page that was set");
     }
+    let expected = [PageRange { from: 8, to: Some(8), ..start }, PageRange { to: Some(8), ..start }];
+    for (index, expected) in expected.into_iter().enumerate() {
+        let (mut fixture, range) = range_fixture(start);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().nth(index).expect("the page field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+        fixture.key(Key::A, Modifiers::COMMAND).settle();
+        let set = access_request_on(AccessActionKind::SetValue(8.0), &field);
+        fixture.frame(vec![key_press(Key::Backspace, Modifiers::NONE), set]).settle();
+        assert_eq!(range(), expected, "field {index} takes a page other than the typed one");
+    }
 }
 
 /// Assistive technology sets From past To in the frame in which the typing in To begins. Deleting the typed page gives To

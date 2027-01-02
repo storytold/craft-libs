@@ -2649,6 +2649,7 @@ impl<'p> Pass<'p> {
                     // The field shows whole percent, so a canceled edit puts back the alpha itself.
                     if let Some([r, g, b, mut a]) = color {
                         let edited = cx.memory::<EditedPart<f32>>();
+                        edited.take_in(&a, newer_or_start);
                         let set = |a: &mut f32, percent: f64| *a = (percent / 100.0) as f32;
                         let edits = edited.lift(&shown.edit.events, shown.empty_draft, &mut a, |a| a, set);
                         let edits = self.note(&edits, |a| Some(FieldValue::Rgba([r, g, b, a])));

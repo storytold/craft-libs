@@ -816,10 +816,12 @@ impl SaveForWebOptions {
 
     /// `start` with each setting that differs between `left`, the settings that an edit left, and `now`: what a cancel of
     /// the edit puts back when something else changed the settings since. The color table and its automatic count are one
-    /// setting.
+    /// setting, and so are the matte color and the entry that it belongs to.
     pub(super) fn merged(start: &Self, left: &Self, now: &Self) -> Self {
         let table = |options: &Self| (options.color_table, options.auto_colors);
         let (color_table, auto_colors) = kept(&table(start), &table(left), &table(now));
+        let matte = |options: &Self| (options.matte, options.matte_kind);
+        let (matte, matte_kind) = kept(&matte(start), &matte(left), &matte(now));
         SaveForWebOptions {
             format: kept(&start.format, &left.format, &now.format),
             quality: kept(&start.quality, &left.quality, &now.quality),
@@ -843,8 +845,8 @@ impl SaveForWebOptions {
             clip_to_artboard: kept(&start.clip_to_artboard, &left.clip_to_artboard, &now.clip_to_artboard),
             include_artboard_fill: kept(&start.include_artboard_fill, &left.include_artboard_fill, &now.include_artboard_fill),
             artboard: kept(&start.artboard, &left.artboard, &now.artboard),
-            matte: kept(&start.matte, &left.matte, &now.matte),
-            matte_kind: kept(&start.matte_kind, &left.matte_kind, &now.matte_kind),
+            matte,
+            matte_kind,
             convert_srgb: kept(&start.convert_srgb, &left.convert_srgb, &now.convert_srgb),
             preview_color: kept(&start.preview_color, &left.preview_color, &now.preview_color),
             metadata: kept(&start.metadata, &left.metadata, &now.metadata),

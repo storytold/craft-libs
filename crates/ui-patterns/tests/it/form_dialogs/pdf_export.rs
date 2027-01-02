@@ -59,6 +59,29 @@ fn write_field(host: &mut DialogHost, ctx: &Context, id: DialogId, field: &str, 
     host.set_json_field(ctx, id, field, value)
 }
 
+/// Automation sets PDF/X-4 while the Compatibility list is open. Escape keeps the standard, and the version from before, which
+/// it does not allow, becomes the version of the standard.
+#[trial]
+fn escape_in_the_compatibility_list_gives_a_version_that_the_standard_of_the_app_allows() {
+    let settings = PdfSettings { compatibility: Compatibility::Pdf17, ..PdfSettings::default() };
+    assert!(!Standard::PdfX4.allows(settings.compatibility));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let id = host.borrow_mut().open(HostedPdfExport::new("VectorCraft", settings));
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+    let held = || ["standard", "compatibility"].map(|field| listed(&host.borrow(), id, field));
+    let lists = fixture.by_role(Role::COMBO_BOX);
+    let list = lists.into_iter().find(|list| fixture.tree().name_of(list.node).is_some_and(|label| label.starts_with("Compatibility")));
+    fixture.click(&list.expect("the Compatibility list")).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(held()[1], json!(Compatibility::Pdf16.id()), "the arrow key applies the version before");
+    write_field(&mut host.borrow_mut(), fixture.ctx(), id, "standard", json!("pdfX4")).expect("the dialog takes the standard");
+    fixture.settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(held(), [json!("pdfX4"), json!(Standard::PdfX4.version().id())]);
+}
+
 /// Escape in the open Standard or Compatibility list puts back every setting that the pick replaced, and keeps the trim
 /// marks that the app turned off meanwhile.
 #[trial]

@@ -2701,6 +2701,34 @@ fn a_count_that_the_app_sets_under_an_open_list_keeps_its_table() {
     }
 }
 
+/// The matte color and its entry are one setting. A matte that the app sets while the Format list is open stays after
+/// Escape, also when its color is the one that the previewed preset gave.
+#[trial]
+fn a_matte_that_the_app_sets_under_the_format_list_stays_whole() {
+    let mut options = gif(16);
+    (options.matte, options.matte_kind) = ([255, 255, 255], WebMatte::White);
+    let presets = [WebFormat::Jpeg, WebFormat::Png8, WebFormat::Png24].map(|format| {
+        let mut options = gif(16);
+        (options.format, options.matte, options.matte_kind) = (format, [0, 0, 0], WebMatte::Black);
+        WebPreset::new(format!("{format:?} 16"), options).switched_from([WebFormat::Gif])
+    });
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).presets(presets.to_vec()));
+    let matte = || {
+        let options = current(&host);
+        (options.matte, options.matte_kind)
+    };
+    assert_eq!(matte(), ([255, 255, 255], WebMatte::White));
+    let list = list_named(&fixture, "Format");
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_eq!(matte(), ([0, 0, 0], WebMatte::Black), "the arrow key applies a preset with a black matte");
+    set_fields(&host, &mut fixture, &[("matte", serde_json::json!([0, 0, 0]))]);
+    assert_eq!(matte(), ([0, 0, 0], WebMatte::Other), "a color set on its own is a picked color");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(current(&host).format, WebFormat::Gif, "Escape puts the format back");
+    assert_eq!(matte(), ([0, 0, 0], WebMatte::Other), "the matte of the app stays");
+}
+
 /// A color table that the app sets while the Format list is open stays after Escape: the host is not asked for the table of
 /// the preset from before.
 #[trial]
@@ -2723,7 +2751,9 @@ fn a_table_that_the_app_sets_under_the_format_list_is_not_replaced_by_the_preset
     set_fields(&host, &mut fixture, &[("colorTable", "adaptive".into())]);
     fixture.key(Key::Escape, Modifiers::NONE).idle(4);
     assert_eq!((current(&host).format, current(&host).color_table), (format, ColorTable::Adaptive), "the table of the app stays");
-    assert_eq!(asked(&host), 1, "no second request: {:?}", table_events(&host));
+    // The first request was taken above, so the list here has the events since then.
+    let events = table_events(&host);
+    assert_eq!(events.iter().filter(|(edit, _)| *edit == picked).count(), 0, "no second request: {events:?}");
 }
 
 /// Escape in the open Format list or Color Table list asks the host again for the color table of the preset that was

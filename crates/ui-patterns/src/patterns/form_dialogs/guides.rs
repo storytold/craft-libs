@@ -237,8 +237,7 @@ impl Measure<'_> {
             self.note_edit(&field.edit.events.clone().filter_map_or_cancel(|number| number));
             let edited = cx.memory::<EditedPart<GuideLength>>();
             // The field compares numbers only. A length that the app set in another unit stays, whatever its number is.
-            edited.take_in(length, |_, _, now| *now);
-            edited.land(&field.edit.events, field.empty_draft, length, |length, number| *length = self.typed(*length, number, extent));
+            edited.land_whole(&field.edit.events, field.empty_draft, length, |length, number| *length = self.typed(*length, number, extent));
         });
     }
 }
@@ -497,11 +496,14 @@ struct Form<'a> {
 fn preset_row(ui: &mut Ui, words: &GuideDialogWords, options: &mut GuideLayoutOptions) {
     let entries: Vec<Entry<GuideLayoutPreset>> = GuideLayoutPreset::ALL.into_iter().map(|preset| Entry::new(preset, preset.label(words))).collect();
     let current = options.preset;
-    Field::new(words.preset.clone()).show(ui, |ui, _| {
-        let picked = Select::new(words.preset.clone(), Bind::given(current), &entries).sizing(Sizing::Content).show(ui);
+    Field::new(words.preset.clone()).show(ui, |ui, cx| {
+        let edited = cx.memory::<EditedPart<GuideLayoutOptions>>();
+        // A layout field that the app changes turns the preset to Custom.
+        let shown = edited.entry(current, |left| left.preset, |preset| *preset == GuideLayoutPreset::Custom);
+        let picked = Select::new(words.preset.clone(), Bind::given(shown), &entries).sizing(Sizing::Content).show(ui);
         // A preset leaves the target and Clear Existing Guides alone, so a change of these is no part of the edit.
         let mut layout = GuideLayoutOptions { target: GuideTarget::default(), clear_existing: false, ..*options };
-        picked.apply_to_merged(&mut layout, merged_layout, |layout, preset| pick_preset(layout, *preset));
+        edited.land_entry(&picked.events, &mut layout, merged_layout, pick_preset);
         *options = GuideLayoutOptions { target: options.target, clear_existing: options.clear_existing, ..layout };
     });
 }
@@ -649,10 +651,9 @@ fn group_box(ui: &mut Ui, measure: &Measure<'_>, group: &mut GuideGroup, kind: G
             let field = measure.input(ui, size_label.clone(), shown, extent);
             measure.note_edit(&field.edit.events);
             let edited = cx.memory::<EditedPart<Option<GuideLength>>>();
-            edited.take_in(&group.size, |_, _, now| *now);
             // An empty field is a value of its own here: the automatic size.
             let events = field.edit.events.clone().map(Some);
-            edited.land(&events, false, &mut group.size, |size, typed: Option<f64>| {
+            edited.land_whole(&events, false, &mut group.size, |size, typed: Option<f64>| {
                 *size = typed.map(|number| match *size {
                     Some(now) => measure.typed(now, number, extent),
                     None => GuideLength::new(number, measure.units.ruler),

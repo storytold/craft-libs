@@ -2,11 +2,11 @@
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CancelReason, CanvasView, Cursor, CursorIcon, EditEvent, GestureId, Mixed};
-use craft_imaging::ui::warp::pin::{Pin, PinEdit, PinMeshView, PinSolver, PinWarp, PinWarpOptions, PinWarpSession, PinWarpSettings};
+use craft_imaging::ui::warp::pin::{Pin, PinEdit, PinMeshView, PinSolver, PinWarp, PinWarpBar, PinWarpOptions, PinWarpSession, PinWarpSettings};
 use craft_ui::canvas::Canvas;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Modifiers, Pos2};
+use egui::{Key, Modifiers, Pos2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -57,6 +57,65 @@ fn pin(x: f64, y: f64) -> Pin {
 
 fn session() -> PinWarpSession {
     PinWarpSession::new(&PinWarpSettings::default())
+}
+
+/// The app selects another pin while the Rotate list of the bar is open. Escape leaves the rotation of that pin alone.
+#[trial]
+fn escape_after_the_app_selects_another_pin_leaves_its_rotation() {
+    let mut turned = pin(50.0, 50.0);
+    turned.angle = Some(30.0);
+    let mut start = PinWarpSession::from_pins(vec![turned, pin(200.0, 100.0)], &PinWarpSettings::default());
+    start.apply(PinEdit::Select(vec![0]), &mut Fake::flat()).expect("the session selects the first pin");
+    let held = Rc::new(RefCell::new(start));
+    let shown = Rc::clone(&held);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PinWarpBar::new(&shown.borrow()).show(ui);
+        for edit in out.edits {
+            shown.borrow_mut().apply(edit, &mut Fake::flat()).expect("the session takes the edit");
+        }
+    });
+    fixture.room(egui::Vec2::new(1600.0, 300.0));
+    fixture.settle();
+    let lists = fixture.by_role(Role::COMBO_BOX);
+    let list = lists.into_iter().find(|list| fixture.tree().name_of(list.node).is_some_and(|name| name.starts_with("Rotate")));
+    fixture.click(&list.expect("the Rotate list")).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let angles = || held.borrow().pins().iter().map(|pin| pin.angle).collect::<Vec<_>>();
+    assert_eq!(angles(), [None, None], "the arrow key applies Auto");
+    held.borrow_mut().apply(PinEdit::Select(vec![1]), &mut Fake::flat()).expect("the session selects the second pin");
+    fixture.settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(angles(), [None, None]);
+}
+
+/// The app selects another pin while the rotation of one is typed. The edit ends there, and the
+/// other pin keeps its rotation.
+#[trial]
+fn a_typed_rotation_ends_when_the_app_selects_another_pin() {
+    let (mut first, mut second) = (pin(50.0, 50.0), pin(200.0, 100.0));
+    (first.angle, second.angle) = (Some(30.0), Some(90.0));
+    let mut start = PinWarpSession::from_pins(vec![first, second], &PinWarpSettings::default());
+    start.apply(PinEdit::Select(vec![0]), &mut Fake::flat()).expect("the session selects the first pin");
+    let held = Rc::new(RefCell::new(start));
+    let shown = Rc::clone(&held);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PinWarpBar::new(&shown.borrow()).show(ui);
+        for edit in out.edits {
+            shown.borrow_mut().apply(edit, &mut Fake::flat()).expect("the session takes the edit");
+        }
+    });
+    fixture.room(egui::Vec2::new(1600.0, 300.0));
+    fixture.settle();
+    let fields = fixture.by_role(Role::SPIN_BUTTON);
+    let field = fields.into_iter().find(|field| fixture.tree().name_of(field.node).is_some_and(|name| name.starts_with("Rotation")));
+    fixture.click(&field.expect("the Rotation field")).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("45").settle();
+    assert_eq!(held.borrow().pins()[0].angle, Some(45.0), "the typed rotation shows at once");
+    held.borrow_mut().apply(PinEdit::Select(vec![1]), &mut Fake::flat()).expect("the session selects the second pin");
+    fixture.settle();
+    assert!(!held.borrow().dragging(), "the edit has ended");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(held.borrow().pins()[1].angle, Some(90.0), "the second pin keeps its rotation");
 }
 
 /// A canceled gesture leaves the pins only when the app changed them since. An Undo that ends the gesture, which gives no

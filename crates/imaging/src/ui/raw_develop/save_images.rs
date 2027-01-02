@@ -6,11 +6,11 @@
 //! format the app has no writer for is listed but disabled, with the reason, and the JPEG metadata choices, which the
 //! app does not write yet, show disabled with a note.
 
-use craft_behavior::{Applied, IconId, newer_or_start};
+use craft_behavior::{EditedPart, IconId, newer_or_start};
 use craft_theme::TypeRole;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Progress, Text};
 use craft_ui::form::Field;
@@ -385,8 +385,8 @@ pub(super) fn show_window(
     let mut preset_picked = false;
     let shown = Dialog::new(words.title.clone()).opened(Bind::bound(&mut open)).buttons(buttons).show(ui, |ui, _| {
         let draft = &mut window.draft;
-        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
-            preset_picked = preset_row(ui, draft, view, words);
+        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+            preset_picked = preset_row(ui, cx, draft, view, words);
             Section::new(words.destination.clone()).initially_open(true).show(ui, |ui, _| {
                 choose(
                     ui,
@@ -431,7 +431,7 @@ pub(super) fn show_window(
 }
 
 /// The Preset list; whether a preset was picked this pass.
-fn preset_row(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, words: &SaveImagesWords) -> bool {
+fn preset_row(ui: &mut Ui, cx: &mut BodyCx<'_>, draft: &mut SaveImagesOptions, view: &SaveView<'_>, words: &SaveImagesWords) -> bool {
     /// The list's entries: the presets, then the action that saves a preset, which is not available yet.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     enum Pick {
@@ -448,7 +448,10 @@ fn preset_row(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, w
         format_entry(SavePreset::SaveAsDng, &words.save_as_dng, SaveFormat::Dng),
         format_entry(SavePreset::SaveAsJpeg, &words.save_as_jpeg, SaveFormat::Jpeg),
     ];
-    let picked = Select::new(words.preset.clone(), Bind::given(Pick::Preset(draft.preset)), &entries).id_salt("preset").show(ui);
+    let edited = cx.memory::<EditedPart<SaveImagesOptions>>();
+    // An option that the app changes turns the preset to Custom.
+    let shown = edited.entry(draft.preset, |left| left.preset, |preset| *preset == SavePreset::Custom);
+    let picked = Select::new(words.preset.clone(), Bind::given(Pick::Preset(shown)), &entries).id_salt("preset").show(ui);
     // Escape puts back what a preset sets, and keeps each value that the app changed in the meantime. Such a value can make
     // the options the user's own.
     let merged = |start: &SaveImagesOptions, left: &SaveImagesOptions, now: &SaveImagesOptions| {
@@ -464,12 +467,11 @@ fn preset_row(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, w
         }
         next
     };
-    let applied = picked.apply_to_merged(draft, merged, |draft, pick| {
+    edited.land_entry(&picked.events, draft, merged, |draft, pick| {
         if let Pick::Preset(preset) = pick {
-            *draft = draft.clone().with_preset(*preset);
+            *draft = draft.clone().with_preset(preset);
         }
-    });
-    applied == Applied::Restored || matches!(picked.value(), Some(Pick::Preset(_)))
+    })
 }
 
 /// File Naming: the Example line, the four name parts, Begin Numbering and File Extension.

@@ -13,7 +13,7 @@ pub(crate) mod stories;
 
 use std::ops::RangeInclusive;
 
-use craft_behavior::{Applied, ColumnWidth, EditedPart, NumberCodec, newer_or_start};
+use craft_behavior::{ColumnWidth, EditedPart, NumberCodec, newer_or_start};
 use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{Bind, Entry, FieldLayout, Pattern, Props, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger};
@@ -420,23 +420,28 @@ impl Rows<'_> {
         let mut entries: Vec<Entry<PaperChoice>> =
             papers.iter().enumerate().map(|(index, paper)| Entry::new(PaperChoice::Named(index), words.paper_name(paper))).collect();
         entries.push(Entry::new(PaperChoice::Custom, words.custom_size.clone()));
-        Field::new(words.paper_size.clone()).id_salt("paper").show(ui, |ui, _| {
-            let picked = Select::new(words.paper_size.clone(), Bind::given(choice), &entries).show(ui);
+        Field::new(words.paper_size.clone()).id_salt("paper").show(ui, |ui, cx| {
+            // The setup, whether Custom size stays chosen, and the entry.
+            type Held = (PageSetup, bool, PaperChoice);
+            let edited = cx.memory::<EditedPart<Held>>();
+            let entry = edited.entry(choice, |left| left.2, |choice| *choice == PaperChoice::Custom);
+            let picked = Select::new(words.paper_size.clone(), Bind::given(entry), &entries).show(ui);
             // Escape keeps what another control set while the list was open, and turns the paper when that control did.
-            type Held = (PageSetup, bool);
-            let merged = |start: &Held, left: &Held, now: &Held| (merged(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1));
-            let mut next = (setup.clone(), custom);
-            let applied = picked.apply_to_merged(&mut next, merged, |(setup, custom), choice| {
-                *custom = *choice == PaperChoice::Custom;
+            let merged =
+                |start: &Held, left: &Held, now: &Held| (merged(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1), start.2);
+            let mut next = (setup.clone(), custom, choice);
+            let wrote = edited.land_entry(&picked.events, &mut next, merged, |(setup, custom, entry), choice| {
+                *entry = choice;
+                *custom = choice == PaperChoice::Custom;
                 if let PaperChoice::Named(index) = choice
-                    && let Some(paper) = papers.get(*index)
+                    && let Some(paper) = papers.get(index)
                 {
                     let (width, height) = setup.orientation.turn((paper.width, paper.height));
                     setup.set_size(width, height);
                 }
             });
-            if applied != Applied::Unchanged {
-                (*setup, form.memory::<CustomSize>().0) = next;
+            if wrote {
+                (*setup, form.memory::<CustomSize>().0, _) = next;
             }
         });
         let sides = MIN_PAGE_SIDE..=MAX_PAGE_SIDE;
@@ -621,8 +626,8 @@ fn section<R>(ui: &mut Ui, title: &Label, mut body: impl FnMut(&mut Ui) -> R) ->
 /// - With [`layout`](PageSetupDialog::layout): Headers and footers, Different Odd & Even Pages and Different First
 ///   Page (under Vertical alignment when the setup has no grid; Section direction is then a section of its own).
 /// - A length or count gesture previews in the setup, and the cancel of the gesture puts back the lengths, the counts and
-///   the orientation from before it. What another control changed in the meantime stays. Text no number can come from
-///   keeps OK disabled until it is fixed.
+///   the orientation from before it. What another control changed in the meantime stays. An emptied field puts
+///   its number back too. Text that is not a number keeps OK disabled until it is fixed.
 /// - Keys: Enter is OK, Escape Cancel, and holding Alt turns Cancel into Reset. The Top field has the focus when the
 ///   dialog opens.
 #[must_use = "show the dialog with `show`"]

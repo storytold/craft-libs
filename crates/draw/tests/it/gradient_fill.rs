@@ -143,6 +143,34 @@ fn a_style_picked_while_an_empty_field_ends_stays() {
     }
 }
 
+/// A number that the app sets during the typing stays after Escape, also when the field shows the typed number for it. An
+/// app that only keeps the typed number in `f32` changes nothing, and Escape puts the number from before back.
+#[trial]
+fn a_gradient_number_that_the_app_sets_during_the_typing_stays() {
+    fn slot<'a>(fill: &'a mut GradientFill, name: &str) -> &'a mut f64 {
+        if name == "Angle" { &mut fill.angle } else { &mut fill.scale }
+    }
+    for name in ["Angle", "Scale"] {
+        for is_rounding in [false, true] {
+            let mut s = shown();
+            let start = s.held.borrow().clone();
+            let field = s.fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| s.fixture.tree().name_of(field.node) == Some(name));
+            s.fixture.click(&field.expect("the number field")).settle();
+            s.fixture.key(Key::A, Modifiers::COMMAND).type_text("70.1").settle();
+            assert_ne!(*s.held.borrow(), start, "{name}: the typed number applies");
+            {
+                let mut fill = s.held.borrow_mut();
+                let number = slot(&mut fill, name);
+                *number = if is_rounding { f64::from(*number as f32) } else { *number * 1.000_01 };
+            }
+            let app = s.held.borrow().clone();
+            s.fixture.settle();
+            s.fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert_eq!(*s.held.borrow(), if is_rounding { start } else { app }, "{name}, only rounded: {is_rounding}");
+        }
+    }
+}
+
 /// An angle that assistive technology sets on the dial in the frame in which the typed angle is canceled stays.
 #[trial]
 fn an_angle_set_on_the_dial_while_the_typed_angle_is_canceled_stays() {

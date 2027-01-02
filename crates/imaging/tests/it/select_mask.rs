@@ -9,7 +9,7 @@ use std::time::Duration;
 use craft_behavior::{CancelReason, PixelSize};
 use craft_host::{AppInfo, Host, InlineJobs};
 use craft_imaging::trace::MaskSource;
-use craft_imaging::ui::mask_view::{MaskViewMode, MaskViewState};
+use craft_imaging::ui::mask_view::{MaskViewChange, MaskViewControls, MaskViewMode, MaskViewState};
 use craft_imaging::ui::select_mask::{
     EditMode, EditPhase, LimitRefused, OutputTo, RefineSettings, RefineStroke, SelectMaskEdit, SelectMaskEvent, SelectMaskLimits, SelectMaskOp,
     SelectMaskOpen, SelectMaskPanel, SelectMaskPreviewRequest, SelectMaskSession, SelectMaskSettings, SelectMaskSource, SelectMaskWorkspace,
@@ -300,6 +300,36 @@ fn select_mask_preview_is_asked_for_only_when_it_changes() {
     app.borrow_mut().host.get_mut::<HostedWorkspace<SelectMaskWorkspace>>().expect("the workspace is open").set_source(edited);
     fixture.settle();
     assert_eq!(jobs.load(Ordering::SeqCst), first + 2, "a document edit asks for a new preview of the same request");
+}
+
+/// Escape in the Opacity field puts the view's opacity back. After the app showed another view with the typed opacity, it
+/// leaves that view alone.
+#[trial]
+fn escape_in_the_opacity_field_changes_only_the_view_that_was_edited() {
+    let (edited, other) = (MaskViewMode::Overlay, MaskViewMode::OnBlack);
+    for (app_switches, expected) in [(false, [Some(50.0), Some(70.0)]), (true, [Some(70.0), Some(70.0)])] {
+        let mut start = MaskViewState::default();
+        start.apply(MaskViewChange::Mode(edited));
+        start.set_opacity(edited, 50.0);
+        start.set_opacity(other, 70.0);
+        let state = Rc::new(RefCell::new(start));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = MaskViewControls::new(&mut shown.borrow_mut()).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON)[0];
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("70").settle();
+        assert_eq!(state.borrow().opacity(edited), Some(70.0), "the typed opacity shows at once");
+        if app_switches {
+            state.borrow_mut().apply(MaskViewChange::Mode(other));
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let opacities = [edited, other].map(|mode| state.borrow().opacity(mode));
+        assert_eq!(opacities, expected, "the app shows another view: {app_switches}");
+    }
 }
 
 // The view keys work from inside the workspace with no help from the app: K picks Black & White, X held hides the

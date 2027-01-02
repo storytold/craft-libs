@@ -947,6 +947,39 @@ fn escape_in_the_color_mode_list_puts_the_profile_back() {
     assert_eq!(*held.borrow(), start, "Escape puts the mode and the profile back");
 }
 
+/// A profile that the app sets while the Color Mode list is open stays after Escape when the mode from before lists it or it
+/// stands for Don't Color Manage. In place of any other one, the profile from before is back.
+#[trial]
+fn a_profile_that_the_app_sets_under_the_color_mode_list_has_to_suit_the_mode_from_before() {
+    use craft_ui::patterns::form_dialogs::ColorProfiles;
+    for (app, left) in [("gracol", "display-p3"), ("adobe-rgb", "adobe-rgb"), ("none", "none")] {
+        let mut start = DocumentOptions::default();
+        start.profile = Some("display-p3".to_owned());
+        assert_eq!(start.color_mode, ColorMode::Rgb);
+        let held = Rc::new(RefCell::new(start.clone()));
+        let shared = held.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let profiles = vec![
+                ColorProfiles::new(ColorMode::Rgb, "sRGB", vec!["display-p3".to_owned(), "adobe-rgb".to_owned()]),
+                ColorProfiles::new(ColorMode::Cmyk, "Coated", vec!["gracol".to_owned()]),
+            ];
+            let mut options = shared.borrow().clone();
+            let _ = NewDocumentDialog::new(Bind::bound(&mut options)).profiles(profiles).unmanaged_profile("none").show(ui);
+            *shared.borrow_mut() = options;
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+        let mode = fixture.by_label("Color Mode").expect("the Color Mode row");
+        fixture.click(&mode).idle(10);
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(10);
+        assert_ne!(held.borrow().color_mode, start.color_mode, "{app}: the arrow key applies the next mode");
+        held.borrow_mut().profile = Some(app.to_owned());
+        fixture.idle(10);
+        fixture.key(Key::Escape, Modifiers::NONE).idle(10);
+        start.profile = Some(left.to_owned());
+        assert_eq!(*held.borrow(), start, "{app}");
+    }
+}
+
 #[trial]
 fn unmanaged_profile_lists_dont_color_manage_second_and_keeps_it_across_modes() {
     let held = Rc::new(RefCell::new(DocumentOptions::default()));

@@ -234,7 +234,7 @@ fn slider_when(ui: &mut Ui, label: &Label, key: &'static str, value: u8, range: 
         if percent {
             slider = slider.unit_kind(UnitKind::Percent);
         }
-        picked = slider.show(ui).value().cloned().map(|v| v.round().clamp(*range.start(), *range.end()) as u8);
+        picked = slider.show(ui).edit.events.landed().map(|v| v.round().clamp(*range.start(), *range.end()) as u8);
     });
     picked
 }
@@ -852,7 +852,7 @@ fn jpeg_quality_rows(
             .range(BLUR)
             .show(ui);
         let set = |blur: &mut f64, typed: f64| *blur = held_blur(typed);
-        cx.memory::<EditedPart<f64>>().land(&field.edit.events, field.empty_draft, &mut options.blur, set);
+        cx.memory::<EditedPart<f64>>().land_whole(&field.edit.events, field.empty_draft, &mut options.blur, set);
     });
 }
 

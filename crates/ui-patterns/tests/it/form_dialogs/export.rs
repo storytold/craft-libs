@@ -451,6 +451,30 @@ fn stepped_formats() -> Vec<ExportFormat> {
     vec![ExportFormat::new("jpg", "JPG").quality(true).quality_scale(1..=7), ExportFormat::new("webp", "WebP").quality(true)]
 }
 
+/// A quality that the app sets for the format that the open Format list previews is held to the steps of the format that
+/// Escape puts back.
+#[trial]
+fn escape_in_the_export_format_list_holds_a_quality_of_the_app_to_the_steps_from_before() {
+    let options = Rc::new(RefCell::new(options("jpg", 5)));
+    let shared = Rc::clone(&options);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shared.borrow_mut();
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
+    });
+    fixture.settle();
+    let held = || (options.borrow().format.clone(), options.borrow().quality);
+    assert_eq!(held(), ("jpg".to_owned(), 5), "the dialog opens on the given settings");
+    let format = fixture.by_label("Format").expect("the format select");
+    fixture.click(&format).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(held().0, "webp", "the arrow key applies WebP");
+    options.borrow_mut().quality = 90;
+    fixture.settle();
+    assert_eq!(held().1, 90, "WebP takes the quality of the app");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(held(), ("jpg".to_owned(), 7), "JPG has 7 steps");
+}
+
 /// Escape in the open Format list puts back the format and the quality that the other format's steps replaced, and keeps
 /// a quality that the app set while the list was open.
 #[trial]
@@ -478,6 +502,25 @@ fn escape_in_the_export_format_list_puts_the_quality_back() {
         fixture.key(Key::Escape, Modifiers::NONE).settle();
         assert_eq!(held(), ("webp".to_owned(), left), "the quality of the app: {app:?}");
     }
+}
+
+/// Escape in the Quality field gives the export the quality from before the typing.
+#[trial]
+fn escape_in_the_quality_field_puts_the_quality_back() {
+    let options = Rc::new(RefCell::new(options("jpg", 5)));
+    let shared = Rc::clone(&options);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shared.borrow_mut();
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
+    });
+    fixture.settle();
+    let fields = fixture.by_role(Role::SPIN_BUTTON);
+    let quality = fields.into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Quality")).expect("the quality field");
+    fixture.click(&quality).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+    assert_eq!(options.borrow().quality, 3, "the typed quality shows at once");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(options.borrow().quality, 5);
 }
 
 /// A format that names Quality steps captions the two ends of its row and holds an edit to them, and

@@ -162,9 +162,7 @@ impl PdfSection {
 /// editing data, passwords and, for PDF/X-1a and PDF/X-3, PDF layers and tags.
 pub(crate) fn apply_standard(settings: &mut PdfSettings) {
     let standard = settings.standard;
-    if !standard.allows(settings.compatibility) {
-        settings.compatibility = standard.version();
-    }
+    allow_version(settings);
     if standard != Standard::None {
         settings.preserve_editing = false;
         settings.clear_passwords();
@@ -176,6 +174,13 @@ pub(crate) fn apply_standard(settings: &mut PdfSettings) {
     // PDF/X-3 and PDF/X-4 write the profiles their intent needs; the choice goes back to the default.
     if standard.is_pdfx() && !standard.cmyk_only() {
         settings.output.profiles = None;
+    }
+}
+
+/// Gives `settings` the version of their standard when the standard does not allow the chosen one.
+fn allow_version(settings: &mut PdfSettings) {
+    if !settings.standard.allows(settings.compatibility) {
+        settings.compatibility = settings.standard.version();
     }
 }
 
@@ -704,6 +709,8 @@ impl<'a> PdfExportDialog<'a> {
                     let chosen = Select::new(words.compatibility.clone(), Bind::given(work.compatibility), &versions).show(ui);
                     let merged = |start: &PdfSettings, left: &PdfSettings, now: &PdfSettings| {
                         let mut next = merged_settings(start, left, now);
+                        // The version from before also has to suit a standard that the app set in the meantime.
+                        allow_version(&mut next);
                         apply_version(&mut next);
                         next
                     };

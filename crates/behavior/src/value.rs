@@ -485,9 +485,10 @@ impl<T> EditEvents<T> {
         self.0.iter().rev().find_map(EditEvent::value)
     }
 
-    /// The value the binding holds after the events: the latest carried value, or the value a cancel restores.
+    /// The value the binding holds after the events: the latest carried value, or the value a cancel restores. `None` when
+    /// the last of these is a cancel that restores values that differ.
     pub fn landed(&self) -> Option<&T> {
-        self.0.iter().rev().find_map(EditEvent::landed)
+        self.0.iter().rev().find(|event| event.value().is_some() || matches!(event, EditEvent::Cancel { before: Some(_), .. }))?.landed()
     }
 
     /// A gesture began.
@@ -530,13 +531,16 @@ impl<T> EditEvents<T> {
 impl<T> EditEvents<Option<T>> {
     /// The number that the binding of a number field holds after the events, when a field left empty keeps its value:
     /// the latest number, or the number from before an edit that was canceled or that ended without a number. `None`
-    /// when the events give no number. [`landed`](Self::landed) gives the same after
+    /// when the events give no number, or when such an edit puts back an empty field or values that differ.
+    /// [`landed`](Self::landed) gives the same after
     /// [`filter_map_or_cancel(|number| number)`](Self::filter_map_or_cancel).
     pub fn landed_number(&self) -> Option<&T> {
         self.0.iter().rev().find_map(|event| match event {
-            EditEvent::Commit { before: Mixed::Same(before), after: None, .. } => before.as_ref(),
-            _ => event.landed()?.as_ref(),
-        })
+            EditEvent::Commit { before, after: None, .. } | EditEvent::Cancel { before: Some(before), .. } => {
+                Some(before.same().and_then(Option::as_ref))
+            }
+            _ => event.value()?.as_ref().map(Some),
+        })?
     }
 }
 
@@ -580,6 +584,44 @@ impl<P: Clone + PartialEq> EditedPart<P> {
         if let Some(running) = self.0.as_mut().filter(|running| running.left != *now) {
             running.start = merged(&running.start, &running.left, now);
             running.left = now.clone();
+        }
+    }
+
+    /// Applies the `events` of a number field as [`land`](Self::land) does, to a part that the app can also change while
+    /// the gesture runs and that only changes as a whole. A cancel keeps the part that the app set, also when the field
+    /// shows the same number for it.
+    pub fn land_whole<T: Copy>(&mut self, events: &EditEvents<Option<T>>, empty: bool, part: &mut P, set: impl Fn(&mut P, T)) -> bool {
+        self.take_in(part, newer_or_start);
+        self.land(events, empty, part, set)
+    }
+
+    /// Applies the `events` of a list whose entries each set several values of `part`: `set` writes an entry. When the app
+    /// changed the part since the gesture's last event, a cancel puts back what `merged(start, left, now)` gives, as
+    /// [`take_in`](Self::take_in) describes. Returns true when an event wrote the part.
+    pub fn land_entry<T: Copy>(
+        &mut self,
+        events: &EditEvents<T>,
+        part: &mut P,
+        merged: impl FnOnce(&P, &P, &P) -> P,
+        set: impl Fn(&mut P, T),
+    ) -> bool {
+        // Without an event, the part that the last entry left stays the one that `entry` reads.
+        if events.is_empty() {
+            return false;
+        }
+        self.take_in(part, merged);
+        self.land(&events.clone().map(Some), false, part, set)
+    }
+
+    /// The entry to show in a list whose edits go through [`land_entry`](Self::land_entry). `now` is the entry of the
+    /// current part, `of` gives the entry of a part, and `is_custom` says whether an entry stands for values that match no
+    /// other entry. A change of one value by the app can turn the current entry into such a one. While the list's gesture
+    /// runs, the list then shows the entry that it applied last, so the gesture goes on and a cancel still puts the other
+    /// values back.
+    pub fn entry<E>(&self, now: E, of: impl FnOnce(&P) -> E, is_custom: impl FnOnce(&E) -> bool) -> E {
+        match &self.0 {
+            Some(running) if is_custom(&now) => of(&running.left),
+            _ => now,
         }
     }
 }
@@ -932,6 +974,7 @@ mod tests {
     #[test]
     fn landed_number_is_the_number_that_an_emptied_field_keeps() {
         let held = Mixed::Same(Some(4));
+        let set = EditEvent::set(held, Some(6), "Gain".into(), None);
         let typed = EditEvent::update(ID, Some(7));
         let emptied = EditEvent::commit(ID, held, None);
         let next = |before| EditEvent::begin(GestureId(2), before, "Gain".into(), None);
@@ -945,6 +988,10 @@ mod tests {
             (vec![EditEvent::set(held, None, "Gain".into(), None)], None, "empty text with no number typed before"),
             (vec![EditEvent::commit(ID, Mixed::Mixed, None)], None, "empty text over values that differ"),
             (vec![EditEvent::cancel(ID, CancelReason::HostChanged, None)], None, "a cancel that restores nothing"),
+            (vec![set.clone(), EditEvent::cancel(ID, CancelReason::HostChanged, None)], Some(6), "the same after a number that was set"),
+            (vec![set.clone(), EditEvent::cancel(ID, CancelReason::Escape, Some(Mixed::Mixed))], None, "values that differ, put back"),
+            (vec![set.clone(), EditEvent::cancel(ID, CancelReason::Escape, Some(Mixed::Same(None)))], None, "an empty field, put back"),
+            (vec![set, EditEvent::commit(ID, Mixed::Mixed, None)], None, "empty text over values that differ, after a set number"),
             (vec![], None, "no event"),
         ] {
             let events: EditEvents<Option<i32>> = events.into_iter().collect();
@@ -1040,5 +1087,45 @@ mod tests {
         assert!(!EditedPart::default().land(&nothing, true, &mut part, set), "no event writes nothing");
         assert!(EditedPart::default().land(&EditEvent::update(ID, Some(5)).into(), false, &mut part, set), "a number is written");
         assert_eq!(part, 50, "as the field's own conversion gives it");
+    }
+
+    #[test]
+    fn a_cancel_keeps_a_whole_part_that_the_app_set_to_a_number_that_the_field_shows_alike() {
+        let held = Mixed::Same(Some(4));
+        let set = |part: &mut i32, tens: i32| *part = tens * 10;
+        let none: EditEvents<Option<i32>> = EditEvents::new();
+        // The field shows whole tens, so 73 is 7 in it, as the typed 70 is.
+        for (app, left) in [(None, 43), (Some(73), 73)] {
+            let (mut edited, mut part) = (EditedPart::default(), 43);
+            let typed = [EditEvent::begin(ID, held, "Gain".into(), None), EditEvent::update(ID, Some(7))];
+            assert!(edited.land_whole(&typed.into_iter().collect(), false, &mut part, set));
+            part = app.unwrap_or(part);
+            assert!(!edited.land_whole(&none, false, &mut part, set), "a pass without an event writes nothing");
+            edited.land_whole(&EditEvent::cancel(ID, CancelReason::Escape, Some(held)).into(), false, &mut part, set);
+            assert_eq!(part, left, "the app set {app:?}");
+        }
+    }
+
+    /// A list over two numbers and the entry that gives both. Entry 0 stands for numbers of no other entry.
+    #[test]
+    fn a_list_shows_its_last_entry_until_the_cancel_when_the_app_changes_one_value() {
+        type Part = [i32; 3];
+        let merged = |start: &Part, left: &Part, now: &Part| [0, 1, 2].map(|at| newer_or_start(&start[at], &left[at], &now[at]));
+        let set = |part: &mut Part, entry: i32| *part = [entry, entry * 10, entry * 10];
+        let shown = |edited: &EditedPart<Part>, part: &Part| edited.entry(part[0], |left| left[0], |entry| *entry == 0);
+        let held = Mixed::Same(1);
+        let escape = || EditEvents::from(EditEvent::cancel(ID, CancelReason::Escape, Some(held)));
+        let (mut edited, mut part) = (EditedPart::default(), [1, 10, 10]);
+        let opened = [EditEvent::begin(ID, held, "Preset".into(), None), EditEvent::update(ID, 2)];
+        assert!(edited.land_entry(&opened.into_iter().collect(), &mut part, merged, set));
+        assert_eq!(part, [2, 20, 20]);
+
+        part = [0, 20, 5];
+        assert!(!edited.land_entry(&EditEvents::new(), &mut part, merged, set), "a pass without an event writes nothing");
+        assert_eq!(shown(&edited, &part), 2, "the list shows the entry that it applied");
+        assert_eq!(edited.entry(3, |left| left[0], |entry| *entry == 0), 3, "another entry that the app picks shows");
+        assert!(edited.land_entry(&escape(), &mut part, merged, set));
+        assert_eq!(part, [0, 10, 5], "the value of the app stays and the other one is back");
+        assert_eq!(shown(&edited, &part), 0, "without a gesture the list shows the current entry");
     }
 }

@@ -381,7 +381,7 @@ impl RatioEdit {
             }
             _ => newer_or_start(&(start.0, start.1), &(left.0, left.1), &(now.0, now.1)),
         };
-        self.start = (ratio, fields, newer_or_start(&start.2, &left.2, &now.2));
+        self.start = (ratio, fields, CropSizeFields::merged(&start.2, &left.2, &now.2));
         self.left = now;
         self.from_selection = false;
     }

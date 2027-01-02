@@ -646,49 +646,10 @@ impl StackDialog for FindReplaceDialog {
                         Some(_) => kind_edit = None,
                         None => {}
                     }
-                    if let Some(kind) = kinds.get(kind_at) {
-                        match &kind.target {
-                            GoToTarget::Typed { hint, .. } => {
-                                let mut field = FormField::new(Label::from(kind.label.clone())).id_salt("go-to-target");
-                                if !hint.as_str().is_empty() {
-                                    field = field.help(Help::Text(hint.clone()));
-                                }
-                                field.show(ui, |ui, _| {
-                                    let edit = TextField::new(Label::from(kind.label.clone()), Bind::given(target.clone())).show(ui);
-                                    if focus_input && go_kind == kind_at {
-                                        focus_input = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
-                                    }
-                                    if let Some(value) = edit.events.value() {
-                                        target.clone_from(value);
-                                    }
-                                });
-                            }
-                            GoToTarget::Named { names, empty } => match names.iter().position(|name| *name == target).or(names.first().map(|_| 0)) {
-                                None => {
-                                    FormField::new(Label::from(kind.label.clone())).id_salt("go-to-target").help(Help::Text(empty.clone())).show(
-                                        ui,
-                                        |ui, _| {
-                                            TextField::new(Label::from(kind.label.clone()), Bind::given(String::new())).enabled(false).show(ui);
-                                        },
-                                    );
-                                }
-                                Some(at) => {
-                                    // The field always names one of the names, so Go To has a target before the user picks.
-                                    target.clone_from(&names[at]);
-                                    let entries: Vec<Entry<usize>> =
-                                        names.iter().enumerate().map(|(at, name)| Entry::new(at, name.clone())).collect();
-                                    let edit = Select::new(Label::from(kind.label.clone()), Bind::given(at), &entries).show(ui);
-                                    if focus_input && go_kind == kind_at {
-                                        focus_input = !focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
-                                    }
-                                    if let Some(&picked) = edit.events.landed()
-                                        && let Some(name) = names.get(picked)
-                                    {
-                                        target.clone_from(name);
-                                    }
-                                }
-                            },
-                        }
+                    if let Some(kind) = kinds.get(kind_at)
+                        && target_row(ui, kind, &mut target, focus_input && go_kind == kind_at)
+                    {
+                        focus_input = false;
                     }
                     if !message.is_empty() {
                         Text::new(message.clone()).show(ui);
@@ -828,6 +789,52 @@ impl StackDialog for FindReplaceDialog {
         }
         (picked == Some(close_at) || shown.output.closed.is_some()).then_some(DialogResult::Ok(()))
     }
+}
+
+/// The field of the Go To tab that holds the `target` of `kind`: a text field, or a list of the kind's names. With
+/// `wants_focus` it asks for the focus. Returns whether it got it.
+fn target_row(ui: &mut Ui, kind: &GoToKind, target: &mut String, wants_focus: bool) -> bool {
+    let mut is_focused = false;
+    let label = || Label::from(kind.label.clone());
+    match &kind.target {
+        GoToTarget::Typed { hint, .. } => {
+            let mut field = FormField::new(label()).id_salt("go-to-target");
+            if !hint.as_str().is_empty() {
+                field = field.help(Help::Text(hint.clone()));
+            }
+            field.show(ui, |ui, _| {
+                let edit = TextField::new(label(), Bind::given(target.clone())).show(ui);
+                if wants_focus && !is_focused {
+                    is_focused = focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
+                }
+                if let Some(value) = edit.events.value() {
+                    target.clone_from(value);
+                }
+            });
+        }
+        GoToTarget::Named { names, empty } => match names.iter().position(|name| name == target).or(names.first().map(|_| 0)) {
+            None => {
+                FormField::new(label()).id_salt("go-to-target").help(Help::Text(empty.clone())).show(ui, |ui, _| {
+                    TextField::new(label(), Bind::given(String::new())).enabled(false).show(ui);
+                });
+            }
+            Some(at) => {
+                // The field always names one of the names, so Go To has a target before the user picks.
+                target.clone_from(&names[at]);
+                let entries: Vec<Entry<usize>> = names.iter().enumerate().map(|(at, name)| Entry::new(at, name.clone())).collect();
+                let edit = Select::new(label(), Bind::given(at), &entries).show(ui);
+                if wants_focus {
+                    is_focused = focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
+                }
+                if let Some(&picked) = edit.events.landed()
+                    && let Some(name) = names.get(picked)
+                {
+                    target.clone_from(name);
+                }
+            }
+        },
+    }
+    is_focused
 }
 
 /// A Special menu item: the word that names it and the code it inserts.

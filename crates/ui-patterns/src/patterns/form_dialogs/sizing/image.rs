@@ -375,7 +375,7 @@ impl<'a> ImageSize<'a> {
                             .unit("%")
                             .layout(SliderFieldLayout::Inline)
                             .show(ui);
-                        if let Some(value) = shown.value().filter(|value| value.is_finite()) {
+                        if let Some(value) = shown.edit.events.landed().filter(|value| value.is_finite()) {
                             state.noise = Some(value.round().clamp(0.0, 100.0) as u8);
                         }
                     });

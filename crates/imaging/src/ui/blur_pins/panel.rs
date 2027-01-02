@@ -61,9 +61,11 @@ impl<'a> BlurPinsPanel<'a> {
             match pins.selected.and_then(|index| pins.pins.get(index).map(|pin| (index, pin.amount))) {
                 Some((index, amount)) => {
                     let (label, unit) = if kind == BlurKind::Spin { (&words.blur_angle, UnitKind::Degrees) } else { (&words.blur, UnitKind::Pixels) };
-                    let row = SliderField::new(label.clone(), Bind::given(amount), 0.0..=kind.max()).step(1.0).unit_kind(unit).show(ui);
+                    let slider = SliderField::new(label.clone(), Bind::given(amount), 0.0..=kind.max()).step(1.0).unit_kind(unit);
+                    // An edit ends without a change when the panel shows another pin.
+                    let row = slider.edit_target(index).show(ui);
                     for event in row.edit.events {
-                        if let Some(&value) = event.value() {
+                        if let Some(&value) = event.landed() {
                             pins.pins[index].amount = value.clamp(0.0, kind.max());
                         }
                         edit.push(event.map(|_| pins.clone()));

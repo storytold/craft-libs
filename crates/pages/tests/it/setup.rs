@@ -191,9 +191,11 @@ fn a_setup_that_the_app_sets_during_a_typed_edit_stays() {
 }
 
 /// Escape in the open Paper size list puts back a custom size, which no entry of the list sets. What the app set meanwhile
-/// stays: mirrored margins, and a turn of the page, with which the custom size turns.
+/// stays: mirrored margins, a turn of the page, with which the custom size turns, and a width with which the size matches no
+/// paper of the list.
 #[trial]
 fn escape_in_the_paper_list_puts_a_custom_size_back() {
+    escape_in_the_paper_list(|setup| setup.set_size(400.0, setup.height));
     escape_in_the_paper_list(|setup| setup.mirrored = true);
     escape_in_the_paper_list(|setup| setup.set_orientation(Orientation::Landscape));
 }

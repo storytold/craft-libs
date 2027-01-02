@@ -167,7 +167,8 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         });
         let rotations = [Entry::new(false, words.auto.clone()), Entry::new(true, words.fixed.clone())];
         captioned(ui, &words.rotate, |ui| {
-            let picked = Select::new(words.rotate.clone(), Bind::given(pin.angle.is_some()), &rotations).show(ui);
+            // An edit ends without a change when the bar shows another pin.
+            let picked = Select::new(words.rotate.clone(), Bind::given(pin.angle.is_some()), &rotations).edit_target(i).show(ui);
             let mut angle = pin.angle;
             let applied = picked.apply_to(&mut angle, |angle, fixed| {
                 if *fixed != angle.is_some() {
@@ -180,7 +181,8 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         });
         if let Some(angle) = pin.angle {
             captioned(ui, &words.rotation, |ui| {
-                let field = NumberField::new(words.rotation.clone(), Bind::given(Some(angle))).range(ROTATION).unit_kind(UnitKind::Degrees).show(ui);
+                let field = NumberField::new(words.rotation.clone(), Bind::given(Some(angle))).range(ROTATION).unit_kind(UnitKind::Degrees);
+                let field = field.edit_target(i).show(ui);
                 // A field left empty keeps the pin's angle.
                 let turned = |angle: f64| with_pin(pins, i, Pin { angle: Some(angle), ..pin });
                 edits.extend(field.edit.events.filter_map_or_cancel(|angle| angle).map(turned).into_iter().map(PinEdit::Pins));

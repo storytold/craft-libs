@@ -262,12 +262,24 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
     Grid::new(&MODE_AND_DEPTH).fill().show(ui, |ui, _| {
         Field::new(words.color_mode.clone()).layout(FieldLayout::Above).id_salt("mode").show(ui, |ui, _| {
             let shown = Select::new(words.color_mode.clone(), Bind::given(values.color_mode), &modes).sizing(Sizing::FillWidth).show(ui);
+            // The working profile and Don't Color Manage suit every mode, and another profile the modes that list it.
+            let suits = |profile: &Option<String>, mode: ColorMode| {
+                profile.is_none()
+                    || profile.as_ref() == unmanaged
+                    || setup
+                        .profiles
+                        .iter()
+                        .any(|profiles| profiles.mode == mode && profiles.others.iter().any(|other| Some(other) == profile.as_ref()))
+            };
             // Escape puts back what a mode sets, and keeps each value that the app changed in the meantime, as far as the mode
             // from before takes it.
             let merged = |start: &DocumentOptions, left: &DocumentOptions, now: &DocumentOptions| {
                 let mut next = now.clone();
                 next.color_mode = newer_or_start(&start.color_mode, &left.color_mode, &now.color_mode);
                 next.profile = newer_or_start(&start.profile, &left.profile, &now.profile);
+                if next.profile != start.profile && !suits(&next.profile, next.color_mode) {
+                    next.profile = start.profile.clone().filter(|_| next.color_mode == start.color_mode);
+                }
                 next.depth = newer_or_start(&start.depth, &left.depth, &now.depth);
                 next.background = newer_or_start(&start.background, &left.background, &now.background);
                 next.fitted()

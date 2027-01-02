@@ -70,9 +70,12 @@ impl<'a> MaskViewControls<'a> {
                     .step(1.0)
                     .unit_kind(UnitKind::Percent)
                     .layout(SliderFieldLayout::Inline)
+                    // Each view has an opacity of its own: an edit ends without a change when another view shows.
+                    .edit_target(mode)
                     .show(ui);
-                if let Some(&value) = opacity.value() {
-                    let value = (value as f32).round();
+                if let Some(&landed) = opacity.edit.events.landed() {
+                    // A cancel puts the exact opacity back.
+                    let value = if opacity.edit.events.value().is_some() { (landed as f32).round() } else { landed as f32 };
                     if Some(value) != state.opacity(mode) {
                         let change = MaskViewChange::Opacity(mode, value);
                         state.apply(change);

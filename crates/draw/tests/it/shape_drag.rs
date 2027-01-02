@@ -851,6 +851,36 @@ fn a_create_shape_field_left_empty_puts_the_exact_value_back() {
     }
 }
 
+/// Automation sets a field of Create Shape while a number is typed into it, to one that differs from the typed one by less
+/// than the field shows. Escape leaves it.
+#[trial]
+fn a_create_shape_number_that_automation_sets_during_the_typing_stays() {
+    let at = Point::new(10.0, 20.0);
+    for (kind, name, key, set) in [
+        (ShapeKind::Ellipse, "Width", "width", 7.0004),
+        (ShapeKind::Triangle, "Radius", "cornerRadius", 7.1),
+        (ShapeKind::Star, "Star Ratio", "starRatio", 7.01),
+    ] {
+        let start = CreateShapeOptions::initial(kind, at).recalled();
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(egui::Vec2::new(1200.0, 900.0));
+        let id = host.borrow_mut().open(CreateShapeDialog::new(start));
+        fixture.settle();
+        let now = || host.borrow().get::<CreateShapeDialog>().map(|dialog| *dialog.options());
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some(name));
+        fixture.click(&field.expect("the number field")).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+        assert_ne!(now(), Some(start), "{name}: the typed number applies");
+        assert_eq!(host.borrow_mut().set_json_field(fixture.ctx(), id, key, json!(set)), Ok(()));
+        let app = now();
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(now(), app, "{name}: the number of the app stays");
+    }
+}
+
 /// Assistive technology sets a size field of Create Shape and its unit in one frame. The number is in the unit that the
 /// field showed, and the new unit then shows the same size.
 #[trial]

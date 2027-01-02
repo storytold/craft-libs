@@ -114,7 +114,9 @@ impl<'a> EffectParameters<'a> {
         let mut path = None;
         let mut opened = false;
         let stack = Stack::new().show(ui, |ui, cx| {
-            let picked = Select::new(words.filter.clone(), Bind::given(effect.filter.clone()), &entries).show(ui);
+            // An edit ends without a change when the gallery shows another layer.
+            let list = Select::new(words.filter.clone(), Bind::given(effect.filter.clone()), &entries).edit_target(effect.id);
+            let picked = list.show(ui);
             opened = picked.events.began();
             let held = cx.memory::<Option<HeldEffect>>();
             if opened {

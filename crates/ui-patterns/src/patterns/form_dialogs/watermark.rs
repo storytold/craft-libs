@@ -302,7 +302,7 @@ fn percent_row(ui: &mut Ui, label: &Label, key: &'static str, value: f64, range:
             .unit_kind(UnitKind::Percent)
             .id_salt("slider")
             .layout(SliderFieldLayout::Inline);
-        picked = slider.show(ui).value().cloned().map(|v| v as f32);
+        picked = slider.show(ui).edit.events.landed().map(|v| *v as f32);
     });
     picked
 }

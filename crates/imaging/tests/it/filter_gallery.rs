@@ -228,6 +228,22 @@ fn a_change_of_another_layer_during_the_filter_list_keeps_its_undo_step() {
     assert_eq!(filters(rig.workspace.borrow().session()), ["sponge", applied.as_str()], "the second one takes back the filter of the other layer");
 }
 
+/// The app selects another layer that has the filter which the open Filter list previews. Escape leaves that layer alone.
+#[trial]
+fn escape_after_the_app_selects_another_layer_leaves_its_filter() {
+    let mut rig = rig(FilterGallerySession::new("sponge", &Catalog), true);
+    assert_eq!(set_fields(&rig, &[("add", serde_json::json!(true))]), Ok(()));
+    rig.fixture.settle();
+    open_filter_list(&mut rig);
+    rig.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let applied = filters(rig.workspace.borrow().session())[1].to_owned();
+    assert_ne!(applied, "sponge", "the arrow key applies another filter");
+    assert_eq!(set_fields(&rig, &[("select", serde_json::json!(0)), ("filter", serde_json::json!(applied))]), Ok(()));
+    rig.fixture.settle();
+    rig.fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(filters(rig.workspace.borrow().session()), [applied.as_str(), applied.as_str()]);
+}
+
 /// Escape in the open Filter list puts back the filter with the settings of the user's own, and the undo steps of the
 /// filters that the arrow keys applied go: Undo takes back the edit from before the list opened.
 #[trial]

@@ -612,6 +612,35 @@ fn a_setting_that_the_app_changes_under_the_guide_layout_preset_list_stays() {
     assert_eq!(held.borrow().options, left);
 }
 
+/// Automation sets Center Columns or the rows while the Preset list of New Guide Layout is open, which turns the preset to
+/// Custom. Escape then puts back the other fields that the list replaced. A preset that automation picks stays whole.
+#[trial]
+fn a_field_that_automation_sets_under_the_guide_layout_preset_list_stays() {
+    let mut values = GuideLayoutValues::default();
+    GuideLayoutPreset::EightColumns.apply(&mut values.options);
+    let mut rows = GuideLayoutValues::default();
+    rows.options.rows = GuideGroup::new(true, 4, None, GuideLength::pixels(10.0));
+    let (_, other, other_id) = open_guide_layout(rows);
+    let rows = listed(&other, other_id)["rows"].clone();
+    for (field, value) in [("centerColumns", json!(true)), ("rows", rows), ("preset", json!("fiveColumnsThreeRows"))] {
+        let (mut fixture, host, id) = open_guide_layout(values);
+        let mut left = listed(&host, id);
+        let list = fixture.by_role(Role::COMBO_BOX)[0];
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(listed(&host, id)["preset"], json!("twelveColumns"), "{field}: the arrow key applies the next preset");
+        host.borrow_mut().set_json_field(fixture.ctx(), id, field, value.clone()).expect("the dialog takes the field");
+        fixture.settle();
+        if field == "preset" {
+            left = listed(&host, id);
+        } else {
+            (left[field], left["preset"]) = (value, json!("custom"));
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(listed(&host, id), left, "{field}");
+    }
+}
+
 /// New Guide Layout on `values`, settled.
 fn open_guide_layout(values: GuideLayoutValues) -> (Fixture, Rc<RefCell<DialogHost>>, DialogId) {
     let dialog =
