@@ -20,7 +20,7 @@ use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::{Dict, Object};
 use hayro_syntax::page::Resources;
 use hayro_syntax::xref::XRef;
-use kurbo::{Affine, BezPath, Vec2};
+use kurbo::{Affine, BezPath, Rect, Vec2};
 use outline::OutlineFont;
 use skrifa::GlyphId;
 use std::fmt::Debug;
@@ -234,6 +234,9 @@ pub struct Type3Glyph<'a> {
     pub(crate) font: Rc<Type3<'a>>,
     pub(crate) glyph_id: GlyphId,
     pub(crate) state: State<'a>,
+    /// Craft patch (glyph bounds): the bounds of the clip where the glyph was shown, in the device
+    /// space of `state`.
+    pub(crate) clip_bounds: Rect,
     pub(crate) parent_resources: Resources<'a>,
     pub(crate) cache: InterpreterCache<'a>,
     pub(crate) xref: &'a XRef,
@@ -406,6 +409,7 @@ impl<'a> Font<'a> {
                     font: t.clone(),
                     glyph_id: glyph,
                     state: ctx.get().clone(),
+                    clip_bounds: ctx.bbox(),
                     parent_resources: resources.clone(),
                     cache: ctx.interpreter_cache.clone(),
                     xref: ctx.xref,

@@ -7,7 +7,7 @@ use crate::color::{
 use crate::context::Context;
 use crate::device::Device;
 use crate::function::{Function, interpolate};
-use crate::interpret::path::{get_paint, set_overprint};
+use crate::interpret::path::{get_shape_paint, set_overprint};
 use crate::interpret::state::ActiveTransferFunction;
 use crate::{BlendMode, CacheKey, ClipPath, Image, Paint, RasterImage, StencilImage};
 use crate::{ExtendedWarning, ExtendedWarningSinkFn, FillRule, InterpreterWarning, WarningSinkFn, interpret};
@@ -112,14 +112,13 @@ impl<'a> FormXObject<'a> {
     }
 }
 
-/// Craft patch (viewport cull): whether `stream`, drawn by `Do` now, paints nothing `context` can show,
-/// so it can be skipped before it is decoded. A form paints only inside its `/BBox` under its
+/// Craft patch (viewport cull): whether the X object with the dictionary `dict`, drawn by `Do` now,
+/// paints nothing `context` can show, so it can be skipped before it is decoded. A form paints only inside its `/BBox` under its
 /// `/Matrix` (ISO 32000-2 §8.10.1) and an image only inside the unit square (§8.9.5.2); either,
 /// mapped to device space and widened by a pixel for anti-aliased edges, must miss the area in
 /// force. A box that can't be read or has no finite device position is kept, as is anything
 /// that is neither a form nor an image.
-pub(crate) fn outside_view(stream: &Stream<'_>, context: &Context<'_>) -> bool {
-    let dict = stream.dict();
+pub(crate) fn outside_view(dict: &Dict<'_>, context: &Context<'_>) -> bool {
     let (local, placed) = match dict.get::<Name<'_>>(SUBTYPE).as_deref() {
         Some(IMAGE) => (Rect::new(0.0, 0.0, 1.0, 1.0), Affine::IDENTITY),
         Some(FORM) => {
@@ -192,8 +191,7 @@ fn draw_form_xobject_once<'a, 'b>(
 
     // Disjoint inherited clips leave no painted area. Illustrator can reuse a complete
     // artboard in such a clip before drawing the visible copy, including all its nested forms.
-    let clip = context.bbox();
-    if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+    if context.clip_is_empty() {
         context.end_nested_interpretation();
         return;
     }
@@ -394,6 +392,10 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
         on_plate = Some(x_object.for_plate(plate));
     }
     let x_object = on_plate.as_ref().unwrap_or(x_object);
+    // Craft patch (image color spaces)
+    if x_object.unread_space {
+        crate::color::note_color_fallback();
+    }
     // Craft patch (XObject groups): tell the device an image with a group of its own begins.
     if has_oc {
         device.begin_xobject_optional_content(x_object.stream.dict());
@@ -462,7 +464,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     let image = if x_object.is_mask {
         Image::Stencil(StencilImage {
             // A pattern paint keeps the opacity it was set with: drop it too (patch 46).
-            paint: match get_paint(context, false) {
+            paint: match get_shape_paint(context, false) {
                 Paint::Pattern(pattern) => Paint::Pattern(Box::new(pattern.without_opacity())),
                 paint => paint,
             },
@@ -484,7 +486,7 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     }
 }
 
-fn xobject_oc(dict: &Dict<'_>, context: &mut Context<'_>) -> bool {
+pub(crate) fn xobject_oc(dict: &Dict<'_>, context: &mut Context<'_>) -> bool {
     let Some(oc_dict) = dict.get::<Dict<'_>>(OC) else {
         return false;
     };
@@ -524,6 +526,9 @@ pub(crate) struct ImageXObject<'a> {
     /// PdfCraft patch (#3018): the cache key of the default color space drawn in place of the
     /// image's device space, if one is.
     default_space: Option<u128>,
+    /// Craft patch (image color spaces): whether the image gives a color space that can't be read,
+    /// which is reported when the image is drawn.
+    unread_space: bool,
 }
 
 impl<'a> ImageXObject<'a> {
@@ -565,6 +570,8 @@ impl<'a> ImageXObject<'a> {
 
         let mut default_space = None;
         let mut malformed_indexed = false;
+        // Craft patch (image color spaces): see the field of this name.
+        let mut unread_space = false;
         let image_cs = if is_mask {
             // Masks are always single-channel.
             Some(ColorSpace::device_gray())
@@ -587,7 +594,10 @@ impl<'a> ImageXObject<'a> {
                 malformed_indexed = cs_obj
                     .as_ref()
                     .is_some_and(crate::color::has_unusable_hival);
-                cs_obj
+                let given = cs_obj
+                    .as_ref()
+                    .is_some_and(|cs| !matches!(cs, Object::Null(_)));
+                let space = cs_obj
                     .clone()
                     .and_then(|c| ColorSpace::new_allowing_tableless(c, cache))
                     // Inline images can also refer to color spaces by name.
@@ -597,7 +607,9 @@ impl<'a> ImageXObject<'a> {
                             .and_then(|n| resolve_cs(&n))?;
                         default_space = key;
                         Some(space)
-                    })
+                    });
+                unread_space = given && space.is_none() && !malformed_indexed;
+                space
             }
         };
         // PdfCraft patch (80): an Indexed space that ISO 32000-2 §8.6.6.3 rules out (a short
@@ -652,6 +664,7 @@ impl<'a> ImageXObject<'a> {
             plate: None,
             masks_picture,
             default_space,
+            unread_space,
         })
     }
 
@@ -1211,6 +1224,10 @@ fn decode_context<'a>(
         crate::cache::note_stream_limited(true);
         (obj.warning_sink)(InterpreterWarning::ContentTruncated);
     }
+    // Craft patch (external streams): the image is drawn without a mask that is in another file.
+    if !obj.is_mask && !uses_opacity_in_data(obj, &decoded) && lacks_external_mask(dict) {
+        (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure);
+    }
 
     let decode_arr = dict
         .get::<Array<'_>>(D)
@@ -1228,6 +1245,13 @@ fn decode_context<'a>(
         dict_bpc,
         decode_arr,
     })
+}
+
+/// Craft patch (external streams): whether the mask that applies to the image with the dictionary
+/// `dict`, its `/SMask` or else its `/Mask`, keeps its data in another file.
+fn lacks_external_mask(dict: &Dict<'_>) -> bool {
+    dict.external_stream(SMASK).is_some()
+        || (dict.external_stream(MASK).is_some() && dict.get::<Stream<'_>>(SMASK).is_none())
 }
 
 fn decode_mask(

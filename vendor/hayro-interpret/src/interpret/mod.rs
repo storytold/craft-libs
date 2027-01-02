@@ -15,7 +15,7 @@ use crate::shading::Shading;
 use crate::util::{OptionLog, RectExt};
 use crate::x_object::{
     FormXObject, ImageXObject, XObject, draw_form_xobject, draw_image_xobject, draw_xobject,
-    outside_view,
+    outside_view, xobject_oc,
 };
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
@@ -200,12 +200,16 @@ pub enum InterpreterWarning {
     /// An image failed to decode.
     /// Craft patch (skipped images): or the renderer left a decoded image out because it is past
     /// one of the renderer's own limits or its buffers could not be allocated.
+    /// Craft patch (external streams): or the image or its mask keeps its data in another file, which
+    /// is not read. An image whose mask is missing is drawn without that mask.
     ImageDecodeFailure,
     /// PdfCraft patch (18): a page content stream was skipped after exhausting its safety budget.
     /// Patch (73): or an image was left out for the page's JBIG2 allowance, or because its JBIG2
     /// mask is past the allowance or one of the decoder's limits.
     /// Craft patch (cut images): or an image or mask lacks samples its stream holds, because a
     /// filter stopped at one of the document's decode limits. What was decoded is drawn.
+    /// Craft patch (external streams): or page content, a form, a tiling pattern or the group of a
+    /// soft mask keeps its data in another file, which is not read.
     ContentTruncated,
 }
 
@@ -215,6 +219,9 @@ pub enum ExtendedWarning {
     /// PdfCraft patch (55): a colour could not be computed (a colour space that cannot be
     /// read, or a Separation or DeviceN tint transform that cannot be evaluated) and was painted
     /// in a fallback colour. Reported at most once per content stream.
+    /// Craft patch (image color spaces): or an image's `/ColorSpace` cannot be read, and the image was
+    /// drawn in the space its data gives, else in DeviceGray. Only an inline image may name a color
+    /// space of the resources (ISO 32000-2 §8.9.7), so an image XObject with such a name is reported.
     ColorFallback,
     /// PdfCraft patch (80): an image's `/Indexed` colour space is malformed (ISO 32000-2
     /// §8.6.6.3). The image was drawn recovered (indices past a short lookup table in black, a
@@ -576,6 +583,49 @@ fn named_color_space<'a>(
     named_color_space_and_default(name, resources, defaults, context).map(|(space, _)| space)
 }
 
+/// The pattern `name`. Craft patch (external streams): and whether it is missing because its cell is
+/// in another file, which is reported when something is painted with it (see `path::get_paint`).
+fn named_pattern<'a>(
+    name: &hayro_syntax::object::Name<'_>,
+    resources: &Resources<'a>,
+    defaults: &DefaultColorSpaces<'_, '_>,
+    context: &Context<'a>,
+) -> (Option<Pattern<'a>>, bool) {
+    let Some(object) = resources.get_pattern(name) else {
+        return (None, resources.external_pattern(name).is_some());
+    };
+    (Pattern::new(object, context, resources, defaults), false)
+}
+
+/// Craft patch (external streams): reports the X object `name`, which could not be read, if it keeps
+/// its data in another file: an image as one that failed to decode, a form as content left out. One
+/// that would not show, because of its `/OC` entry, an empty clip or, with `cull`, its place, is not
+/// reported.
+fn report_external_x_object(
+    name: &hayro_syntax::object::Name<'_>,
+    resources: &Resources<'_>,
+    context: &mut Context<'_>,
+    cull: bool,
+) {
+    let Some(dict) = resources.external_x_object(name) else { return };
+    if context.clip_is_empty() || !context.ocg_state.is_visible() || (cull && outside_view(&dict, context)) {
+        return;
+    }
+    let has_oc = xobject_oc(&dict, context);
+    let visible = context.ocg_state.is_visible();
+    if has_oc {
+        context.ocg_state.end_marked_content();
+    }
+    if !visible {
+        return;
+    }
+    match dict.get::<hayro_syntax::object::Name<'_>>(SUBTYPE).as_deref() {
+        Some(b"Image") => (context.settings.warning_sink)(InterpreterWarning::ImageDecodeFailure),
+        Some(b"Form") => crate::context::note_content_left_out(),
+        _ => {}
+    }
+}
+
 /// Craft patch (default spaces): [`named_color_space`], with the cache key of the default it
 /// substituted for a device space, if it did.
 fn named_color_space_and_default<'a>(
@@ -807,11 +857,13 @@ fn interpret_window<'a>(
                 let gs = &mut context.get_mut().graphics_state;
                 gs.non_stroke_color = c.0.into_iter().map(|n| n.as_f32()).collect();
                 gs.non_stroke_pattern = None;
+                gs.non_stroke_pattern_external = false;
             }
             TypedInstruction::StrokeColor(c) => {
                 let gs = &mut context.get_mut().graphics_state;
                 gs.stroke_color = c.0.into_iter().map(|n| n.as_f32()).collect();
                 gs.stroke_pattern = None;
+                gs.stroke_pattern_external = false;
             }
             TypedInstruction::ClipNonZero(_) => {
                 *(context.clip_mut()) = Some(FillRule::NonZero);
@@ -844,6 +896,7 @@ fn interpret_window<'a>(
                 if !cs.is_pattern() {
                     context.get_mut().graphics_state.stroke_pattern = None;
                 }
+                context.get_mut().graphics_state.stroke_pattern_external = false;
                 context.get_mut().graphics_state.stroke_color = cs.initial_color();
                 context.get_mut().graphics_state.stroke_cs = cs;
             }
@@ -868,6 +921,7 @@ fn interpret_window<'a>(
                 if !cs.is_pattern() {
                     context.get_mut().graphics_state.non_stroke_pattern = None;
                 }
+                context.get_mut().graphics_state.non_stroke_pattern_external = false;
                 context.get_mut().graphics_state.non_stroke_color = cs.initial_color();
                 context.get_mut().graphics_state.none_stroke_cs = cs;
             }
@@ -883,20 +937,22 @@ fn interpret_window<'a>(
             TypedInstruction::NonStrokeColorNamed(n) => {
                 context.get_mut().graphics_state.non_stroke_color =
                     n.0.into_iter().map(|n| n.as_f32()).collect();
-                context.get_mut().graphics_state.non_stroke_pattern = n.1.and_then(|name| {
-                    resources
-                        .get_pattern(name)
-                        .and_then(|d| Pattern::new(d, context, resources, &defaults))
-                });
+                let (pattern, external) = n
+                    .1
+                    .map_or((None, false), |name| named_pattern(name, resources, &defaults, context));
+                let gs = &mut context.get_mut().graphics_state;
+                gs.non_stroke_pattern = pattern;
+                gs.non_stroke_pattern_external = external;
             }
             TypedInstruction::StrokeColorNamed(n) => {
                 context.get_mut().graphics_state.stroke_color =
                     n.0.into_iter().map(|n| n.as_f32()).collect();
-                context.get_mut().graphics_state.stroke_pattern = n.1.and_then(|name| {
-                    resources
-                        .get_pattern(name)
-                        .and_then(|d| Pattern::new(d, context, resources, &defaults))
-                });
+                let (pattern, external) = n
+                    .1
+                    .map_or((None, false), |name| named_pattern(name, resources, &defaults, context));
+                let gs = &mut context.get_mut().graphics_state;
+                gs.stroke_pattern = pattern;
+                gs.stroke_pattern_external = external;
             }
             TypedInstruction::BeginMarkedContentWithProperties(bdc) => {
                 // Properties can be either:
@@ -1104,9 +1160,11 @@ fn interpret_window<'a>(
                 // Craft patch (viewport cull): an XObject the device can't show is not decoded or drawn,
                 // except while inks are reported, which lists what the page uses, seen or not.
                 let cull = context.settings.ink_sink.is_none() && device.culls_outside_view();
-                let stream = resources
-                    .get_x_object(x.0)
-                    .filter(|s| !(cull && outside_view(s, context)));
+                let stream = resources.get_x_object(x.0);
+                if stream.is_none() {
+                    report_external_x_object(x.0, resources, context, cull);
+                }
+                let stream = stream.filter(|s| !(cull && outside_view(s.dict(), context)));
                 if let Some(x_object) = stream.and_then(|s| {
                     XObject::new(
                         &s,

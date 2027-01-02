@@ -3,7 +3,8 @@ use crate::context::Context;
 use crate::device::{Device, TextShow};
 use crate::font::Glyph;
 use crate::interpret::path::{
-    get_paint, in_fill_stroke_group, needs_fill_stroke_group, paints_nothing, with_fill_stroke_group,
+    get_paint, get_unreported_paint, in_fill_stroke_group, needs_fill_stroke_group, paints_nothing,
+    with_fill_stroke_group,
 };
 use crate::interpret::state::TextStateFont;
 use hayro_syntax::object;
@@ -239,11 +240,15 @@ fn show_glyph<'a>(
 
     match render_mode {
         TextRenderingMode::Fill => {
+            let paint = match glyph {
+                Glyph::Type3(_) => get_unreported_paint(ctx, false),
+                _ => get_paint(ctx, false),
+            };
             device.draw_glyph(
                 glyph,
                 ctx.get().ctm,
                 glyph_transform,
-                &get_paint(ctx, false),
+                &paint,
                 &GlyphDrawMode::Fill,
             );
         }
@@ -284,7 +289,7 @@ fn show_glyph<'a>(
                 glyph,
                 ctx.get().ctm,
                 glyph_transform,
-                &get_paint(ctx, false),
+                &get_unreported_paint(ctx, false),
                 &GlyphDrawMode::Invisible,
             );
         }
@@ -297,7 +302,7 @@ fn show_glyph<'a>(
                 glyph,
                 ctx.get().ctm,
                 glyph_transform,
-                &get_paint(ctx, false),
+                &get_unreported_paint(ctx, false),
                 &GlyphDrawMode::Clip,
             );
         }

@@ -17,6 +17,7 @@ mod interpretation;
 mod knockout;
 mod knockout_backdrop;
 mod knockout_shape;
+mod left_out;
 mod plates;
 mod print_color;
 mod settings;
