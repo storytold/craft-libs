@@ -21,8 +21,8 @@ use crate::docking::{
     DockDropTarget, DockDropped, DockEvent, DockGrid, DockGroup, DockGroupOutput, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot,
     DockTargets, DockTo, DockWords, DragUnit, FloatSpace, FloatingGroup, FlyoutResize, Ground, GroupAt, GroupDrag, GroupGrip, HeaderPlace,
     HidePanels, IconicColumn, IconicMode, IconicSizes, PanelDrag, PanelKey, PanelSpec, PanelSpecs, PanelTitle, Placing, RailRow, SourceKind,
-    SpecSource, SplitArea, SplitAreaOutput, Titles, WindowColumn, ZoneRule, actions, column_scrolls, dock_states, fit_widths, frame, group_rects,
-    move_actions, stacked_height, stacked_saved_height,
+    SpecSource, SplitArea, SplitAreaOutput, Titles, WindowColumn, ZoneRule, actions, column_height_limits, column_scrolls, dock_states, fit_widths,
+    frame, group_rects, move_actions, stacked_height, stacked_saved_height,
 };
 use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
@@ -1638,6 +1638,19 @@ struct Look {
 /// `DockConfig::titled_headers`, an expanded column of one group of one panel.
 fn named_by_window<P>(config: &DockConfig, column: &Column<P>) -> bool {
     config.titled_headers && !column.iconic && matches!(column.groups.as_slice(), [group] if group.panels.len() == 1)
+}
+
+/// `column` as a floating window lays it out: the group of a window whose title row names its panel ([`named_by_window`])
+/// shows no tab strip, so the column's heights count none, as for a group whose tabs are hidden.
+fn laid_in_window<'c, P: Clone>(config: &DockConfig, column: &'c Column<P>) -> Cow<'c, Column<P>> {
+    if !named_by_window(config, column) {
+        return Cow::Borrowed(column);
+    }
+    let mut stripless = column.clone();
+    for group in &mut stripless.groups {
+        group.tabs_hidden = true;
+    }
+    Cow::Owned(stripless)
 }
 
 /// How a group runs: shown or measured as [`GroupAt`] says, or measured at the size its content wants
@@ -4640,7 +4653,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// `fitted` is the content's size under the chrome before the change, `chrome` the height above the window's body
     /// (`DockSizes::window_chrome`). A grip on the top or bottom edge sets the
     /// steps by height (the fewest whose content fits), any other grip by width (the most that fit); keyboard Size
-    /// mode, which names no grip, by the side it changed. The window keeps its place: a grip on the left keeps the
+    /// mode, which names no grip, by the side it changed. A resize by height keeps the steps of a column whose every
+    /// group is minimized, which is as tall at any width. The window keeps its place: a grip on the left keeps the
     /// right edge where it is and one on the top the bottom edge, so the window grows or shrinks that way. Returns
     /// the rect with the action that sets the steps, `None` while they stay. `None` for a column without steps.
     fn stepped_resize(
@@ -4659,11 +4673,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             PlacementKind::Size(grip) => matches!(grip, ResizeEdge::Top | ResizeEdge::Bottom),
             _ => (change.rect.width() - fitted.x).abs() <= 0.5,
         };
-        let to = if by_height {
+        let to = if !by_height {
+            grid.steps_within(change.rect.width())
+        } else if scene.sizes.minimized_height(column).is_some() {
+            steps
+        } else {
             let room = change.rect.height() - chrome;
             grid.steps_for_height(room, |width| self.stepped_height(ui, body, column, width, true).unwrap_or(0.0))
-        } else {
-            grid.steps_within(change.rect.width())
         };
         let set = (to != steps).then(|| Action::set_column_steps(first.clone(), to));
         let size = Vec2::new(grid.width(to), chrome + self.stepped_height(ui, body, column, grid.width(to), true).unwrap_or(0.0));
@@ -4677,7 +4693,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// chrome of an OS window (`DockSizes::window_chrome`), and opens at that size. One that opens taller than its
     /// monitor's work area wraps to the fewest steps whose content fits it ([`Self::wrap_to_room`]) and is placed at
     /// their size in the same pass, which may be the last before the window's place is recorded. A window whose saved
-    /// place the work area moved it from records the place it opens at.
+    /// place the work area moved it from records the place it opens at. Any other column with an open group whose
+    /// opening height would be below the minimum is fitted to its work area using the body `limits` and `chrome`
+    /// ([`native::opening_within`]).
     fn window_opening(
         &mut self,
         ui: &mut Ui,
@@ -4685,7 +4703,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         window: &Floating<P>,
         specs: &[PanelSpec],
         group: (Id, bool),
-        chrome: f32,
+        (chrome, limits): (f32, SizeLimits),
     ) -> (native::Opening, f32, Option<f32>) {
         let scene = self.scene;
         let ctx = ui.ctx().clone();
@@ -4696,7 +4714,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             None => self.content_fit(ui, body, &window.column, chrome).map_or((width, None), |fit| (fit.x, Some(fit.y))),
         };
         let shown = content.map(|content| Vec2::new(width, content + chrome));
-        let opening = native::opening(&ctx, scene.config, window, specs, group, shown);
+        // A collapsed window is as tall as its icons, and one whose every group is minimized as their strips, whatever the
+        // expanded height its place keeps.
+        let expanded = !window.column.iconic && window.column.groups.iter().any(|group| !group.minimized);
+        let opening = if shown.is_none() && expanded {
+            native::opening_within(&ctx, scene.config, window, specs, group, limits.around(Vec2::new(0.0, chrome)))
+        } else {
+            native::opening(&ctx, scene.config, window, specs, group, shown)
+        };
         let wrapped = window
             .panels()
             .next()
@@ -4819,20 +4844,33 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// The sum of the heights of `column`'s groups measured at `width` ([`GroupAt::Measure`]), and at least the height
     /// of its groups at their least heights (`stacked_height`), which the column lays them out at and scrolls them
     /// under in a shorter body. A window's body is as tall as this, so there the height saved for the last group counts
-    /// too (`stacked_saved_height`). A rail alone in a compact window ([`Pass::bare_rail`]) fills the body and keeps none.
+    /// too (`stacked_saved_height`). A rail alone in a compact window ([`Pass::bare_rail`]) fills the body and keeps none,
+    /// and neither does a minimized group that the window's title row names ([`named_by_window`]), which shows nothing.
     fn measure_groups(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>, column: &Column<P>, width: f32, in_window: bool) -> f32 {
         let scene = self.scene;
         let spec = |panel: &P| scene.spec(panel).clone();
+        let named = in_window && named_by_window(self.scene.config, column);
+        if named && column.groups.iter().all(|group| group.minimized) {
+            // The group's measure would take one child `Ui`, as `stepped_height` counts, so the ids of what `ui` shows
+            // next are the same while the group is open and while it is minimized.
+            ui.skip_ahead_auto_ids(1);
+            return 0.0;
+        }
         let bare = in_window && self.bare_rail(ui, column, width);
         let mut height = 0.0;
-        let named = in_window && named_by_window(self.scene.config, column);
         for group in &column.groups {
             let look =
                 Look { id: None, minimized: group.minimized, tabs_hidden: group.tabs_hidden, section: None, in_window, flyout: None, named, bare };
             height += self.group(ui, body, &group.panels, group.active, look, GroupAt::Measure(width)).unwrap_or(0.0);
         }
-        let least = if in_window { stacked_saved_height } else { stacked_height };
-        if bare { height } else { height.max(least(column, &spec, &scene.sizes)) }
+        if bare {
+            return height;
+        }
+        height.max(if in_window {
+            stacked_saved_height(&laid_in_window(scene.config, column), &spec, &scene.sizes)
+        } else {
+            stacked_height(column, &spec, &scene.sizes)
+        })
     }
 
     /// Whether the floating window of `column`, `width` wide, shows a tool rail alone in a compact window whose band
@@ -4892,8 +4930,41 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
     }
 
+    /// The limits of the body of the floating `window`, whose first panel is `anchor`, for panels with `specs`. Its width
+    /// keeps the first panel's limits and the least width of every panel sized by its content. Its height holds each of
+    /// its groups under its strip ([`column_height_limits`]).
+    fn window_limits(&self, window: &Floating<P>, anchor: &P, specs: &[PanelSpec]) -> SizeLimits {
+        let scene = self.scene;
+        // Every panel shares the window's width, including inactive tabs and later groups. Keep the anchor's
+        // width limits, raising its width floor for content-sized panels just as the model raises each spec.
+        // A fitted stepped column still takes its steps' width instead of these limits.
+        let mut limits = specs
+            .iter()
+            .filter(|spec| spec.least_width_from_content && !spec.host_body)
+            .fold(scene.spec(anchor).clone(), |limits, spec| at_least_wide(limits, spec.limits.min.x))
+            .limits;
+        let spec_of = |panel: &P| scene.spec(panel).clone();
+        let [least, most] = column_height_limits(&laid_in_window(scene.config, &window.column), &spec_of, &scene.sizes);
+        limits.min.y = least;
+        // The window has a most height or a most width where either one has a bound.
+        let widest = limits.max.map(|max| max.x);
+        limits.max =
+            (widest.is_some() || most.is_finite()).then(|| Vec2::new(widest.unwrap_or(SizeLimits::BOUND), most.min(SizeLimits::BOUND).max(least)));
+        limits
+    }
+
+    /// The most height that the body of the floating `window` of the group `group` has room for under `chrome`: in the
+    /// float area, or for an OS window (`os_window`) in the work area of its monitor. [`SizeLimits::BOUND`] where the
+    /// height of that area is not known.
+    fn window_room(&self, ctx: &Context, window: &Floating<P>, (group, os_window): (Id, bool), chrome: f32) -> f32 {
+        let bounds = self.scene.bounds;
+        let room = if os_window { native::work_height(ctx, window, group) } else { bounds.is_positive().then(|| bounds.height()) };
+        room.map_or(SizeLimits::BOUND, |room| (room - chrome).max(0.0))
+    }
+
     /// The shape of a window's `column` kept to `edge`, with its double arrow: collapsed to its icons, as wide as its
-    /// steps (`width`) and as tall as their `content`, its minimized groups' strips, or expanded.
+    /// steps (`width`) and as tall as their `content`, its minimized groups' strips, or expanded. A window whose title
+    /// row names its panel ([`named_by_window`]) has no strip, so its minimized group leaves the title row alone.
     fn window_shape(&self, ui: &Ui, column: &Column<P>, edge: DockEdge, width: f32, content: Option<f32>) -> WindowColumn {
         let scene = self.scene;
         let spec_of = |panel: &P| scene.spec(panel).clone();
@@ -4903,7 +4974,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         } else if let Some(content) = content {
             WindowColumn::fitted(edge, Vec2::new(width, content))
         } else if let Some(strips) = scene.sizes.minimized_height(column) {
-            WindowColumn::minimized(edge, strips)
+            WindowColumn::minimized(edge, if named_by_window(scene.config, column) { 0.0 } else { strips })
         } else {
             WindowColumn::expanded(edge)
         };
@@ -5110,6 +5181,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let arrow = self.arrow_of(column);
             let column_id = placement_id.with("expanded column");
             let named = in_window && named_by_window(scene.config, column);
+            let laid = if in_window { laid_in_window(scene.config, column) } else { Cow::Borrowed(column) };
+            let column = laid.as_ref();
             // A tool rail alone in a compact window fills the window's body, which is as tall as the rail's rows: it
             // keeps no group's least height there and never scrolls.
             let show = |ui: &mut Ui, rect: Rect, scrolling: bool, column: &Column<P>, pass: &mut Self| {
@@ -5472,7 +5545,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let os_scale = WindowHost::of(&ctx).viewport_of(group_id).and_then(|viewport| native::pixels_per_point(&ctx, viewport));
             let sizes = scene.sizes.titled(named_by_window(scene.config, &window.column) && !scene.config.floating_grip);
             let os_chrome = os_scale.map_or(sizes, |scale| sizes.at_scale(scale)).window_chrome_ruled(false, ruled);
-            let (opening, width, content) = self.window_opening(ui, body, window, &specs, (group_id, continued.is_some()), os_chrome);
+            let mut limits = self.window_limits(window, &anchor, &specs);
+            let (opening, width, content) = self.window_opening(ui, body, window, &specs, (group_id, continued.is_some()), (os_chrome, limits));
             // The window's column lays out as it was measured at that width.
             let bare = self.bare_rail(ui, &window.column, width);
             if opening.spec.is_some() && moving.as_ref().is_some_and(|gesture| gesture.window == window.id) {
@@ -5549,14 +5623,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     host.source_key(&SourceKind::WindowResize(anchor.clone(), edge))
                 })
             };
-            // Every panel shares the window's width, including inactive tabs and later groups. Keep the anchor's
-            // other limits, raising its width floor for content-sized panels just as the model raises each spec.
-            // A fitted stepped column still takes its steps' width instead of these limits.
-            let limits = specs
-                .iter()
-                .filter(|spec| spec.least_width_from_content && !spec.host_body)
-                .fold(scene.spec(&anchor).clone(), |limits, spec| at_least_wide(limits, spec.limits.min.x))
-                .limits;
+            // The height above the window's body at its scale: the title row, the rule under it unless the row is a
+            // grip, and in the app window the band over it.
+            let chrome = window_sizes.window_chrome_ruled(opening.spec.is_none(), ruled);
+            // Groups that need more height than the window has room for scroll in a window as tall as that room.
+            limits.min.y = limits.min.y.min(self.window_room(&ctx, window, (group_id, opening.spec.is_some()), chrome));
             // The hold is for windows inside the main window: an OS window resizes as the system does it.
             let held = scene.holds_sizes() && opening.spec.is_none();
             let resizable = !held && specs.iter().all(|spec| spec.allow_float_resize) && !specs.iter().all(|spec| spec.float_fits_content);
@@ -5657,9 +5728,6 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 cross_window::accept_cross_window(&ctx);
                 self.report.actions.push(dropped.into());
             }
-            // The height above the window's body at its scale: the title row, the rule under it unless the row is a
-            // grip, and in the app window the band over it.
-            let chrome = window_sizes.window_chrome_ruled(opening.spec.is_none(), ruled);
             // A resize of a window whose column has steps: the steps it sets, and the window's rect at them.
             let resized = output
                 .placed

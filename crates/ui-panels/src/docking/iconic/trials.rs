@@ -88,12 +88,17 @@ const RAIL: f32 = 40.0;
 /// The height of the tab strip a flyout's group shows at its top, which drags the group.
 const STRIP: f32 = 24.0;
 
-/// The panels of the flyout trials, each asking for more than the least height so a flyout can shrink.
+/// The least height of the body of the panel "Channels".
+const CHANNELS_LEAST: f32 = 110.0;
+
+/// The panels of the flyout trials: "Channels" has a least height and asks for no other, and each other panel asks for
+/// more than the least height so a flyout can shrink.
 fn named(panel: &u8) -> PanelSpec {
     let name = match panel {
         1 => "Brushes",
         2 => "Layers",
         3 => "Swatches",
+        5 => return PanelSpec::new("Channels").limits(SizeLimits::at_least(Vec2::new(0.0, CHANNELS_LEAST))),
         _ => "History",
     };
     PanelSpec::new(name).heights(DockHeights::new(160.0))
@@ -1172,6 +1177,52 @@ fn a_top_edge_drag_down_stops_at_the_minimum_height() {
     d.open("Brushes");
     d.open("Swatches");
     assert_eq!(d.rect(), small);
+}
+
+/// The flyout of a panel with a least height shows its strip and the panel's whole least body: as it opens over a body
+/// that measures less, after a drag of its edge past that height, with a lower height saved for its group and under a
+/// growth limit. Another panel of the group shrinks to the dock's own least height, and bounds lower than the panel's
+/// least height hold its flyout.
+#[trial]
+fn a_flyout_is_never_shorter_than_its_strip_and_its_panels_least_height() {
+    let mut d = Flyouts::new(&[&[1, 5]], false, screen());
+    let sizes = d.sizes();
+    let (least, dock_least) = (sizes.open_strip() + CHANNELS_LEAST, sizes.open_strip() + sizes.least);
+    assert!(least > dock_least + 1.0, "the panel's least height is over the dock's: {least}, {dock_least}");
+    d.open("Channels");
+    let before = d.rect();
+    assert!(before.height() > least + 30.0, "the flyout has room to shrink: {before:?}");
+    d.drag(top_edge(before, before.center().x), Vec2::new(0.0, before.height() - least - 20.0));
+    assert!(near(d.rect().height(), least + 20.0), "a drag that ends above the least height counts: {:?}", d.rect());
+    d.drag(top_edge(d.rect(), before.center().x), Vec2::new(0.0, 2000.0));
+    let small = d.rect();
+    assert!(near(small.height(), least), "a drag past the least height stops there: {small:?}, {least}");
+    assert!(near(small.bottom(), before.bottom()), "the bottom edge stays: {before:?} -> {small:?}");
+
+    d.apply(Action::resize_flyout_height(1, Some(0.0)));
+    assert!(near(d.rect().height(), least), "a lower height saved shows at the least: {:?}", d.rect());
+    d.open("Brushes");
+    assert!(near(d.rect().height(), dock_least), "the other panel of the group has the dock's least height: {:?}", d.rect());
+
+    let mut alone = Flyouts::new(&[&[5]], false, screen());
+    alone.open("Channels");
+    assert!(near(alone.rect().height(), least), "it opens at the least height: {:?}", alone.rect());
+
+    let mut minimized = Flyouts::new(&[&[5]], false, screen());
+    minimized.apply(Action::set_minimized(5, true));
+    minimized.open("Channels");
+    assert!(near(minimized.rect().height(), dock_least), "a minimized group uses the dock's least height: {:?}", minimized.rect());
+
+    let taller = one_line(&sizes) + 40.0;
+    let (limited, _) =
+        flyout_height_under(move |_| PanelSpec::new("Swatches").limits(SizeLimits::at_least(Vec2::new(0.0, taller))).flyout_growth(0.0));
+    let wanted = sizes.open_strip() + taller;
+    assert!(near(limited, wanted), "a growth limit under the least height gives way to it: {limited}, {wanted}");
+
+    let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCREEN.x, least - 30.0));
+    let mut low = Flyouts::new(&[&[5]], false, bounds);
+    low.open("Channels");
+    assert!(bounds.contains_rect(low.rect()), "low bounds hold the flyout: {:?}", low.rect());
 }
 
 /// In bounds shorter than the least height, a flyout with a saved offset stays inside them, a top drag cannot push
