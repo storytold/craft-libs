@@ -474,6 +474,8 @@ struct Sheet<'a> {
     hidden_row: Option<u32>,
     /// A focusable part in the rows' space, from the sheet's top left corner.
     note: Option<Rect>,
+    /// Where the pointer of a drag of the sheet's own is.
+    drag_at: Option<Pos2>,
 }
 
 /// The part of `Sheet::note`.
@@ -495,6 +497,7 @@ impl<'a> Sheet<'a> {
             unlocked: &|_| true,
             hidden_row: None,
             note: None,
+            drag_at: None,
         }
     }
 
@@ -573,6 +576,10 @@ impl Collection for Sheet<'_> {
 
     fn cell_space<'s>(&'s self, space: CellSpace<'s, usize>) -> CellSpace<'s, usize> {
         space.merges(self.merges).selectable(self.unlocked)
+    }
+
+    fn drag_scroll_pointer(&self, _: &Cx<'_, Self>) -> Option<Pos2> {
+        self.drag_at
     }
 }
 
@@ -1089,6 +1096,8 @@ struct SheetRig {
     secondary_picks: bool,
     /// The position of a hidden row. The sheet has no frozen column then.
     hidden_row: Option<u32>,
+    /// Where the pointer of a drag of the sheet's own is.
+    drag_at: Option<Pos2>,
     /// The cells that the last pass showed, each with its whole rect.
     shown: Vec<(CellAt<usize>, Rect)>,
     /// The part of the first shown row that no gutter cuts.
@@ -1114,6 +1123,7 @@ impl SheetRig {
             docked: false,
             secondary_picks: false,
             hidden_row: None,
+            drag_at: None,
             shown: Vec::new(),
             clear: Rect::NOTHING,
         };
@@ -1135,8 +1145,24 @@ impl SheetRig {
     }
 
     fn pass(&mut self, events: Vec<egui::Event>) {
-        let SheetRig { frames, log, rows, columns, merges, selection, keeps, bound, view, docked, secondary_picks, hidden_row, shown, clear, .. } =
-            self;
+        let SheetRig {
+            frames,
+            log,
+            rows,
+            columns,
+            merges,
+            selection,
+            keeps,
+            bound,
+            view,
+            docked,
+            secondary_picks,
+            hidden_row,
+            drag_at,
+            shown,
+            clear,
+            ..
+        } = self;
         let (log, source): (&'static Log, _) = (*log, keyed(rows, |row| *row));
         log.selected_cells.borrow_mut().clear();
         frames.frame(events, |ui| {
@@ -1144,7 +1170,7 @@ impl SheetRig {
             let mut held = selection.clone();
             in_region(ui, Rect::from_min_size(ORIGIN, *view), |ui| {
                 let mut sheet = Sheet::new().column_total(*columns).merges(merges.as_slice()).selection(Bind::bound(&mut held)).id_salt("sheet");
-                sheet.hidden_row = *hidden_row;
+                (sheet.hidden_row, sheet.drag_at) = (*hidden_row, *drag_at);
                 if bound.is_some() {
                     sheet.items = sheet.items.keyboard_lead(*bound);
                 }
@@ -1589,6 +1615,40 @@ fn the_lead_stays_on_the_shown_part_of_a_merged_cell() {
     rig.select(CellAt::new(4, 2));
     rig.press(Key::ArrowDown, Modifiers::COMMAND);
     assert_eq!(rig.log.leads().last(), Some(&5), "the lead went to the cell that the host selected");
+}
+
+/// Page Down and Page Up move the active cell by the rows that fit the view less one, also in a sheet whose first row is
+/// hidden.
+#[trial]
+fn a_page_key_moves_by_a_view_of_rows_past_a_hidden_first_row() {
+    for hidden_row in [None, Some(0), Some(1)] {
+        let mut rig = SheetRig::new(0..60, CellAt::new(2, 1));
+        (rig.hidden_row, rig.view.y) = (hidden_row, 9.5 * ROW_H);
+        rig.idle(2);
+        rig.press(Key::PageDown, Modifiers::NONE);
+        assert_eq!(rig.active(), CellAt::new(10, 1), "hidden row {hidden_row:?}: Page Down moves by 8 of the 9 rows that fit");
+        rig.press(Key::PageUp, Modifiers::NONE);
+        assert_eq!(rig.active(), CellAt::new(2, 1), "hidden row {hidden_row:?}: Page Up moves back by as many");
+    }
+}
+
+/// A drag held past the end of the rows scrolls a sheet whose first row is hidden as fast as one that shows them all, and
+/// a drag over the middle scrolls neither.
+#[trial]
+fn a_drag_at_the_edge_scrolls_a_sheet_whose_first_row_is_hidden() {
+    let scrolled = |hidden_row: Option<u32>, y: f32| {
+        let mut rig = SheetRig::new(0..60, CellAt::new(2, 1));
+        rig.hidden_row = hidden_row;
+        rig.idle(2);
+        let before = rig.scrolled().y;
+        rig.drag_at = Some(ORIGIN + Vec2::new(1.5 * CELL_W, y));
+        rig.idle(20);
+        rig.scrolled().y - before
+    };
+    let (all, hidden) = (scrolled(None, VIEW.y + 5.0), scrolled(Some(0), VIEW.y + 5.0));
+    assert!(all > 1.0, "premise: a drag past the end scrolls the sheet: {all}");
+    assert!((hidden - all).abs() < SAME, "the sheet with a hidden first row scrolls by {hidden}, and the other by {all}");
+    assert_eq!(scrolled(Some(0), VIEW.y / 2.0), 0.0, "a drag over the middle scrolls nothing");
 }
 
 /// 17.7: a click on a part of a merged cell that the view cuts off scrolls by what shows the merged cell whole. One that
