@@ -86,7 +86,9 @@ bounds metadata reads and does not validate the archive.
 `SeekableArchive::verify(max_total_bytes, progress)` is for a caller that installs or replaces something
 from an archive and must not start on a damaged one. It checks every entry, also those the caller would
 pass over: the local headers agree with the central directory, no two entries share a name or overlap,
-and each entry unpacks to the length and CRC-32 it declares. A streamed entry must have its data
+and each entry unpacks to the length and CRC-32 it declares. The DEFLATE stream of an entry must end exactly
+where its declared compressed data ends, which reading the entry does not check. An empty entry marked as
+deflated can also have no compressed data at all. A streamed entry must have its data
 descriptor, and its values must agree with the central directory; it can have the signature or not, and
 lengths of four or eight bytes. An entry that cannot be checked (encrypted, or a compression method this
 crate does not decode) refuses the archive too. Nothing unpacked is kept.
