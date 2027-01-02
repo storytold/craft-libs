@@ -4,6 +4,9 @@ mod snapshot;
 
 mod spooler;
 
+#[cfg(windows)]
+mod confine;
+
 #[test]
 fn keyboard_layout_enumeration_rejects_count_failure() {
     let mut calls = 0;

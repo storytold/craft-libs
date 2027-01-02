@@ -7,6 +7,7 @@ on:
     paths: &paths
       - 'crates/atomic/**'
       - 'crates/cloud-local/**'
+      - 'crates/confine/**'
       - 'crates/control/**'
       - 'crates/dwg/**'
       - 'crates/font-catalog/**'
@@ -65,7 +66,7 @@ jobs:
       command: |
         python scripts/ci-deny-warnings.py cargo clippy -p craft-platform --features clipboard-system --locked --target x86_64-unknown-freebsd -- -D warnings
         python scripts/ci-deny-warnings.py cargo clippy --all-targets --all-features --locked --target x86_64-unknown-freebsd \
-          -p craft-atomic -p craft-cloud-local -p craft-control -p craft-dwg -p craft-font-catalog \
+          -p craft-atomic -p craft-cloud-local -p craft-confine -p craft-control -p craft-dwg -p craft-font-catalog \
           -p craft-font-store -p craft-gpu -p craft-ipc -p craft-machine -p craft-media -p craft-memory \
           -p craft-native-crash -p craft-owner-only -p craft-platform -p craft-scanner -p craft-tablet \
           -p craft-testkit -p craft-theme-store -p craft-update -p craft-wayland -p craft-window -- -D warnings

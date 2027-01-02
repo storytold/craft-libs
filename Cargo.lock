@@ -1482,6 +1482,7 @@ dependencies = [
  "craft-color",
  "craft-color-transform",
  "craft-color-ui",
+ "craft-confine",
  "craft-control",
  "craft-control-protocol",
  "craft-cpio",
@@ -2232,6 +2233,7 @@ dependencies = [
  "craft-color",
  "craft-color-transform",
  "craft-color-ui",
+ "craft-confine",
  "craft-control",
  "craft-control-protocol",
  "craft-cpio",
@@ -2937,6 +2939,15 @@ dependencies = [
  "egui_kittest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "craft-confine"
+version = "0.1.0"
+dependencies = [
+ "craft-win32",
+ "rustix 1.1.6",
+ "tempfile",
 ]
 
 [[package]]

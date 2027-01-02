@@ -308,6 +308,7 @@ craft-vmdk = { workspace = true, optional = true }
 craft-qcow2 = { workspace = true, optional = true }
 craft-rfb = { workspace = true, optional = true }
 craft-native-crash = { workspace = true, optional = true }
+craft-confine = { workspace = true, optional = true }
 craft-problem-report = { workspace = true, optional = true }
 
 [features]
@@ -498,6 +499,8 @@ color-transform = ["dep:craft-color-transform"]
 
 color-ui = ["dep:craft-color-ui", "keymap", "settings", "window", "platform"]
 color-ui-drawingml = ["color-ui", "craft-color-ui/drawingml"]
+
+confine = ["dep:craft-confine"]
 
 control = ["dep:craft-control"]
 control-agents = ["control", "craft-control/agents"]

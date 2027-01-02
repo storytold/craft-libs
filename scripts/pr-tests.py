@@ -68,7 +68,7 @@ OTHER_SYSTEMS = {
     ),
     FREEBSD: (
         ("clippy --features clipboard-system", "craft-platform"),
-        ("clippy --all-targets --all-features", "craft-atomic craft-cloud-local craft-control craft-dwg craft-font-catalog "
+        ("clippy --all-targets --all-features", "craft-atomic craft-cloud-local craft-confine craft-control craft-dwg craft-font-catalog "
                                                 "craft-font-store craft-gpu craft-ipc craft-machine craft-media craft-memory "
                                                 "craft-native-crash craft-owner-only craft-platform craft-scanner craft-tablet "
                                                 "craft-testkit craft-theme-store craft-update craft-wayland craft-window"),

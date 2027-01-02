@@ -69,6 +69,8 @@ pub use craft_color as color;
 pub use craft_color_transform as color_transform;
 #[cfg(feature = "color-ui")]
 pub use craft_color_ui as color_ui;
+#[cfg(feature = "confine")]
+pub use craft_confine as confine;
 #[cfg(feature = "control")]
 pub use craft_control as control;
 #[cfg(feature = "control-protocol")]
