@@ -277,6 +277,8 @@ pub(super) struct Regions {
     /// The band under the body that the container's own footer parts take (`Container::footer_parts`), empty
     /// without one.
     pub(super) parts_footer: Rect,
+    /// Whether a footer follows the body, so the container's end padding lies under the footer.
+    pub(super) footed: bool,
     /// The width the body's line gives the regions beside the body: an inline header and the end region, with their
     /// gaps.
     pub(super) beside: f32,
@@ -800,6 +802,7 @@ impl<'b> BodyHooks<'b> {
             end,
             footer,
             parts_footer,
+            footed: across_h > 0.0,
             beside: width - spare - body.width(),
             rules: [above, under, footer_rule, end_rule],
         }

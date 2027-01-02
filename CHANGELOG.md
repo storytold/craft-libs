@@ -6256,6 +6256,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window
   does not blend with the desktop there, so the fade showed it as a black box.
 
+### craft-ui-contract: a short container's horizontal scroll bar stays in it
+
+- A container that hugs its height in a taller room, such as a `Bar`, shows its horizontal scroll bar, which was cut
+  off because it lay at the bottom of the room. The empty room below the container no longer takes the wheel or a press
+  for it, and the edge fades end with the container's body.
+
 ### craft-ui-contract, craft-ui-shell: a root window can lie over the desktop
 
 - On macOS, `WindowHost::set_root_over_desktop(true)` is for an app whose documents show in windows of their own while
