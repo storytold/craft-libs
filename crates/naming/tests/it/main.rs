@@ -294,3 +294,10 @@ fn an_extension_is_kept_even_when_it_spells_a_device_name() {
     }
     assert!(name_from_parts(&[NamePart::Text("CON".into())], input, 1, 0, "aux").starts_with("CON-."), "the stem is still protected");
 }
+
+#[test]
+fn expand_sanitizes_the_extension_it_keeps() {
+    assert_eq!(expand("{name}", &NameInput::new("photo.t:t"), 1), "photo.t-t");
+    assert_eq!(expand("{name}", &NameInput::new("photo.txt "), 1), "photo.txt");
+    assert_eq!(expand("{name}", &NameInput::new("photo.CR3"), 1), "photo.CR3", "an ordinary extension is kept as it is");
+}
