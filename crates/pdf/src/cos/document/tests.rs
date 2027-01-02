@@ -3036,6 +3036,27 @@ fn object_stream_members_sharing_a_body_offset_are_read_once() {
     assert_eq!(kept, vec![Some(3), None, Some(6)], "5 repeats 3's offset; 6 starts elsewhere");
 }
 
+/// Members whose starts differ by a byte are not aliases, but each is read only up to the next
+/// start: the body they start inside is read once, not once per member.
+#[test]
+fn object_stream_members_are_read_only_up_to_the_next_start() {
+    let file = Arc::new(object_stream_file("3 0 ", "<< /Hidden (yes) >>", 0));
+    let body = "(".repeat(40) + &")".repeat(40);
+    let header = "3 0 5 1 6 2 ";
+    let mut dict = Dict::new();
+    dict.set(b"Type".to_vec(), Object::name("ObjStm"));
+    dict.set(b"N".to_vec(), Object::Int(3));
+    dict.set(b"First".to_vec(), Object::Int(header.len() as i64));
+    let mut doc = Document::open(file).unwrap();
+    doc.set(ObjRef::new(4, 0), crate::cos::Stream::from_raw(dict, format!("{header}{body}").into_bytes()));
+    let members = doc.objstm(4).unwrap();
+    let starts: Vec<usize> = members.index.iter().flatten().map(|&(_, start)| start).collect();
+    assert_eq!(starts.len(), 3, "distinct starts are all kept");
+    assert_eq!(members.member_data(starts[0]).len(), starts[1]);
+    assert_eq!(members.member_data(starts[1]).len(), starts[2]);
+    assert_eq!(members.member_data(starts[2]).len(), members.data.len(), "the last member reads to the end");
+}
+
 #[test]
 fn wrong_offsets_recover_signed_and_comment_separated_headers() {
     let base = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", "<< /N 3 >>"], "/Root 1 0 R");

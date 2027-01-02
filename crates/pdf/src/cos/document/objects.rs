@@ -801,7 +801,7 @@ impl Document {
                 // The member at the entry's position, else wherever the stream lists `num`.
                 let at = usize::try_from(index).ok().and_then(|i| stm.index.get(i)).copied().flatten().filter(|(n, _)| *n == num);
                 let off = at.map(|(_, off)| off).or_else(|| stm.offsets.get(&num).copied()).ok_or(CosError::MissingObject(num))?;
-                Lexer::new(&stm.data, off).object()
+                Lexer::new(stm.member_data(off), off).object()
             }
         }
     }
@@ -844,6 +844,7 @@ impl Document {
         let mut index = Vec::with_capacity(n);
         // A member whose body starts where an earlier member's does is an alias of it: parsing each
         // would repeat one large body for every entry of a small index, so only the first is read.
+        // A member starting inside another's body is read only up to the next start ([`ObjStm::member_data`]).
         let mut starts = HashSet::new();
         for _ in 0..n {
             let (Some(Object::Int(onum)), Some(Object::Int(off))) = (lx.object().ok(), lx.object().ok()) else { break };
@@ -853,7 +854,9 @@ impl Document {
         for &(num, offset) in index.iter().flatten() {
             offsets.entry(num).or_insert(offset);
         }
-        let stm = Arc::new(ObjStm { index, offsets, data: Arc::new(data), reads: frame.reads() });
+        let mut starts: Vec<usize> = index.iter().flatten().map(|&(_, start)| start).collect();
+        starts.sort_unstable();
+        let stm = Arc::new(ObjStm { index, offsets, starts, data: Arc::new(data), reads: frame.reads() });
         // A stream whose load or decoding read this document's edits (its `/Length`, its
         // `/DecodeParms`) is as much its own as an edited one.
         if edited || overlay_reads() != edits_read {
@@ -909,7 +912,7 @@ impl Document {
         let budget = ScanLengths::enter();
         let resolve = |r: ObjRef| if budget.take() { self.stream_length(r) } else { None };
         let mut found = None;
-        headers.visit(data, num, |p| {
+        headers.visit(num, |p| {
             // An indirect `/Length` is resolved, as at the object's offset, or a stream that ends
             // in a misspelt `endstream` is searched on into a later object's. A header that parses
             // as far as the `/Length` starts with `num` itself, after white space. A budget shared
@@ -1194,54 +1197,28 @@ impl std::ops::Deref for Held<'_> {
     }
 }
 
-// Both the positions and the temporary coalescing table are bounded by this many
-// candidates. A file may have header-shaped bytes throughout unrelated stream data.
-const MAX_INDEXED_HEADERS: usize = 65_536;
-
+/// Where the file's `num gen obj` headers start, as (number, offset) sorted by number and then by
+/// offset: one entry of 16 bytes per header in one allocation, kept for as long as the document
+/// lives. The headers of a number are one run, found by binary search and in file order, so a
+/// lookup never reads the file again, however many headers it has.
 pub(super) struct HeaderIndex {
-    positions: std::collections::HashMap<u32, Vec<usize>>,
-    overflow: Vec<HeaderBlock>,
-}
-
-// At most 4096 blocks with a 256-byte membership filter each. A late lookup
-// scans only blocks that might contain the number, regardless of header density.
-struct HeaderBlock {
-    start: usize,
-    end: usize,
-    numbers: [u64; 32],
-}
-
-fn number_bit(num: u32) -> (usize, u64) {
-    ((num as usize / 64) % 32, 1 << (num % 64))
+    headers: Vec<(u32, usize)>,
 }
 
 impl HeaderIndex {
-    fn visit(&self, data: &[u8], num: u32, mut visit: impl FnMut(usize)) {
-        for &p in self.positions.get(&num).into_iter().flatten() {
-            visit(p);
-        }
-        // Recover later definitions without retaining an unbounded spill table. Candidates that
-        // reach one `obj` token are one header: keep the last, as `index_headers` does.
-        let (word, bit) = number_bit(num);
-        let mut pending: Option<(usize, usize)> = None;
-        for block in &self.overflow {
-            if block.numbers[word] & bit == 0 {
-                continue;
+    fn visit(&self, num: u32, mut visit: impl FnMut(usize)) {
+        let from = self.headers.partition_point(|&(n, _)| n < num);
+        for &(n, p) in &self.headers[from..] {
+            if n != num {
+                break;
             }
-            scan_headers(data, block.start..block.end, |_| {}, |number, body, p| {
-                if number == num {
-                    if let Some((previous, earlier)) = pending
-                        && previous != body
-                    {
-                        visit(earlier);
-                    }
-                    pending = Some((body, p));
-                }
-            });
-        }
-        if let Some((_, p)) = pending {
             visit(p);
         }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.headers.len()
     }
 }
 
@@ -1250,37 +1227,31 @@ fn header_positions(data: &[u8]) -> HeaderIndex {
 }
 
 fn index_headers(data: &[u8], scanned: impl FnMut(usize)) -> HeaderIndex {
-    let mut out = HeaderIndex { positions: std::collections::HashMap::new(), overflow: Vec::new() };
-    let mut last = std::collections::HashMap::new();
-    let mut count = 0;
-    let span = data.len().div_ceil(4096).max(4096);
-    scan_headers(data, 0..data.len(), scanned, |num, body, p| {
-        if count == MAX_INDEXED_HEADERS {
-            if out.overflow.last().is_none_or(|block| p >= block.end) {
-                out.overflow.push(HeaderBlock { start: p, end: p.saturating_add(span).min(data.len()), numbers: [0; 32] });
-            }
-            if let Some(block) = out.overflow.last_mut() {
-                let (word, bit) = number_bit(num);
-                block.numbers[word] |= bit;
-            }
-            return;
+    let mut headers: Vec<(u32, usize)> = Vec::new();
+    // Candidates of one number that reach one `obj` token are one header: the last is kept. The
+    // scan only moves forward, so a body behind it can't be reached again and is forgotten as the
+    // table grows.
+    let mut reached: std::collections::HashMap<(u32, usize), usize> = std::collections::HashMap::new();
+    let mut prune_at = 1024;
+    scan_headers(data, scanned, |num, body, p| {
+        if reached.len() >= prune_at {
+            reached.retain(|&(_, behind), _| behind > p);
+            prune_at = reached.len().saturating_mul(2).max(1024);
         }
-        count += 1;
-        let positions = out.positions.entry(num).or_default();
-        if let Some(previous) = last.insert((num, body), positions.len()) {
-            positions[previous] = usize::MAX;
+        if let Some(earlier) = reached.insert((num, body), headers.len()) {
+            headers[earlier].1 = usize::MAX;
         }
-        positions.push(p);
+        headers.push((num, p));
     });
-    for positions in out.positions.values_mut() {
-        positions.retain(|&p| p != usize::MAX);
-    }
-    out
+    headers.retain(|&(_, p)| p != usize::MAX);
+    headers.sort_unstable();
+    headers.shrink_to_fit();
+    HeaderIndex { headers }
 }
 
-/// Visit headers starting in the range. A comment or generation can straddle its end.
-fn scan_headers(data: &[u8], range: std::ops::Range<usize>, mut scanned: impl FnMut(usize), mut visit: impl FnMut(u32, usize, usize)) {
-    let mut p = range.start;
+/// Visit the headers of the file: (number, offset of the `obj` token, offset of the number).
+fn scan_headers(data: &[u8], mut scanned: impl FnMut(usize), mut visit: impl FnMut(u32, usize, usize)) {
+    let mut p = 0;
     // A later candidate can be embedded in an earlier comment. Every percent sign
     // inside a skipped comment run skips to the same token, including continued comments.
     // Keep each lookahead monotone by using one cache for each of the two gaps.
@@ -1303,7 +1274,7 @@ fn scan_headers(data: &[u8], range: std::ops::Range<usize>, mut scanned: impl Fn
         }
         pos
     };
-    while p < range.end {
+    while p < data.len() {
         // A candidate starts a digit run at the start of the file or after white space.
         if !data[p].is_ascii_digit() || (p > 0 && !is_whitespace(data[p - 1])) {
             p += 1;
@@ -1347,20 +1318,30 @@ fn scan_headers(data: &[u8], range: std::ops::Range<usize>, mut scanned: impl Fn
 
 #[test]
 fn a_dense_header_index_still_recovers_late_definitions() {
-    let mut bytes = b"1 0 obj ".repeat(MAX_INDEXED_HEADERS + 2048);
+    const COUNT: u32 = 70_000;
+    let mut bytes = Vec::new();
+    for n in 0..COUNT {
+        bytes.extend_from_slice(format!("{} 0 obj ", n + 1).as_bytes());
+    }
     let late = bytes.len();
     bytes.extend_from_slice(b"3 0 obj 7 endobj");
     let index = header_positions(&bytes);
-    assert_eq!(index.positions[&1].len(), MAX_INDEXED_HEADERS);
-    assert!(index.overflow.len() > 1);
-    let mut found = Vec::new();
-    index.visit(&bytes, 3, |p| found.push(p));
-    assert_eq!(found, [late]);
+    assert_eq!(index.len(), COUNT as usize + 1, "no header is left out");
+    let found = |num: u32| {
+        let mut found = Vec::new();
+        index.visit(num, |p| found.push(p));
+        found
+    };
+    let needle = format!(" {COUNT} 0 obj");
+    assert_eq!(found(COUNT), [bytes.windows(needle.len()).position(|w| w == needle.as_bytes()).unwrap() + 1]);
+    assert_eq!(found(3).len(), 2, "both definitions, in file order");
+    assert_eq!(found(3)[1], late);
+    assert!(found(COUNT + 2).is_empty());
     // Two candidates reaching one `obj` token are one header, and the later one is kept.
     bytes.extend_from_slice(b"\n3 0 % 3 1 %\nobj 8 endobj");
     let mut found = Vec::new();
-    header_positions(&bytes).visit(&bytes, 3, |p| found.push(p));
-    assert_eq!(found, [late, late + 23]);
+    header_positions(&bytes).visit(3, |p| found.push(p));
+    assert_eq!(found[1..], [late, late + 23]);
 }
 
 #[cfg(test)]
@@ -1370,11 +1351,16 @@ fn header_index_accepts_comments_and_a_signed_generation() {
     data.extend_from_slice(&b"1 0 % ".repeat(5000));
     data.extend_from_slice(b"\n5 0 obj");
     let mut scanned = 0;
-    let positions = index_headers(&data, |bytes| scanned += bytes).positions;
+    let index = index_headers(&data, |bytes| scanned += bytes);
     assert!(scanned <= 2 * data.len(), "the two gaps each walk a comment at most once");
-    assert!(positions.contains_key(&3) && positions.contains_key(&4) && positions.contains_key(&5));
-    assert!(!positions.contains_key(&1));
+    let count = |index: &HeaderIndex, num| {
+        let mut count = 0;
+        index.visit(num, |_| count += 1);
+        count
+    };
+    assert!(count(&index, 3) == 1 && count(&index, 4) == 1 && count(&index, 5) == 1);
+    assert_eq!(count(&index, 1), 0);
     let mut repeated = b"3% ".repeat(5000);
     repeated.extend_from_slice(b"\n0 obj\n(x)\nendobj\n3 0 obj\n(y)\nendobj");
-    assert_eq!(header_positions(&repeated).positions.get(&3).map(Vec::len), Some(2), "one candidate per distinct body");
+    assert_eq!(count(&header_positions(&repeated), 3), 2, "one candidate per distinct body");
 }
