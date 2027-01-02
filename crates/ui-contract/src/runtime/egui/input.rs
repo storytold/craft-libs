@@ -1637,6 +1637,18 @@ pub(crate) fn take_separator(ctx: &Context, commit_on: &[char]) -> bool {
     })
 }
 
+/// Takes the first text typed this pass out of the input events. An empty text and a lone line break, which the text
+/// widget ignores, are not typed text. Pasted text arrives as a paste event and is left alone.
+pub(crate) fn take_typed(ctx: &Context) -> Option<String> {
+    ctx.input_mut(|input| {
+        let at = input.events.iter().position(|event| matches!(event, egui::Event::Text(text) if !matches!(text.as_str(), "" | "\n" | "\r")))?;
+        match input.events.remove(at) {
+            egui::Event::Text(text) => Some(text),
+            _ => None,
+        }
+    })
+}
+
 /// Takes the characters `keeps` refuses out of the text typed this pass, dropping a typed text left empty; returns
 /// whether it took any. Pasted text arrives as a paste event and is left alone.
 pub(crate) fn take_refused(ctx: &Context, keeps: &dyn Fn(char) -> bool) -> bool {

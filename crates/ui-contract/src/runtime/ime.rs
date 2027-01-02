@@ -66,6 +66,9 @@ struct Engine {
     ran: bool,
     /// The preedit of the owner that lost focus, for its adapter to append as typed text.
     leaving: Option<(Id, String)>,
+    /// The typed text that ended the composition (`end_by_typing`), until the next composition starts or the guard ends:
+    /// a commit of the same text is that composition's end and inserts nothing.
+    typed_end: Option<String>,
     preedit: String,
     /// The marked text of the composition that the queued `EditorInput::EndComposition` ends.
     ended: String,
@@ -221,6 +224,7 @@ impl Engine {
             self.interrupt(old);
         }
         self.composing = false;
+        self.typed_end = None;
         self.edits.clear();
         self.owner = owner;
     }
@@ -253,6 +257,9 @@ impl Engine {
                         let at = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(byte, _)| byte);
                         at(range.start)..at(range.end)
                     });
+                    if !text.is_empty() {
+                        self.typed_end = None;
+                    }
                     self.preedit = text.clone();
                     self.edits.push((EditorInput::preedit(text, cursor), place));
                 }
@@ -264,7 +271,8 @@ impl Engine {
                     self.preedit.clear();
                     // An empty commit with nothing marked inserts nothing, so it replaces no selection either, and
                     // ends no composition whose confirming key needs the guard.
-                    if text.is_empty() && !marked {
+                    let typed = self.typed_end.take().is_some_and(|typed| typed == text);
+                    if (text.is_empty() || typed) && !marked {
                         continue;
                     }
                     // The frame after a commit that waited is this one: `held_guards` guarded its keys already.
@@ -476,6 +484,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         // A repeated pass of the frame the clear arrived in is not the next frame.
         if engine.hooked.replace(frame) != Some(frame) && !waiting {
             engine.cleared = false;
+            if engine.guard == 0 {
+                engine.typed_end = None;
+            }
         }
         let take = engine.takes();
         let host_resets = engine.host_resets.clone();
@@ -531,8 +542,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     })
 }
 
-/// Where the key stage ends the pass: before a raw event, behind one that moves the focus, or behind the end of a
-/// composition (`split_behind`). What arrived after that waits for the next frame.
+/// Where the key stage ends the pass: before a raw event, behind one that moves the focus, behind the end of a
+/// composition (`split_behind`), or before the input method's edit that follows typed text (`split_after_typed`). What
+/// arrived after that waits for the next frame.
 #[derive(Clone, Copy)]
 pub(crate) struct InputSplit {
     /// The first raw event that waits.
@@ -759,6 +771,47 @@ pub(crate) fn split_behind(ctx: &Context, viewport: ViewportId, place: usize) ->
     })
 }
 
+/// Where the input behind the raw event at `place` starts to wait for the next frame, when that event changes the text of
+/// the text field with the focus and the input method edits the text after it: before the first such edit. A text field
+/// applies the input method's edits of a pass before the rest of its input. `typed` is the text the event types, empty for
+/// a paste or a key that deletes.
+///
+/// The end of a composition that ran when the event arrived, with no text or with `typed`, is no edit of its own: the host
+/// sent the composed text as typed text. A commit of `typed` there is emptied, so the text enters once.
+pub(crate) fn split_after_typed(ctx: &Context, viewport: ViewportId, place: usize, typed: &str) -> Option<InputSplit> {
+    with(ctx, viewport, |engine| {
+        let start = engine.queue.partition_point(|(_, at)| *at <= place);
+        let (before, behind) = engine.queue.split_at(start);
+        if behind.is_empty() {
+            return None;
+        }
+        let (mut composing, mut cleared) = engine.marked_behind(before);
+        if typed.is_empty() && composing {
+            return None;
+        }
+        let mut repeated = None;
+        let edit = behind.iter().enumerate().find_map(|(index, (raw, at))| {
+            let marked = composing || cleared;
+            let edits = match raw {
+                os::Raw::Preedit { text, .. } => !text.is_empty(),
+                os::Raw::Commit { text, .. } if marked && !text.is_empty() && text == typed => {
+                    repeated = Some(index);
+                    false
+                }
+                os::Raw::Commit { text, .. } => !text.is_empty(),
+                os::Raw::DeleteSurrounding { .. } | os::Raw::DeleteSurroundingBytes { .. } => !marked,
+                os::Raw::ResetCompleted(_) | os::Raw::ResetRetired(_) | os::Raw::WindowLeft => false,
+            };
+            follow_marked(&mut composing, &mut cleared, raw);
+            edits.then(|| InputSplit { place: *at, ime: behind[..index].iter().filter(|(_, other)| other == at).count() })
+        });
+        if let Some((os::Raw::Commit { text, .. }, _)) = repeated.and_then(|index| engine.queue.get_mut(start + index)) {
+            text.clear();
+        }
+        edit
+    })
+}
+
 /// Takes the queued edits of `owner` from before `place` among the frame's events, for a replacement of its text there.
 /// A later composition update, and an end or an empty commit of the dropped composition, are dropped; later committed
 /// text stays queued.
@@ -905,6 +958,22 @@ pub(crate) fn request_interrupt(ctx: &Context, owner: Id) {
             return;
         }
         engine.interrupt_owner(owner);
+    });
+}
+
+/// The editor `owner` put the typed text `typed` in the place of its marked text, which ends the composition as a commit of
+/// `typed` does. The input method is not interrupted: its end of the composition can still follow and inserts nothing, and
+/// the next marked text starts a composition of its own. Nothing happens for an editor that does not own the IME.
+pub(crate) fn end_by_typing(ctx: &Context, owner: Id, typed: String) {
+    current(ctx, |engine| {
+        if engine.owner != Some(owner) {
+            return;
+        }
+        engine.composing = false;
+        engine.cleared = false;
+        engine.preedit.clear();
+        engine.guard = GUARD_FRAMES;
+        engine.typed_end = Some(typed);
     });
 }
 

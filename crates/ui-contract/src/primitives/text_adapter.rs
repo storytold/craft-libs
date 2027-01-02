@@ -839,6 +839,20 @@ fn settle_composition(input: &AdapterIn<'_>, state: &mut TextState, text: &mut S
     true
 }
 
+/// Puts the first text typed while a composition runs in the place of its marked text, which ends the composition; the
+/// web host can end one that way, with an empty commit in a later frame. Later typed text of the pass stays for the
+/// widget. Returns whether there was such a text.
+fn type_over_marked(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id) -> bool {
+    if input.read_only || state.preedit.is_none() {
+        return false;
+    }
+    let Some(typed) = egui_input::take_typed(input.ctx) else { return false };
+    let insert = EditorInput::Text(Arc::from(&*entered(&typed, input.options)));
+    apply_reported_ime(input, state, text, widget, vec![insert]);
+    ime::end_by_typing(input.ctx, widget, typed);
+    true
+}
+
 /// Applies the IME engine's edits and this pass's edit commands to the draft; returns whether the text changed. A
 /// host's line part leaves a paste that holds a line break to its host, in `line_break`.
 fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, widget: Id, line_break: &mut Option<LineBreak>) -> bool {
@@ -871,6 +885,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     if !input.focused {
         return changed;
     }
+    changed |= type_over_marked(input, state, text, widget);
     if input.press.is_some() {
         // The press moves the caret, and the widget has the platform end the composition without a word of what becomes
         // of its text.

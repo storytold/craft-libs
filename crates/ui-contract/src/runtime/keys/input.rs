@@ -864,9 +864,17 @@ impl Strip<'_> {
         }
     }
 
+    /// Whether a text field has the focus. A document editor reads the input method's edits and its keys in the order they
+    /// arrived, so it is none.
+    fn in_text_field(&self) -> bool {
+        self.stop_keys.is_some_and(|keys| keys.owner == OwnerClass::Text && !keys.is_document_editor())
+    }
+
     /// Whether `event` waits for the next frame: an event before it split the pass there, or `ends` says that it ends the
     /// pass (`ends_pass`). An accessibility request that may move focus splits the pass behind itself when IME edits arrived
     /// after it, and so does a press that leaves a text field, there or behind the end of a composition (`split_behind`).
+    /// Input that changes the text of a text field splits the pass before the input method's edit behind it
+    /// (`ime::split_after_typed`).
     fn hold_later(
         &self,
         ctx: &Context,
@@ -890,7 +898,14 @@ impl Strip<'_> {
         let behind = match event {
             KeyEvent::Access(request) => Self::access_may_move_focus(ctx, viewport, request).then(|| InputSplit::behind(place)),
             KeyEvent::Press { key, input, .. } if matches!(self.use_of(*key, input), PressUse::Press) => {
-                self.split_behind(ctx, viewport, *key, input.mods, place)
+                self.split_behind(ctx, viewport, *key, input.mods, place).or_else(|| {
+                    let deletes = matches!(key, Key::Backspace | Key::Delete) && self.in_text_field();
+                    deletes.then(|| ime::split_after_typed(ctx, viewport, place, "")).flatten()
+                })
+            }
+            KeyEvent::Text(text) if self.in_text_field() => ime::split_after_typed(ctx, viewport, place, text),
+            KeyEvent::Clip { command, .. } if self.in_text_field() && *command != EditCommand::Copy => {
+                ime::split_after_typed(ctx, viewport, place, "")
             }
             _ => None,
         };
