@@ -45,12 +45,33 @@ pub use crate::pipe::{READ_STALL_TIMEOUT, ReadError, read_pipe};
 
 /// Read a marked regular selection through a single ext or wlr data-control offer, if supported.
 pub fn read_data_control_marked(mime: &str, marker: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
+    if is_source_marker(mime) {
+        return Ok(None);
+    }
     data_control::read_marked(mime, marker, limit, end)
 }
 
-/// Maximum MIME types of one selection: an offer is recorded up to this many, to bound memory on hostile peers, and a
-/// write refuses more, so that the compositor's offer of our own copy is recorded whole.
+/// Maximum MIME types a write offers, besides our source's marker. An offer is recorded up to one more than this, to
+/// bound memory on hostile peers, so that the compositor's offer of our own copy is recorded whole.
 const MAX_OFFER_MIMES: usize = 512;
+/// An offer also carries our source's marker, which is not one of the formats a caller sees.
+const MAX_RECORDED_OFFER_MIMES: usize = MAX_OFFER_MIMES + 1;
+/// Every source of ours offers one format with this prefix and a name no other source has by chance: a copy from
+/// another program or window with the same format names still lacks it, so the marker tells our echo from such a copy.
+/// A client that receives our offer, such as a clipboard manager, can see the name and offer it again, but then it
+/// serves only our own bytes.
+const SOURCE_MARKER_PREFIX: &str = "application/x-craft-wayland-source-";
+
+/// A fresh opaque random marker per source, so offers from the same process cannot be linked or ordered.
+fn new_source_marker() -> String {
+    let a = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8);
+    let b = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 1u8);
+    format!("{SOURCE_MARKER_PREFIX}{a:016x}{b:016x}")
+}
+
+fn is_source_marker(mime: &str) -> bool {
+    mime.starts_with(SOURCE_MARKER_PREFIX)
+}
 /// Maximum retained `wl_data_source` instances if a compositor delays or omits `cancelled`.
 const MAX_SOURCES: usize = 8;
 /// Maximum concurrent outgoing pipe writes serving `wl_data_source.send`.
@@ -349,7 +370,8 @@ impl WaylandClipboard {
     }
 
     /// Publishes `offer` as a single multi-MIME clipboard selection; an empty slice clears it. More than 512 distinct
-    /// MIME types are refused with [`WriteError::Failed`], and the current selection stays.
+    /// MIME types or MIME names starting with `application/x-craft-wayland-source-` are refused with
+    /// [`WriteError::Failed`], and the current selection stays.
     pub fn write(&self, offer: Vec<(String, Vec<u8>)>) -> Result<(), WriteError> {
         let deadline = Instant::now() + COMMAND_WAIT;
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -491,9 +513,12 @@ struct OutgoingWrite {
 struct SourceEntry {
     source: WlDataSource,
     payload: Vec<(String, Arc<[u8]>)>,
+    /// The format only this source offers besides its payload, with a name no other source has by chance.
+    marker: String,
     /// The sync after set_selection, or None once a later selection has superseded local reads.
     local_read_sync: Option<u64>,
-    /// The compositor offered exactly these formats back before that sync: it published this source.
+    /// The compositor offered exactly these formats and this source's marker back before that sync: it published this
+    /// source.
     /// Any later selection except a refocus selection with these formats replaced it, and clears this.
     published: bool,
 }
@@ -502,7 +527,7 @@ struct CurrentOffer {
     offer: WlDataOffer,
     mimes: Vec<String>,
     expired: bool,
-    /// The refocus selection after our write's sync, offering exactly the formats of our source, which the
+    /// The refocus selection after our write's sync, offering exactly the formats and the marker of our source, which the
     /// compositor published and has neither cancelled nor replaced: its echo of our copy, sent again on each
     /// refocus. While it is expired (no focus) our source still answers.
     own_echo: bool,
@@ -561,13 +586,19 @@ impl SeatEntry {
     }
 }
 
+#[derive(Default)]
+struct PendingOffer {
+    mimes: Vec<String>,
+    overflowed: bool,
+}
+
 struct State {
     qh: QueueHandle<Self>,
     globals: Vec<(u32, String, u32)>,
     manager: Option<WlDataDeviceManager>,
     seats: HashMap<u32, SeatEntry>,
     latest_seat: Option<u32>,
-    pending_offers: HashMap<ObjectId, Vec<String>>,
+    pending_offers: HashMap<ObjectId, PendingOffer>,
     data_control: data_control_receipts::DataControl,
     sources: HashMap<u64, SourceEntry>,
     next_source_id: u64,
@@ -644,7 +675,8 @@ impl State {
             return;
         }
         let generation = if same { self.generation } else { self.generation.wrapping_add(1) };
-        let published = formats.map(|formats| Published { generation, formats: formats.into() });
+        let published =
+            formats.map(|formats| Published { generation, formats: formats.iter().filter(|mime| !is_source_marker(mime)).cloned().collect() });
         self.generation = generation;
         self.out_of_focus = out_of_focus;
         *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = published;
@@ -752,7 +784,16 @@ impl State {
         self.sources.get(&seat.published_source?).filter(|source| source.local_read_sync.is_some() || echo_unfocused)
     }
 
+    /// The formats of the current offer that a caller sees: a source's marker is none of them.
     fn current_formats(&self) -> Vec<String> {
+        let mut formats = self.recorded_formats();
+        formats.retain(|mime| !is_source_marker(mime));
+        formats
+    }
+
+    /// The names recorded of the current offer, markers too: only their full number tells whether one may be missing
+    /// ([`offered_mime`]).
+    fn recorded_formats(&self) -> Vec<String> {
         let Some(seat_id) = self.active_seat_key() else {
             return Vec::new();
         };
@@ -762,7 +803,7 @@ impl State {
         if let Some(entry) = self.seat_published_source(seat_id) {
             return entry.payload.iter().map(|(mime, _)| mime.clone()).collect();
         }
-        seat.selection.as_ref().filter(|sel| !sel.expired).map(|sel| sel.mimes.clone()).unwrap_or_default()
+        seat.selection.as_ref().filter(|sel| !sel.expired).map(|sel| sel.mimes.to_vec()).unwrap_or_default()
     }
 
     fn read_own_source(&self, seat_id: u32, mime: &str, limit: u64) -> Option<Result<Vec<u8>, ReadError>> {
@@ -776,6 +817,9 @@ impl State {
 
     fn current_offer_for(&self, mime: &str) -> Option<WlDataOffer> {
         let seat_id = self.active_seat_key()?;
+        if is_source_marker(mime) {
+            return None;
+        }
         let sel = self.seats.get(&seat_id)?.selection.as_ref().filter(|sel| !sel.expired)?;
         sel.mimes.iter().any(|m| m == mime).then(|| sel.offer.clone())
     }
@@ -887,7 +931,7 @@ fn handle_commands(
             }
             Command::Read { mime, marker, limit, end, reply } => {
                 drain_events(queue, state);
-                let formats = if marker.is_some() { state.current_formats() } else { Vec::new() };
+                let formats = if marker.is_some() { state.recorded_formats() } else { Vec::new() };
                 let target = match marker {
                     Some(marker) if formats.iter().any(|format| format.eq_ignore_ascii_case(&marker)) => offered_mime(&formats, &mime),
                     Some(_) => None,
@@ -954,6 +998,10 @@ fn check_owns(
     owner_token: &[u8],
     stop: &AtomicBool,
 ) -> Option<bool> {
+    // The marker is no owner format: it is never offered to callers.
+    if is_source_marker(owner_mime) {
+        return Some(false);
+    }
     let seat_id = state.active_seat_key()?;
     if let Some(entry) = state.seat_published_source(seat_id) {
         return Some(entry.payload.iter().find(|(m, _)| m == owner_mime).is_some_and(|(_, bytes)| bytes.as_ref() == owner_token));
@@ -1003,6 +1051,9 @@ fn write_offer(
     // copy could not be recognised as ours, so it is refused before anything is sent.
     let mut payload: Vec<(String, Arc<[u8]>)> = Vec::with_capacity(offer.len().min(MAX_OFFER_MIMES));
     for (mime, bytes) in offer {
+        if is_source_marker(&mime) {
+            return Err(WriteError::Failed(format!("MIME type `{mime}` uses the reserved `{SOURCE_MARKER_PREFIX}` prefix")));
+        }
         if !payload.iter().any(|(existing, _)| existing == &mime) {
             if payload.len() == MAX_OFFER_MIMES {
                 return Err(WriteError::Failed(format!("a Wayland clipboard selection can offer at most {MAX_OFFER_MIMES} formats")));
@@ -1017,7 +1068,11 @@ fn write_offer(
     for (mime, _) in &payload {
         source.offer(mime.clone());
     }
-    state.sources.insert(source_id, SourceEntry { source: source.clone(), payload, local_read_sync: Some(state.next_sync_id), published: false });
+    let marker = new_source_marker();
+    source.offer(marker.clone());
+    state
+        .sources
+        .insert(source_id, SourceEntry { source: source.clone(), payload, marker, local_read_sync: Some(state.next_sync_id), published: false });
     if let Some(seat) = state.seats.get_mut(&seat_id) {
         seat.published_source = Some(source_id);
     }
@@ -1074,13 +1129,16 @@ fn read_captured_offer(
 }
 
 /// Resolve the protocol's advertised spelling, preferring exact matches. A full format list may
-/// have lost an exact match past the cap, so it only authorizes exact matches.
+/// have lost an exact match past the cap, so it only authorizes exact matches. A source's marker is no format of the
+/// offer: it is never read, and does not count as one of the 512.
 fn offered_mime<'a>(formats: &'a [String], mime: &str) -> Option<&'a str> {
+    if is_source_marker(mime) {
+        return None;
+    }
+    let payload = formats.iter().filter(|name| !is_source_marker(name)).count();
+    let whole = formats.len() < MAX_RECORDED_OFFER_MIMES && payload < MAX_OFFER_MIMES;
     let mut names = formats.iter().map(String::as_str);
-    names
-        .clone()
-        .find(|name| *name == mime)
-        .or_else(|| if formats.len() < MAX_OFFER_MIMES { names.find(|name| name.eq_ignore_ascii_case(mime)) } else { None })
+    names.clone().find(|name| *name == mime).or_else(|| if whole { names.find(|name| name.eq_ignore_ascii_case(mime)) } else { None })
 }
 
 fn receive_offer(
@@ -1417,7 +1475,7 @@ impl Dispatch<WlDataDevice, u32> for State {
     fn event(state: &mut Self, _: &WlDataDevice, event: wl_data_device::Event, &seat_name: &u32, _: &Connection, _: &QueueHandle<Self>) {
         match event {
             wl_data_device::Event::DataOffer { id } => {
-                state.pending_offers.insert(id.id(), Vec::new());
+                state.pending_offers.insert(id.id(), PendingOffer::default());
             }
             wl_data_device::Event::Selection { id } => {
                 let Some(entry) = state.seats.get_mut(&seat_name) else {
@@ -1427,26 +1485,30 @@ impl Dispatch<WlDataDevice, u32> for State {
                     }
                     return;
                 };
-                let mimes = id.as_ref().map(|offer| state.pending_offers.remove(&offer.id()).unwrap_or_default());
+                let pending = id.as_ref().map(|offer| state.pending_offers.remove(&offer.id()).unwrap_or_default());
                 let refocus = entry.refocus_until.take().is_some_and(|sync| state.last_sync_done < sync);
                 // The compositor can echo our own selection before the write's sync. After it,
                 // follow the new selection (including a clear) even if cancellation is delayed.
                 // Keep the source alive for send requests and normal seat teardown.
                 let mut own_echo = false;
                 if let Some(source) = entry.published_source.and_then(|id| state.sources.get_mut(&id)) {
-                    // Each list holds a type once, so this compares them as sets.
-                    let own_formats = mimes
-                        .as_ref()
-                        .is_some_and(|mimes| source.payload.len() == mimes.len() && source.payload.iter().all(|(mime, _)| mimes.contains(mime)));
+                    // Each list holds a type once, so this compares them as sets: our formats and our source's marker.
+                    // An offer that overflowed MAX_RECORDED_OFFER_MIMES has extra formats we dropped, so it is not ours.
+                    let own_formats = pending.as_ref().is_some_and(|pending| {
+                        !pending.overflowed
+                            && pending.mimes.len() == source.payload.len() + 1
+                            && pending.mimes.contains(&source.marker)
+                            && source.payload.iter().all(|(mime, _)| pending.mimes.contains(mime))
+                    });
                     if source.local_read_sync.is_some_and(|sync| state.last_sync_done < sync) {
                         source.published |= own_formats;
                     } else {
                         source.local_read_sync = None;
                         // Only the refocus selection, the current one sent again around an enter, can be our echo.
                         // Any other selection is a new one, which replaced ours even if our source's cancellation has
-                        // not arrived yet, and so is a refocus selection without our formats. Format names alone also
-                        // match another program's copy of the same kind: only a source the compositor published, and
-                        // has neither cancelled nor replaced since, comes back as an echo.
+                        // not arrived yet, and so is a refocus selection without our formats and marker. Format names
+                        // alone also match another program's copy of the same kind, so the marker, which no other
+                        // source offers, tells the compositor's echo of our source from it.
                         if !(refocus && own_formats) {
                             source.published = false;
                         }
@@ -1456,8 +1518,8 @@ impl Dispatch<WlDataDevice, u32> for State {
                 if let Some(old) = entry.selection.take() {
                     old.offer.destroy();
                 }
-                if let (Some(offer), Some(mimes)) = (id, mimes) {
-                    entry.selection = Some(CurrentOffer { offer, mimes, expired: false, own_echo });
+                if let (Some(offer), Some(pending)) = (id, pending) {
+                    entry.selection = Some(CurrentOffer { offer, mimes: pending.mimes, expired: false, own_echo });
                 }
             }
             wl_data_device::Event::Enter { id: Some(offer), .. } => {
@@ -1487,11 +1549,14 @@ impl Dispatch<WlDataDevice, u32> for State {
 impl Dispatch<WlDataOffer, ()> for State {
     fn event(state: &mut Self, offer: &WlDataOffer, event: wl_data_offer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wl_data_offer::Event::Offer { mime_type } = event
-            && let Some(mimes) = state.pending_offers.get_mut(&offer.id())
-            && mimes.len() < MAX_OFFER_MIMES
-            && !mimes.iter().any(|existing| existing == &mime_type)
+            && let Some(pending) = state.pending_offers.get_mut(&offer.id())
+            && !pending.mimes.iter().any(|existing| existing == &mime_type)
         {
-            mimes.push(mime_type);
+            if pending.mimes.len() < MAX_RECORDED_OFFER_MIMES {
+                pending.mimes.push(mime_type);
+            } else {
+                pending.overflowed = true;
+            }
         }
     }
 }
@@ -1500,6 +1565,7 @@ impl Dispatch<WlDataSource, u64> for State {
     fn event(state: &mut Self, source: &WlDataSource, event: wl_data_source::Event, &source_id: &u64, _: &Connection, _: &QueueHandle<Self>) {
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
+                // The marker has no payload: its fd is dropped, which ends that read empty.
                 if let Some(data) =
                     state.sources.get(&source_id).and_then(|entry| entry.payload.iter().find(|(m, _)| m == &mime_type)).map(|(_, d)| Arc::clone(d))
                 {
@@ -1583,11 +1649,15 @@ mod tests {
 
         #[derive(Clone, Default)]
         pub(super) struct Shared {
+            pub(super) capture_from_client: bool,
+            pub(super) offered_from_client: Arc<Mutex<Vec<String>>>,
             pub(super) received_from_client: Arc<Mutex<OfferItems>>,
             pub(super) client_set_selection_count: Arc<Mutex<usize>>,
             pub(super) external_offer: Arc<Mutex<OfferItems>>,
             pub(super) destroyed: Arc<Mutex<Vec<&'static str>>>,
             pub(super) push_external: Arc<Mutex<Option<OfferItems>>>,
+            /// Like push_external, but the compositor tells the client nothing until the next enter offers it.
+            pub(super) push_external_silently: Arc<Mutex<Option<OfferItems>>>,
             pub(super) send_leave: Arc<AtomicBool>,
             pub(super) send_enter: Arc<AtomicBool>,
             pub(super) switch_to_seat2: Arc<Mutex<Option<OfferItems>>>,
@@ -1817,27 +1887,30 @@ mod tests {
                                 .data::<SourceData>()
                                 .map(|d| d.mimes.lock().unwrap_or_else(PoisonError::into_inner).clone())
                                 .unwrap_or_default();
-                            // Ask the client to send each offered MIME over a pipe to verify multi-MIME serving.
-                            let mut captured = Vec::new();
-                            for mime in &mimes {
-                                if let Ok((r, w)) = pipe_with(PipeFlags::CLOEXEC) {
-                                    source.send(mime.clone(), w.as_fd());
-                                    drop(w);
-                                    captured.push((mime.clone(), r));
+                            *state.shared.offered_from_client.lock().unwrap_or_else(PoisonError::into_inner) = mimes.clone();
+                            if state.shared.capture_from_client {
+                                // Ask the client to send each offered MIME over a pipe to verify multi-MIME serving.
+                                let mut captured = Vec::new();
+                                for mime in &mimes {
+                                    if let Ok((r, w)) = pipe_with(PipeFlags::CLOEXEC) {
+                                        source.send(mime.clone(), w.as_fd());
+                                        drop(w);
+                                        captured.push((mime.clone(), r));
+                                    }
                                 }
+                                let sink = Arc::clone(&state.shared.received_from_client);
+                                std::thread::spawn(move || {
+                                    use std::io::Read;
+                                    let mut results = Vec::new();
+                                    for (mime, fd) in captured {
+                                        let mut file = std::fs::File::from(fd);
+                                        let mut bytes = Vec::new();
+                                        let _ = file.read_to_end(&mut bytes);
+                                        results.push((mime, bytes));
+                                    }
+                                    *sink.lock().unwrap_or_else(PoisonError::into_inner) = results;
+                                });
                             }
-                            let sink = Arc::clone(&state.shared.received_from_client);
-                            std::thread::spawn(move || {
-                                use std::io::Read;
-                                let mut results = Vec::new();
-                                for (mime, fd) in captured {
-                                    let mut file = std::fs::File::from(fd);
-                                    let mut bytes = Vec::new();
-                                    let _ = file.read_to_end(&mut bytes);
-                                    results.push((mime, bytes));
-                                }
-                                *sink.lock().unwrap_or_else(PoisonError::into_inner) = results;
-                            });
                             if let Ok(offer) = client.create_resource::<ServerDataOffer, _, ServerState>(dh, 1, Vec::new()) {
                                 device.data_offer(&offer);
                                 for mime in &mimes {
@@ -2091,6 +2164,15 @@ mod tests {
                             offer_selection(&client, &dh, dev1, &mimes, &items);
                         }
                     }
+                    if let Some(items) = state.shared.push_external_silently.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                        let replaced = state.client_source.take();
+                        if let Some((old_source, _)) = replaced
+                            && !state.shared.withhold_cancel
+                        {
+                            old_source.cancelled();
+                        }
+                        state.external_selection = Some(items);
+                    }
                     if state.data_control_device.is_none()
                         && let Some(items) = state.shared.push_external.lock().unwrap_or_else(PoisonError::into_inner).take()
                         && let Some(device) = state.data_devices.first().cloned()
@@ -2185,7 +2267,7 @@ mod tests {
     #[test]
     fn reads_external_offer_writes_multi_mime_checks_ownership_and_stops_cleanly() {
         let (server_end, client_end) = UnixStream::pair().unwrap();
-        let shared = server::Shared::default();
+        let shared = server::Shared { capture_from_client: true, ..Default::default() };
         *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) = vec![
             ("text/plain;charset=utf-8".to_owned(), b"from compositor".to_vec()),
             ("TEXT/HTML".to_owned(), b"<b>uppercase offer</b>".to_vec()),
@@ -2224,16 +2306,20 @@ mod tests {
         assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"other").unwrap(), Some(false));
         assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"hello wayland".to_vec()));
 
-        // Wait briefly for the server's pipe-reader thread to finish draining all offered MIMEs.
+        // Wait briefly for the server's pipe-reader thread to finish draining all offered MIMEs, our source's marker too.
         for _ in 0..100 {
-            if shared.received_from_client.lock().unwrap_or_else(PoisonError::into_inner).len() == 3 {
+            if shared.received_from_client.lock().unwrap_or_else(PoisonError::into_inner).len() == 4 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         let captured = shared.received_from_client.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        assert_eq!(captured.len(), 3, "{captured:?}");
+        assert_eq!(captured.len(), 4, "{captured:?}");
         assert!(captured.iter().any(|(m, d)| m == "text/html" && d == large_html.as_bytes()));
+        assert!(captured.iter().any(|(m, d)| is_source_marker(m) && d.is_empty()), "{captured:?}");
+        assert!(clip.formats().unwrap().iter().all(|m| !is_source_marker(m)));
+        let marker = captured.iter().find(|(m, _)| is_source_marker(m)).map(|(m, _)| m.clone()).unwrap();
+        assert_eq!(clip.owns(&marker, b"").unwrap(), Some(false));
 
         // External selection replaces ours and flips ownership back to false.
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -2260,6 +2346,86 @@ mod tests {
         assert!(destroyed.contains(&"wl_data_device"), "{destroyed:?}");
         assert!(destroyed.contains(&"wl_seat"), "{destroyed:?}");
 
+        stop.store(true, Ordering::SeqCst);
+        let _ = server_thread.join();
+    }
+
+    /// An offer recorded up to the cap may have lost an exact name to the markers in it, so a marked read does not take a
+    /// name that differs in case for the one asked.
+    #[test]
+    fn a_marked_read_of_a_cut_offer_takes_exact_names_only() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let owner = "application/x-craft-clipboard-owner";
+        let mut names = vec!["TEXT/HTML".to_owned(), owner.to_owned()];
+        names.extend((names.len()..511).map(|i| format!("application/x-{i}")));
+        names.extend([new_source_marker(), new_source_marker(), "text/html".to_owned()]);
+        *shared.external_offer.lock().unwrap_or_else(PoisonError::into_inner) =
+            names.into_iter().map(|name| (name.clone(), name.into_bytes())).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let clip = WaylandClipboard::start("test-cut-offer", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+        let formats = clip.formats().unwrap();
+        let read = |mime: &str| clip.read_marked(mime, owner, 1024, Instant::now() + READ_TIMEOUT);
+        let (other_case, exact) = (read("text/html"), read("TEXT/HTML"));
+        drop(clip);
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().unwrap();
+
+        assert_eq!((formats.len(), formats.iter().any(|name| is_source_marker(name))), (511, false));
+        assert_eq!((other_case, exact), (Ok(None), Ok(Some(b"TEXT/HTML".to_vec()))));
+    }
+
+    /// A source's marker is not read as a format, and takes none of the 512 places of the offer it is in.
+    #[test]
+    fn a_marker_is_no_format_of_an_offer() {
+        let offer = |payload: usize, marker: bool| {
+            let names = std::iter::once("TEXT/URI-LIST".to_owned()).chain((1..payload).map(|i| format!("application/x-{i}")));
+            names.chain(marker.then(new_source_marker)).collect::<Vec<_>>()
+        };
+        for (payload, marker, found) in [(511, true, true), (511, false, true), (512, true, false), (512, false, false)] {
+            let formats = offer(payload, marker);
+            assert_eq!(offered_mime(&formats, "text/uri-list").is_some(), found, "{payload} formats, marker: {marker}");
+            assert_eq!(offered_mime(&formats, "application/x-7"), Some("application/x-7"));
+        }
+        let formats = offer(2, true);
+        assert_eq!(offered_mime(&formats, &formats[2]), None, "the marker itself is not read");
+    }
+
+    #[test]
+    fn write_rejects_reserved_source_marker_and_markers_are_independent() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let shared = server::Shared::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let window = Arc::new(TestWindow::connect(client_end));
+
+        let clip = WaylandClipboard::start("test-wl-clip", Arc::clone(&window)).unwrap().unwrap();
+        clip.write(vec![
+            ("text/plain;charset=utf-8".to_owned(), b"kept".to_vec()),
+            ("application/x-craft-clipboard-owner".to_owned(), b"tok1".to_vec()),
+        ])
+        .unwrap();
+
+        let rejected = clip.write(vec![
+            ("text/plain;charset=utf-8".to_owned(), b"should not publish".to_vec()),
+            ("application/x-craft-wayland-source-custom".to_owned(), b"tok2".to_vec()),
+        ]);
+        assert!(matches!(rejected, Err(WriteError::Failed(_))), "{rejected:?}");
+        assert_eq!(clip.read("text/plain;charset=utf-8", 1024, Instant::now() + READ_TIMEOUT).unwrap(), Some(b"kept".to_vec()));
+        assert_eq!(clip.owns("application/x-craft-clipboard-owner", b"tok1").unwrap(), Some(true));
+        assert_eq!(clip.owns("application/x-craft-wayland-source-custom", b"tok2").unwrap(), Some(false));
+
+        let first_marker = new_source_marker();
+        let second_marker = new_source_marker();
+        assert!(is_source_marker(&first_marker));
+        assert!(is_source_marker(&second_marker));
+        assert_ne!(first_marker, second_marker);
+        assert_eq!(first_marker.len(), SOURCE_MARKER_PREFIX.len() + 32);
+
+        drop(clip);
+        window.roundtrip();
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
     }
@@ -2607,6 +2773,67 @@ mod tests {
         }
     }
 
+    // Another program can set a selection with our format names and owner marker while the window is unfocused,
+    // and the compositor may send neither our source's cancellation nor the selection until the next refocus. That
+    // selection lacks our source's marker, so it is not our echo, and once focus leaves again the stale copy must
+    // not answer.
+    #[test]
+    fn an_external_copy_with_our_formats_set_while_unfocused_is_not_our_echo() {
+        for order in [server::SelectionOnEnter::Before, server::SelectionOnEnter::After] {
+            let (server_end, client_end) = UnixStream::pair().unwrap();
+            let (done, destroyed) = mpsc::channel();
+            let shared = server::Shared { withhold_cancel: true, selection_on_enter: order, offer_destroyed: Some(done), ..Default::default() };
+            let mime = "text/plain";
+            let marker = "application/x-craft-clipboard-owner";
+            let external = b"external".to_vec();
+            let stop = Arc::new(AtomicBool::new(false));
+            let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+            let clip = WaylandClipboard::start("test-silent-external", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+            clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
+            shared.send_leave.store(true, Ordering::SeqCst);
+            // The replacement must follow the leave on the wire.
+            for _ in 0..100 {
+                if !shared.send_leave.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            *shared.push_external_silently.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())]);
+            for _ in 0..100 {
+                if shared.push_external_silently.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The refocus offers the other program's selection.
+            shared.send_enter.store(true, Ordering::SeqCst);
+            let offered_again = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+            shared.send_leave.store(true, Ordering::SeqCst);
+            // The read stops returning the other program's bytes once the client has the leave.
+            let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
+            for _ in 0..100 {
+                if read != Ok(Some(external.clone())) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
+            }
+            let token = clip.read(marker, 1024, Instant::now() + READ_TIMEOUT);
+            let owns = clip.owns(marker, b"token");
+            drop(clip);
+            stop.store(true, Ordering::SeqCst);
+            server_thread.join().unwrap();
+
+            assert!(offered_again, "selection {order:?} the enter: it must have reached the client");
+            assert!(
+                read != Ok(Some(b"own".to_vec())) && token != Ok(Some(b"token".to_vec())) && owns != Ok(Some(true)),
+                "selection {order:?} the enter: unfocused, our stale copy answered: {read:?}, marker {token:?}, owns {owns:?}"
+            );
+        }
+    }
+
     // When a refocus brings no selection (the protocol does not promise one when focus moves between surfaces of
     // one client), a selection that another program sets later, while the window has focus, is a new one, even
     // with our format names and our source's cancellation still to come.
@@ -2734,6 +2961,86 @@ mod tests {
                 assert_eq!(outcome, expected);
             }
         }
+    }
+
+    // An external offer that carries all MAX_OFFER_MIMES of our formats plus our source marker, followed by extra
+    // distinct formats beyond MAX_RECORDED_OFFER_MIMES, overflows recording and must not be accepted as our echo.
+    #[test]
+    fn an_overflowed_offer_carrying_our_marker_is_not_our_echo() {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let (done, destroyed) = mpsc::channel();
+        let shared = server::Shared {
+            withhold_cancel: true,
+            selection_on_enter: server::SelectionOnEnter::After,
+            offer_destroyed: Some(done),
+            ..Default::default()
+        };
+        let mime = "text/plain";
+        let marker = "application/x-craft-clipboard-owner";
+        let external = b"external".to_vec();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_thread = server::start(server_end, true, shared.clone(), Arc::clone(&stop));
+        let clip = WaylandClipboard::start("test-overflowed-offer", Arc::new(TestWindow::connect(client_end))).unwrap().unwrap();
+
+        let mut offer = vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())];
+        offer.extend((2..MAX_OFFER_MIMES).map(|i| (format!("application/x-craft-test-{i}"), b"x".to_vec())));
+        clip.write(offer).unwrap();
+        for _ in 0..200 {
+            if shared.offered_from_client.lock().unwrap_or_else(PoisonError::into_inner).len() == MAX_RECORDED_OFFER_MIMES {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let source_marker = shared
+            .offered_from_client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find_map(|m| is_source_marker(m).then(|| m.clone()))
+            .expect("source marker must be offered");
+
+        shared.send_leave.store(true, Ordering::SeqCst);
+        for _ in 0..100 {
+            if !shared.send_leave.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let mut forwarded = vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())];
+        forwarded.extend((2..MAX_OFFER_MIMES).map(|i| (format!("application/x-craft-test-{i}"), b"x".to_vec())));
+        forwarded.push((source_marker, Vec::new()));
+        forwarded.push(("application/x-craft-test-extra".to_owned(), b"extra".to_vec()));
+        *shared.push_external_silently.lock().unwrap_or_else(PoisonError::into_inner) = Some(forwarded);
+        for _ in 0..100 {
+            if shared.push_external_silently.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        shared.send_enter.store(true, Ordering::SeqCst);
+        let offered_again = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+        shared.send_leave.store(true, Ordering::SeqCst);
+        let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
+        for _ in 0..100 {
+            if read != Ok(Some(external.clone())) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
+        }
+        let token = clip.read(marker, 1024, Instant::now() + READ_TIMEOUT);
+        let owns = clip.owns(marker, b"token");
+        drop(clip);
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().unwrap();
+
+        assert!(offered_again, "the overflowed offer must have reached the client");
+        assert!(
+            read != Ok(Some(b"own".to_vec())) && token != Ok(Some(b"token".to_vec())) && owns != Ok(Some(true)),
+            "unfocused, the overflowed offer was treated as our echo: {read:?}, marker {token:?}, owns {owns:?}"
+        );
     }
 
     #[test]
