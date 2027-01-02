@@ -151,7 +151,9 @@ downsampling threshold before renaming embedded fonts. It keeps the original sam
 and dimensions. Unsupported codecs, incompatible masks, resource-dependent colour spaces,
 and jobs beyond the preparation limits keep their original images.
 
-For grayscale jobs, Windows can use a grayscale PDF spool copy prepared by craft-print.
+With the `pdf-rewrite` feature, a grayscale job on Windows can use a grayscale PDF spool copy
+prepared by craft-print. Without it there is no copy: the PDF prints as it is, and only the
+driver's monochrome request applies, so colour may remain; the receipt says so when it does.
 The conversion covers device RGB and CMYK drawing operators, nested forms, and plain
 8-bit device RGB images in uncompressed or Flate streams. The job still requests grayscale
 from the driver. If a sheet uses paint the conversion cannot verify, such as a custom colour

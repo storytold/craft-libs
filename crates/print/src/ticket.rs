@@ -325,6 +325,20 @@ pub(crate) fn unconverted_colour(validated: &str, job: &Job, rewrites: bool, off
     Ok((!rewrites && !monochrome_only && job.grayscale && !job.grey_pages && !ticket_is_grey(validated)?).then_some(GreyNote::ColorPages))
 }
 
+/// The receipt's note for the colour that actually prints, read from the driver's final ticket or
+/// DEVMODE `xml`, never from the job's request. A colour job whose output is monochrome is refused
+/// by [`verify_job_options_for`] before this is read, so the note only ever describes a job that
+/// printed the colour it asked for or was left in colour by a build without the rewrites.
+pub(crate) fn printed_note(xml: &str, job: &Job, rewrites: bool, offered: Offered) -> Result<GreyNote, Error> {
+    if let Some(note) = unconverted_colour(xml, job, rewrites, offered)? {
+        return Ok(note);
+    }
+    if job.grayscale && job.grey_pages && offered.grey == Some(true) && !ticket_is_grey(xml)? {
+        return Ok(GreyNote::GreyPagesColorMode);
+    }
+    Ok(GreyNote::Quiet)
+}
+
 /// Standard paper sizes (points, portrait) and the names drivers give them. A driver can list
 /// one size twice, a plotter's "ARCH D" next to a custom 24 × 36 in entry; the named one is
 /// preferred (from storytold/pdfcraft#599).

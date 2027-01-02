@@ -110,3 +110,12 @@ fn contradictory_jpeg_color_transforms_leave_the_source_samples_untouched() {
     let stream = Stream::from_raw(image, jpeg.to_vec());
     assert_eq!(samples::ycc_encoded(&doc, &stream), None);
 }
+
+/// Empty and malformed input keeps its original bytes: no panic, and nothing is tiled.
+#[trial]
+fn empty_and_malformed_input_keeps_the_original() {
+    let cancel = Cancel::new();
+    for bytes in [&b""[..], &b"not a pdf"[..]] {
+        assert!(matches!(spool_copy(bytes, &cancel).unwrap(), Cow::Borrowed(b) if b == bytes));
+    }
+}
