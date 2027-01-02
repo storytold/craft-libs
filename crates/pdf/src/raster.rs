@@ -83,11 +83,16 @@ impl Default for Options {
 /// device that keeps `Device::culls_outside_view` at its default, `false`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Diagnostics {
-    /// An image is missing from the output: it could not be decoded, it is past one of the
+    /// An image is missing from the output, or drawn without its mask: it could not be decoded,
+    /// it has no size or no colour table, its mask was dropped, it is past one of the
     /// renderer's own limits (such as 2^28 pixels, whatever the document's decode limits allow),
     /// or a buffer for drawing it could not be allocated.
     pub image_decode_failed: bool,
-    /// Reserved by the backend, which currently does not emit this warning.
+    /// Text that would show is left out: it has no font or one that can't be read, it is
+    /// not ASCII in the fallback font, a Type 3 glyph has no procedure, or a glyph of a letter,
+    /// digit or other mark has no outline. Text drawn with a stand-in font is not reported, nor are
+    /// spaces and other blanks, invisible or clip-only text and hidden optional content. Whether the
+    /// stand-in has the right shapes is not known.
     pub unsupported_font: bool,
     /// The backend reported omitted, failed, or budget-limited content.
     pub content_truncated: bool,

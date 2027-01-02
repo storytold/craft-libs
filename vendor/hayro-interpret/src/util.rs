@@ -1,6 +1,6 @@
 //! A number of utility methods.
 
-use kurbo::{BezPath, PathEl, Rect};
+use kurbo::{Affine, BezPath, PathEl, Rect};
 use siphasher::sip128::{Hasher128, SipHasher13};
 use std::hash::Hash;
 use std::ops::Sub;
@@ -18,6 +18,17 @@ impl<T> OptionLog for Option<T> {
             None
         })
     }
+}
+
+/// Craft patch (skipped images): whether `transform` collapses an image to a line or a point. The
+/// interpreter divides an image's matrix by the image's size, and the rounding can leave a matrix
+/// with parallel axes a determinant a few units in the last place of its two products away from 0.
+/// An image with less area than that is far thinner than a pixel can show, unless its sides are
+/// some 10^14 pixels long, where the rasterizer's `f32` coordinates lie millions of pixels apart.
+pub fn is_flat(transform: &Affine) -> bool {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let (ad, bc) = (a * d, b * c);
+    (ad - bc).abs() <= 16.0 * f64::EPSILON * (ad.abs() + bc.abs())
 }
 
 const SCALAR_NEARLY_ZERO: f32 = 1.0 / (1 << 8) as f32;
@@ -161,12 +172,12 @@ impl BezPathExt for BezPath {
 /// Extension methods for converting a [`hayro_syntax::transform::Transform`] to a [`kurbo::Affine`].
 pub trait TransformExt {
     /// Convert to a `kurbo::Affine`.
-    fn to_kurbo(&self) -> kurbo::Affine;
+    fn to_kurbo(&self) -> Affine;
 }
 
 impl TransformExt for hayro_syntax::transform::Transform {
-    fn to_kurbo(&self) -> kurbo::Affine {
-        kurbo::Affine::new(self.as_coeffs())
+    fn to_kurbo(&self) -> Affine {
+        Affine::new(self.as_coeffs())
     }
 }
 
@@ -179,5 +190,22 @@ pub trait RectExt {
 impl RectExt for hayro_syntax::object::Rect {
     fn to_kurbo(&self) -> Rect {
         Rect::new(self.x0, self.y0, self.x1, self.y1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_flat;
+    use kurbo::Affine;
+
+    #[test]
+    fn a_placement_that_is_not_finite_is_judged_without_panic() {
+        assert!(!is_flat(&Affine::new([f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0])));
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+            let _ = is_flat(&Affine::new([v, v, v, v, v, v]));
+            let _ = is_flat(&Affine::new([1.0, v, v, 1.0, v, v]));
+        }
+        assert!(is_flat(&Affine::new([0.0; 6])));
+        assert!(!is_flat(&Affine::IDENTITY));
     }
 }

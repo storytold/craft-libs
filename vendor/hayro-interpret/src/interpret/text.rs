@@ -160,19 +160,36 @@ fn show_string_pass<'a>(
     text: &object::String<'_>,
     pass: TextPass,
 ) {
+    let bytes = text.as_bytes();
+
     let Some(font) = ctx.get().text_state.font.clone() else {
         warn!("tried to show text without active font");
+        // Craft patch (omission reports): the text is not drawn; an unreadable composite font
+        // keeps the reading of its codes whether or not a stand-in loaded.
+        let shows = if ctx.get().text_state.unreadable {
+            unreadable_shows_text(bytes)
+        } else {
+            shows_a_character(bytes)
+        };
+        report_text_not_drawn(ctx, shows);
 
         return;
     };
-
-    let bytes = text.as_bytes();
 
     // In case we have a fallback font (which occurs if either no font was set at all
     // in the content stream, or an invalid one), we only want to show the glyphs
     // using Helvetica if the bytes are actually valid ASCII.
     let show_glyphs = matches!(font, TextStateFont::Font(_))
         || (matches!(font, TextStateFont::Fallback(_)) && bytes.is_ascii());
+
+    if ctx.get().text_state.unreadable {
+        // Craft patch (omission reports): no stand-in reads the codes of this font.
+        report_text_not_drawn(ctx, unreadable_shows_text(bytes));
+    } else if !show_glyphs {
+        // Craft patch (omission reports): non-ASCII text in the fallback font advances but is
+        // not drawn. Any byte is checked, not only the non-ASCII ones.
+        report_text_not_drawn(ctx, shows_a_character(bytes));
+    }
 
     let mut cur_idx = 0;
 
@@ -192,6 +209,38 @@ fn show_string_pass<'a>(
         }
 
         ctx.get_mut().text_state.apply_code_advance(code);
+    }
+}
+
+/// Craft patch (omission reports): whether text has a character: a byte is a blank if it
+/// is a control, a space or the no-break space.
+fn shows_a_character(bytes: &[u8]) -> bool {
+    bytes.iter().any(|b| *b > 0x20 && *b != 0x7F && *b != 0xA0)
+}
+
+/// Craft patch (omission reports): whether text in a composite font that could not be read has a
+/// character. It is read two bytes a code (a last single byte is a code of its own), and only the
+/// codes 0, 0x20 and 0xA0 are known to be blank: any other code is a glyph of the font, even a
+/// small one, so it is reported.
+fn unreadable_shows_text(bytes: &[u8]) -> bool {
+    bytes.chunks(2).any(|code| {
+        let value = code.iter().fold(0u16, |v, b| (v << 8) | u16::from(*b));
+        !matches!(value, 0 | 0x20 | 0xA0)
+    })
+}
+
+/// Craft patch (omission reports): reports `UnsupportedFont` for text that is not drawn, when it
+/// would show: in visible optional content, in a mode that paints (not 3, and not 7, which only
+/// clips), and when `shows` says it has a character.
+fn report_text_not_drawn(ctx: &Context<'_>, shows: bool) {
+    if shows
+        && ctx.ocg_state.is_visible()
+        && !matches!(
+            ctx.get().text_state.render_mode,
+            TextRenderingMode::Invisible | TextRenderingMode::Clip
+        )
+    {
+        (ctx.settings.warning_sink)(crate::InterpreterWarning::UnsupportedFont);
     }
 }
 
@@ -352,4 +401,27 @@ pub(crate) enum TextRenderingMode {
     StrokeAndClip,
     FillAndStrokeAndClip,
     Clip,
+}
+
+#[cfg(test)]
+mod unreadable_text_tests {
+    use super::{shows_a_character, unreadable_shows_text};
+
+    #[test]
+    fn only_known_blank_codes_of_an_unreadable_font_are_silent() {
+        for shown in [&[0u8, 1, 0, 2][..], &[0, 0x12, 0, 0x1F], &[0, 3], &[0x41], &[0, 0x20, 0, 3]] {
+            assert!(unreadable_shows_text(shown), "{shown:?}");
+        }
+        for blank in [&[][..], &[0, 0x20], &[0, 0, 0, 0x20], &[0, 0x20, 0, 0xA0]] {
+            assert!(!unreadable_shows_text(blank), "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn a_no_break_space_alone_shows_no_character() {
+        assert!(!shows_a_character(&[0xA0]));
+        assert!(!shows_a_character(&[0xA0, 0x20, 0x09, 0x7F, 0]));
+        assert!(shows_a_character(&[b'A', 0xA0]));
+        assert!(shows_a_character(&[0xA0, 0xE9]));
+    }
 }

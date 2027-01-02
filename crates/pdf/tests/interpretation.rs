@@ -13,6 +13,16 @@ mod vertical_forms;
 #[path = "interpretation/unmapped_codes.rs"]
 mod unmapped_codes;
 
+// A picture the renderer leaves out is reported; what is left out on purpose is not.
+#[cfg(feature = "interpret")]
+#[path = "interpretation/omitted_pictures.rs"]
+mod omitted_pictures;
+
+// Text the renderer leaves out is reported; what is drawn with a stand-in or left out on purpose is not.
+#[cfg(all(feature = "interpret", feature = "raster"))]
+#[path = "interpretation/omitted_text.rs"]
+mod omitted_text;
+
 // A CMap uses the one that its stream dictionary names or holds.
 #[cfg(feature = "interpret")]
 #[path = "interpretation/used_cmaps.rs"]

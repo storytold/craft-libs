@@ -3,6 +3,7 @@ use hayro_interpret::color::Color;
 use hayro_interpret::encode::EncodedShadingPattern;
 use hayro_interpret::font::Glyph;
 use hayro_interpret::pattern::Pattern;
+use hayro_interpret::util::is_flat;
 use hayro_interpret::{
     BlendMode, CacheKey, ClipPath, Device, FillRule, GlyphDrawMode, ImageData, InterpreterWarning,
     LumaData, MaskType, Paint, PathDrawMode, RgbData, SoftMask, StrokeProps, WarningSinkFn,
@@ -303,17 +304,6 @@ fn raster_plan(
     let frame = if image.in_type3_glyph { 2 * GLYPH_IMAGE_FRAME } else { 0 };
     image_byte_len(raster.0.checked_add(frame)?, raster.1.checked_add(frame)?, 4, MAX_IMAGE_PIXELS)?;
     Some((size, snapped, shrunk.is_none()))
-}
-
-/// Craft patch (skipped images): whether `transform` collapses an image to a line or a point. The
-/// interpreter divides an image's matrix by the image's size, and the rounding can leave a matrix
-/// with parallel axes a determinant a few units in the last place of its two products away from 0.
-/// An image with less area than that is far thinner than a pixel can show, unless its sides are
-/// some 10^14 pixels long, where the rasterizer's `f32` coordinates lie millions of pixels apart.
-fn is_flat(transform: &Affine) -> bool {
-    let [a, b, c, d, _, _] = transform.as_coeffs();
-    let (ad, bc) = (a * d, b * c);
-    (ad - bc).abs() <= 16.0 * f64::EPSILON * (ad.abs() + bc.abs())
 }
 
 /// Craft patch (skipped images): vello_cpu's aliasing threshold for an image: every pixel its
@@ -2682,6 +2672,7 @@ impl Renderer {
         match glyph {
             Glyph::Outline(o) => {
                 let base_outline = self.cached_outline(o);
+                self.report_missing_shape(o, &base_outline);
 
                 self.fill_path(
                     base_outline.as_ref(),
@@ -2717,6 +2708,7 @@ impl Renderer {
         match glyph {
             Glyph::Outline(o) => {
                 let base_outline = self.cached_outline(o);
+                self.report_missing_shape(o, &base_outline);
 
                 self.stroke_path(
                     &(glyph_transform * base_outline.as_ref().clone()),
@@ -2729,6 +2721,14 @@ impl Renderer {
             Glyph::Type3(s) => {
                 s.interpret(self, transform, glyph_transform, paint);
             }
+        }
+    }
+
+    /// Craft patch (omission reports): a glyph of a character that has a shape but whose font
+    /// gives it no outline is not drawn; reported as `UnsupportedFont`.
+    fn report_missing_shape(&self, glyph: &hayro_interpret::font::OutlineGlyph, outline: &BezPath) {
+        if outline.elements().is_empty() && glyph.expects_shape() {
+            (self.warning_sink)(InterpreterWarning::UnsupportedFont);
         }
     }
 

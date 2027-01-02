@@ -192,6 +192,17 @@ impl TrueTypeFont {
         }
     }
 
+    pub(crate) fn names_blank_glyph(&self, code: u32) -> bool {
+        match (&self.kind, u8::try_from(code)) {
+            (Kind::Embedded(e), Ok(c)) => e
+                .code_to_unicode_name(c)
+                .is_some_and(crate::font::is_blank_glyph_name),
+            // Craft patch (omission reports): the stand-in reads the name as a Type 1 font does.
+            (Kind::Standard(s), Ok(c)) => s.code_to_ps_name(c).is_some_and(crate::font::is_blank_glyph_name),
+            _ => false,
+        }
+    }
+
     pub(crate) fn char_code_to_unicode(&self, code: u32) -> Option<BfString> {
         if let Some(to_unicode) = &self.to_unicode
             && let Some(c) = to_unicode.lookup_bf_string(code)

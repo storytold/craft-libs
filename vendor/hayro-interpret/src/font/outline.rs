@@ -106,6 +106,16 @@ impl OutlineFont {
         }
     }
 
+    /// Craft patch (omission reports): whether the font's encoding names the code a glyph that
+    /// stands for nothing (`.notdef`, `CR`).
+    pub(crate) fn names_blank_glyph(&self, char_code: CharCode) -> bool {
+        match self {
+            Self::Type1(t) => t.names_blank_glyph(char_code.value),
+            Self::TrueType(t) => t.names_blank_glyph(char_code.value),
+            Self::Type0(_) => false,
+        }
+    }
+
     /// Craft patch (outline widths): the width given for `code` in a font that stands in for one
     /// the PDF doesn't embed. Codes that share a glyph can have different widths. `None` for an
     /// outline that keeps its own width.

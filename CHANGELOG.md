@@ -4,6 +4,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pdf: text the renderer leaves out is reported
+
+- A render sets `Diagnostics::unsupported_font` for text that would show and is not drawn: text with no font or in a
+  composite font that can't be loaded, non-ASCII text in the fallback font, a Type 3 glyph with no readable
+  procedure, and a glyph of a letter, digit or other mark that its font gives no outline. Before, the flag was never set.
+- A Type 3 glyph skipped for the nesting or paint limit sets `Diagnostics::content_truncated`.
+- Text drawn with a stand-in font (an unembedded standard font, a missing font resource with ASCII text), spaces and the
+  other blank characters (including the private-use spaces of Symbol fonts and glyphs named `.notdef`), invisible and
+  clip-only text, a Type 3 code the encoding names nothing, and hidden optional content stay silent, and what is drawn does
+  not change.
+
+### craft-pdf: a picture the renderer leaves out is reported
+
+- A render reports `Diagnostics::image_decode_failed` for an image with no size, an Indexed image with no colour table, and a
+  picture whose soft mask (an array, or a name other than `/None`, included), mask, colour key or alpha is dropped so it
+  draws opaque, in page content, inline images, forms, patterns, Type 3 glyphs and annotation appearances, and again when the
+  picture comes from the decoded-image cache. Before, these were drawn or left out without a warning.
+- A form or annotation appearance with no `/BBox` and something to paint, forms or tiling patterns nested past the limits that
+  would have been seen, an annotation appearance whose content can't be decoded, and a `Do` that names a missing object, a
+  missing name or an object with no `/Subtype` set `Diagnostics::content_truncated`. A reader that treats that flag as a failed read (a redaction, say) sees it in those cases too.
+- Hidden optional content, images off the view, images of no area, `/SMask /None` and `/SMask null`, an appearance with an
+  empty content stream, a form the nesting limit reaches while it is hidden or clipped away, a form that draws itself and
+  hidden annotations stay silent, and what is drawn does not change.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
