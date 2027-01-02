@@ -305,19 +305,19 @@ impl<'a> Tree<'a> {
     /// [`Self::follow`] of a path that starts with the name `first`.
     fn follow_name(&self, at: usize, (first, rest): (&String, &[String]), seen: &mut HashSet<(usize, String)>, out: &mut Vec<End>) {
         let module = &self.modules[at];
-        if let Some(paths) = module.imports.get(first)
-            && seen.insert((at, first.clone()))
-        {
-            return paths.iter().for_each(|path| self.follow(at, &[path.as_slice(), rest].concat(), seen, out));
+        // A function that is defined or imported can have the name of a module, so each of them is followed.
+        let imported = module.imports.get(first).filter(|_| seen.insert((at, first.clone())));
+        for path in imported.into_iter().flatten() {
+            self.follow(at, &[path.as_slice(), rest].concat(), seen, out);
+        }
+        let children = module.children.get(first);
+        children.into_iter().flatten().for_each(|child| self.follow(*child, rest, seen, out));
+        let (led, defined) = (imported.is_some() || children.is_some(), module.defined.contains(first));
+        if led && !(defined && rest.is_empty()) {
+            return;
         }
         let path = [std::slice::from_ref(first), rest].concat();
-        if let Some(children) = module.children.get(first) {
-            children.iter().for_each(|child| self.follow(*child, rest, seen, out));
-            // A function can have the name of a module.
-            if !rest.is_empty() || !module.defined.contains(first) {
-                return;
-            }
-        } else if !module.defined.contains(first) {
+        if !defined {
             let brought = module.brought.iter().map(|(_, from)| *from);
             let brought: Vec<usize> = brought.filter(|from| self.brings(*from, at, first, &mut HashSet::new())).collect();
             if !brought.is_empty() {

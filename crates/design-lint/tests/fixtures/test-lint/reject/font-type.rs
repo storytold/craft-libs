@@ -121,7 +121,7 @@ mod whole {
 use self::whole as part;
 pub use self::part as entire;
 
-// The function is public under its other name alone.
+// The function is public under its other name alone, which is the name of a module above too.
 mod api {
     pub fn read(font: &skrifa::FontRef) {} // reported
     pub use self::read as renamed;
