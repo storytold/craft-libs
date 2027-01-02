@@ -188,7 +188,7 @@ const MAX_HULL: usize = 512;
 
 /// The least distance between two parallel lines that hold every point and handle of `bp` (the
 /// width of their convex hull, which holds the curves too).
-fn hull_width(bp: &BezPath) -> f64 {
+pub(crate) fn hull_width(bp: &BezPath) -> f64 {
     let mut pts = control_points(bp);
     pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     pts.dedup();

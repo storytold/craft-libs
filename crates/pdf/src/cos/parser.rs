@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use crate::cos::object::{Dict, ObjRef, Object, PdfString, Stream};
+use crate::cos::read_work;
 use crate::cos::{Bytes, CosError};
 
 const MAX_DEPTH: usize = 128;
@@ -556,6 +557,19 @@ fn parse_indirect_in(
     endstreams: Option<&EndstreamIndex>,
 ) -> Result<(ObjRef, Object), CosError> {
     let mut lx = Lexer::new(data, offset);
+    let parsed = parse_indirect_with(&mut lx, offset, shared, resolve_length, endstreams);
+    read_work::note_text(offset, lx.pos);
+    parsed
+}
+
+fn parse_indirect_with(
+    lx: &mut Lexer,
+    offset: usize,
+    shared: Option<&Arc<Vec<u8>>>,
+    resolve_length: &dyn Fn(ObjRef) -> Option<i64>,
+    endstreams: Option<&EndstreamIndex>,
+) -> Result<(ObjRef, Object), CosError> {
+    let data = lx.data;
     lx.skip_ws();
     let num_tok = lx.token();
     lx.skip_ws();
@@ -578,21 +592,7 @@ fn parse_indirect_in(
     if let Object::Dict(dict) = &obj
         && lx.eat_keyword(b"stream")
     {
-        // The keyword is followed by CRLF or LF (a lone CR is tolerated). Microsoft Reporting
-        // Services writes a space first (`stream \r\n`); spaces and tabs count only when a line
-        // break follows, so they are never taken from the data.
-        let mut eol = lx.pos;
-        while matches!(data.get(eol), Some(b' ' | b'\t')) {
-            eol += 1;
-        }
-        if matches!(data.get(eol), Some(b'\r' | b'\n')) {
-            lx.pos = eol;
-        }
-        match (data.get(lx.pos), data.get(lx.pos + 1)) {
-            (Some(b'\r'), Some(b'\n')) => lx.pos += 2,
-            (Some(b'\n'), _) | (Some(b'\r'), _) => lx.pos += 1,
-            _ => {}
-        }
+        skip_stream_line_end(lx);
         let start = lx.pos;
         let declared = match dict.get(b"Length") {
             Some(Object::Int(n)) => Some(*n),
@@ -605,6 +605,7 @@ fn parse_indirect_in(
         let after = |len: usize| {
             let mut after = Lexer::new(data, start.saturating_add(len));
             after.skip_ws();
+            read_work::note_text(start.saturating_add(len), after.pos);
             data.get(after.pos..).unwrap_or_default()
         };
         let len = match fits {
@@ -635,6 +636,26 @@ fn parse_indirect_in(
     Ok((id, obj))
 }
 
+/// Moves past the line end after the keyword `stream`.
+///
+/// The keyword is followed by CRLF or LF (a lone CR is tolerated). Microsoft Reporting
+/// Services writes a space first (`stream \r\n`); spaces and tabs count only when a line
+/// break follows, so they are never taken from the data.
+fn skip_stream_line_end(lx: &mut Lexer) {
+    let mut eol = lx.pos;
+    while matches!(lx.data.get(eol), Some(b' ' | b'\t')) {
+        eol += 1;
+    }
+    if matches!(lx.data.get(eol), Some(b'\r' | b'\n')) {
+        lx.pos = eol;
+    }
+    match (lx.data.get(lx.pos), lx.data.get(lx.pos + 1)) {
+        (Some(b'\r'), Some(b'\n')) => lx.pos += 2,
+        (Some(b'\n'), _) | (Some(b'\r'), _) => lx.pos += 1,
+        _ => {}
+    }
+}
+
 /// Whether `rest`, what follows a stream's /Length bytes with white space skipped, is where the
 /// stream ends. A whole `endstream` token is: a token runs on through regular characters (ISO
 /// 32000-2 §7.2.3), so payload such as `endstreamer` is not one. A misspelt `endstream`
@@ -645,6 +666,14 @@ fn parse_indirect_in(
 /// of the data.
 fn at_stream_end(rest: &[u8]) -> bool {
     let mut lx = Lexer::new(rest, 0);
+    let ended = stream_ends(rest, &mut lx);
+    // Whatever the answer, the text looked at to give it, the next header's numbers included.
+    read_work::note_text(0, lx.pos);
+    ended
+}
+
+/// [`at_stream_end`], leaving `lx` after the last text it looked at.
+fn stream_ends(rest: &[u8], lx: &mut Lexer) -> bool {
     if lx.eat_keyword(b"endstream") {
         return true;
     }
@@ -657,15 +686,19 @@ fn at_stream_end(rest: &[u8]) -> bool {
     if !(misspelt || endobj) {
         return false;
     }
-    if [&b"xref"[..], b"trailer", b"startxref"].iter().any(|kw| Lexer::new(rest, lx.pos).eat_keyword(kw)) {
-        return true;
+    for kw in [&b"xref"[..], b"trailer", b"startxref"] {
+        let mut probe = Lexer::new(rest, lx.pos);
+        if probe.eat_keyword(kw) {
+            lx.pos = probe.pos;
+            return true;
+        }
     }
     let number = |lx: &mut Lexer| {
         lx.skip_ws();
         let t = lx.token();
         !t.is_empty() && t.iter().all(u8::is_ascii_digit)
     };
-    number(&mut lx) && number(&mut lx) && lx.eat_keyword(b"obj")
+    number(lx) && number(lx) && lx.eat_keyword(b"obj")
 }
 
 /// Whether a whole `endstream` token starts at `at` in `data`: one followed by a regular

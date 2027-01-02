@@ -26,3 +26,10 @@ fn a_large_file_is_refused() {
     // test/either-outcome: allow(the other thread can win the race, and both ends are right)
     assert!(matches!(claim(), Ok(_) | Err(Error::Taken)));
 }
+
+proptest! {
+    #[test]
+    fn any_large_input_is_refused(input in large()) {
+        prop_assert!(matches!(read(&input), Err(Error::Limit)));
+    }
+}

@@ -178,6 +178,19 @@ impl<G, K> PresetManagerTaken<G, K> {
         self.item_presses.clear();
         self.edits.clear();
     }
+
+    /// Takes the keys that fail `keep` out of the presses that name selected presets, and drops a press left with none.
+    fn retain_pressed(&mut self, keep: impl Fn(&K) -> bool) {
+        self.item_presses.retain_mut(|press| {
+            press.keys.retain(&keep);
+            !press.keys.is_empty()
+        });
+        self.edits.retain_mut(|edit| {
+            let (PresetManagerEdit::Rename(keys) | PresetManagerEdit::Delete(keys)) = edit;
+            keys.retain(&keep);
+            !keys.is_empty()
+        });
+    }
 }
 
 /// What a [`PresetManager`] reports.
@@ -601,6 +614,8 @@ pub struct HostedPresetManager<G> {
     names: Vec<String>,
     /// The host's rows of the picked kind, with their icons and thumbnails; `None` lists `names` alone.
     rows: Option<Vec<PresetRow<usize>>>,
+    /// The indices of the rows that were groups when the manager was last shown.
+    shown_groups: Vec<usize>,
     actions: Vec<(Label, Option<Label>)>,
     item_actions: Vec<(Label, Option<Label>)>,
     edit_buttons: bool,
@@ -633,9 +648,10 @@ struct KindViews<G> {
 /// Why automation's `selected` is refused from a kind change until the app lists the picked kind's names.
 const SELECTED_AWAITING_NAMES: &str = "`selected` takes no rows now: the list waits for the rows of the kind just picked";
 
-/// One preset row per name, keyed by its index.
+/// One preset row per name, keyed by its index. The name is the row's tooltip, so a rest on a row shows it whether or not
+/// the list cut it.
 fn name_rows(names: &&Vec<String>, _: &Env) -> Vec<PresetRow<usize>> {
-    names.iter().enumerate().map(|(index, name)| PresetRow::item(index, name.clone(), 0)).collect()
+    names.iter().enumerate().map(|(index, name)| PresetRow::item(index, name.clone(), 0).tooltip(name.clone())).collect()
 }
 
 impl<G: Value> HostedPresetManager<G> {
@@ -648,6 +664,7 @@ impl<G: Value> HostedPresetManager<G> {
             kind,
             names: Vec::new(),
             rows: None,
+            shown_groups: Vec::new(),
             actions: Vec::new(),
             item_actions: Vec::new(),
             edit_buttons: false,
@@ -679,10 +696,30 @@ impl<G: Value> HostedPresetManager<G> {
 
     /// Sets the picked kind's presets as rows keyed by their index, with the thumbnails and icons the list shows in
     /// every view but Text Only, and without views too (a row's `preview_face` as the thumbnail, or else its `icon`
-    /// in the thumbnail's place). Their labels are the names.
+    /// in the thumbnail's place). Their labels are the names, which clear the selection and drop presses as
+    /// [`names`](Self::names) says. Under the same names, a preset whose row is now a group is deselected, and the other
+    /// presets stay selected. Whether or not it is still selected, it is also taken out of the presses of Rename…,
+    /// Delete and the item actions not yet taken, a press left without presets is dropped, and so is an event not yet
+    /// taken that names it. The events about a row that was a group already stay.
     pub fn rows(&mut self, rows: Vec<PresetRow<usize>>) {
         // Through `names`, so the selection follows the rows as it follows names.
         self.names(rows.iter().map(|row| row.label.clone()).collect());
+        // The list selects presets only, and equal names don't tell a preset from a group.
+        let selectable = |at: &usize| !rows.get(*at).is_some_and(PresetRow::is_group);
+        self.selection.items.retain(selectable);
+        // A Shift range starts at the anchor, and the list takes its initial keyboard position from the lead.
+        // When either row becomes a group, start from a preset that is still selected.
+        if self.selection.anchor.is_some_and(|at| !selectable(&at)) {
+            self.selection.anchor = self.selection.items.first().copied();
+        }
+        if self.selection.lead.is_some_and(|at| !selectable(&at)) {
+            self.selection.lead = self.selection.items.last().copied();
+        }
+        self.queued.retain_pressed(selectable);
+        let shown_groups = &self.shown_groups;
+        let same_row = |at: usize| (selectable(&at) || shown_groups.contains(&at)).then_some(at);
+        let events = std::mem::take(&mut self.queued.events);
+        self.queued.events = events.into_iter().filter_map(|event| event.map_keys(same_row)).collect();
         self.rows = Some(rows);
     }
 
@@ -808,8 +845,9 @@ impl<G: Value> HostedPresetManager<G> {
     }
 
     /// What the user did since the last call. The presses of Rename…, Delete and the item actions are about the
-    /// presets shown now: a kind pick or new names drop the earlier ones. To keep the views, a host stores each of
-    /// `views` under its kind, or reads [`view`](Self::view) per kind.
+    /// presets shown now: a kind pick or new names drop the earlier ones, and [`rows`](Self::rows) takes a preset that
+    /// became a group out of them. To keep the views, a host stores each of `views` under its kind, or reads
+    /// [`view`](Self::view) per kind.
     pub fn take(&mut self) -> PresetManagerTaken<G, usize> {
         std::mem::take(&mut self.queued)
     }
@@ -832,6 +870,7 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
             kind,
             names,
             rows,
+            shown_groups,
             actions,
             item_actions,
             edit_buttons,
@@ -847,6 +886,8 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
             ..
         } = self;
         let disabled = if nothing_selected { selection_actions.clone() } else { Vec::new() };
+        shown_groups.clear();
+        shown_groups.extend(rows.iter().flatten().enumerate().filter(|(_, row)| row.is_group()).map(|(at, _)| at));
         let source = match rows {
             Some(rows) => PresetSource::listed(rows.as_slice()),
             None => PresetSource::new(&*names, PresetFns::new(name_rows)),

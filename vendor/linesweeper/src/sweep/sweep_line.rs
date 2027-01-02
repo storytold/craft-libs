@@ -348,7 +348,32 @@ pub struct SweepLineBuffers {
     old_line: Vec<SegmentOrderEntry>,
     /// A vector of (segment, min allowable horizontal position, max allowable horizontal position).
     positions: Vec<(SegmentOrderEntry, f64, f64)>,
+    /// Where each segment of `old_line` is at the height of the sweep line.
+    places: Vec<PlaceAtLine>,
     output_events: Vec<OutputEvent>,
+}
+
+// Craft patch (bounds at the sweep line): most segments of a changed range are the same in the
+// old and the new order, so each is measured once for both.
+/// Where a segment is at the height of the sweep line.
+#[derive(Clone, Copy, Debug)]
+struct PlaceAtLine {
+    /// [`Segment::lower`] and [`Segment::upper`].
+    lower: f64,
+    upper: f64,
+    /// [`Segment::at_y`].
+    x: f64,
+}
+
+impl PlaceAtLine {
+    fn new(seg: &Segment, y: f64, eps: f64) -> Self {
+        let (lower, upper) = seg.lower_and_upper(y, eps);
+        Self {
+            lower,
+            upper,
+            x: seg.at_y(y),
+        }
+    }
 }
 
 // Craft patch (work limit): a linear search of the sweep line steps over a
@@ -2240,12 +2265,11 @@ impl SegmentOrder {
 /// each segment an `x` coordinate within its range then you won't paint
 /// yourself into a corner: subsequent points can be positioned with the right
 /// ordering *and* within the designated range.
-fn feasible_horizontal_positions<G: Fn(&SegmentOrderEntry) -> SegIdx>(
+///
+/// `place` gives the place of an entry's segment.
+fn feasible_horizontal_positions(
     entries: &[SegmentOrderEntry],
-    entry_seg: G,
-    y: f64,
-    segments: &Segments,
-    eps: f64,
+    place: impl Fn(&SegmentOrderEntry) -> PlaceAtLine,
     out: &mut Vec<(SegmentOrderEntry, f64, f64)>,
 ) {
     out.clear();
@@ -2254,21 +2278,20 @@ fn feasible_horizontal_positions<G: Fn(&SegmentOrderEntry) -> SegIdx>(
     let mut min = f64::INFINITY;
 
     for entry in entries {
-        let seg = &segments[entry_seg(entry)];
-        max_so_far = max_so_far.max(seg.lower(y, eps));
-        // Fill out the minimum allowed positions, with a placeholder for the maximum.
-        out.push((*entry, max_so_far, 0.0));
+        let PlaceAtLine { lower, upper, x } = place(entry);
+        max_so_far = max_so_far.max(lower);
+        // Fill out the minimum allowed positions, with the segment's own upper bound for the
+        // maximum.
+        out.push((*entry, max_so_far, upper));
 
-        let x = seg.at_y(y);
         max = max.max(x);
         min = min.min(x);
     }
 
     let mut min_so_far = f64::INFINITY;
 
-    for (entry, min_allowed, max_allowed) in out.iter_mut().rev() {
-        let x = segments[entry_seg(entry)].upper(y, eps);
-        min_so_far = min_so_far.min(x);
+    for (_entry, min_allowed, max_allowed) in out.iter_mut().rev() {
+        min_so_far = min_so_far.min(*max_allowed);
         *max_allowed = min_so_far.min(max);
         *min_allowed = min_allowed.max(min);
     }
@@ -2479,16 +2502,27 @@ impl<'segs> SweepLine<'_, '_, 'segs> {
             buffers.old_line[entry.old_idx.unwrap() - range.segs.start] = *entry;
         }
 
+        let (y, eps) = (self.state.y, self.state.eps);
+        let old_places = buffers
+            .old_line
+            .iter()
+            .map(|entry| PlaceAtLine::new(&segments[entry.old_seg()], y, eps));
+        buffers.places.clear();
+        buffers.places.extend(old_places);
+        let places = &buffers.places;
+        let old_place =
+            |entry: &SegmentOrderEntry| places[entry.old_idx.unwrap() - range.segs.start];
+        let new_place = |entry: &SegmentOrderEntry| {
+            if entry.old_seg.is_none() {
+                old_place(entry)
+            } else {
+                PlaceAtLine::new(&segments[entry.seg], y, eps)
+            }
+        };
+
         // Assign horizontal positions to all the points in the old sweep line.
         // First, compute the feasible positions.
-        feasible_horizontal_positions(
-            &buffers.old_line,
-            |entry| entry.old_seg(),
-            self.state.y,
-            segments,
-            self.state.eps,
-            &mut buffers.positions,
-        );
+        feasible_horizontal_positions(&buffers.old_line, old_place, &mut buffers.positions);
 
         // Now go through and assign the actual positions.
         //
@@ -2507,7 +2541,7 @@ impl<'segs> SweepLine<'_, '_, 'segs> {
                 // (This could change if we want to be more sophisticated at joining contours.)
                 segments[entry.seg].start().x
             } else {
-                segments[entry.seg].at_y(self.state.y)
+                new_place(entry).x
             };
             let x = preferred_x.max(*min_x).max(max_so_far).min(*max_x);
             max_so_far = x;
@@ -2529,14 +2563,7 @@ impl<'segs> SweepLine<'_, '_, 'segs> {
         buffers
             .old_line
             .extend(self.state.line.segs.range(range.segs.clone()).cloned());
-        feasible_horizontal_positions(
-            &buffers.old_line,
-            |entry| entry.seg,
-            self.state.y,
-            segments,
-            self.state.eps,
-            &mut buffers.positions,
-        );
+        feasible_horizontal_positions(&buffers.old_line, new_place, &mut buffers.positions);
         let mut max_so_far = f64::NEG_INFINITY;
         for (idx, (entry, min_x, max_x)) in buffers.positions.iter().enumerate() {
             let ev = &mut events[entry.old_idx.unwrap() - range.segs.start];
@@ -2546,7 +2573,7 @@ impl<'segs> SweepLine<'_, '_, 'segs> {
                 // Try snapping to the previous position if possible.
                 ev.x0
             } else {
-                segments[entry.seg].at_y(self.state.y)
+                new_place(entry).x
             };
             ev.x1 = preferred_x.max(*min_x).max(max_so_far).min(*max_x);
             max_so_far = ev.x1;
@@ -4229,6 +4256,42 @@ mod tests {
         sweep.set_work_limit(u64::MAX);
         assert!(sweep.work_limit_exceeded());
         assert!(sweep.next_line(&mut bufs).is_none());
+    }
+
+    // Craft patch (bounds at the sweep line). Curves that all cross at one
+    // height change places there and go on. Each is measured once for both
+    // orders, which takes three of its heights: a little above the sweep line,
+    // a little below it, and on it. The checks of `slow-asserts` measure more.
+    #[cfg(not(feature = "slow-asserts"))]
+    #[test]
+    fn a_changed_range_measures_each_segment_once() {
+        let solved = || curve::HEIGHTS_SOLVED.with(std::cell::Cell::get);
+        let count = 21;
+        let mut segs = Segments::default();
+        for i in 0..count {
+            let x = f64::from(i) - f64::from(count - 1) / 2.0;
+            let mut path = BezPath::new();
+            path.move_to((x, 0.0));
+            path.curve_to((x, 0.3), (-x, 0.7), (-x, 1.0));
+            segs.add_non_closed_bez_path(&path).unwrap();
+        }
+        let mut sweep = Sweeper::new(&segs, 1e-6);
+        let mut bufs = SweepLineBuffers::default();
+        let mut range_bufs = SweepLineRangeBuffers::default();
+        let mut widest = 0;
+        while let Some(mut line) = sweep.next_line(&mut bufs) {
+            loop {
+                let before = solved();
+                if line.next_range(&mut range_bufs, &segs).is_none() {
+                    break;
+                }
+                let heights = solved() - before;
+                let changed = line.cur_interval().unwrap().segs.len();
+                assert!(heights <= 3 * changed, "{heights} heights of {changed} curves");
+                widest = widest.max(changed);
+            }
+        }
+        assert!(widest > 2, "{widest} curves cross in one place");
     }
 
     // Craft patch (work limit). Many horizontal segments at one height and no

@@ -31,9 +31,12 @@ pub struct WindowFacts {
     pub inner: Rect,
     /// The outer rect, where the platform tells.
     pub outer: Option<Rect>,
-    /// Physical pixels per point of the monitor the window is on: the platform's report, else the scale of the
-    /// monitor the window lies on. `None` for a window on no known monitor.
+    /// Physical pixels per point of the monitor the window is on, without the interface zoom: the platform's report,
+    /// else the scale of the monitor the window lies on. `None` for a window on no known monitor.
     pub scale: Option<f32>,
+    /// The interface zoom that `inner` and `outer` are points at. A point of them is `scale * zoom` pixels. In the pass
+    /// in which the zoom changes it is the zoom from before.
+    pub zoom: f32,
     /// Normal, minimized, maximized or full screen.
     pub state: WindowState,
     /// Whether the window has OS focus.
@@ -514,7 +517,14 @@ impl WindowHost {
     pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         let info = window_info(&self.ctx, viewport, &base_shell(&self.ctx));
-        Some(WindowFacts { inner: facts.inner?, outer: facts.outer, scale: scale_of(&self.ctx, &facts), state: info.state, focused: facts.focused })
+        Some(WindowFacts {
+            inner: facts.inner?,
+            outer: facts.outer,
+            scale: scale_of(&self.ctx, &facts),
+            zoom: facts.zoom.unwrap_or_else(|| self.ctx.zoom_factor()),
+            state: info.state,
+            focused: facts.focused,
+        })
     }
 
     /// Whether `viewport`'s window has OS focus, as its last pass began. It needs no window position, unlike
@@ -593,13 +603,24 @@ impl WindowHost {
         monitor_of(&self.ctx, &facts)
     }
 
+    /// The monitor of `monitors` that shows most of a window at `rect`, or the nearest one where none shows it. `rect`
+    /// is in points at the interface zoom `zoom`, and `scale` is the window's, as [`WindowFacts`] gives them. On macOS,
+    /// where the points of every window are the desktop's, each monitor is compared at its own scale.
+    #[doc(hidden)]
+    pub fn monitor_showing<'m>(&self, monitors: &'m [Monitor], rect: Rect, scale: f32, zoom: f32) -> Option<&'m Monitor> {
+        monitor_showing(monitors, super::shell::os_of(&self.ctx) == Os::Mac, rect, (scale, zoom))
+    }
+
     /// Places `viewport`'s outer rect at `outer`: its position, and the inner size that leaves the window's
-    /// decoration as it is. A minimized window is restored first, and a placement below the window's smallest inner
-    /// size lowers that size to the placed one, so the window takes the place it is given. False when a command could
-    /// not go out.
+    /// decoration as it is. `outer` is in points at the current interface zoom, also in the pass in which the zoom
+    /// changes. A minimized window is restored first, and a placement below the window's smallest inner size lowers that
+    /// size to the placed one, so the window takes the place it is given. False when a command could not go out.
     pub fn set_outer(&self, viewport: ViewportId, outer: Rect) -> bool {
         let facts = self.facts(viewport);
-        let decoration = facts.and_then(|facts| facts.outer.map(|current| current.size() - facts.inner.size())).unwrap_or(Vec2::ZERO);
+        // The facts are in points at the zoom they were recorded at, and the command goes out in points at the current one.
+        let zoom = self.ctx.zoom_factor().max(f32::EPSILON);
+        let decoration =
+            facts.and_then(|facts| facts.outer.map(|current| (current.size() - facts.inner.size()) * (facts.zoom / zoom))).unwrap_or(Vec2::ZERO);
         let inner = (outer.size() - decoration).max(Vec2::ZERO);
         let mut sent = true;
         if facts.is_some_and(|facts| facts.state == WindowState::Minimized) {
@@ -846,12 +867,16 @@ impl WindowHost {
         if super::lies_over_desktop(&self.ctx, viewport) {
             return Frame::Native;
         }
+
         let frame = match shared(&self.ctx, |shared| shared.root_frame.clone()) {
             Some(frame) if viewport == ViewportId::ROOT => frame,
             _ => frame_in(&self.ctx, viewport),
         };
+
         match frame {
             Frame::Inset(inset) => {
+                // Inset controls follow the window edge even when the safe rect stays fixed
+                replay::note_input(&self.ctx, inputs::Input::SafeRect);
                 let measured = PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.lights.lights_right()).unwrap_or(false);
                 Frame::Inset(inset.with_lights_right(inset.lights_right || measured).at_zoom(self.ctx.zoom_factor()))
             }
@@ -979,6 +1004,18 @@ pub(super) fn monitor_of(ctx: &Context, facts: &viewports::Facts) -> Option<Moni
     let inside = |rect: Rect, point: Pos2| rect.min.x <= point.x && point.x < rect.max.x && rect.min.y <= point.y && point.y < rect.max.y;
     let pixel = |monitor: &Monitor| own.map_or(corner * monitor.scale, |scale| (corner * scale).round());
     monitors(ctx).into_iter().find(|monitor| inside(monitor.rect_px(), pixel(monitor)))
+}
+
+/// The monitor of `monitors` that shows most of a window at `rect`, or the nearest one where none shows it. `rect` is in
+/// points at the interface zoom `zoom` of a window with the scale `scale`. With `mac`, where the points of every window
+/// are the desktop's, the window and the monitors are compared in those points, each monitor at its own scale.
+pub(super) fn monitor_showing(monitors: &[Monitor], mac: bool, rect: Rect, (scale, zoom): (f32, f32)) -> Option<&Monitor> {
+    let scaled = |by: f32| Rect::from_min_max(rect.min * by, rect.max * by);
+    if mac {
+        craft_behavior::placement::monitor_of_points(monitors, scaled(zoom))
+    } else {
+        craft_behavior::placement::monitor_of(monitors, scaled(scale * zoom))
+    }
 }
 
 /// The scale of a window with `facts`: the platform's report, else the scale of its monitor ([`monitor_of`]).

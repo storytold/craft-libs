@@ -1,6 +1,8 @@
 //! The header row (17.1, 17.3 I0): column widths, order and hidden columns, sort presses, resize grips, column moves,
 //! the header commands and the header menu's request, in one roving group of focusable parts.
 
+mod toggle_rows;
+
 use super::ItemsHooks;
 use crate::contract::collection::{
     CollectionEvent, CollectionProps, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRequest, ColumnSort, ColumnSpec, HeaderMenuRequest,
@@ -116,9 +118,8 @@ pub struct RowToggle {
 }
 
 /// The toggle cells of one row this pass, by column.
-#[derive(Clone, Default)]
 pub(super) struct ToggleNames {
-    names: std::sync::Arc<[RowToggle]>,
+    names: Vec<RowToggle>,
     pub(super) band: Option<Rect>,
 }
 
@@ -126,7 +127,7 @@ impl RowToggle {
     /// Records the row's toggle cells. A row that shares its columns between lines gives
     /// the band occupied by the switches, in the same coordinates as its cells.
     pub fn record(ctx: &Context, item: Id, names: Vec<Self>, band: Option<Rect>) {
-        crate::runtime::egui::memory::put(ctx, sub(item, "toggle_names"), ToggleNames { names: names.into(), band });
+        toggle_rows::record(ctx, item, ToggleNames { names, band });
     }
 }
 
@@ -137,8 +138,8 @@ pub fn put_toggle_names(ctx: &Context, item: Id, names: Vec<RowToggle>) {
     RowToggle::record(ctx, item, names, None);
 }
 
-pub(super) fn recorded_toggle_names(ctx: &Context, item: Id) -> Option<ToggleNames> {
-    crate::runtime::egui::memory::peek_clone::<ToggleNames>(ctx, sub(item, "toggle_names"))
+pub(super) fn take_toggle_names(ctx: &Context, item: Id) -> Option<ToggleNames> {
+    toggle_rows::take(ctx, item)
 }
 
 /// The id the widest cell of the `Content` column `key` of the collection `id` is recorded under.
@@ -469,6 +470,7 @@ impl Header {
         if !cell.name.is_empty() {
             return Some(cell);
         }
+
         let Some(spec) = self.specs.iter().find(|spec| spec.key == *key) else { return Some(cell) };
         let header = env.resolve(&spec.header);
         cell.name = match (header.as_str(), &spec.icon) {
@@ -839,7 +841,7 @@ impl Header {
     /// A drag on column `key`'s resize grip, shown at `rect`: a double press fits the column, a drag resizes it
     /// from its width at the grab and a release settles it.
     fn grip_drag(&mut self, cx: &mut CxCore<'_>, key: &ColumnKey, rect: Rect, hash: u64, rtl: bool) {
-        if cx.part(GRIP.at(hash)).press.double_pressed() {
+        if cx.presses_on(Some(GRIP.at(hash))) >= 2 {
             self.fit = Some((key.clone(), rect.width()));
         }
         match cx.part(GRIP.at(hash)).press.phase {

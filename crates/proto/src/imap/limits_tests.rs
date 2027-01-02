@@ -116,7 +116,6 @@ fn only_uids_that_were_asked_for_and_exist_are_kept() {
 
 #[test]
 fn more_distinct_uids_than_the_mailbox_can_hold_fail_the_command() {
-    let full = craft_testkit::hostile::divisor() == 1;
     // 3 messages: room for 2 * 3 + FETCH_SLACK distinct UIDs, and not one more.
     let room = 2 * 3 + FETCH_SLACK;
     let many = |n: usize| flood(n, |i| format!("* {i} FETCH (UID {} FLAGS ())\r\n", i + 1)) + "A0001 OK done\r\n";
@@ -124,7 +123,7 @@ fn more_distinct_uids_than_the_mailbox_can_hold_fail_the_command() {
     assert_eq!(opened(&mut s, 3, u32::MAX).uid_fetch_flags("1:*").unwrap().len(), room);
     let mut s = Script::new(many(room + 1));
     assert!(matches!(opened(&mut s, 3, u32::MAX).uid_fetch_flags("1:*"), Err(ProtoError::Protocol(_))));
-    if !full {
+    if !craft_testkit::hostile::full_run("a listing of sizes with too many UIDs") {
         return;
     }
     let sizes = flood(room + 1, |i| format!("* {i} FETCH (UID {} RFC822.SIZE 1)\r\n", i + 1)) + "A0001 OK done\r\n";

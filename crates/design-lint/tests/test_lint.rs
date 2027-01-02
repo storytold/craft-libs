@@ -11,17 +11,18 @@ use std::path::{Path, PathBuf};
 use craft_design_lint::{
     BUILT_PATH, COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, EITHER_OUTCOME, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER,
     LOGGED_CREDENTIAL, LOST_ERROR, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, PROCESS_TEXT, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED,
-    SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT, SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
-    THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    SAVE_KEY, SHORT_LIMIT, SILENT_SKIP, SLEEP, SOCKET_WAIT, SYSTEM_HELPER, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
+    THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 19] = [
+const RULES: [(&str, &str, &[usize]); 20] = [
     (BUILT_PATH, "built-path.rs", &[3, 7, 9, 10, 18, 24, 31, 36, 44, 45, 52, 58]),
-    (LOST_ERROR, "lost-error.rs", &[5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 22, 26, 27]),
-    (EITHER_OUTCOME, "either-outcome.rs", &[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19]),
+    (SILENT_SKIP, "silent-skip.rs", &[12, 20, 29, 34, 38, 45, 51, 59, 66, 75, 83, 91, 109, 114, 127, 136, 147, 156, 165, 189, 198]),
+    (LOST_ERROR, "lost-error.rs", &[5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 22, 26, 27, 33, 35]),
+    (EITHER_OUTCOME, "either-outcome.rs", &[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 25]),
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
-    (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
+    (COMMITTED_TEXT, "committed-text.rs", &[15, 20, 26, 32, 38, 39, 44]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
     (CONTROL_CLICK, "control-click.rs", &[14, 25, 33, 41, 51, 58, 69]),
     (NO_ASSERTION, "no-assertion.rs", &[8, 13, 22, 25, 30, 38, 43, 48, 57, 63]),
@@ -166,8 +167,744 @@ fn hits_at(path: &str, src: &str) -> Vec<(&'static str, usize)> {
 #[test]
 fn a_property_outside_test_code_is_checked() {
     let src = "pub fn key() -> u8 {\n    rand::random()\n}\n\nproptest! {\n    #[test]\n    fn t(v in 0..9) {\n        prop_assert!(accepts(v, rand::random()));\n    }\n}\n";
-    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(RANDOM_SEED, 8)]);
-    assert_eq!(hits_at("crates/x/src/lib.rs", &src.replace("proptest!", "keys!")), []);
+    for (check, rule) in [
+        ("prop_assert!(accepts(v, rand::random()));", RANDOM_SEED),
+        ("prop_assert!(read(v).is_ok());", LOST_ERROR),
+        ("prop_assert!(read(v).is_ok() || read(v).is_err());", EITHER_OUTCOME),
+        ("if std::env::var_os(\"TOOL\").is_none() { return Ok(()); }", SILENT_SKIP),
+    ] {
+        let src = src.replace("prop_assert!(accepts(v, rand::random()));", check);
+        assert_eq!(hits_at("crates/x/src/lib.rs", &src), [(rule, 8)], "{check}");
+        assert_eq!(hits_at("crates/x/src/lib.rs", &src.replace("proptest!", "keys!")), [], "{check}");
+    }
+}
+
+/// A `proptest!` in a test takes its property as a closure, alone or after a configuration.
+#[test]
+fn a_property_that_is_a_closure_is_checked() {
+    for (config, end) in [("", ";"), ("ProptestConfig::with_cases(9), ", "")] {
+        for (check, rule) in [
+            ("prop_assert!(read(v).is_ok());", LOST_ERROR),
+            ("prop_assert!(read(v).is_ok() || read(v).is_err());", EITHER_OUTCOME),
+            ("if std::env::var_os(\"TOOL\").is_none() { return Ok(()); }", SILENT_SKIP),
+            ("if Command::new(\"tool\").status().is_ok() { prop_assert!(reads(v)); }", SILENT_SKIP),
+        ] {
+            let property = format!("proptest!({config}|(v in 0..9)| {{\n        {check}\n        prop_assert!(works(v));\n    }}){end}");
+            let src = format!("#[test]\nfn t() {{\n    {property}\n}}\n");
+            assert_eq!(hits(&src, &[]), [(rule, 4)], "{config}{check}");
+        }
+    }
+}
+
+/// The `test/silent-skip` findings in a test file.
+fn silent_skips(src: &str) -> Vec<(&'static str, usize)> {
+    hits(src, &[]).into_iter().filter(|&(rule, _)| rule == SILENT_SKIP).collect()
+}
+
+/// A printed text tells about a skip when `scripts/early-tests.py` lists a test that prints it. A value that is printed before
+/// the word is a number, and one with its quotes is a text.
+#[test]
+fn a_skip_line_has_a_word_that_the_list_of_early_tests_takes() {
+    let found = |line: &str| {
+        let print = format!("        eprintln!({line:?});\n        return;\n    }}\n    assert_eq!(version(), 3);\n}}\n");
+        hits(&format!("#[test]\nfn t() {{\n    if std::env::var_os(\"TOOL\").is_none() {{\n{print}"), &[])
+    };
+    for line in [
+        "SKIPPED: no tool",
+        "no tool, skipping this test",
+        "no tool: Skipped.",
+        "SKIP no tool",
+        "skipped: 3 files need a tool",
+        "a\nSKIPPED",
+        "found 3\nSKIPPED: no tool",
+        "skipped {name}",
+        "{name}: skipped",
+        "{text:?} skipped",
+        "fonts={count} skipped",
+    ] {
+        assert_eq!(found(line), [], "{line}");
+    }
+    for line in [
+        "no tool",
+        "skip",
+        "unskipped",
+        "3 skipped",
+        "skipped 3 files",
+        "1,200 skipped",
+        "{count} skipped",
+        "{passed} passed, {count}, skipped",
+        "TOOL=1 forbids skipping",
+        "skipping forbids",
+    ] {
+        assert_eq!(found(line), [(SILENT_SKIP, 5)], "{line}");
+    }
+}
+
+/// A condition goes by the value that a local has there.
+#[test]
+fn a_silent_skip_goes_by_the_last_value_of_a_local() {
+    let asked = "std::env::var_os(\"TOOL\")";
+    for (code, silent) in [
+        (format!("let tool = {asked};"), true),
+        (format!("let tool = made(); let tool = {asked};"), true),
+        (format!("let tool = {asked}; let tool = made();"), false),
+        (format!("let tool; tool = {asked};"), true),
+        (format!("let mut tool = {asked}; tool = made();"), false),
+        (format!("let (name, tool) = (\"tool\", {asked});"), true),
+        (format!("#[cfg(unix)] let tool = {asked}; #[cfg(not(unix))] let tool = None;"), true),
+        (format!("let tool = {asked}.unwrap();"), false),
+        (format!("let tool = {asked}.unwrap_or_else(|| panic!(\"no tool\"));"), false),
+        (format!("let tool = {asked}.unwrap_or_else(|| made());"), true),
+        (format!("let find = || {asked}; let tool = find();"), true),
+        (format!("let find = || {asked}; let tool = made();"), false),
+        ("let tool = made().and_then(std::env::var_os);".to_owned(), true),
+        ("let tool = made().and_then(std::env::var_os).unwrap();".to_owned(), false),
+        (format!("let tool = {asked}.expect(\"no tool\");"), false),
+        ("let tool = std::env::var(\"TOOL\").unwrap_err();".to_owned(), false),
+        ("let tool = Path::new(\"tool\").exists().then(made).unwrap();".to_owned(), false),
+        ("let tool = find(std::env::var_os);".to_owned(), true),
+        (format!("let tool = pick!({asked});"), true),
+        (format!("let tool = made().or({asked});"), true),
+        (format!("let tool = Some({asked}).flatten();"), true),
+        (format!("let [tool, other] = [{asked}, None];"), true),
+        (format!("let tool = unsafe {{ {asked} }};"), true),
+        (format!("let tool = if slow() {{ {asked} }} else {{ None }};"), true),
+        (format!("let tool = if slow() {{ None }} else {{ {asked} }};"), true),
+        (format!("let tool = match mode() {{ 0 => {asked}, _ => None }};"), true),
+        (format!("let tool = match {asked} {{ Some(tool) => Some(tool), None => made() }};"), true),
+        (format!("let find = || {{ return {asked}; }}; let tool = find();"), true),
+        // The local of a block ends with it. A local outside keeps the value that it gets there.
+        (format!("let tool = {asked}; {{ let tool = made(); note(tool); }}"), true),
+        (format!("let tool = made(); {{ let tool = {asked}; note(tool); }}"), false),
+        (format!("let mut tool = made(); {{ let mut tool = made(); tool = {asked}; }}"), false),
+        (format!("let mut tool = made(); {{ tool = {asked}; }}"), true),
+        (format!("let mut tool = {asked}; if slow() {{ tool = made(); }}"), true),
+        (format!("let mut tool = {asked}; {{ tool = made(); }}"), false),
+        (format!("let tool = {asked}; {{ let tool; tool = made(); note(tool); }}"), true),
+        (format!("let tool = {{ let tool = {asked}; tool }};"), true),
+        ("let tool = { let tool = made(); tool };".to_owned(), false),
+        // Each of these can leave the second value out.
+        (format!("let mut tool = {asked}; #[cfg(windows)] tool = made();"), true),
+        (format!("let mut tool = {asked}; #[cfg(windows)] {{ tool = made(); }}"), true),
+        (format!("let mut tool = {asked}; 'set: {{ if slow() {{ break 'set; }} tool = made(); }}"), true),
+        (format!("let mut tool = {asked}; for _ in turns() {{ tool = made(); }}"), true),
+        (format!("let mut tool = {asked}; let mut set = || tool = made(); set();"), true),
+        (format!("let mut tool = {asked}; let Some(_) = name() else {{ tool = made(); panic!(\"no name\") }};"), true),
+        (format!("let mut tool = {asked}; let _ = slow() && {{ tool = made(); true }};"), true),
+        (format!("let mut tool = {asked}; let _ = slow() || {{ tool = made(); true }};"), true),
+        // The left side always runs, and so do both sides of any other operator.
+        (format!("let mut tool = {asked}; let _ = {{ tool = made(); true }} && slow();"), false),
+        (format!("let mut tool = {asked}; let _ = slow() == {{ tool = made(); true }};"), false),
+    ] {
+        let src = format!("#[test]\nfn t() {{\n    {code}\n    let Some(tool) = tool else {{ return }};\n    assert_eq!(version(tool), 3);\n}}\n");
+        assert_eq!(hits(&src, &[]), if silent { vec![(SILENT_SKIP, 4)] } else { Vec::new() }, "{code}");
+    }
+}
+
+/// The code for a condition tells about a skip when it prints the line each time, or where the machine lacks something.
+#[test]
+fn a_silent_skip_can_have_a_line_that_its_condition_does_not_always_print() {
+    for (value, silent) in [
+        ("LINE ASKED", false),
+        ("if verbose() { LINE } ASKED", true),
+        ("if verbose() { LINE } else { LINE } ASKED", false),
+        ("match ASKED { Some(tool) => Some(tool), None => { LINE None } }", false),
+        ("let Some(found) = ASKED else { LINE return; }; Some(found)", false),
+        ("let found = ASKED; if found.is_none() { LINE } found", false),
+        ("let found = ASKED; if found.is_none() && verbose() { LINE } found", true),
+        ("let found = ASKED; if verbose() { if found.is_none() { LINE } } found", true),
+        ("ASKED.or_else(|| { LINE None })", false),
+        ("ASKED.or_else(|| { if verbose() { LINE } None })", true),
+        ("if installed() { ASKED } else { LINE None }", false),
+        ("if verbose() { tell(); } ASKED", true),
+    ] {
+        let value = value.replace("LINE", "eprintln!(\"SKIPPED: no tool\");").replace("ASKED", "std::env::var_os(\"TOOL\")");
+        let test = format!(
+            "#[test]\nfn t() {{\n    let tool = {{ {value} }};\n    let Some(tool) = tool else {{ return }};\n    assert!(works(tool));\n}}\n"
+        );
+        let helpers = "fn installed() -> bool {\n    Path::new(\"tool\").exists()\n}\n\nfn tell() {\n    eprintln!(\"SKIPPED: no tool\");\n}\n";
+        assert_eq!(hits(&(test + helpers), &[]), if silent { vec![(SILENT_SKIP, 4)] } else { Vec::new() }, "{value}");
+    }
+}
+
+/// A variable is no call of the helper with its name, also when that helper gives the variable its value.
+#[test]
+fn a_silent_skip_tells_a_variable_from_the_helper_of_its_name() {
+    let test = "#[test]\nfn t() {\n    if !is_there() {\n        return;\n    }\n    assert_eq!(version(), 3);\n}\n\n";
+    let tool = "fn tool() -> Option<u8> {\n    eprintln!(\"SKIPPED: no tool\");\n    None\n}\n\n";
+    for (code, silent) in [
+        ("let tool = made(); note(tool);", true),
+        ("let tool = made(); note!(tool);", true),
+        ("note!(name.tool); let tool = made(); note(tool);", true),
+        ("for tool in made() { note(tool); }", true),
+        ("if let Some(tool) = made() { note(tool); }", true),
+        ("match made() { Some(tool) => note(tool), None => {} }", true),
+        ("made().into_iter().for_each(|tool| note(tool));", true),
+        ("let tool = tool(); note(tool);", false),
+        ("for tool in tool() { note(tool); }", false),
+        ("if let Some(tool) = tool() { note(tool); }", false),
+        ("note!(tool());", false),
+        ("note!(tool()); let tool = made(); note(tool);", false),
+    ] {
+        let src = format!("{test}{tool}fn is_there() -> bool {{\n    {code}\n    std::env::var_os(\"TOOL\").is_some()\n}}\n");
+        assert_eq!(hits(&src, &[]), if silent { vec![(SILENT_SKIP, 4)] } else { Vec::new() }, "{code}");
+    }
+}
+
+/// A property's parameters are variables, even when a helper of the file has the same name.
+#[test]
+fn a_silent_skip_tells_a_property_parameter_from_the_helper_of_its_name() {
+    let function = "fn input() -> bool { std::env::var_os(\"TOOL\").is_none() }\n\nproptest! {\n    #[test]\n    fn t(PARAMETERS) {\n        if CONDITION { return Ok(()); }\n        prop_assert!(works());\n    }\n}\n";
+    let closure = "fn input() -> bool { std::env::var_os(\"TOOL\").is_none() }\n\n#[test]\nfn t() {\n    proptest!(|(PARAMETERS)| {\n        if CONDITION { return Ok(()); }\n        prop_assert!(works());\n    });\n}\n";
+    for (parameters, condition, silent) in [
+        ("input in any::<bool>()", "is_empty(input)", false),
+        ("mut input in any::<bool>()", "is_empty(input)", false),
+        ("(input, v) in pairs()", "is_empty(input)", false),
+        ("v in 0..9, input: bool,", "is_empty(input)", false),
+        ("v in 0..9", "is_empty(input())", true),
+    ] {
+        for form in [function, closure] {
+            let src = form.replace("PARAMETERS", parameters).replace("CONDITION", condition);
+            assert_eq!(hits(&src, &[]), if silent { vec![(SILENT_SKIP, 6)] } else { Vec::new() }, "{src}");
+        }
+    }
+}
+
+/// A test that checks something or prints the line before it returns passes, unless a condition can leave that out too.
+#[test]
+fn a_silent_skip_can_have_a_check_or_a_line_that_does_not_always_run() {
+    let src = "fn same(a: u8) {\n    assert_eq!(a, 3);\n}\n\n#[test]\nfn t() {\n    if std::env::var_os(\"TOOL\").is_none() {\n        CODE\n        return;\n    }\n    assert_eq!(version(), 3);\n}\n";
+    for (code, silent) in [
+        ("assert!(works());", false),
+        ("same(3);", false),
+        ("fail(\"no tool\");", false),
+        ("todo!();", false),
+        ("unimplemented!();", false),
+        ("unreachable!();", false),
+        ("assert_same(3);", false),
+        ("tool.assert_gone();", false),
+        ("each!(a in made() => assert!(a));", false),
+        // A word that only contains `assert`, and a method of the code under test.
+        ("reassert(3);", true),
+        ("panel.fail(\"no tool\");", true),
+        // None of these calls the function.
+        ("let same = made(); note(same);", true),
+        ("let _ = same;", true),
+        ("fn inner() { assert!(works()); }", true),
+        ("for a in made() { same(a); }", false),
+        ("if slow() { assert!(works()); }", true),
+        ("if slow() { same(3); } else if fast() { same(4); }", true),
+        ("if slow() { same(3); } else { same(4); }", false),
+        ("if std::env::var_os(\"REQUIRED\").is_some() { panic!(\"no tool\"); }", true),
+        ("if slow() { eprintln!(\"SKIPPED: no tool\"); }", true),
+        ("if slow() { note(); } else { eprintln!(\"SKIPPED: no tool\"); }", true),
+        ("if slow() { eprintln!(\"SKIPPED: slow\"); } else { eprintln!(\"SKIPPED: no tool\"); }", false),
+        ("if slow() { same(3); } else { eprintln!(\"SKIPPED: no tool\"); }", false),
+        ("if slow() { if fast() { same(3); } } else { same(4); }", true),
+        ("if slow() { return Err(slow()); } else { same(3); }", false),
+        ("if slow() { panic!(\"slow\"); } else { same(3); }", false),
+        ("match made() { Some(a) => same(a), None => {} }", true),
+        ("match made() { Some(a) => same(a), None => eprintln!(\"SKIPPED: no tool\") }", false),
+        ("loop { match made() { Some(_) => break, None => continue } }", true),
+        ("for a in made() { if a > 3 { same(a); } }", true),
+        ("for a in made() { if a > 3 { same(a); } else { same(4); } }", false),
+        ("for a in made() { if a > 3 { return Err(a); } else { same(a); } }", false),
+        ("for a in made() { if a > 3 { continue; } else { same(a); } }", true),
+        // A `return` in a loop or behind a `break` need not run, and nothing comes after a `loop` that no `break` leaves.
+        ("if slow() { for a in made() { return Err(a); } } else { same(3); }", true),
+        ("if slow() { while made() { return Err(3); } } else { same(3); }", true),
+        ("if slow() { loop { if made() { break; } return Err(3); } } else { same(3); }", true),
+        ("if slow() { 'a: { if made() { break 'a; } return Err(3); } } else { same(3); }", true),
+        ("'a: { if slow() { break 'a; } else { same(3); } }", true),
+        ("if slow() { loop { if made() { return Err(3); } } } else { same(3); }", false),
+        ("if slow() { loop { if made() { break; } } } else { same(3); }", true),
+        ("made().iter().for_each(|a| same(a));", false),
+        ("made().iter().for_each(|a| if a > 3 { same(a); });", true),
+        ("made().iter().for_each(|a| { if a > 3 { return; } else { same(a); } });", true),
+        ("let Some(a) = made() else { eprintln!(\"SKIPPED: none\"); return; };", true),
+        ("let a = if slow() { eprintln!(\"SKIPPED: slow\"); 1 } else { 2 };", true),
+        ("if slow() { note(); } eprintln!(\"SKIPPED: no tool\");", false),
+    ] {
+        assert_eq!(hits(&src.replace("CODE", code), &[]), if silent { vec![(SILENT_SKIP, 9)] } else { Vec::new() }, "{code}");
+    }
+}
+
+/// Some checks need root and others a user with fewer rights, so both answers leave checks out. A tool that is missing is
+/// the case that the part behind `!works()` checks.
+#[test]
+fn a_silent_skip_goes_by_both_answers_about_the_users_rights() {
+    let works = "Command::new(\"tool\").status().is_ok()";
+    for (condition, silent) in [
+        ("geteuid().is_root()", true),
+        ("!geteuid().is_root()", true),
+        ("!rustix::process::geteuid().is_root()", true),
+        ("getuid() == 0", true),
+        ("!(getuid() == 0)", true),
+        ("geteuid().as_raw() == 0", true),
+        ("!(geteuid().as_raw() == 0)", true),
+        ("current_user().is_root()", true),
+        ("!current_user().is_root()", true),
+        ("slow() && !geteuid().is_root()", true),
+        ("let Some(user) = made() && !geteuid().is_root()", true),
+        (works, true),
+        (&format!("!{works}"), false),
+    ] {
+        let part = format!("#[test]\nfn t() {{\n    if {condition} {{\n        assert_eq!(version(), 3);\n    }}\n}}\n");
+        assert_eq!(hits(&part, &[]), if silent { vec![(SILENT_SKIP, 3)] } else { Vec::new() }, "{condition}");
+    }
+    for condition in ["geteuid().is_root()", "!geteuid().is_root()"] {
+        for branch in ["{", "{ note(); } else {"] {
+            let helper = format!(
+                "fn same() {{\n    if {condition} {branch}\n        return;\n    }}\n    assert_eq!(version(), 3);\n}}\n\n#[test]\nfn t() {{\n    same();\n}}\n"
+            );
+            assert_eq!(hits(&helper, &[]), [(SILENT_SKIP, 3)], "{condition} {branch}");
+        }
+    }
+}
+
+/// An alias can stand for the `Result` of a test, and a helper whose `Result` holds no value can tell what is missing.
+#[test]
+fn a_silent_skip_is_found_whatever_the_return_type_is_called() {
+    let alias = "type TestResult = Result<(), String>;\n\n#[test]\nfn t() -> TestResult {\n    if std::env::var_os(\"TOOL\").is_none() {\n        return Ok(());\n    }\n    assert_eq!(version(), 3);\n    Ok(())\n}\n";
+    assert_eq!(hits(alias, &[]), [(SILENT_SKIP, 6)]);
+    let helper = "fn probe() -> Result<(), String> {\n    Command::new(\"tool\").status().map(|_| ()).map_err(|e| e.to_string())\n}\n\n#[test]\nfn t() {\n    if probe().is_err() {\n        return;\n    }\n    assert_eq!(version(), 3);\n}\n";
+    assert_eq!(hits(helper, &[]), [(SILENT_SKIP, 8)]);
+}
+
+/// A part does not run when its link cannot be made, so a line in it is not printed then. What runs for the error is no part.
+#[test]
+fn a_silent_skip_of_a_part_needs_a_line_outside_it() {
+    let src = "fn say() {\n    eprintln!(\"SKIPPED: no link\");\n}\n\n#[test]\nfn t() {\n    CODE\n}\n";
+    let link = "std::os::unix::fs::symlink(\"a\", \"b\")";
+    for (code, silent) in [
+        (format!("if {link}.is_ok() {{ assert_eq!(links(), 1); }}"), true),
+        (format!("if let Ok(()) = {link} {{ assert_eq!(links(), 1); }}"), true),
+        (format!("if {link}.is_ok() {{ assert_eq!(links(), 1); eprintln!(\"SKIPPED: no link\"); }}"), true),
+        (format!("if {link}.is_ok() {{ say(); assert_eq!(links(), 1); }}"), true),
+        (format!("if {link}.is_ok() {{ assert_eq!(links(), 1); }} else {{ say(); }}"), false),
+        (format!("if let Err(e) = {link} {{ assert_eq!(e.kind(), PermissionDenied); }}"), false),
+    ] {
+        assert_eq!(hits(&src.replace("CODE", &code), &[]), if silent { vec![(SILENT_SKIP, 7)] } else { Vec::new() }, "{code}");
+    }
+}
+
+/// The test kit's `craft_fonts_cover` prints nothing. A file's own `skip` counts when it prints the line.
+#[test]
+fn a_silent_skip_tells_the_functions_of_the_test_kit_apart() {
+    for (call, silent) in
+        [("craft_fonts_cover(\"abc\", &[])", true), ("craft_fonts(false, false)", false), ("skip(\"no fonts\", REQUIRED_VAR)", false)]
+    {
+        let src = format!(
+            "#[test]\nfn t() {{\n    if std::env::var_os(\"FONTS\").is_none() && !craft_testkit::skip::{call} {{\n        return;\n    }}\n    assert_eq!(glyphs(), 3);\n}}\n"
+        );
+        assert_eq!(hits(&src, &[]), if silent { vec![(SILENT_SKIP, 4)] } else { Vec::new() }, "{call}");
+    }
+
+    let src = "use craft_testkit::skip::skip;\n\n#[test]\nfn t() {\n    GUARD {\n        return;\n    }\n    assert_eq!(version(), 3);\n}\n";
+    let local = src.replace("GUARD", "let skip = std::env::var_os(\"TOOL\").is_none(); if skip");
+    let call = src.replace("GUARD {", "if std::env::var_os(\"TOOL\").is_none() {\n        skip(\"no tool\", REQUIRED_VAR);");
+    assert_eq!(hits(&local, &[]), [(SILENT_SKIP, 6)]);
+    assert_eq!(hits(&call, &[]), []);
+
+    let src = "fn skip() -> bool { LINE std::env::var_os(\"TOOL\").is_none() }\n\n#[test]\nfn t() {\n    if skip() { return; }\n    assert_eq!(version(), 3);\n}\n";
+    for (line, silent) in [("", true), ("eprintln!(\"SKIPPED: no tool\");", false)] {
+        assert_eq!(hits(&src.replace("LINE", line), &[]), if silent { vec![(SILENT_SKIP, 5)] } else { Vec::new() }, "{line}");
+    }
+}
+
+/// A test that has done its checks may return without a line. It may not when a check is left, or when it has none.
+#[test]
+fn a_silent_skip_can_follow_the_last_check() {
+    let src = "fn same() {\n    assert_eq!(version(), 3);\n}\n\n#[test]\nfn t() {\n    BEFORE\n    let Some(file) = std::env::var_os(\"DUMP\") else { return };\n    std::fs::write(file, dump()).unwrap();\n    AFTER\n}\n";
+    let check = "assert_eq!(version(), 3);";
+    let in_loop = "for part in parts() { assert_eq!(part, 3); if std::env::var_os(\"ALL\").is_none() { return; } }";
+    // The last check of a branch, before the `return` and after it.
+    let done = "assert_eq!(version(), 3); if std::env::var_os(\"ALL\").is_none() { return; } note();";
+    let left = "if std::env::var_os(\"ALL\").is_none() { return; } assert_eq!(version(), 3);";
+    let cases: [(&str, &str, &[usize]); 18] = [
+        (check, "", &[]),
+        ("same();", "", &[]),
+        (check, check, &[8]),
+        (check, "same();", &[8]),
+        ("if slow() { same(); }", "", &[8]),
+        ("if slow() { same(); } else { note(); }", "", &[8]),
+        ("if slow() { same(); } else { same(); }", "", &[]),
+        ("{ assert_eq!(version(), 3); if std::env::var_os(\"ALL\").is_none() { return; } note(); }", "", &[]),
+        ("", "", &[8]),
+        (in_loop, "", &[7]),
+        ("if slow() { DONE } else { same(); }", "", &[]),
+        ("if slow() { same(); } else { DONE }", "", &[]),
+        ("if let Some(part) = first() { DONE } else { same(); }", "", &[]),
+        ("match mode() { 0 => { DONE } _ => same(), }", "", &[]),
+        ("if slow() { LEFT } else { same(); }", "", &[7]),
+        ("if slow() { DONE } else { same(); }", "same();", &[7, 8]),
+        ("same(); { if std::env::var_os(\"ALL\").is_none() { return; } note(); }", "", &[]),
+        ("same(); { if std::env::var_os(\"ALL\").is_none() { return; } note(); }", "same();", &[7, 8]),
+    ];
+    for (before, after, lines) in cases {
+        let before = before.replace("DONE", done).replace("LEFT", left);
+        let expected: Vec<_> = lines.iter().map(|&line| (SILENT_SKIP, line)).collect();
+        assert_eq!(hits(&src.replace("BEFORE", &before).replace("AFTER", after), &[]), expected, "{before} / {after}");
+    }
+}
+
+/// A `continue` leaves out checks in the rest of the turn of its loop, which a label can name. Checks before the condition
+/// or after that loop still run, and a condition around the loop is no reason for the `continue`.
+#[test]
+fn a_silent_skip_of_a_turn_goes_by_its_remaining_checks() {
+    let failed = "std::os::unix::fs::symlink(\"a\", \"b\").is_err()";
+    let found = |code: &str| {
+        let code = code.replace("CHECK", "assert_eq!(version(), 3);").replace("FAILED", failed);
+        let src = format!("#[test]\nfn t() {{\n    {code}\n}}\n");
+        hits(&src, &[]).into_iter().filter(|&(rule, _)| rule == SILENT_SKIP).collect::<Vec<_>>()
+    };
+    for (checked, silent) in [
+        ("for part in parts() { CHECK if FAILED { continue; } work(part); }", "for part in parts() { if FAILED { continue; } CHECK work(part); }"),
+        (
+            "for part in parts() { while ready() { CHECK if FAILED { continue; } work(part); } CHECK }",
+            "'outer: for part in parts() { while ready() { CHECK if FAILED { continue 'outer; } work(part); } CHECK }",
+        ),
+        ("loop { CHECK if FAILED { continue; } work(); break; }", "loop { if FAILED { continue; } work(); break; }"),
+        (
+            "CHECK 'outer: for part in parts() { for item in part { if FAILED { continue 'outer; } work(item); } } CHECK",
+            "'outer: for part in parts() { for item in part { if FAILED { continue 'outer; } work(item); } CHECK }",
+        ),
+        ("for part in parts() { if FAILED { continue; } work(part); } CHECK", "for part in parts() { if FAILED { continue; } work(part); }"),
+        (
+            "if FAILED { eprintln!(\"SKIPPED: no link\"); } else { for part in parts() { if part > 3 { continue; } CHECK } }",
+            "'outer: for part in parts() { if FAILED { for item in part { if item > 3 { continue 'outer; } } } CHECK }",
+        ),
+    ] {
+        assert_eq!(found(checked), [], "{checked}");
+        assert_eq!(found(silent), [(SILENT_SKIP, 3)], "{silent}");
+    }
+}
+
+/// A test that reads a variable which its file gives a child process runs a part of another test. A constant can name the
+/// variable. A local can hold any name, and a helper can do anything with the pairs that it gets.
+#[test]
+fn a_variable_for_a_child_process_is_nothing_missing() {
+    for (read, given, silent) in [
+        ("\"PART\"", "child.env(\"PART\", \"1\")", false),
+        ("\"PART\"", "child.envs([(\"OTHER\", \"1\"), (\"PART\", \"1\")])", false),
+        ("\"PART\"", "child.envs(vec![(\"PART\", \"1\")])", false),
+        ("\"PART\"", "Program { path, env: vec![(\"PART\".into(), one)] }", false),
+        ("\"PART\"", "Program { path, envs: [(\"PART\", \"1\")].into() }", false),
+        ("\"PART\"", "Program { path, args: vec![(\"PART\", \"1\")] }", true),
+        ("\"PART\"", "run(child.env(\"PART\", \"1\"))", false),
+        ("\"PART\"", "child.env(\"OTHER\", \"1\")", true),
+        ("\"PART\"", "child.env(name, \"PART\")", true),
+        ("\"PART\"", "child.env_remove(\"PART\")", true),
+        ("\"PART\"", "rerun(\"part\", &[(\"PART\", \"1\")])", true),
+        ("PART", "child.env(PART, \"1\")", false),
+        ("PART", "child.env(OTHER, \"1\")", true),
+        ("part", "child.env(part, \"1\")", true),
+    ] {
+        let src = format!(
+            "#[test]\nfn part() {{\n    if std::env::var_os({read}).is_none() {{\n        return;\n    }}\n    assert_eq!(lock(), 1);\n}}\n\n\
+             #[test]\nfn whole() {{\n    let child = Command::new(\"test\");\n    assert_eq!(run({given}), 0);\n}}\n"
+        );
+        assert_eq!(hits(&src, &[]), if silent { vec![(SILENT_SKIP, 4)] } else { Vec::new() }, "{read} / {given}");
+    }
+}
+
+/// `Self` in a helper's `impl` block is the type that the test names.
+#[test]
+fn a_silent_skip_is_found_through_an_associated_function() {
+    let src = "struct Tool;\n\nimpl Tool {\n    fn is_there() -> bool {\n        Path::new(\"/usr/bin/tool\").exists()\n    }\n\n    fn find() -> Option<Self> {\n        if !Self::is_there() {\n            return None;\n        }\n        Some(Self)\n    }\n}\n\n#[test]\nfn t() {\n    let Some(tool) = Tool::find() else { return };\n    assert_eq!(tool.version(), 3);\n}\n";
+    assert_eq!(hits(src, &[]), [(SILENT_SKIP, 18)]);
+    assert_eq!(hits(&src.replace("return None;", "eprintln!(\"SKIPPED: no tool\"); return None;"), &[]), []);
+    assert_eq!(hits(&src.replace("Path::new(\"/usr/bin/tool\").exists()", "true"), &[]), []);
+
+    let src = "impl Suite {\n    fn say() {\n        LINE\n    }\n\n    fn row() {\n        if std::env::var_os(\"TOOL\").is_none() {\n            Self::say();\n            return;\n        }\n        assert_eq!(version(), 3);\n    }\n}\n";
+    for (line, silent) in [("note();", true), ("eprintln!(\"SKIPPED: no tool\");", false)] {
+        assert_eq!(silent_skips(&src.replace("LINE", line)), if silent { vec![(SILENT_SKIP, 9)] } else { Vec::new() }, "{line}");
+    }
+}
+
+/// What a helper asks and prints counts in every file that can call it, by the module that a call names.
+#[test]
+fn a_silent_skip_is_found_through_the_helpers_of_other_files() {
+    let test = |tool: &str| format!("#[test]\nfn t() {{\n    let Some(tool) = {tool} else {{ return }};\n    assert_eq!(version(tool), 3);\n}}\n");
+    let kit = "pub fn quiet() -> Option<OsString> {\n    std::env::var_os(\"TOOL\")\n}\n\npub fn loud() -> Option<OsString> {\n    let tool = quiet();\n    if tool.is_none() {\n        say(\"TOOL is not set\");\n    }\n    tool\n}\n\nfn say(what: &str) {\n    eprintln!(\"SKIPPED: {what}\");\n}\n\npub fn made() -> Option<OsString> {\n    Some(OsString::new())\n}\n";
+    let common = "pub fn tool() -> Option<Vec<u8>> {\n    let output = Command::new(\"tool\").output().ok()?;\n    Some(output.stdout)\n}\n";
+    let root = "pub mod tools;\n\npub fn root() -> Option<OsString> {\n    std::env::var_os(\"TOOL\")\n}\n";
+    let asked = "pub fn tool() -> Option<OsString> { std::env::var_os(\"TOOL\") }\n";
+    let made = "pub fn tool() -> Option<OsString> { Some(OsString::new()) }\n";
+    let files = [
+        "common",
+        "folder",
+        "quiet",
+        "loud",
+        "made",
+        "root",
+        "named",
+        "renamed",
+        "nested",
+        "named_loud",
+        "own",
+        "deep",
+        "mine",
+        "local",
+        "elsewhere",
+    ];
+    let tree = Tree::new(
+        "silent-skip",
+        &[
+            ("crates/testkit/src/lib.rs", root),
+            ("crates/testkit/src/tools.rs", kit),
+            ("crates/a/tests/it/main.rs", &files.map(|file| format!("mod {file};\n")).concat()),
+            ("crates/a/tests/it/common.rs", common),
+            ("crates/a/tests/it/folder/mod.rs", common),
+            ("crates/a/tests/it/quiet.rs", &test("craft_testkit::tools::quiet()")),
+            ("crates/a/tests/it/loud.rs", &test("craft_testkit::tools::loud()")),
+            ("crates/a/tests/it/made.rs", &test("craft_testkit::tools::made()")),
+            ("crates/a/tests/it/root.rs", &test("craft_testkit::root()")),
+            // A call names an imported function without its module.
+            ("crates/a/tests/it/named.rs", &format!("use craft_testkit::tools::quiet;\n\n{}", test("quiet()"))),
+            ("crates/a/tests/it/renamed.rs", &format!("use craft_testkit::tools::{{made, quiet as find}};\n\n{}", test("find()"))),
+            ("crates/a/tests/it/nested.rs", &format!("mod inner {{\nuse craft_testkit::tools::quiet;\n\n{}}}\n", test("quiet()"))),
+            ("crates/a/tests/it/named_loud.rs", &format!("use craft_testkit::tools::loud;\n\n{}", test("loud()"))),
+            ("crates/a/tests/it/own.rs", &test("common::tool()")),
+            ("crates/a/tests/it/deep.rs", &test("folder::tool()")),
+            // A function of the file comes before one of the same name in another file.
+            ("crates/a/tests/it/mine.rs", &format!("{asked}{}", test("tool()"))),
+            ("crates/a/tests/it/local.rs", &format!("{made}{}", test("tool()"))),
+            ("crates/a/tests/it/elsewhere.rs", &test("other::tool()")),
+        ],
+    );
+    let expected = [("deep", 3), ("mine", 4), ("named", 5), ("nested", 6), ("own", 3), ("quiet", 3), ("renamed", 5), ("root", 3)];
+    assert_eq!(findings_of(SILENT_SKIP, &tree), expected.map(|(file, line)| (format!("crates/a/tests/it/{file}.rs"), line)));
+
+    // A glob leaves the module open, and so does a module that only passes the names of others on. Both functions have to ask
+    // then. An import by name tells which one the test calls.
+    for (import, first, second, silent) in [
+        ("first::*", asked, made, false),
+        ("first::*", made, asked, false),
+        ("first::*", asked, asked, true),
+        ("first::all::tool", asked, made, false),
+        ("first::all::tool", asked, asked, true),
+        ("first::tool", asked, made, true),
+        ("first::tool", made, asked, false),
+    ] {
+        let main = format!("mod first;\nmod second;\nuse {import};\n\n{}", test("tool()"));
+        let tree = Tree::new(
+            "silent-skip-agreement",
+            &[("crates/a/tests/it/main.rs", &main), ("crates/a/tests/it/first.rs", first), ("crates/a/tests/it/second.rs", second)],
+        );
+        let expected = if silent { vec![("crates/a/tests/it/main.rs".to_owned(), 7)] } else { Vec::new() };
+        assert_eq!(findings_of(SILENT_SKIP, &tree), expected, "{import}: {first}{second}");
+    }
+}
+
+/// The name of a function or a method tells whether it asks the machine for something. The code under test can have some of
+/// these names too, so the receiver and the arguments decide for them. A part of a test counts only for a program, a link and
+/// the user's rights, and only when the test asks for them itself.
+#[test]
+fn a_silent_skip_goes_by_what_a_condition_asks() {
+    let helper = "fn has_tool() -> bool {\n    Command::new(\"tool\").status().is_ok()\n}\n";
+    // Each condition, and whether a `return` behind it and a part of a test are found.
+    for (condition, returns, part) in [
+        ("Command::new(\"tool\").spawn().is_ok()", true, true),
+        ("Command::new(\"tool\").output().is_ok()", true, true),
+        ("Command::new(\"tool\").status().is_ok()", true, true),
+        ("start(Command::new(\"tool\")).wait_with_output().is_ok()", true, true),
+        ("Command::new(\"tool\").status().unwrap().success()", true, true),
+        ("Command::new(\"tool\").status().unwrap().code() == Some(0)", true, true),
+        ("symlink_file(\"a\", \"b\").is_ok()", true, true),
+        ("symlink_dir(\"a\", \"b\").is_ok()", true, true),
+        ("std::fs::hard_link(\"a\", \"b\").is_ok()", true, true),
+        ("std::env::var(\"TOOL\").is_ok()", true, false),
+        ("option_env!(\"TOOL\").is_some()", true, false),
+        ("File::open(\"tool\").is_ok()", true, false),
+        ("File::create(\"tool\").is_ok()", true, false),
+        ("File::create_new(\"tool\").is_ok()", true, false),
+        ("std::fs::read(\"tool\").is_ok()", true, false),
+        ("Path::exists(&tool)", true, false),
+        ("tool.exists()", true, false),
+        ("tool.try_exists().unwrap_or(false)", true, false),
+        ("tool.is_file()", true, false),
+        ("tool.is_dir()", true, false),
+        ("tool.is_symlink()", true, false),
+        ("OpenOptions::new().write(true).open(\"tool\").is_ok()", true, false),
+        ("File::options().append(true).open(\"tool\").is_ok()", true, false),
+        ("TcpListener::bind((\"::1\", 0)).is_ok()", true, false),
+        ("TcpStream::connect(place).is_ok()", true, false),
+        ("UdpSocket::bind(place).is_ok()", true, false),
+        ("UnixListener::bind(\"tool\").is_ok()", true, false),
+        ("UnixStream::connect(\"tool\").is_ok()", true, false),
+        ("UnixDatagram::bind(\"tool\").is_ok()", true, false),
+        ("block_on(instance.request_adapter(&options)).is_ok()", true, false),
+        ("block_on(adapter.request_device(&options)).is_ok()", true, false),
+        ("block_on(Instance::request_adapter(&instance, &options)).is_ok()", true, false),
+        ("block_on(Adapter::request_device(&adapter, &options)).is_ok()", true, false),
+        ("Instance::enabled_backend_features().is_empty()", true, false),
+        ("has_tool()", true, false),
+        // The target decides a `cfg!`, also when a local has the name of its option.
+        ("cfg!(windows)", false, false),
+        ("{ let windows = tool.is_dir(); cfg!(windows) }", false, false),
+        ("tool.exists(3)", false, false),
+        ("Store::exists(\"a\")", false, false),
+        ("store.open(\"a\").is_ok()", false, false),
+        ("gate.output().is_ok()", false, false),
+        ("gate(Command::new(\"tool\")).output(3).is_ok()", false, false),
+        ("reply.success()", false, false),
+        ("reply(Command::new(\"tool\")).success(3)", false, false),
+    ] {
+        let early = format!("#[test]\nfn t() {{\n    if {condition} {{\n        return;\n    }}\n    assert_eq!(version(), 3);\n}}\n\n{helper}");
+        assert_eq!(silent_skips(&early), if returns { vec![(SILENT_SKIP, 4)] } else { Vec::new() }, "{condition}");
+        let partly = format!("#[test]\nfn t() {{\n    if {condition} {{\n        assert_eq!(version(), 3);\n    }}\n}}\n\n{helper}");
+        assert_eq!(silent_skips(&partly), if part { vec![(SILENT_SKIP, 3)] } else { Vec::new() }, "{condition}");
+    }
+}
+
+/// A helper often returns early when all is well, so its `return` counts only when something is missing. In a test, either
+/// answer leaves checks out. A `continue` and a part of the code count only in a test.
+#[test]
+fn a_silent_skip_in_a_helper_needs_something_missing() {
+    let asked = "std::env::var_os(\"TOOL\")";
+    // Each code, and whether it is found in a helper and in a test.
+    for (code, helper, test) in [
+        ("if ASKED.is_none() { return; }", true, true),
+        ("if std::env::var(\"TOOL\").is_err() { return; }", true, true),
+        ("if !has(ASKED) { return; }", true, true),
+        ("if let None = ASKED { return; }", true, true),
+        ("if let Option::None = ASKED { return; }", true, true),
+        ("let Ok(tool) = std::env::var(\"TOOL\") else { return };", true, true),
+        ("match ASKED { Some(tool) => note(tool), None => return }", true, true),
+        ("match ASKED { Some(tool) => note(tool), _ => return }", true, true),
+        ("match ASKED { None | Some(_) => return }", true, true),
+        ("match ASKED.is_some() { true => note(), false => return }", true, true),
+        ("match std::env::var(\"TOOL\") { Ok(tool) => note(tool), Err(Absent) | Err(Garbled) => return }", true, true),
+        ("match mode() { 0 if ASKED.is_none() => return, _ => note() }", true, true),
+        ("if let Some(name) = made() && ASKED.is_none() { return; }", true, true),
+        ("if slow() && ASKED.is_none() { return; }", true, true),
+        ("if ASKED.is_none() || slow() { return; }", true, true),
+        ("if ASKED.is_some() { note(); } else { return; }", true, true),
+        ("if ASKED.is_none() { if slow() { return; } }", true, true),
+        ("if ASKED.is_none() { { return; } }", true, true),
+        ("if ASKED.is_some() { return; }", false, true),
+        ("if let Some(tool) = ASKED { return; }", false, true),
+        ("if ASKED.is_none() { note(); } else { return; }", false, true),
+        ("match ASKED { Some(tool) => return, None => note() }", false, true),
+        ("match ASKED.is_some() { true => return, false => note() }", false, true),
+        ("match mode() { 0 if ASKED.is_some() => return, _ => note() }", false, true),
+        ("if ASKED.is_some() && slow() { return; }", false, true),
+        ("for tool in tools() { if Command::new(tool).status().is_err() { continue; } assert_eq!(version(), 3); }", false, true),
+        ("if Command::new(\"tool\").status().is_ok() { assert_eq!(version(), 3); }", false, true),
+    ] {
+        let code = code.replace("ASKED", asked);
+        let in_helper = format!("fn same() {{\n    {code}\n    assert_eq!(version(), 3);\n}}\n\n#[test]\nfn t() {{\n    same();\n}}\n");
+        assert_eq!(silent_skips(&in_helper), if helper { vec![(SILENT_SKIP, 2)] } else { Vec::new() }, "{code}");
+        let in_test = format!("#[test]\nfn t() {{\n    {code}\n    assert_eq!(version(), 3);\n}}\n");
+        assert_eq!(silent_skips(&in_test), if test { vec![(SILENT_SKIP, 3)] } else { Vec::new() }, "{code}");
+    }
+
+    // A test fails at the `?` when the variable is missing. A helper gives the error to its caller.
+    let body = "-> Result<(), VarError> {\n    let tool = std::env::var(\"TOOL\")?;\n    if !is_known(&tool) {\n        return Ok(());\n    }\n    assert_eq!(version(), 3);\n    Ok(())\n}\n";
+    assert_eq!(silent_skips(&format!("fn same() {body}\n#[test]\nfn t() {{\n    let _ = same();\n}}\n")), [(SILENT_SKIP, 4)]);
+    assert_eq!(silent_skips(&format!("#[test]\nfn t() {body}")), []);
+}
+
+/// The last expression of a helper decides what it returns, and so do each `return`, each `?` and the conditions around them.
+#[test]
+fn a_silent_skip_is_found_through_what_a_helper_returns() {
+    for (code, silent) in [
+        ("ASKED", true),
+        ("if slow() { return ASKED; } None", true),
+        ("if ASKED.is_none() { return None; } Some(made())", true),
+        ("ASKED?; Some(made())", true),
+        ("let tool = ASKED; Some(made())", false),
+        ("note(ASKED); Some(made())", false),
+        // A run prints the text of an assertion only when it fails.
+        ("assert!(works(), \"SKIPPED: no tool\"); ASKED", true),
+        ("eprintln!(\"SKIPPED: no tool\"); ASKED", false),
+    ] {
+        let code = code.replace("ASKED", "std::env::var_os(\"TOOL\")");
+        let src = format!(
+            "fn tool() -> Option<OsString> {{\n    {code}\n}}\n\n\
+             #[test]\nfn t() {{\n    let Some(tool) = tool() else {{ return }};\n    assert_eq!(version(tool), 3);\n}}\n"
+        );
+        assert_eq!(silent_skips(&src), if silent { vec![(SILENT_SKIP, 7)] } else { Vec::new() }, "{code}");
+    }
+}
+
+/// A test that ends in a failure, or in a `loop` with no `break`, passes only when it comes to a `return`. Such a `return`
+/// leaves checks out only when something is missing.
+#[test]
+fn a_return_that_a_test_needs_to_pass_is_no_silent_skip() {
+    let wait = "for _ in 0..9 { if Path::new(\"ready\").exists() { return Ok(()); } pause(); }";
+    for (code, silent) in [
+        ("WAIT panic!(\"not ready\")", false),
+        ("WAIT panic!(\"not ready\");", false),
+        ("WAIT unreachable!(\"not ready\");", false),
+        ("WAIT std::panic!(\"not ready\");", false),
+        ("WAIT Err(\"not ready\".to_owned())", false),
+        ("WAIT Ok(())", true),
+        ("loop { if Path::new(\"ready\").exists() { return Ok(()); } pause(); }", false),
+        ("loop { if Path::new(\"ready\").exists() { return Ok(()); } if slow() { break Ok(()); } }", true),
+        ("loop { for _ in 0..3 { if slow() { break; } } if Path::new(\"ready\").exists() { return Ok(()); } }", false),
+        ("'all: loop { for _ in 0..3 { if slow() { break 'all Ok(()); } } if Path::new(\"ready\").exists() { return Ok(()); } }", true),
+        ("loop { select!(_ = made() => break Ok(())); if Path::new(\"ready\").exists() { return Ok(()); } }", true),
+        // Without the tool, the test passes before it waits.
+        ("let Some(tool) = std::env::var_os(\"TOOL\") else { return Ok(()) }; WAIT panic!(\"not ready\")", true),
+        // Without the tool, the test goes on after the check.
+        ("if WORKS { assert_eq!(version(), 3); } WAIT panic!(\"not ready\")", true),
+        ("for tool in tools() { if !WORKS { continue; } assert_eq!(version(), 3); } WAIT panic!(\"not ready\")", true),
+        // Without the tool, the test fails.
+        ("if WORKS { assert_eq!(version(), 3); return Ok(()); } panic!(\"no tool\")", false),
+        ("for tool in tools() { if !WORKS { continue; } assert_eq!(version(), 3); return Ok(()); } panic!(\"no tool\")", false),
+        ("for tool in tools() { { { if !WORKS { continue; } assert_eq!(version(), 3); } note(); } return Ok(()); } panic!(\"no tool\")", false),
+    ] {
+        let code = code.replace("WAIT", wait).replace("WORKS", "Command::new(\"tool\").status().is_ok()");
+        let src = format!("#[test]\nfn t() -> Result<(), String> {{\n    {code}\n}}\n");
+        assert_eq!(silent_skips(&src), if silent { vec![(SILENT_SKIP, 3)] } else { Vec::new() }, "{code}");
+    }
+
+    // A test that has to panic fails when it returns early.
+    let check = "if std::env::var_os(\"TOOL\").is_none() {\n            return Ok(());\n        }\n        refuse(3);";
+    for (test, line) in [
+        ("#[test]\nATTRIBUTE\nfn t() -> Result<(), String> {\n        CHECK\n}\n", 5),
+        ("proptest! {\n    #[test]\n    ATTRIBUTE\n    fn t(v in 0..9) {\n        CHECK\n    }\n}\n", 6),
+        ("#[test]\nATTRIBUTE\nfn t() {\n    proptest!(|(v in 0..9)| {\n        CHECK\n    });\n}\n", 6),
+    ] {
+        let src = test.replace("CHECK", check);
+        assert_eq!(silent_skips(&src.replace("ATTRIBUTE", "#[should_panic(expected = \"refused\")]")), [], "{src}");
+        assert_eq!(silent_skips(&src.replace("ATTRIBUTE", "#[cfg(unix)]")), [(SILENT_SKIP, line)], "{src}");
+    }
+    let two = "proptest! {\n    #[test]\n    #[should_panic]\n    fn a(v in 0..9) {\n        refuse(v);\n    }\n\n    #[test]\n    fn b(v in 0..9) {\n        CHECK\n    }\n}\n";
+    assert_eq!(silent_skips(&two.replace("CHECK", check)), [(SILENT_SKIP, 11)], "the attribute of one property says nothing about the next");
+}
+
+/// A function in a property is one of test code, as a function in a test is.
+#[test]
+fn a_silent_skip_is_found_through_a_function_in_a_property() {
+    let property = "proptest! {\n    #[test]\n    fn t(v in 0..9) {\n        AVAILABLE\n        if !available() { return Ok(()); }\n        prop_assert!(works(v));\n    }\n}\n";
+    let closure = "#[test]\nfn t() {\n    proptest!(|(v in 0..9)| {\n        AVAILABLE\n        if !available() { return Ok(()); }\n        prop_assert!(works(v));\n    });\n}\n";
+    for (available, silent) in [
+        ("fn available() -> bool { std::env::var_os(\"TOOL\").is_some() }", true),
+        ("fn available() -> bool { let found = std::env::var_os(\"TOOL\").is_some(); eprintln!(\"SKIPPED: no tool\"); found }", false),
+        ("fn available() -> bool { made() }", false),
+    ] {
+        for src in [property, closure] {
+            let src = src.replace("AVAILABLE", available);
+            assert_eq!(silent_skips(&src), if silent { vec![(SILENT_SKIP, 5)] } else { Vec::new() }, "{src}");
+        }
+        let src = property.replace("AVAILABLE", available);
+        assert_eq!(hits_at("crates/x/src/lib.rs", &src), if silent { vec![(SILENT_SKIP, 5)] } else { Vec::new() }, "{src}");
+    }
+}
+
+/// A helper's own type can have a method `fail` that makes the test fail. One of another type belongs to the code under test.
+#[test]
+fn a_silent_skip_in_a_helper_goes_by_the_checks_of_its_own_type() {
+    for (owner, silent) in [("self", true), ("self.report", true), ("(&mut self.report)", true), ("panel", false), ("panel.report", false)] {
+        let src = format!(
+            "impl Suite {{\n    fn row(&mut self) {{\n        if std::env::var_os(\"TOOL\").is_none() {{\n            return;\n        }}\n\
+             \x20       if !works() {{\n            {owner}.fail(\"no tool\");\n        }}\n    }}\n}}\n"
+        );
+        assert_eq!(silent_skips(&src), if silent { vec![(SILENT_SKIP, 4)] } else { Vec::new() }, "{owner}");
+    }
 }
 
 /// Clippy sees a `#[cfg(test)]` and not the `test` in `#[cfg(all(test, unix))]`, which only a run on Unix shows.

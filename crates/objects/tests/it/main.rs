@@ -94,6 +94,7 @@ fn version_1_0_file_decodes_to_the_sample() {
         let path = format!("{}/fixtures/v{}.{}-sample.craftobjects", env!("CARGO_MANIFEST_DIR"), current.major, current.minor);
         std::fs::write(path, encode(&fixtures::vector(), &Limits::DEFAULT).unwrap()).unwrap();
         if current == (Version { major: 1, minor: 0 }) {
+            eprintln!("SKIPPED: CRAFT_BLESS is set, so the bundle was written and not compared");
             return;
         }
     }

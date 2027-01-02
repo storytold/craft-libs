@@ -110,6 +110,17 @@ pub trait ItemLayout {
         None
     }
 
+    /// Where the column at position `index` starts and ends, from the start edge of the content. `None` for a hidden
+    /// column, for a position past the last one and for a layout without columns.
+    fn column_extent(&self, _index: usize) -> Option<Range<f64>> {
+        None
+    }
+
+    /// How many columns, from the first, stay in view while the others scroll. Zero for a layout without frozen columns.
+    fn frozen_columns(&self) -> usize {
+        0
+    }
+
     /// Whether item `at` is as tall as it measures itself.
     fn is_auto(&self, _at: usize) -> bool {
         false
@@ -764,6 +775,12 @@ impl ItemLayout for SpanLayout {
         column_under(self.columns.iter().map(|(_, width)| *width), f64::from(point.x) + offset.x - f64::from(self.column_lead))
     }
 
+    fn column_extent(&self, index: usize) -> Option<Range<f64>> {
+        let (_, width) = self.columns.get(index).filter(|(_, width)| *width > 0.0)?;
+        let start = f64::from(self.column_lead) + self.columns[..index].iter().map(|(_, width)| f64::from(*width)).sum::<f64>();
+        Some(start..start + f64::from(*width))
+    }
+
     fn is_auto(&self, at: usize) -> bool {
         self.rows.as_ref().is_some_and(|rows| rows.auto.as_ref().map_or(at < self.count, |auto| auto.get(at).copied().unwrap_or(false)))
     }
@@ -1201,6 +1218,16 @@ impl ItemLayout for SheetLayout {
             .filter(|&column| self.columns.shown(column))
             .map(|column| column as usize)
     }
+
+    fn column_extent(&self, index: usize) -> Option<Range<f64>> {
+        let column = u32::try_from(index).ok().filter(|&column| self.columns.shown(column))?;
+        let zoom = self.zoom_factor();
+        Some(self.columns.start(column) * zoom..self.columns.end(column) * zoom)
+    }
+
+    fn frozen_columns(&self) -> usize {
+        self.frozen_columns.min(self.columns.count()) as usize
+    }
 }
 
 /// Items at positions the document stores: a freeform bin or a node graph.
@@ -1279,6 +1306,34 @@ mod tests {
         assert_eq!(shown, vec![6, 8], "the hidden row takes no place");
         assert!(!layout.shown(7) && layout.shown(6));
         assert_eq!(layout.hit(Pos2::new(1.0, 5.0), ScrollPos { x: 0.0, y: 180.0 }), Some(8));
+    }
+
+    /// A column's extent is where the layout hits it, at any scroll and zoom: from its start up to its end, which is the
+    /// start of the next shown column. A hidden column and one past the last have none.
+    #[test]
+    fn a_column_extent_is_where_its_cells_are_hit() {
+        let keys = [0_u32, 1];
+        let source = crate::item_source::keyed(&keys, |key| *key);
+        let widths = [30.0, 0.0, 50.0, 20.0].into_iter().enumerate().map(|(at, width)| (ColumnKey::index(at as u32), width)).collect();
+        let mut spans = SpanLayout::new(&source, 200.0, 24.0).columns(widths);
+        spans.set_column_lead(16.0);
+        let columns = LineIndex::new(&BTreeMap::from([(1, 0.0), (2, 50.0)]), 30.0, 4);
+        let zoomed = sheet(LineIndex::uniform(20.0, 2), columns).frozen(1).zoom(2.0);
+        let layouts: [(&dyn ItemLayout, usize); 2] = [(&spans, 0), (&zoomed, 1)];
+        for (layout, frozen) in layouts {
+            assert_eq!(layout.frozen_columns(), frozen);
+            let extents: Vec<_> = (0..5).filter_map(|column| Some((column, layout.column_extent(column)?))).collect();
+            assert_eq!(extents.iter().map(|(column, _)| *column).collect::<Vec<_>>(), [0, 2, 3]);
+            for pair in extents.windows(2) {
+                assert_eq!(pair[0].1.end, pair[1].1.start, "{pair:?}");
+            }
+            for (column, extent) in extents {
+                // A frozen column is hit where it stands, the others where the scroll moved them.
+                let scroll = if column < frozen { 0.0 } else { 7.0 };
+                let hit = |x: f64| layout.column_at(Pos2::new((x - scroll) as f32, 5.0), ScrollPos { x: 7.0, y: 0.0 });
+                assert_eq!((hit(extent.start + 8.0), hit(extent.end - 1.0)), (Some(column), Some(column)), "{extent:?}");
+            }
+        }
     }
 
     /// 21 rows of cells 191 wide, 1 apart, 24 high: under two cells and the gap the rows stack across the width; from

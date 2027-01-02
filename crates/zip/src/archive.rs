@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
-use crate::entry::{has_traversal_component, has_traversal_component_bytes, sanitize_path};
+use crate::entry::{has_traversal_component, has_traversal_component_bytes, sanitize_path, zip_file_has_no_data};
 use crate::preflight::{ReadError, read_entry};
 use crate::{Budget, Error, check_entry_count};
 
@@ -205,8 +205,8 @@ impl<'a> Archive<'a> {
         self.zip.has_overlapping_files().map_err(|e| Error::NotZip(e.to_string()))
     }
 
-    /// The entry names in the archive's order, folders included. Non-UTF-8 names and names
-    /// containing path-traversal components are omitted.
+    /// The entry names in the archive's order, folders included. A name that is not UTF-8 is
+    /// read as code page 437. Names containing path-traversal components are omitted.
     pub fn names(&self) -> impl Iterator<Item = Cow<'_, str>> {
         self.zip.file_names().filter_map(Result::ok).filter(|name| !has_traversal_component(name))
     }
@@ -318,6 +318,9 @@ impl<'a> Archive<'a> {
     fn read_at(&mut self, index: usize, name: &str, max: u64) -> Result<Vec<u8>, Error> {
         let entry = |msg: String| Error::Entry { name: name.to_string(), msg };
         let f = self.zip.by_index(index).map_err(|e| entry(e.to_string()))?;
+        if zip_file_has_no_data(&f) {
+            return Ok(Vec::new());
+        }
         let declared = f.size();
         match read_entry(f, declared, max, &mut self.budget) {
             Ok(data) => Ok(data),

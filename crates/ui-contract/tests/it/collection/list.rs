@@ -1208,6 +1208,53 @@ fn a_menu_on_a_selected_row_keeps_the_selection() {
     }
 }
 
+/// A secondary click asks for the menu of the row under its release, and opens it there, also when the pointer goes on to
+/// another row or out of the list, or the primary button goes up elsewhere, in the pass of the release. It is a click on
+/// that row only where the press went down on the same one.
+#[trial]
+fn a_secondary_click_names_the_row_under_its_release() {
+    let words = Words::flat(&labels());
+    let rects = RefCell::new(vec![Rect::NOTHING; 6]);
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            seen.take(List::new(SelectMode::Multi).id_salt("list").show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            }));
+        });
+    };
+    frames.idle(3, &mut show);
+    let row = |at: usize| rects.borrow()[at];
+    let (end_of_1, start_of_2) = (row(1).center_bottom() - Vec2::Y, row(2).center_top() + Vec2::Y);
+    let far = row(4).center();
+    let outside = ORIGIN + Vec2::new(20.0, VIEW.y + 60.0);
+    for (pressed, released, then, key, click) in [
+        (end_of_1, end_of_1, pointer::moved(start_of_2), 1, true),
+        (end_of_1, end_of_1, pointer::moved(far), 1, true),
+        (end_of_1, end_of_1, pointer::moved(outside), 1, true),
+        (end_of_1, end_of_1, pointer::release(far), 1, true),
+        (end_of_1, start_of_2, pointer::moved(start_of_2), 2, false),
+        (end_of_1, start_of_2, pointer::moved(far), 2, false),
+    ] {
+        frames.advance(1.0);
+        frames.frame(vec![pointer::moved(pressed)], &mut show);
+        frames.frame(vec![pointer::secondary(pressed, true)], &mut show);
+        seen.events.borrow_mut().clear();
+        frames.frame(vec![pointer::secondary(released, false), then.clone()], &mut show);
+        let menus: Vec<_> =
+            seen.events
+                .borrow()
+                .iter()
+                .filter_map(|event| {
+                    if let CollectionEvent::ContextMenu(request) = event { Some((request.key, request.click, request.pointer)) } else { None }
+                })
+                .collect();
+        assert_eq!(menus, [(key, click, Some(released))], "pressed {pressed:?}, released {released:?}, then {then:?}");
+    }
+}
+
 /// A list that names Delete, the rename key and Enter as its hover keys takes them over its rows while another list
 /// has the focus; one that names Delete only leaves the rename key and Enter to the focused list.
 #[trial]

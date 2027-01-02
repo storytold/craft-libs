@@ -55,6 +55,7 @@ fn color_token_table_dump() {
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
             std::fs::write(&path, &text).unwrap();
         }
+        eprintln!("SKIPPED: UPDATE_DUMPS is set, so docs/color-tokens.md was written and not compared");
         return;
     }
     // A Windows checkout may convert the file's line endings; its content is what the table says.
@@ -181,6 +182,7 @@ fn check_dir(dir: &Path, files: &[(String, String)]) {
         for path in stale {
             std::fs::remove_file(path).unwrap();
         }
+        eprintln!("SKIPPED: UPDATE_DUMPS is set, so the files of {} were written and not compared", dir.display());
         return;
     }
 

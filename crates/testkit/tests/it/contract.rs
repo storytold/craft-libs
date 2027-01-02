@@ -36,6 +36,17 @@ enum Fault {
     RedoPanics,
     /// A command that keeps no step works once. The second time it changes the document and fails.
     SecondTurnFails,
+    /// That command adds one step, which can be undone and redone. No fault.
+    TurnAddsAStep,
+    /// That command ends the steps to redo. No fault.
+    TurnEndsRedo,
+    TurnAddsTwoSteps,
+    /// That command adds a step to redo.
+    TurnAddsARedo,
+    /// The step that the command adds holds the document after it.
+    TurnStepIsWrong,
+    /// That command adds a step the first time and removes it the second time.
+    SecondTurnEndsTheSteps,
     ChangeBeforeTheCheck,
     /// A call for a state that the document has already changes it and fails.
     RepeatChangesAndFails,
@@ -165,7 +176,11 @@ impl App for Small {
             }
             "size.turn" => {
                 let again = !s.sizes.is_sorted();
+                let before = s.sizes.clone();
                 s.sizes.reverse();
+                if s.sizes != before {
+                    self.turn_steps(s, before, again);
+                }
                 return if again && self.0 == Fault::SecondTurnFails { Err("the sizes are turned already".into()) } else { Ok(Value::Null) };
             }
             _ => return Err("there are no names, or not one size".into()),
@@ -282,10 +297,13 @@ fn missed(faults: &[(Fault, &'static str)], check: fn(&Small, Part) -> Report) -
 
 #[test]
 fn a_sound_app_breaks_no_rule_on_commands() {
-    let report = commands::check(&Small(Fault::None), Part::WHOLE);
-    assert_eq!(report.problems(&[]), Vec::<String>::new());
-    assert_eq!(report.unchecked.into_iter().collect::<Vec<_>>(), [("size.named".to_string(), "no value is known for `name`".to_string())]);
-    assert!(report.calls > 10, "{} calls", report.calls);
+    for sound in [Fault::None, Fault::TurnAddsAStep, Fault::TurnEndsRedo] {
+        let report = commands::check(&Small(sound), Part::WHOLE);
+        assert_eq!(report.problems(&[]), Vec::<String>::new(), "{sound:?}");
+        let unchecked = report.unchecked.into_iter().collect::<Vec<_>>();
+        assert_eq!(unchecked, [("size.named".to_string(), "no value is known for `name`".to_string())], "{sound:?}");
+        assert!(report.calls > 10, "{} calls", report.calls);
+    }
 }
 
 #[test]
@@ -305,6 +323,10 @@ fn each_fault_of_a_command_breaks_its_rule() {
         (Fault::UndoPanics, commands::PANIC),
         (Fault::RedoPanics, commands::PANIC),
         (Fault::SecondTurnFails, FAILED),
+        (Fault::TurnAddsTwoSteps, ONE_STEP),
+        (Fault::TurnAddsARedo, ONE_STEP),
+        (Fault::TurnStepIsWrong, UNDO),
+        (Fault::SecondTurnEndsTheSteps, ONE_STEP),
         (Fault::ChangeBeforeTheCheck, FAILED),
         (Fault::RepeatChangesAndFails, FAILED),
         (Fault::RepeatFailsElsewhere, FAILED),
@@ -444,6 +466,22 @@ fn part(file: &Path) -> PathBuf {
 }
 
 impl Small {
+    /// Changes the steps of a document that the turn of `before` changed, `again` when it was turned already.
+    fn turn_steps(&self, s: &mut Session, before: Vec<i64>, again: bool) {
+        let added = match self.0 {
+            Fault::TurnAddsAStep => vec![before],
+            Fault::TurnAddsTwoSteps => vec![before.clone(), before],
+            Fault::TurnStepIsWrong => vec![s.sizes.clone()],
+            Fault::SecondTurnEndsTheSteps if again => return s.undo.clear(),
+            Fault::SecondTurnEndsTheSteps => vec![before],
+            Fault::TurnAddsARedo => return s.redo.push(before),
+            Fault::TurnEndsRedo => vec![],
+            _ => return,
+        };
+        s.undo.extend(added);
+        s.redo.clear();
+    }
+
     /// Whether a size of 7 never works.
     fn seven(&self) -> bool {
         matches!(self.0, Fault::SevenFails | Fault::SevenPanics)

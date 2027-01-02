@@ -76,8 +76,12 @@ pub fn maximize<'a, P: Clone + Eq + Hash>(
     // Only a docked panel maximizes its frame.
     let frame = maximized.and_then(|panel| match layout.place(panel)? {
         place @ PanelPlace::Node(_) => {
-            let node = layout.node_of(&place)?;
-            Some((panel.clone(), path_of(&place), node.clone()))
+            let mut node = layout.node_of(&place)?.clone();
+            // A maximized frame shows its panel, also while its row is minimized.
+            if let Node::Tabs { minimized, .. } = &mut node {
+                *minimized = false;
+            }
+            Some((panel.clone(), path_of(&place), node))
         }
         place @ PanelPlace::Dock { .. } => {
             let group = layout.group(&place)?;
@@ -162,10 +166,13 @@ fn prune<P: Clone + PartialEq>(
             (false, true) => prune(second, child(&path, true), at, hidden, paths),
             (false, false) => None,
         },
-        Node::Tabs { panels, active, tabs_hidden, .. } => {
-            let mut group = Group::new(panels.clone(), *active);
-            group.tabs_hidden = *tabs_hidden;
-            prune_group(&group, hidden).map(tabs_of)
+        Node::Tabs { panels, active, .. } => {
+            let group = prune_group(&Group::new(panels.clone(), *active), hidden)?;
+            let mut kept = node.clone();
+            if let Node::Tabs { panels, active, .. } = &mut kept {
+                (*panels, *active) = (group.panels, group.active);
+            }
+            Some(kept)
         }
         Node::Stack { entries, .. } => {
             let entries: Vec<_> = entries.iter().filter(|entry| !hidden(&entry.panel)).cloned().collect();

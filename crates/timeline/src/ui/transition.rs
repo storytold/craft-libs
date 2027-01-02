@@ -453,7 +453,7 @@ impl<'a> TransitionSpans<'a> {
                 let part = self.part(key, info.id);
                 let Some(result) = cx.part_if_declared(part) else { continue };
                 let (press, part_rect) = (result.press, result.rect);
-                if press.double_pressed() {
+                if cx.part_double_pressed_as(part, self.part(TRANSITION, info.id)) {
                     out.open = Some(info.id);
                 }
                 if let Some((point, pointer)) = context_menu(cx, part) {

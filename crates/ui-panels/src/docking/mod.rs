@@ -63,8 +63,8 @@ mod flyout;
 pub(crate) mod iconic;
 
 pub use dock_column::{
-    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, GroupSize, GroupView, column_cells, column_scrolls, fit_widths,
-    group_heights, group_rects, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
+    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, GroupSize, GroupView, column_cells, column_height_limits, column_scrolls,
+    fit_widths, group_heights, group_rects, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
 };
 pub use flyout::{Flyout, FlyoutOutput, FlyoutShown, FlyoutStyle, GroupAt};
 #[doc(hidden)]
@@ -154,6 +154,9 @@ pub struct PanelTitle {
     pub documents: Vec<PanelDocument>,
     /// The panel shows no tab while it is alone in its group ([`PanelSpec::hide_lone_tab`]).
     pub hide_lone_tab: bool,
+    /// A double click on the panel's tab minimizes or restores its group, where the group turns that on
+    /// ([`PanelSpec::tab_double_click_minimizes`]).
+    pub tab_double_click_minimizes: bool,
 }
 
 /// The tab titles of one group with their content key, taken once when they are made: a memoized view that holds them
@@ -204,6 +207,7 @@ impl PanelTitle {
             swatch: None,
             documents: Vec::new(),
             hide_lone_tab: false,
+            tab_double_click_minimizes: true,
         }
     }
 
@@ -230,6 +234,13 @@ impl PanelTitle {
     #[must_use]
     pub fn hide_lone_tab(mut self, hide: bool) -> Self {
         self.hide_lone_tab = hide;
+        self
+    }
+
+    /// Whether a double click on the panel's tab minimizes or restores its group.
+    #[must_use]
+    pub fn tab_double_click_minimizes(mut self, on: bool) -> Self {
+        self.tab_double_click_minimizes = on;
         self
     }
 
@@ -865,7 +876,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let mut dividers = Vec::with_capacity(frames.handles.len());
         for (at, (handle, range)) in frames.handles.iter().enumerate() {
             // The press can arrive in the pass that starts to hold the sizes, over the divider the last pass declared.
-            if !self.hold_sizes && cx.part(HANDLE.at(at as u64)).press.double_pressed() {
+            if cx.part_double_pressed(HANDLE.at(at as u64)) && !self.hold_sizes {
                 self.reset = Some(handle.path.clone());
             }
             // Folded, the pair's handle has no travel: the folded body has no size to give. The first body's own dividers
