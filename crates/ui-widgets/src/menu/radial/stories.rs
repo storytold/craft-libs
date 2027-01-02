@@ -65,13 +65,13 @@ fn radial_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// A ring of twelve items, which is larger than one of eight so that the items clear each other.
-#[story(RadialMenu<'static>, covers = [], drive = Drive::Custom(open_ring), title = "Twelve items")]
+#[story(RadialMenu<'static>, covers = [Open], drive = Drive::Custom(open_ring), title = "Twelve items")]
 fn radial_menu_twelve(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show_ring(ui, data, &twelve_items())
 }
 
 /// A ring whose first item is a folder, with the fan of its items open.
-#[story(RadialMenu<'static>, covers = [], drive = Drive::Custom(open_fan), title = "Open folder")]
+#[story(RadialMenu<'static>, covers = [Open], drive = Drive::Custom(open_fan), title = "Open folder")]
 fn radial_menu_fan(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show_ring(ui, data, &folder_items())
 }

@@ -1882,7 +1882,8 @@ impl Component for Ring<'_> {
         draw.stroke(&PaintShape::Path(vec![center + vec2(arm, -arm), center + vec2(-arm, arm)]), StrokeWidth::Thin, ink);
         if let Some((item, _)) = hovered.or(highlight).and_then(|target| self.entry(&memory, target)) {
             let line = self.size.caption_box(center, fan, rtl);
-            draw.text(line, &TextRun::new(item.label.as_str()).color(cx.resolve(&style.ink)).size_scale(self.text_scale()).elide());
+            let run = TextRun::new(item.label.as_str()).color(cx.resolve(&style.ink)).align(HAlign::Center);
+            draw.text(line, &run.size_scale(self.text_scale()).elide());
         }
     }
 
