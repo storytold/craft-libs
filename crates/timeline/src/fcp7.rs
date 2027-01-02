@@ -11,6 +11,9 @@
 //! Audio Levels and Audio Pan, all with keyframes. Other effects are written with our effect ids
 //! and read back by id or display name; anything unknown is reported.
 //!
+//! A stereo clip is written as Premiere does, as a clip item for each channel on a pair of `Stereo` tracks, and a pair
+//! that says the same on both sides is read as one clip.
+//!
 //! Coordinates: Basic Motion `center` is written relative to the frame centre as a fraction of the
 //! frame width/height (0,0 = centred); `centerOffset` (anchor) likewise relative to the source.
 //! Keyframe `when` values and clip markers are source (media) frames, like `in`/`out`.
@@ -24,7 +27,7 @@ use crate::build::{
 };
 use crate::interchange::{
     BinId, ClipId, EffectInstance, Generator, Interpolation, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaKind, Param,
-    ParamValue, Project, Sequence, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, Vec2,
+    ParamValue, Project, Sequence, Track, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, Vec2,
 };
 use crate::path::{file_name, path_to_file_url, resolve_path, resolve_url};
 use crate::rate::{MAX_RATE, frames_round, on_frame, rate_from_timebase, timebase};
@@ -32,7 +35,7 @@ use crate::rates::FrameRate;
 use crate::report::Report;
 use crate::time::Tick;
 use crate::timecode::format_timecode_frames;
-use crate::xml::{Node, XmlWriter, bool_str, child, child_bool, child_f64, child_i64, child_text, children, elements, num, path_text};
+use crate::xml::{Node, XmlWriter, bool_str, child, child_bool, child_f64, child_i64, child_text, children, elements, num, path_text, text};
 use crate::{Error, ExportOptions, Format, ImportOptions, Result};
 
 // ---------------------------------------------------------------------------------------------
@@ -143,6 +146,8 @@ struct Imp<'a, 'c, 'r> {
     split_files: HashSet<(String, String)>,
     /// The key of the sequence each clip item is in (the innermost one), by the clip item's node.
     clip_seqs: HashMap<usize, String>,
+    /// The left halves of the stereo clips read as one clip, by node: the clip item of the right half (see [`right_halves`]).
+    right_halves: HashMap<usize, Node<'a>>,
 }
 
 /// The 1-based `sourcetrack/trackindex` of an audio clip item.
@@ -152,6 +157,69 @@ fn audio_track_index(c: Node) -> Option<i64> {
         return None;
     }
     child_i64(st, "trackindex")
+}
+
+/// Premiere writes a stereo track as two tracks, one for each channel, with a clip item on both for every stereo clip.
+/// When `right` only repeats clips of `left`, the two are one track: the clip items of `left` that have a right half, by
+/// node, with that half. `None` when something on `right` would be lost, such as a filter of its own, or when a file (looked
+/// up in `files`) has more channels than the two.
+fn right_halves<'a>(left: Node<'a>, right: Node<'a>, files: &HashMap<String, Node<'a>>) -> Option<HashMap<usize, Node<'a>>> {
+    let is_half = |t: Node, index: &str| {
+        t.attribute("premiereTrackType") == Some("Stereo")
+            && t.attribute("totalExplodedTrackCount") == Some("2")
+            && t.attribute("currentExplodedTrackIndex") == Some(index)
+    };
+    if !is_half(left, "0") || !is_half(right, "1") || ["enabled", "locked"].iter().any(|n| child_bool(left, n) != child_bool(right, n)) {
+        return None;
+    }
+    // What a clip item is besides its channel, filters and markers, as `clip_item` and `clip_media` read it.
+    let place = |items: &[Node], i: usize, c: Node| {
+        let texts = ["name", "in", "out", "pproTicksIn", "pproTicksOut", "enabled"].map(|n| child_text(c, n).map(str::to_string));
+        (
+            clip_edges(c, beside(items, i)),
+            texts,
+            path_text(c, &["labels", "label2"]).map(str::to_string),
+            read_rate(c),
+            ["file", "sequence"].map(|n| child(c, n).map(node_key)),
+        )
+    };
+    let is_two_channel = |c: Node<'a>| {
+        let Some(file) = child(c, "file") else { return true };
+        let def = if elements(file).next().is_some() { Some(file) } else { files.get(&node_key(file)).copied() };
+        let audio = def.and_then(|d| child(d, "media")).and_then(|m| child(m, "audio"));
+        audio.is_some_and(|a| child_i64(a, "channelcount").unwrap_or(2) == 2)
+    };
+    let is_channel = |c: Node, index: i64| c.attribute("premiereChannelType") == Some("stereo") && audio_track_index(c) == Some(index);
+    let (left_items, right_items): (Vec<Node>, Vec<Node>) = (elements(left).collect(), elements(right).collect());
+    let clips = left_items.iter().enumerate().filter(|(_, c)| c.has_tag_name("clipitem") && is_channel(**c, 1));
+    let mut lefts: HashMap<_, Node> = clips.map(|(i, &c)| (place(&left_items, i, c), c)).collect();
+    let transitions: HashSet<Vec<_>> = children(left, "transitionitem").map(|t| content(t).collect()).collect();
+    let mut halves = HashMap::new();
+    for (i, &c) in right_items.iter().enumerate() {
+        match c.name() {
+            "clipitem" => {
+                let l = lefts.remove(&place(&right_items, i, c)).filter(|l| is_channel(c, 2) && is_two_channel(*l))?;
+                if !same_content(l, c, "filter") || !same_content(l, c, "marker") {
+                    return None;
+                }
+                halves.insert(l.id(), c);
+            }
+            "transitionitem" if !transitions.contains(&content(c).collect::<Vec<_>>()) => return None,
+            "generatoritem" => return None,
+            _ => {}
+        }
+    }
+    (!halves.is_empty()).then_some(halves)
+}
+
+/// The name and text of `n` and of every element in it.
+fn content<'a>(n: Node<'a>) -> impl Iterator<Item = (&'a str, &'a str)> {
+    n.descendants().map(|d| (d.name(), text(d)))
+}
+
+/// Whether the children called `name` of `a` and of `b` say the same.
+fn same_content(a: Node, b: Node, name: &'static str) -> bool {
+    children(a, name).flat_map(content).eq(children(b, name).flat_map(content))
 }
 
 fn node_key(n: Node) -> String {
@@ -199,6 +267,7 @@ pub fn import_with_report_limit(text_in: &str, opts: &ImportOptions, report: &mu
         xml_clip_ids: HashMap::new(),
         split_files: HashSet::new(),
         clip_seqs: HashMap::new(),
+        right_halves: HashMap::new(),
     };
     // every element with the sequence it is in; the document is at most `xml::LIMITS.max_depth` deep
     let mut todo: Vec<(Node, Option<String>)> = vec![(root, None)];
@@ -252,6 +321,37 @@ fn transition_cut(t: Node) -> Option<(i64, i64, i64)> {
         _ => s + (e - s) / 2,
     };
     Some((cut, s, e))
+}
+
+/// The `start` and `end` of the clip item `c`, -1 when open, and the handles before and after them; `beside` are the track's
+/// elements before and after it.
+///
+/// A clip edge under a transition is written as -1: the neighbouring `transitionitem` defines it (Premiere and Resolve both
+/// write it so, filmcraft#1687). The clip's visible edge is the transition's cut, and `in` / `out` are the source at the
+/// transition's start, so the source moves up by the handle before the cut. The first handle is that one and the second the
+/// one after a transition-defined end, in sequence frames.
+fn clip_edges(c: Node, beside: (Option<Node>, Option<Node>)) -> (i64, i64, i64, i64) {
+    let mut start = child_i64(c, "start").unwrap_or(-1);
+    let mut end = child_i64(c, "end").unwrap_or(-1);
+    let (mut head, mut tail) = (0, 0);
+    if start < 0
+        && let Some((cut, t_start, _)) = beside.0.filter(|t| t.has_tag_name("transitionitem")).and_then(transition_cut)
+    {
+        start = cut;
+        head = cut - t_start;
+    }
+    if end < 0
+        && let Some((cut, _, t_end)) = beside.1.filter(|t| t.has_tag_name("transitionitem")).and_then(transition_cut)
+    {
+        end = cut;
+        tail = t_end - cut;
+    }
+    (start, end, head, tail)
+}
+
+/// The elements at both sides of the one at `i`: a transition there defines a -1 edge ([`clip_edges`]).
+fn beside<'a>(items: &[Node<'a>], i: usize) -> (Option<Node<'a>>, Option<Node<'a>>) {
+    (i.checked_sub(1).and_then(|p| items.get(p)).copied(), items.get(i + 1).copied())
 }
 
 impl<'a> Imp<'a, '_, '_> {
@@ -445,12 +545,21 @@ impl<'a> Imp<'a, '_, '_> {
         let media = child(def, "media");
         for (kind, tag) in [(TrackKind::Video, "video"), (TrackKind::Audio, "audio")] {
             let Some(m) = media.and_then(|m| child(m, tag)) else { continue };
-            for (ti, tn) in children(m, "track").enumerate() {
+            let mut nodes = children(m, "track").peekable();
+            let mut ti = 0;
+            while let Some(tn) = nodes.next() {
+                if kind == TrackKind::Audio
+                    && let Some(halves) = nodes.peek().and_then(|next| right_halves(tn, *next, &self.files))
+                {
+                    self.right_halves.extend(halves);
+                    nodes.next();
+                }
                 if !self.b.ensure_tracks(&mut seq, kind, ti + 1) {
                     self.report.warn_limited(self.report_limit, format!("FCP7 {kind:?} tracks beyond {MAX_IMPORTED_TRACKS} were skipped"));
                     break;
                 }
                 self.track(&mut seq, id, kind, ti, tn, TrackFormat { rate, frame: (w, h) });
+                ti += 1;
             }
         }
         if seq.video_tracks.is_empty() {
@@ -481,9 +590,7 @@ impl<'a> Imp<'a, '_, '_> {
         for (i, &c) in items.iter().enumerate() {
             match c.name() {
                 "clipitem" | "generatoritem" => {
-                    // The track's elements on either side: a transition there defines a -1 edge.
-                    let beside = (i.checked_sub(1).and_then(|p| items.get(p)).copied(), items.get(i + 1).copied());
-                    if let Some((ti_item, refs)) = self.clip_item(c, beside, kind, rate, frame) {
+                    if let Some((ti_item, refs)) = self.clip_item(c, beside(&items, i), kind, rate, frame) {
                         let clip = ti_item.id;
                         let t = &mut seq.tracks_mut(kind)[ti];
                         if t.items.iter().any(|o| o.start < ti_item.end() && ti_item.start < o.end()) {
@@ -501,6 +608,9 @@ impl<'a> Imp<'a, '_, '_> {
                         }
                         // Only placed clips can be link targets.
                         self.xml_clip_ids.insert((seq_id, node_key(c)), clip);
+                        if let Some(right) = self.right_halves.get(&c.id()) {
+                            self.xml_clip_ids.insert((seq_id, node_key(*right)), clip);
+                        }
                         if !refs.is_empty() {
                             self.links.push(PendingLink { seq: seq_id, kind, track: ti, clip, refs });
                         }
@@ -529,29 +639,7 @@ impl<'a> Imp<'a, '_, '_> {
         let rate = read_rate(c).unwrap_or(seq_rate);
         let item = self.clip_media(c, kind, seq_rate, frame, &name)?;
 
-        // A clip edge under a transition is written as -1: the neighbouring `transitionitem`
-        // defines it (Premiere and Resolve both write it so, filmcraft#1687). The clip's visible
-        // edge is the transition's cut, and `in` / `out` are the source at the transition's start,
-        // so the source moves up by the handle before the cut. `in_shift` is that handle and
-        // `out_shift` the one after a transition-defined end, in sequence frames.
-        let (start, end, in_shift, out_shift) = {
-            let mut start = child_i64(c, "start").unwrap_or(-1);
-            let mut end = child_i64(c, "end").unwrap_or(-1);
-            let (mut head, mut tail) = (0, 0);
-            if start < 0
-                && let Some((cut, t_start, _)) = beside.0.filter(|t| t.has_tag_name("transitionitem")).and_then(transition_cut)
-            {
-                start = cut;
-                head = cut - t_start;
-            }
-            if end < 0
-                && let Some((cut, _, t_end)) = beside.1.filter(|t| t.has_tag_name("transitionitem")).and_then(transition_cut)
-            {
-                end = cut;
-                tail = t_end - cut;
-            }
-            (start, end, head, tail)
-        };
+        let (start, end, in_shift, out_shift) = clip_edges(c, beside);
         let in_f = child_i64(c, "in").unwrap_or(0);
         let out_f = child_i64(c, "out").unwrap_or(in_f);
         let src_in = child_i64(c, "pproTicksIn").map(Tick).unwrap_or_else(|| rate.tick_of(in_f));
@@ -638,7 +726,8 @@ impl<'a> Imp<'a, '_, '_> {
         for f in c.children().filter(|x| x.has_tag_name("filter")) {
             self.filter(&mut ti, f, rate, frame, src_frame);
         }
-        let refs: Vec<String> = children(c, "link").filter_map(|l| child_text(l, "linkclipref")).map(str::to_string).collect();
+        let halves = std::iter::once(c).chain(self.right_halves.get(&c.id()).copied());
+        let refs: Vec<String> = halves.flat_map(|h| children(h, "link")).filter_map(|l| child_text(l, "linkclipref")).map(str::to_string).collect();
         Some((ti, refs))
     }
 
@@ -733,8 +822,9 @@ impl<'a> Imp<'a, '_, '_> {
         // `sourcetrack/trackindex` (1-based) picks the source channel of a mono track split off a multichannel file (filmcraft#463).
         // Index 1 is also what a stereo clip on a stereo track carries, so it means channel 0 only when another clip
         // item of the same file in this sequence uses a higher index (the file is split); otherwise it keeps the
-        // default (empty) channel mapping.
+        // default (empty) channel mapping. So does a stereo clip read from its two halves.
         if kind == TrackKind::Audio
+            && !self.right_halves.contains_key(&c.id())
             && let Some(idx) = audio_track_index(c)
             && (idx > 1 || (idx == 1 && self.clip_seq_file(c).is_some_and(|k| self.split_files.contains(&k))))
             && let Ok(ch) = u16::try_from(idx - 1)
@@ -1015,6 +1105,14 @@ fn read_markers(n: Node, rate: FrameRate, b: &mut Builder) -> Vec<Marker> {
 // Export
 // ---------------------------------------------------------------------------------------------
 
+/// One of the two tracks, and clip items, that stereo sound is written as; the value is its channel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Half {
+    /// Also the only one of what is not stereo.
+    Left = 0,
+    Right = 1,
+}
+
 struct Exp<'a, 'r> {
     p: &'a Project,
     opts: &'a ExportOptions<'a>,
@@ -1099,14 +1197,22 @@ impl Exp<'_, '_> {
         self.w.text("label2", it.label.name());
         self.w.close();
         self.w.open("media", &[]);
-        // Link table: ClipId -> (xml id, kind, track index, clip index).
-        let mut clip_xml: HashMap<ClipId, (String, TrackKind, usize, usize)> = HashMap::new();
+        // Link table: ClipId -> (xml id, kind, track index, clip index) of its clip item, or of both halves of a stereo clip.
+        let mut clip_xml: HashMap<ClipId, Vec<(String, TrackKind, usize, usize)>> = HashMap::new();
         for kind in [TrackKind::Video, TrackKind::Audio] {
-            for (ti, t) in seq.tracks(kind).iter().enumerate() {
-                for (ci, c) in t.items.iter().enumerate() {
-                    let xid = format!("clipitem-{}", self.next_clip);
-                    self.next_clip += 1;
-                    clip_xml.insert(c.id, (xid, kind, ti + 1, ci + 1));
+            let mut ti = 0;
+            for t in seq.tracks(kind) {
+                for half in self.halves(t) {
+                    ti += 1;
+                    let mut ci = 0;
+                    for c in &t.items {
+                        if *half == Half::Left || self.is_stereo(c, kind) {
+                            ci += 1;
+                            let xid = format!("clipitem-{}", self.next_clip);
+                            self.next_clip += 1;
+                            clip_xml.entry(c.id).or_default().push((xid, kind, ti, ci));
+                        }
+                    }
                 }
             }
         }
@@ -1118,10 +1224,17 @@ impl Exp<'_, '_> {
                 }
             }
         }
-        // Each clip lists every member of its group, so a group of n clips writes n * n links.
-        if let Some(n) = link_members.values().map(Vec::len).filter(|&n| n > MAX_LINK_MEMBERS).max() {
+        // Each clip item lists every member of its group, so a group of n clip items writes n * n links.
+        let written = |id: &ClipId| clip_xml.get(id).map_or(0, Vec::len);
+        if let Some(n) = link_members.values().map(|m| m.iter().map(written).sum::<usize>()).filter(|&n| n > MAX_LINK_MEMBERS).max() {
             self.report.warn_limited(self.report_limit, format!("a link group of {n} clips was exported with its first {MAX_LINK_MEMBERS} members"));
-            link_members.values_mut().for_each(|m| m.truncate(MAX_LINK_MEMBERS));
+            for m in link_members.values_mut() {
+                let mut total = 0;
+                m.retain(|id| {
+                    total += written(id);
+                    total <= MAX_LINK_MEMBERS
+                });
+            }
         }
         if seq.all_tracks().any(|t| t.items.iter().any(|i| i.group.is_some())) {
             self.report.info_limited(self.report_limit, "clip groups have no FCP7 XML equivalent and were not exported");
@@ -1145,30 +1258,51 @@ impl Exp<'_, '_> {
             self.w.close();
             self.w.close();
             for t in seq.tracks(kind) {
-                self.w.open("track", &[]);
-                // Clip and transition items in time order.
-                let mut order: Vec<(Tick, u8, usize)> = t.items.iter().enumerate().map(|(i, c)| (c.start, 1, i)).collect();
-                order.extend(t.transitions.iter().enumerate().map(|(i, tr)| (tr.start, 0, i)));
-                order.sort();
-                for (_, k, i) in order {
-                    if k == 1 {
-                        let c = &t.items[i];
-                        let links: Vec<(String, TrackKind, usize, usize)> = c
-                            .link
-                            .and_then(|l| link_members.get(&l))
-                            // a clip cut from an over-large group stays unlinked, or its links would restore a larger group on import
-                            .filter(|m| m.contains(&c.id))
-                            .map(|m| m.iter().filter_map(|id| clip_xml.get(id).cloned()).collect())
-                            .unwrap_or_default();
-                        let xid = clip_xml[&c.id].0.clone();
-                        self.write_clip(c, kind, seq, &xid, &links);
-                    } else {
-                        self.write_transition(&t.transitions[i], kind, rate, t);
+                let halves = self.halves(t);
+                for half in halves {
+                    let index = if *half == Half::Left { "0" } else { "1" };
+                    let pair = [("currentExplodedTrackIndex", index), ("totalExplodedTrackCount", "2"), ("premiereTrackType", "Stereo")];
+                    self.w.open("track", if halves.len() == 2 { &pair } else { &[] });
+                    // Clip and transition items in time order.
+                    let mut order: Vec<(Tick, u8, usize)> = t.items.iter().enumerate().map(|(i, c)| (c.start, 1, i)).collect();
+                    order.extend(t.transitions.iter().enumerate().map(|(i, tr)| (tr.start, 0, i)));
+                    order.sort();
+                    for (_, k, i) in order {
+                        if k == 1 {
+                            let c = &t.items[i];
+                            // the right half of a track has no item for a clip that is not stereo
+                            let Some((xid, ..)) = clip_xml.get(&c.id).and_then(|x| x.get(*half as usize)) else { continue };
+                            let links: Vec<(String, TrackKind, usize, usize)> = c
+                                .link
+                                .and_then(|l| link_members.get(&l))
+                                // a clip cut from an over-large group stays unlinked, or its links would restore a larger group on import
+                                .filter(|m| m.contains(&c.id))
+                                .map(|m| m.iter().filter_map(|id| clip_xml.get(id)).flatten().cloned().collect())
+                                .unwrap_or_default();
+                            self.write_clip(c, kind, seq, xid, &links, self.is_stereo(c, kind).then_some(*half));
+                            continue;
+                        }
+                        let tr = &t.transitions[i];
+                        if *half == Half::Right {
+                            let is_here = |id: &ClipId| written(id) == 2;
+                            let mut sides = [tr.from, tr.to].into_iter().flatten();
+                            if !sides.clone().any(|id| is_here(&id)) {
+                                continue;
+                            }
+                            if !sides.all(|id| is_here(&id)) {
+                                self.report.warn_limited(
+                                    self.report_limit,
+                                    "a transition between a stereo and a one-channel clip was exported for the left channel only",
+                                );
+                                continue;
+                            }
+                        }
+                        self.write_transition(tr, kind, rate, t);
                     }
+                    self.w.text("enabled", bool_str(t.enabled));
+                    self.w.text("locked", bool_str(t.locked));
+                    self.w.close();
                 }
-                self.w.text("enabled", bool_str(t.enabled));
-                self.w.text("locked", bool_str(t.locked));
-                self.w.close();
             }
             self.w.close();
         }
@@ -1179,7 +1313,22 @@ impl Exp<'_, '_> {
         self.written_seqs.insert(id);
     }
 
-    fn write_transition(&mut self, tr: &Transition, kind: TrackKind, rate: FrameRate, t: &crate::interchange::Track) {
+    /// Whether an audio clip plays both channels of a stereo file. Premiere reads one clip item as one channel, so such a
+    /// clip is written as two (filmcraft#6730).
+    fn is_stereo(&self, c: &TrackItem, kind: TrackKind) -> bool {
+        let base = base_item(self.p, c.item);
+        kind == TrackKind::Audio
+            && matches!(c.source_channels[..], [] | [0, 1])
+            && crate::build::generator_of(self.p, base).is_none()
+            && item_media(self.p, base).and_then(|m| m.info.audio()).is_some_and(|a| a.channels == 2)
+    }
+
+    /// The tracks a track is written as: a pair when it has a stereo clip.
+    fn halves(&self, t: &Track) -> &'static [Half] {
+        if t.items.iter().any(|c| self.is_stereo(c, t.kind)) { &[Half::Left, Half::Right] } else { &[Half::Left] }
+    }
+
+    fn write_transition(&mut self, tr: &Transition, kind: TrackKind, rate: FrameRate, t: &Track) {
         if !on_frame(rate, tr.start) || !on_frame(rate, tr.duration) {
             self.report.warn_limited(self.report_limit, "sub-frame transition positions were rounded to frames");
         }
@@ -1264,7 +1413,16 @@ impl Exp<'_, '_> {
         }
     }
 
-    fn write_clip(&mut self, c: &TrackItem, kind: TrackKind, seq: &Sequence, xid: &str, links: &[(String, TrackKind, usize, usize)]) {
+    /// Write a clip item; `half` is the channel it plays when it is one half of a stereo clip.
+    fn write_clip(
+        &mut self,
+        c: &TrackItem,
+        kind: TrackKind,
+        seq: &Sequence,
+        xid: &str,
+        links: &[(String, TrackKind, usize, usize)],
+        half: Option<Half>,
+    ) {
         let rate = seq.settings.frame_rate;
         if !on_frame(rate, c.start) || !on_frame(rate, c.duration) {
             self.report.warn_limited(self.report_limit, "sub-frame clip positions were rounded to frames");
@@ -1287,7 +1445,8 @@ impl Exp<'_, '_> {
         // it can come out a frame shorter or longer than `end - start` (filmcraft#340), so derive it from them.
         let out_f =
             if hold.is_some() || c.speed.abs() == 1.0 { in_f.saturating_add(end_f.saturating_sub(start_f)) } else { frames_round(rate, src_out) };
-        self.w.open(tag, &[("id", xid)]);
+        let attrs = [("id", xid), ("premiereChannelType", "stereo")];
+        self.w.open(tag, if half.is_some() { &attrs } else { &attrs[..1] });
         if generator.is_none() && !is_seq {
             let mid = self.master_id(base);
             self.w.text("masterclipid", mid);
@@ -1313,7 +1472,8 @@ impl Exp<'_, '_> {
         if kind == TrackKind::Audio {
             self.w.open("sourcetrack", &[]);
             self.w.text("mediatype", "audio");
-            self.w.text("trackindex", c.source_channels.first().map_or(1, |ch| u32::from(*ch).saturating_add(1)));
+            let channel = half.map_or_else(|| c.source_channels.first().map_or(0, |ch| u32::from(*ch)), |h| h as u32);
+            self.w.text("trackindex", channel.saturating_add(1));
             self.w.close();
         }
         if let Some(blend) = param(c, "opacity", "blend").and_then(|p| p.value.as_f64()).map(|v| v as u32).filter(|v| *v != 0) {

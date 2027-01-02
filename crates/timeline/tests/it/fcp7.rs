@@ -764,6 +764,223 @@ fn centred_mono_breakout_round_trips_centred() {
     assert_eq!(balances(&imp), vec![0.0, 0.0], "{xml}");
 }
 
+/// The Premiere stereo tracks of an exported document: `currentExplodedTrackIndex` and the track's XML.
+fn stereo_tracks(xml: &str) -> Vec<(&str, &str)> {
+    xml.split("<track ")
+        .skip(1)
+        .map(|t| {
+            let (attrs, body) = t.split_once('>').unwrap();
+            assert!(attrs.contains(r#"premiereTrackType="Stereo""#) && attrs.contains(r#"totalExplodedTrackCount="2""#), "{attrs}");
+            let index = attrs.split(r#"currentExplodedTrackIndex=""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
+            (index, body.split("</track>").next().unwrap())
+        })
+        .collect()
+}
+
+/// The text of every `<name>` in `xml`.
+fn texts<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    xml.split(&format!("<{name}>")).skip(1).map(|r| r.split('<').next().unwrap()).collect()
+}
+
+/// The `sourcetrack/trackindex` of every clip item in `xml`.
+fn source_tracks(xml: &str) -> Vec<&str> {
+    xml.split("<sourcetrack>").skip(1).map(|r| texts(r, "trackindex")[0]).collect()
+}
+
+/// A stereo clip linked to its picture on A1, and the right channel alone of the same file on A2 (linked to a second picture).
+fn stereo_project() -> (Project, ItemId) {
+    let r = FrameRate::FPS_23_976;
+    let mut p = Project::new("P");
+    let a = media(&mut p, "/m/a.mov", true, true, r);
+    let s = sequence(&mut p, "t", r, false);
+    let v1 = clip(&mut p, s, TrackKind::Video, 0, a, 0..24, 0);
+    let a1 = clip(&mut p, s, TrackKind::Audio, 0, a, 0..24, 0);
+    let v2 = clip(&mut p, s, TrackKind::Video, 0, a, 24..48, 48);
+    let a2 = clip(&mut p, s, TrackKind::Audio, 1, a, 24..48, 48);
+    link(&mut p, s, &[v1, a1]);
+    link(&mut p, s, &[v2, a2]);
+    p.sequence_mut(s).unwrap().find_item_mut(a2).unwrap().1.source_channels = vec![1];
+    (p, s)
+}
+
+/// filmcraft#6730: a stereo clip was written as one clip item with `trackindex` 1 on a plain track, which Premiere
+/// Pro reads as the left channel alone. Its own layout is a pair of tracks, one for each channel.
+#[trial]
+fn a_stereo_clip_is_written_as_a_pair_of_tracks_one_for_each_channel() {
+    let (p, s) = stereo_project();
+    let (xml, _) = fcp7_export(&p, s, &xopts());
+    let tracks = stereo_tracks(&xml);
+    assert_eq!(tracks.iter().map(|(index, body)| (*index, source_tracks(body))).collect::<Vec<_>>(), [("0", vec!["1"]), ("1", vec!["2"])], "{xml}");
+    for (_, body) in &tracks {
+        assert!(body.contains(r#"premiereChannelType="stereo""#), "{body}");
+    }
+    assert_eq!(clip_spans(tracks[0].1), clip_spans(tracks[1].1));
+    // the one-channel clip stays a single clip item on a plain track
+    assert_eq!(source_tracks(&xml), ["1", "2", "2"], "{xml}");
+}
+
+/// The second track of a pair moves the tracks below it down, and both halves belong to the clip's link group.
+#[trial]
+fn links_point_at_both_halves_of_a_stereo_clip_and_past_them() {
+    let (p, s) = stereo_project();
+    let (xml, _) = fcp7_export(&p, s, &xopts());
+    let link_targets = |clip: &str| -> Vec<(String, String, String, String)> {
+        clip.split("<link>")
+            .skip(1)
+            .map(|l| {
+                let t = |name: &str| texts(l, name)[0].to_string();
+                (t("linkclipref"), t("mediatype"), t("trackindex"), t("clipindex"))
+            })
+            .collect()
+    };
+    // where every clip item really is, by its id
+    let mut places = std::collections::HashMap::new();
+    // files are defined where they are first used, in the video tracks, so the last sample rate is the sequence's own
+    let audio_at = xml.rfind("<samplerate>").unwrap();
+    let mut groups = Vec::new();
+    for (kind, part) in [("video", &xml[..audio_at]), ("audio", &xml[audio_at..])] {
+        for (ti, track) in part.replace("<track ", "<track>").split("<track>").skip(1).enumerate() {
+            for (ci, item) in track.split("<clipitem id=\"").skip(1).enumerate() {
+                let id = item.split('"').next().unwrap().to_string();
+                let place = (id.clone(), kind.to_string(), (ti + 1).to_string(), (ci + 1).to_string());
+                assert!(places.insert(id, place).is_none(), "two clip items share an id: {xml}");
+                groups.push(link_targets(item));
+            }
+        }
+    }
+    assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), [3, 2, 3, 3, 2], "{xml}");
+    for target in groups.iter().flatten() {
+        assert_eq!(places.get(&target.0), Some(target), "{xml}");
+    }
+}
+
+/// The pair is one stereo clip again when it is read, beside a one-channel clip of the same file.
+#[trial]
+fn a_stereo_clip_round_trips_as_one_clip() {
+    let (mut p, s) = stereo_project();
+    let a1 = p.sequence(s).unwrap().tracks(TrackKind::Audio)[0].items[0].id;
+    let level = Param::new(ParamValue::Float(-6.0));
+    p.sequence_mut(s).unwrap().find_item_mut(a1).unwrap().1.effect_mut("volume").unwrap().params.insert("level".into(), level);
+    let (imp, xml, rep) = fcp7_roundtrip(&p, s, &xopts());
+    assert!(!rep.has_warnings(), "{rep}");
+    let si = only_seq(&imp);
+    assert_eq!(structure(&imp.project, si, TrackKind::Audio), structure(&p, s, TrackKind::Audio), "{xml}");
+    assert_eq!(links(&imp.project, si), links(&p, s), "{xml}");
+    let audio = imp.project.sequence(si).unwrap().tracks(TrackKind::Audio);
+    assert!(audio[0].items[0].source_channels.is_empty(), "{:?}", audio[0].items[0].source_channels);
+    assert_eq!(audio[1].items[0].source_channels, vec![1u16]);
+    assert_eq!(balances(&imp)[0], 0.0);
+}
+
+/// Stereo and one-channel clips on one track: only the stereo clips, and the transitions between them, are on the right channel's track.
+#[trial]
+fn a_track_of_stereo_and_mono_clips_round_trips() {
+    let r = FrameRate::FPS_23_976;
+    let mut p = Project::new("P");
+    let a = media(&mut p, "/m/a.wav", false, true, r);
+    let s = sequence(&mut p, "t", r, false);
+    let mono = clip(&mut p, s, TrackKind::Audio, 0, a, 0..24, 100);
+    let one = clip(&mut p, s, TrackKind::Audio, 0, a, 24..48, 200);
+    let two = clip(&mut p, s, TrackKind::Audio, 0, a, 48..72, 300);
+    p.sequence_mut(s).unwrap().find_item_mut(mono).unwrap().1.source_channels = vec![0];
+    transition(&mut p, s, (TrackKind::Audio, 0), "constant_power", (Some(one), Some(two)), 44..52, TransitionAlign::CenterAtCut);
+    p.sequence_mut(s).unwrap().audio_tracks[0].locked = true;
+    let (imp, xml, _) = fcp7_roundtrip(&p, s, &xopts());
+    let tracks = stereo_tracks(&xml);
+    assert_eq!(tracks.iter().map(|(_, body)| source_tracks(body)).collect::<Vec<_>>(), [vec!["1", "1", "1"], vec!["2", "2"]], "{xml}");
+    assert!(tracks.iter().all(|(_, body)| body.contains("<transitionitem>") && body.contains("<locked>TRUE</locked>")), "{xml}");
+    let si = only_seq(&imp);
+    assert_eq!(structure(&imp.project, si, TrackKind::Audio), structure(&p, s, TrackKind::Audio), "{xml}");
+    let items = &imp.project.sequence(si).unwrap().tracks(TrackKind::Audio)[0].items;
+    assert_eq!(items.iter().map(|i| i.source_channels.clone()).collect::<Vec<_>>(), [vec![0u16], vec![], vec![]]);
+}
+
+/// A transition from a stereo clip to a one-channel clip has only one of them on the right channel's track, so it is left out there and reported.
+#[trial]
+fn a_transition_between_a_stereo_and_a_mono_clip_is_reported() {
+    let r = FrameRate::FPS_23_976;
+    let mut p = Project::new("P");
+    let a = media(&mut p, "/m/a.wav", false, true, r);
+    let s = sequence(&mut p, "t", r, false);
+    let stereo = clip(&mut p, s, TrackKind::Audio, 0, a, 0..24, 100);
+    let mono = clip(&mut p, s, TrackKind::Audio, 0, a, 24..48, 200);
+    p.sequence_mut(s).unwrap().find_item_mut(mono).unwrap().1.source_channels = vec![0];
+    transition(&mut p, s, (TrackKind::Audio, 0), "constant_power", (Some(stereo), Some(mono)), 20..28, TransitionAlign::CenterAtCut);
+    let (xml, rep) = fcp7_export(&p, s, &xopts());
+    assert_eq!(stereo_tracks(&xml).iter().map(|(_, body)| body.contains("<transitionitem>")).collect::<Vec<_>>(), [true, false], "{xml}");
+    assert!(rep.mentions("transition between a stereo and a one-channel clip"), "{rep}");
+    let (imp, _) = fcp7_import(&xml, None);
+    assert_eq!(structure(&imp.project, only_seq(&imp), TrackKind::Audio), structure(&p, s, TrackKind::Audio), "{xml}");
+}
+
+/// The halves of a stereo clip that were changed one by one stay two clips: as one clip, a side would lose its own pan.
+#[trial]
+fn stereo_halves_with_different_filters_stay_two_clips() {
+    let pan = r#"<filter><effect><name>Audio Pan</name><effectid>audiopan</effectid><effectcategory>audiopan</effectcategory><effecttype>audiopan</effecttype><mediatype>audio</mediatype>
+      <parameter><parameterid>pan</parameterid><name>Pan</name><valuemin>-1</valuemin><valuemax>1</valuemax><value>0</value></parameter></effect></filter>"#;
+    let doc = |pan: &str| split_stereo_doc(pan).replace("<clipitem ", r#"<clipitem premiereChannelType="stereo" "#);
+    assert_eq!(balances(&fcp7_import(&doc(pan), None).0), vec![0.0, 100.0]);
+    assert_eq!(balances(&fcp7_import(&doc(""), None).0), vec![0.0]);
+}
+
+/// Halves that do not play the two channels of one stereo source at one place stay two clips, each with its own channel: as one
+/// clip, a side would be lost or moved, or every channel of a multichannel file would play.
+#[trial]
+fn halves_that_are_not_one_stereo_source_stay_two_clips() {
+    let pair = split_stereo_doc("").replace("<clipitem ", r#"<clipitem premiereChannelType="stereo" "#);
+    let channels = |doc: &str| -> Vec<Vec<u16>> {
+        let (imp, _) = fcp7_import(doc, None);
+        let id = imp.sequences.iter().copied().find(|s| imp.project.item(*s).is_some_and(|i| i.name == "S")).unwrap();
+        imp.project.sequence(id).unwrap().tracks(TrackKind::Audio).iter().flat_map(|t| &t.items).map(|c| c.source_channels.clone()).collect()
+    };
+    assert_eq!(channels(&pair), [Vec::<u16>::new()], "the plain pair is one clip");
+
+    let six = pair.replace("<channelcount>2<", "<channelcount>6<");
+    assert_eq!(channels(&six), [[0], [1]], "a multichannel file");
+
+    let (left, right) = pair.split_once(r#"<track currentExplodedTrackIndex="1""#).unwrap();
+    let join = |left: &str, right: &str| format!(r#"{left}<track currentExplodedTrackIndex="1"{right}"#);
+    let ticks = |t: i64| format!("<out>48</out><pproTicksIn>{t}</pproTicksIn>");
+    let moved = join(&left.replace("<out>48</out>", &ticks(0)), &right.replace("<out>48</out>", &ticks(1_000_000)));
+    assert_eq!(channels(&moved), [[0], [1]], "a source offset of less than a frame");
+    let rated = join(left, &right.replace(RATE, "<rate><timebase>25</timebase><ntsc>FALSE</ntsc></rate>"));
+    assert_eq!(channels(&rated), [[0], [1]], "a clip rate of its own");
+    let named = join(left, &right.replace("<name>sfx</name>", "<name>sfx right</name>"));
+    assert_eq!(channels(&named), [[0], [1]], "a name of its own");
+    let label = |name: &str| format!("<labels><label2>{name}</label2></labels><sourcetrack>");
+    let labelled = join(&left.replace("<sourcetrack>", &label("Iris")), &right.replace("<sourcetrack>", &label("Caribbean")));
+    assert_eq!(channels(&labelled), [[0], [1]], "a label of its own");
+    // a start of -1 is where the transition before the clip puts it
+    let open = |half: &str| half.replace("<start>0</start>", "<start>-1</start>");
+    let faded = |half: &str| open(half).replacen("<clipitem ", &format!("{}<clipitem ", dissolve(0)), 1);
+    assert_eq!(channels(&join(&faded(left), &faded(right))), [Vec::<u16>::new()], "the same transition before both is one clip");
+    assert_eq!(channels(&join(&faded(left), &open(right))), [[0], [1]], "a transition that moves the left half alone");
+
+    let nest =
+        |id: &str| format!(r#"<sequence id="{id}"><name>{id}</name><duration>48</duration>{RATE}<media><audio><track/></audio></media></sequence>"#);
+    let (before, file) = left.split_once("<file ").unwrap();
+    let after = file.split_once("</file>").unwrap().1;
+    let nested = join(&format!("{before}{}{after}", nest("nest-a")), &right.replace(r#"<file id="file-1"/>"#, &nest("nest-b")));
+    assert_eq!(channels(&nested).len(), 2, "two nested sequences");
+}
+
+/// A link that only the right half declares still ties the stereo clip to its picture.
+#[trial]
+fn a_link_of_the_right_half_alone_is_kept() {
+    let link = "<link><linkclipref>clipitem-9</linkclipref></link>";
+    let video = format!(
+        r#"<media><video><track><clipitem id="clipitem-9"><name>pic</name>{RATE}<start>0</start><end>48</end><in>0</in><out>48</out>
+    <file id="file-9"><name>pic.mov</name><pathurl>file://localhost/media/pic.mov</pathurl>{RATE}<duration>48</duration><media><video/></media></file></clipitem></track></video><audio>"#
+    );
+    let doc = split_stereo_doc("").replace("<clipitem ", r#"<clipitem premiereChannelType="stereo" "#).replacen("<media><audio>", &video, 1);
+    let doc = doc.replace("<trackindex>2</trackindex></sourcetrack>", &format!("<trackindex>2</trackindex></sourcetrack>{link}"));
+    let (imp, _) = fcp7_import(&doc, None);
+    let seq = imp.project.sequence(only_seq(&imp)).unwrap();
+    let (picture, sound) = (&seq.tracks(TrackKind::Video)[0].items[0], &seq.tracks(TrackKind::Audio)[0].items);
+    assert_eq!(sound.len(), 1, "the pair is one clip");
+    assert!(picture.link.is_some() && picture.link == sound[0].link, "{:?} {:?}", picture.link, sound[0].link);
+}
+
 /// A `timebase` near `i64::MAX` made a rate of ~9e18 per second: with `ntsc` the importer multiplied it by
 /// 1000 (overflow), without it the export overflowed adding 1 to a clamped frame index. The timebase is
 /// limited instead, and the document imports and exports.
