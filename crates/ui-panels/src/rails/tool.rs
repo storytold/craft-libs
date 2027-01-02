@@ -153,10 +153,11 @@ pub struct ToolRailOutput<T> {
     pub settings: Option<T>,
     /// The Edit Toolbar button's response while the rail shows it: the drawer takes it as its opener
     /// ([`ToolbarDrawer::opened_by`](crate::rails::ToolbarDrawer::opened_by)). While the rail shows the Extra Tools
-    /// slot in its place this is `None`.
+    /// slot in its place this is `None`. In a measuring run it reports no click.
     pub edit_toolbar: Option<Response>,
     /// A click, Enter or Space ran the Edit Toolbar button: the host opens the drawer. The release that ends a hold on
-    /// the button, which opens its flyout, is no click, though the response reports one.
+    /// the button, which opens its flyout, is no click, though the response reports one. A measuring run reports none,
+    /// so a host in a parent that measures its content before it shows it sees each click once.
     pub edit_toolbar_clicked: bool,
     /// The Edit Toolbar row of the Extra Tools slot's flyout ran: the host opens the drawer, as for a click on the
     /// Edit Toolbar button.
