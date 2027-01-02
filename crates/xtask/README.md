@@ -708,3 +708,9 @@ No app uses this crate yet.
 
 Maintainers: the craft-libs maintainers, until a responsible maintainer or team is agreed in the
 review of this crate's first pull request.
+
+## Cross-application compatibility
+
+Use the optional `craft-compat` binary to compare a consumer package against its committed
+pins and a candidate library tree. See the [compatibility recipe](../../docs/compatibility-recipe.md)
+for the command, report fields, and cleanup steps.
