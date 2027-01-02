@@ -17,6 +17,54 @@ thread_local! {
     /// How deep `Document::scan_for` is nested on this thread, and how many indirect `/Length`
     /// values the outermost scan and those inside it have resolved ([`ScanLengths`]).
     static SCAN_LENGTHS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+    /// Streams the loads running on this thread found with damaged AES data ([`DamageFrame`]): how
+    /// many frames are open, and the object numbers found, innermost frame's last.
+    static DAMAGED: std::cell::RefCell<(u32, Vec<u32>)> = const { std::cell::RefCell::new((0, Vec::new())) };
+}
+
+/// Holds what a load finds about damaged AES data until the load is done
+/// (`Document::note_damaged_ciphertext`): what a clone read through its own edits (an edited
+/// `/Length`) is that clone's, not the file's, and the record is shared with every clone. Dropped
+/// without [`DamageFrame::finish`] (a load that failed), it records nothing.
+pub(super) struct DamageFrame {
+    start: usize,
+}
+
+impl DamageFrame {
+    pub(super) fn enter() -> Self {
+        DAMAGED.with(|d| {
+            let (depth, found) = &mut *d.borrow_mut();
+            *depth = depth.saturating_add(1);
+            Self { start: found.len() }
+        })
+    }
+
+    /// The streams found inside this frame, for the caller to record when the load read no edits.
+    pub(super) fn finish(self) -> Vec<u32> {
+        DAMAGED.with(|d| d.borrow_mut().1.split_off(self.start))
+    }
+
+    /// Hold `num` for the innermost open frame; false when none is open.
+    pub(super) fn hold(num: u32) -> bool {
+        DAMAGED.with(|d| {
+            let (depth, found) = &mut *d.borrow_mut();
+            if *depth == 0 {
+                return false;
+            }
+            found.push(num);
+            true
+        })
+    }
+}
+
+impl Drop for DamageFrame {
+    fn drop(&mut self) {
+        DAMAGED.with(|d| {
+            let (depth, found) = &mut *d.borrow_mut();
+            *depth = depth.saturating_sub(1);
+            found.truncate(self.start);
+        });
+    }
 }
 
 /// The indirect `/Length` values a scan of the file for an object may resolve, shared with the

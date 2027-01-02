@@ -26,13 +26,18 @@ fn fixture(algorithm: Algorithm, auth_event: &str) -> Vec<u8> {
 /// [`fixture`], the attachment naming `/StdCF` in a `/Crypt` filter of its own when `named`, with
 /// no `/EFF` (ISO 32000-2 §7.4.10).
 fn fixture_with(algorithm: Algorithm, auth_event: &str, named: bool) -> Vec<u8> {
-    build(algorithm, auth_event, named, true)
+    build(algorithm, auth_event, named, true, |cipher| cipher)
 }
 
 /// [`fixture`] with `/AuthEvent /EFOpen`, its attachment without `/Type /EmbeddedFile` unless
 /// `typed`: the entry is optional (ISO 32000-2 Table 44).
 fn fixture_typed(algorithm: Algorithm, typed: bool) -> Vec<u8> {
-    build(algorithm, "EFOpen", false, typed)
+    build(algorithm, "EFOpen", false, typed, |cipher| cipher)
+}
+
+/// [`fixture_with`], the attachment's encrypted data stored as `store` leaves it.
+fn fixture_stored(algorithm: Algorithm, auth_event: &str, named: bool, store: impl Fn(Vec<u8>) -> Vec<u8>) -> Vec<u8> {
+    build(algorithm, auth_event, named, true, store)
 }
 
 const ID0: [u8; 16] = [7; 16];
@@ -44,12 +49,12 @@ fn handler(algorithm: Algorithm) -> craft_pdf::crypt::SecurityHandler {
     craft_pdf::crypt::create(&params, &ID0).unwrap()
 }
 
-fn build(algorithm: Algorithm, auth_event: &str, named: bool, typed: bool) -> Vec<u8> {
+fn build(algorithm: Algorithm, auth_event: &str, named: bool, typed: bool, store: impl Fn(Vec<u8>) -> Vec<u8>) -> Vec<u8> {
     let id0 = ID0;
     let handler = handler(algorithm);
     let d = handler.dict();
     let kind = if named { StreamKind::Named(b"StdCF") } else { StreamKind::EmbeddedFile };
-    let cipher = handler.encrypt_stream(EMBEDDED.num, 0, ATTACHED, kind);
+    let cipher = store(handler.encrypt_stream(EMBEDDED.num, 0, ATTACHED, kind));
     let (eff, crypt) = if named { ("", " /Filter [/Crypt] /DecodeParms [<< /Name /StdCF >>]") } else { (" /EFF /StdCF", "") };
     let (version, cfm, r6) = match algorithm {
         Algorithm::Aes256 => ("/V 5 /R 6", "/AESV3 /Length 32", format!("/OE <{}> /UE <{}> /Perms <{}>", hex(&d.oe), hex(&d.ue), hex(&d.perms))),
@@ -238,7 +243,98 @@ fn the_password_given_later_unlocks_the_embedded_files() {
     let mut doc = Document::open(Arc::new(fixture(Algorithm::Aes256, "EFOpen"))).unwrap();
     let edited = stream(&doc, EMBEDDED);
     doc.set(EMBEDDED, Object::Stream(edited));
-    assert!(matches!(doc.unlock(PASSWORD), Err(CosError::Security(_))));
+    let Err(CosError::Security(refused)) = doc.unlock(PASSWORD) else { panic!("unlocked over an edit read as stored") };
+    // From the review of the EFOpen change: the refusal sends the reader to undo the edit, not
+    // to save it, since that save is refused as well.
+    assert!(write_incremental(&doc, &SaveOptions::default()).is_err(), "the edit can't be saved either");
+    assert!(refused.contains("undo") && !refused.contains("save or"), "{refused}");
+    assert!(doc.embedded_files_locked());
+}
+
+/// AES stream data is a 16-byte initialization vector followed by whole blocks (ISO 32000-2
+/// §7.6.3.2). Data cut short decrypts to its whole blocks only, so the document records it once the
+/// stream is read, for callers that need the data whole (an attachment saved as a file). Intact
+/// data, a stream not yet read and an edited stream are not recorded.
+#[test]
+fn aes_stream_data_cut_short_is_recorded_once_read() {
+    for algorithm in [Algorithm::Aes128, Algorithm::Aes256] {
+        let whole = Document::open_with_password(Arc::new(fixture(algorithm, "DocOpen")), Some(PASSWORD)).unwrap();
+        assert_eq!(stream(&whole, EMBEDDED).decoded().unwrap(), ATTACHED, "{algorithm:?}");
+        assert!(!whole.ciphertext_damaged(EMBEDDED), "{algorithm:?}");
+        for cut in [1, 17] {
+            let bytes = fixture_stored(algorithm, "DocOpen", false, |mut cipher| {
+                cipher.truncate(cipher.len() - cut);
+                cipher
+            });
+            let mut doc = Document::open_with_password(Arc::new(bytes), Some(PASSWORD)).unwrap();
+            assert!(!doc.ciphertext_damaged(EMBEDDED), "not read yet: {algorithm:?} {cut}");
+            let read = stream(&doc, EMBEDDED);
+            assert!(doc.ciphertext_damaged(EMBEDDED), "{algorithm:?} {cut}");
+            assert!(!doc.ciphertext_damaged(CONTENT), "a stream in the clear: {algorithm:?} {cut}");
+            doc.set(EMBEDDED, Object::Stream(read));
+            assert!(!doc.ciphertext_damaged(EMBEDDED), "an edit is the document's own: {algorithm:?} {cut}");
+        }
+    }
+}
+
+/// From the review of the AES change: a stream read through a damaged xref row is decrypted with
+/// its header's generation and recorded so, and the reference that reached it, by the row's
+/// generation, asks about the same stream. A generation nothing accepts still names nothing.
+#[test]
+fn damaged_aes_data_is_known_by_the_reference_that_read_it() {
+    let mut bytes = fixture_stored(Algorithm::Aes128, "DocOpen", false, |mut cipher| {
+        cipher.truncate(cipher.len() - 1);
+        cipher
+    });
+    let header = format!("\n{} 0 obj\n", EMBEDDED.num).into_bytes();
+    let at = bytes.windows(header.len()).position(|w| w == header.as_slice()).unwrap();
+    assert_eq!(bytes.windows(header.len()).filter(|w| *w == header.as_slice()).count(), 1);
+    // The header says generation 1, the xref row 0: the same length, so every offset stays.
+    bytes[at + header.len() - 6] = b'1';
+    let doc = Document::open_with_password(Arc::new(bytes), Some(PASSWORD)).unwrap();
+    let _ = stream(&doc, EMBEDDED);
+    assert!(doc.ciphertext_damaged(EMBEDDED), "asked by the row's generation");
+    assert!(doc.ciphertext_damaged(ObjRef { generation: 1, ..EMBEDDED }), "asked by the header's generation");
+    assert!(!doc.ciphertext_damaged(ObjRef { generation: 2, ..EMBEDDED }), "a generation nothing accepts");
+}
+
+/// From the review of the AES change: what a clone reads through its own edit, here a `/Length`
+/// given by reference and edited to take in the white space before `endstream`, is the clone's.
+/// The record of damaged data is shared with every clone, so that read doesn't go in it, and the
+/// document it was cloned from still reads its intact stream as intact.
+#[test]
+fn a_clones_edited_length_does_not_mark_the_stream_damaged() {
+    for algorithm in [Algorithm::Aes128, Algorithm::Aes256] {
+        let bytes = fixture_stored(algorithm, "DocOpen", false, |mut cipher| {
+            assert_eq!(cipher.len(), 48);
+            cipher.extend_from_slice(b"\n\n");
+            cipher
+        });
+        // Object 8, the `/Length` by reference, in an update appended to the file; the stream's
+        // dictionary rewritten in as many bytes, so every offset stays.
+        let patch = |bytes: Vec<u8>, from: &[u8], to: &[u8]| {
+            assert_eq!(from.len(), to.len());
+            let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+            [&bytes[..at], to, &bytes[at + from.len()..]].concat()
+        };
+        let mut bytes = patch(bytes, b"/Type /EmbeddedFile /Length 50 >>", b"/Type/EmbeddedFile/Length 8 0 R>>");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let prev = text.rsplit("startxref\n").next().unwrap().lines().next().unwrap().to_owned();
+        let trailer = text.rsplit("trailer\n").next().unwrap();
+        let trailer = trailer.get(..trailer.find(">>\nstartxref").unwrap()).unwrap().replace("/Size 8", "/Size 9");
+        let at = bytes.len();
+        bytes.extend_from_slice(b"8 0 obj\n48\nendobj\n");
+        let xref = bytes.len();
+        bytes.extend_from_slice(format!("xref\n8 1\n{at:010} 00000 n \ntrailer\n{trailer} /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        let doc = Document::open_with_password(Arc::new(bytes), Some(PASSWORD)).unwrap();
+        assert_eq!(stream(&doc, EMBEDDED).decoded().unwrap(), ATTACHED, "{algorithm:?}");
+        assert!(!doc.ciphertext_damaged(EMBEDDED), "{algorithm:?}");
+        let mut clone = doc.clone();
+        clone.set(ObjRef { num: 8, generation: 0 }, Object::Int(50));
+        // The clone reads the two bytes of white space in, which isn't whole AES data.
+        let _ = stream(&clone, EMBEDDED);
+        assert!(!doc.ciphertext_damaged(EMBEDDED), "{algorithm:?}");
+    }
 }
 
 /// The attachment the names tree lists, as `doc` holds it, and its object number.
