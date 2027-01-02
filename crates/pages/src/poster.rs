@@ -1,5 +1,8 @@
 //! A poster's grid of overlapping sheets, ordered across each row and then down.
 //! Dimensions are in points after scaling, with offsets measured from the artwork's top left.
+//! [`label`] has the line each sheet carries to say where it goes.
+
+pub mod label;
 
 /// The grid for one poster or artboard. Each sheet shows a full tile including its overlap.
 #[derive(Clone, Copy, Debug, PartialEq)]

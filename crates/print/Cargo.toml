@@ -29,6 +29,8 @@ craft-behavior = { workspace = true, optional = true }
 # The Windows ANSI letters in a PPD's names (src/ppd_names.rs).
 craft-codepage = { workspace = true }
 craft-host = { workspace = true }
+# `sheet_text`: WinAnsi codes and Helvetica's metrics for text drawn on a sheet.
+craft-pdf = { workspace = true, features = ["fonts"] }
 # `Tone` for the dialog's refusal notice; craft-ui does not re-export it.
 craft-theme = { workspace = true, optional = true }
 craft-ui = { workspace = true, optional = true }
