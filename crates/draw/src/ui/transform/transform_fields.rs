@@ -10,8 +10,8 @@ pub use self::units::SizeUnit;
 pub(crate) use self::units::size_unit_of;
 use super::session::Interpolation;
 use super::session_bar::TransformBarWords;
-use craft_behavior::geometry::quad::{BoxState, Parts};
-use craft_behavior::kurbo::Rect;
+use craft_behavior::geometry::quad::{BoxState, Homography, Parts};
+use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{ColumnWidth, EditEvent, EditEvents, GestureId, IconId, Mixed, newer_or_start};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::CanvasRulers;
@@ -396,32 +396,34 @@ impl Base {
         // The app's first row after a value can also have a change of its own. One that only rounds keeps every corner close.
         let corners = |row: &OpenRow| row.held.quad.into_iter().chain([row.held.pivot]);
         let rounded = self.stored.filter(|stored| corners(stored).zip(corners(&sent)).all(|(a, b)| a.distance(b) <= ROUNDED_CORNER));
-        if [Some(sent), rounded].iter().flatten().any(|row| now.is(&row.row())) {
+        let ours = [Some(sent), rounded];
+        if ours.iter().flatten().any(|row| now.is(&row.row())) {
             return self.began;
+        }
+        let same_box = |row: &OpenRow| !row.is_flat() && row.held.quad == now.held.quad && row.open.skew_v == now.open.skew_v;
+        if !self.began.is_flat()
+            && ours.iter().flatten().any(same_box)
+            && let Some(pivot) = carried_point(now.held.pivot, now.held.quad, self.began.held.quad)
+        {
+            // The app only picked another reference point: the box from before gets it at the same place.
+            return OpenRow::new(TransformRow { state: BoxState::new(self.began.held.quad, pivot), ..self.began.open });
         }
         let left = [Some(sent), self.stored];
         // Each side goes back to its own value.
         let apart = Conversion { linked: false, ..conversion.clone() };
         let shown = |row: &OpenRow, field| conversion.shown_open(row, field);
         let near = |a: f64, b: f64| (a - b).abs() <= SAME_VALUE * a.abs().max(b.abs()).max(1.0);
-        let same_box = left.iter().flatten().find(|row| row.held.quad == now.held.quad);
+        let follower = match field {
+            TransformField::W => Some(TransformField::H),
+            TransformField::H => Some(TransformField::W),
+            _ => None,
+        };
         let mut row = *now;
-        if let (TransformField::X | TransformField::Y, Some(left)) = (field, same_box) {
-            // Only the reference point is another one, so the box goes back by as much as the gesture moved it.
-            let by = shown(left, field) - shown(&self.began, field);
-            row = apart.edit_open(&row, field, shown(now, field) - by);
-        } else {
-            let follower = match field {
-                TransformField::W => Some(TransformField::H),
-                TransformField::H => Some(TransformField::W),
-                _ => None,
-            };
-            for field in [Some(field), follower].into_iter().flatten() {
-                let (start, held) = (shown(&self.began, field), shown(now, field));
-                let is_left = left.iter().flatten().any(|row| near(shown(row, field), held));
-                if is_left && !near(shown(&row, field), start) {
-                    row = apart.edit_open(&row, field, start);
-                }
+        for field in [Some(field), follower].into_iter().flatten() {
+            let (start, held) = (shown(&self.began, field), shown(now, field));
+            let is_left = left.iter().flatten().any(|row| near(shown(row, field), held));
+            if is_left && !near(shown(&row, field), start) {
+                row = apart.edit_open(&row, field, start);
             }
         }
         row.open.typed = newer_or_start(&self.began.open.typed, &sent.open.typed, &now.open.typed);
@@ -587,7 +589,7 @@ impl Outcome for TransformFieldsOutput {
 ///   limit.
 /// - **One gesture per field gesture.** A scrub or a typing run of a field is one gesture of the row; each value it
 ///   reports is made from the row it began from, so a perspective box does not drift. A cancelled gesture restores
-///   the whole row, the V skew included.
+///   the whole row, the V skew included, except for what the app changed in the row after the gesture's last value.
 /// - **W and H unit.** With [`size_units`](Self::size_units), a secondary click, the Menu key or Shift+F10 on W or H
 ///   opens a menu of the units; a pick is [`TransformFieldsOutput::unit_picked`]. With
 ///   [`length_units`](Self::length_units), X, Y, W and H each open the menu for their own unit, in place of that menu
@@ -1441,6 +1443,12 @@ const SAME_VALUE: f64 = 1e-9;
 
 /// How far an app that stores whole document units can put a corner from where a field left it.
 const ROUNDED_CORNER: f64 = 1.0;
+
+/// The point that lies in the box `to` where `point` lies in the box `from`. `None` for a box without an area.
+fn carried_point(point: Point, from: [Point; 4], to: [Point; 4]) -> Option<Point> {
+    let unit = Homography::unit_to_quad(from)?.inverse()?.apply(point);
+    Some(Homography::unit_to_quad(to)?.apply(unit)).filter(|at| at.is_finite())
+}
 
 /// A field's event as an event of the row, and the row it leaves when it changes the row. `before` is the row the event
 /// starts from, `from` the one its box is made from and `given` the one whose value the field was given this pass. Every

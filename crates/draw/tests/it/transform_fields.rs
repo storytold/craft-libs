@@ -1070,9 +1070,10 @@ fn a_value_that_the_app_changes_during_a_field_edit_stays() {
         h.fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
     };
     // The last column is the box after the edit when the app changed it beside the typed number, made from the one before.
-    let cases: [(&str, &str, Change, Change); 5] = [
+    let cases: [(&str, &str, Change, Change); 6] = [
         ("X position", "50", turned, turned),
         ("X position", "50", corner, corner),
+        ("Width", "50", corner, corner),
         ("Width", "50", turned, turned),
         // The linked height was at a half when the app made it three times as high.
         ("Width", "50", higher, |state| state.scaled_about_pivot(1.0, 1.5)),
