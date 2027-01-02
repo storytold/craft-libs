@@ -113,7 +113,7 @@ fn the_fallback_keeps_order_visibility_and_direction() {
 }
 
 /// Shapes behind the text keep their order in the fallback: a higher `z` stacks higher, below
-/// the text (a negative `z-index` in signed 32-bit range).
+/// the text (a negative `z-index`, 0x1E000000 less than the order, as Word writes it).
 #[test]
 fn behind_text_shapes_keep_their_order() {
     let mut d = Document::from_text("a");
@@ -134,9 +134,34 @@ fn behind_text_shapes_keep_their_order() {
         })
         .collect();
     got.sort_unstable();
-    let low = -(1i64 << 31);
-    // The anchors' `relativeHeight`s (one less than `z`), the top one past `i32::MAX` kept at -1.
-    assert_eq!(got, vec![low + 9, low + 19, -1], "{xml}");
+    // The top one is past VML's range behind the text, so all are numbered again from the order
+    // Word starts at (251658240), in their order.
+    let first = 251_658_240 - 0x1E00_0000;
+    assert_eq!(got, vec![first, first + 1, first + 2], "{xml}");
+}
+
+/// VML has fewer orders behind the text than `relativeHeight`: those past them are numbered again,
+/// in both forms, so each shape still has its own.
+#[test]
+fn high_orders_behind_the_text_stay_apart() {
+    let mut d = Document::from_text("a");
+    for z in [700_000_001, 600_000_001] {
+        let mut o = shape(ShapeKind::Rectangle, None);
+        if let InlineObject::Shape { float, .. } = &mut o {
+            float.wrap = Wrap::BehindText;
+            float.z = z;
+        }
+        d.insert_object(&craft_wordmodel::Pos::body(0, 1), o, &Default::default()).unwrap();
+    }
+    let xml = document_xml(&craft_docx::write(&d).unwrap());
+    let numbers = |key: &str| -> Vec<i64> {
+        let ends = |c: char| c != '-' && !c.is_ascii_digit();
+        xml.split(key).skip(1).map(|v| v[..v.find(ends).unwrap()].parse().unwrap()).collect()
+    };
+    let (vml, dml) = (numbers("z-index:"), numbers("relativeHeight=\""));
+    assert_eq!((vml.len(), dml.len()), (2, 2), "{xml}");
+    assert_eq!(vml[0] < vml[1], dml[0] < dml[1], "{vml:?} {dml:?}");
+    assert_ne!(vml[0], vml[1]);
 }
 
 /// A shape VML has no simple form for stays a bare `wps:wsp`: guarded without a fallback, an old

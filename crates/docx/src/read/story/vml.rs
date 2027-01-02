@@ -640,7 +640,7 @@ fn vml_textbox(e: &El, depth: usize) -> Option<(&El, &El)> {
     })
 }
 
-fn vml_style<'a>(style: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn vml_style<'a>(style: &'a str, key: &str) -> Option<&'a str> {
     style.rsplit(';').filter_map(|d| d.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(key)).map(|(_, v)| v.trim())
 }
 
@@ -692,7 +692,7 @@ fn css_string(v: &str) -> String {
 /// `mso-position-horizontal-relative` / `mso-position-vertical-relative` (unless aligned with
 /// `mso-position-horizontal` / `mso-position-vertical`), wrapped as its `w10:wrap` says. Without
 /// wrapping (`none`, or no `w10:wrap`) it's in front of the text, or behind it at a negative
-/// `z-index`. Anything else stays inline.
+/// `z-index`, which is also its stacking order. Anything else stays inline.
 fn vml_float(shape: &El, style: &str, in_hf: bool) -> Float {
     let get = |k: &str| vml_style(style, k);
     let hidden = get("visibility").is_some_and(|v| v.eq_ignore_ascii_case("hidden"));
@@ -704,7 +704,8 @@ fn vml_float(shape: &El, style: &str, in_hf: bool) -> Float {
     }
     let off = |k: &str| get(k).and_then(|v| measure(v, 1.0)).unwrap_or(0.0);
     let max = crate::units::MAX_LEN_PT;
-    let behind = get("z-index").and_then(int).is_some_and(|z| z < 0);
+    let z_index = get("z-index").and_then(int);
+    let behind = z_index.is_some_and(|z| z < 0);
     let wrap_el = shape.child("w10:wrap");
     let wrap_type = wrap_el.and_then(|w| w.attr("type")).unwrap_or("none");
     let wrap = match wrap_type {
@@ -752,6 +753,7 @@ fn vml_float(shape: &El, style: &str, in_hf: bool) -> Float {
         dist_top: dist("mso-wrap-distance-top"),
         dist_bottom: dist("mso-wrap-distance-bottom"),
         hidden,
+        z: vml_stacking(z_index),
         // Word for Mac draws a VML shape anchored in a header table cell on the page whatever
         // `o:allowincell` says (user-checked), as for Word's picture and text watermarks. In the
         // body, Layout in table cell off (`o:allowincell="f"`) places the shape outside its cell,
@@ -763,6 +765,30 @@ fn vml_float(shape: &El, style: &str, in_hf: bool) -> Float {
     f.set_spin(vml_spin(style));
     f
 }
+
+/// A VML `z-index` as [`Float::z`]: the `relativeHeight` Word writes for the same object, kept one
+/// more. It is the same number in front of the text, and [`VML_BEHIND`] less behind it: one below
+/// that range is the lowest. 0 without one.
+pub(crate) fn vml_stacking(z_index: Option<i64>) -> u32 {
+    let Some(z) = z_index else { return 0 };
+    let raw = if z < 0 { z.saturating_add(VML_BEHIND) } else { z };
+    u32::try_from(raw.clamp(0, i64::from(i32::MAX))).unwrap_or(0) + 1
+}
+
+/// The VML `z-index` of an object whose `relativeHeight` is `order`: see [`vml_stacking`]. Orders
+/// past the range are the highest of their layer.
+pub(crate) fn vml_z_index(order: u32, behind: bool) -> i64 {
+    let order = i64::from(order.min(i32::MAX as u32));
+    if behind { order.min(VML_BEHIND - 1) - VML_BEHIND } else { order }
+}
+
+/// Whether VML's range behind the text has the order `order`.
+pub(crate) fn vml_has_behind(order: u32) -> bool {
+    i64::from(order) < VML_BEHIND
+}
+
+/// How much less than its `relativeHeight` Word writes the `z-index` of an object behind the text.
+const VML_BEHIND: i64 = 0x1E00_0000;
 
 /// Word's text watermark (Design › Watermark): a VML shape in a header whose `v:textpath` draws
 /// its `string` as text (ECMA-376 Part 4, VML `textpath`), in the textpath's `font-family`, filled

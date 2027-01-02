@@ -3185,6 +3185,12 @@ Each is off, or as before, unless the app sets it.
 - To get these changes, a workspace that takes craft-libs from git adds the four `[patch.crates-io]` entries in
   `vendor/README.craft-jxl.md`.
 
+### craft-docx: older drawings stack by their `z-index`
+
+- A VML shape's `z-index` is read as its stacking order, on the same scale as a DrawingML shape's `relativeHeight`. It was
+  left out, so a shape could be drawn over one that the file puts above it.
+- A shape saved behind the text has the `z-index` Word gives it, 0x1E000000 less than its order, rather than 2^31 less.
+
 ### craft-cdr: the setting for the fills of open curves is read
 
 - New `Drawing::open_curves_filled` says whether a `.cdr` drawing shows the fills of its open curves. It is `None` for a

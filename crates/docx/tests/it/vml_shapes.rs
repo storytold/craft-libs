@@ -296,3 +296,30 @@ fn a_preset_takes_its_gradient_from_the_shapetype() {
         assert_eq!((kind, fill), (ShapeKind::Diamond, Some(want.clone())));
     }
 }
+
+/// A VML shape's `z-index` is its stacking order: one that comes first in the text can be above the
+/// next. Behind the text it is negative, and the higher is still above.
+#[test]
+fn vml_shapes_stack_by_their_z_index() {
+    let rect =
+        |z: &str| format!(r##"<v:rect style="position:absolute;margin-left:0;margin-top:0;width:72pt;height:36pt;{z}" fillcolor="#ff0000"/>"##);
+    let shapes = [
+        rect("z-index:251662336"),
+        rect("z-index:251661312"),
+        rect("z-index:-251657216"),
+        rect("z-index:-251658240"),
+        rect("z-index:-503316480"),
+        rect("z-index:-600000000"),
+        rect(""),
+    ];
+    let d = read_body(&pict(&shapes.concat()));
+    let check = |d: &Document| {
+        let z: Vec<u32> = objects(d).iter().map(|o| o.frame().unwrap().2.z).collect();
+        // The numbers a DrawingML shape has for the same places, so both kinds stack together.
+        // One below the range Word writes behind the text in is the lowest.
+        assert_eq!(z[..6], [251_662_337, 251_661_313, 251_659_265, 251_658_241, 1, 1]);
+        z[6]
+    };
+    assert_eq!(check(&d), 0, "none given");
+    check(&craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap());
+}

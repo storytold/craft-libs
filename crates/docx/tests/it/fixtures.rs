@@ -2223,6 +2223,49 @@ fn moved_and_copied_chart_keeps_its_parts() {
     }
 }
 
+/// A floating embedded object's preview stacks by its `z-index`, and is saved with the order the
+/// document gives it.
+#[test]
+fn a_floating_embedded_object_keeps_its_stacking_order() {
+    let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="png" ContentType="image/png"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/></Types>"#;
+    let object = |order: &str| {
+        format!(
+            r##"<w:p><w:r><w:object w:dxaOrig="1440" w:dyaOrig="720"><v:shape id="_x0000_s1025" type="#_x0000_t75" style="position:absolute;margin-left:10pt;margin-top:20pt;width:72pt;height:36pt;{order}" o:ole=""><v:imagedata r:id="rId8" o:title=""/></v:shape><o:OLEObject Type="Embed" ProgID="Package" ShapeID="_x0000_s1025" DrawAspect="Content" ObjectID="_1000000001" r:id="rId9"/></w:object></w:r></w:p>"##
+        )
+    };
+    let open = |body: &str| {
+        let bytes = docx(
+            body,
+            &[("rId8", "image", "media/image1.png"), ("rId9", "oleObject", "embeddings/oleObject1.bin")],
+            &[("[Content_Types].xml", types), ("word/media/image1.png", "PNG stand-in"), ("word/embeddings/oleObject1.bin", "OLE stand-in")],
+        );
+        craft_docx::read(&bytes).unwrap()
+    };
+    let z = |d: &Document| -> Vec<u32> { paras(d).iter().flat_map(|p| &p.objects).filter_map(|o| o.clone().float_mut().map(|f| f.z)).collect() };
+
+    let d = open(&[object("z-index:251660288"), object("z-index:251659264")].concat());
+    let read = z(&d);
+    assert!(read[0] > read[1] && read[1] > 0, "{read:?}");
+    let saved = craft_docx::write(&d).unwrap();
+    let styles = attr_values(&text(&unzip(&saved), "word/document.xml"), "v:shape", "style");
+    assert!(styles[0].contains("z-index:251660288") && styles[1].contains("z-index:251659264"), "{styles:?}");
+    assert_eq!(z(&craft_docx::read(&saved).unwrap()), read);
+
+    // Given another order in the document alone: behind the other one, and with none, which is
+    // above every other.
+    let ordered = |i: usize, order: u32| {
+        let mut moved = d.clone();
+        if let Some(craft_wordmodel::Block::Para(p)) = moved.body.get_mut(i).map(std::sync::Arc::make_mut)
+            && let Some(f) = p.objects.first_mut().and_then(|o| o.float_mut())
+        {
+            f.z = order;
+        }
+        z(&craft_docx::read(&craft_docx::write(&moved).unwrap()).unwrap())
+    };
+    let (behind, unset) = (ordered(0, read[1] - 1), ordered(1, 0));
+    assert!(behind[0] < behind[1] && unset[0] < unset[1], "{behind:?} {unset:?}");
+}
+
 #[test]
 fn ole_object_round_trips() {
     let body = r##"<w:p><w:r><w:object w:dxaOrig="1440" w:dyaOrig="720"><v:shape id="_x0000_i1025" type="#_x0000_t75" style="width:72pt;height:36pt" o:ole=""><v:imagedata r:id="rId8" o:title=""/></v:shape><o:OLEObject Type="Embed" ProgID="Package" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1000000001" r:id="rId9"/></w:object></w:r></w:p>"##;
@@ -5665,9 +5708,9 @@ fn retained_drawingml_ole_uses_the_shared_stacking_map() {
         assert!(matches!(paras(&d)[0].objects[0], InlineObject::Image { ole: Some(_), .. }));
     }
     // A direct VML preview wins in read_object, even when DrawingML is retained beside it.
-    // Its signed z-index is not a modeled stacking rank. Preserve both representations rather
-    // than assigning a fresh DrawingML rank from the VML-derived model's unset z.
-    for signed in [-17, 17] {
+    // Its z-index is the object's rank. Both representations are kept as they are while the
+    // model's rank is the one the preview says.
+    for (signed, rank) in [(-17, 0x1E00_0000 - 17), (17, 17)] {
         let vml = format!(
             r#"<v:shape style="position:absolute;width:72pt;height:36pt;z-index:{signed}" odd="vml"><v:imagedata r:id="rId8"/></v:shape><w:drawing>"#
         );
@@ -5679,7 +5722,7 @@ fn retained_drawingml_ole_uses_the_shared_stacking_map() {
             &[("[Content_Types].xml", types), ("word/media/image1.png", picture), ("word/embeddings/oleObject1.bin", ole)],
         ))
         .unwrap();
-        assert_eq!(paras(&d)[0].objects[0].frame().unwrap().2.z, 0);
+        assert_eq!(paras(&d)[0].objects[0].frame().unwrap().2.z, rank + 1);
         for _ in 0..3 {
             let out = craft_docx::write(&d).unwrap();
             let files = unzip(&out);
@@ -5690,7 +5733,7 @@ fn retained_drawingml_ole_uses_the_shared_stacking_map() {
             assert_eq!(styles.len(), 1);
             assert!(styles[0].split(';').any(|p| p == format!("z-index:{signed}")));
             d = craft_docx::read(&out).unwrap();
-            assert_eq!(paras(&d)[0].objects[0].frame().unwrap().2.z, 0);
+            assert_eq!(paras(&d)[0].objects[0].frame().unwrap().2.z, rank + 1);
         }
     }
 }

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use craft_wordmodel::graphic::Embedded;
-use craft_wordmodel::para::Float;
+use craft_wordmodel::para::{Float, Wrap};
 
 use super::PartRels;
 use crate::package::{
@@ -357,13 +357,21 @@ impl super::Writer<'_> {
     /// written by the caller). `None` when it can't be written back (its parts are gone).
     pub(super) fn embedded_xml(&mut self, src: &Embedded, rels: &mut PartRels, resize: Option<(f32, f32, &Float, &str)>) -> Option<String> {
         let mut root = self.embedded_tree(src, rels, resize)?;
-        // read_object prefers a direct VML preview. Its signed z-index is not modeled, so a
-        // coexisting retained DrawingML frame cannot safely be assigned the model's order.
-        let vml_preview = root.els().any(|e| e.name.starts_with("v:") && e.local() != "shapetype");
-        if let Some((_, _, float, _)) = resize
-            && !vml_preview
-        {
-            self.retained_anchor_order(&mut root, float, &mut None, 0);
+        // read_object prefers a direct VML preview: the model's order is its `z-index`, and a
+        // retained DrawingML frame beside it has none to take.
+        let is_preview = |e: &El| e.name.starts_with("v:") && e.local() != "shapetype";
+        let vml_preview = root.els().any(is_preview);
+        if let Some((_, _, float, _)) = resize {
+            if !vml_preview {
+                self.retained_anchor_order(&mut root, float, &mut None, 0);
+            } else if float.wrap != Wrap::Inline {
+                let order = self.drawing_order(float);
+                // All of them, if there are several: which one was read depends on its picture.
+                let shapes = root.kids.iter_mut().filter_map(|kid| if let xml::Node::El(e) = kid { Some(e) } else { None });
+                for preview in shapes.filter(|e| is_preview(e)) {
+                    set_vml_order(preview, order, float.wrap == Wrap::BehindText);
+                }
+            }
         }
         Some(root.to_xml())
     }
@@ -505,7 +513,7 @@ impl super::Writer<'_> {
     /// shape and DrawingML picture, with the effect extent covering the rotated bounds as for
     /// other drawings, its alt text into both, and give its drawing a fresh `wp:docPr` id.
     /// Retained DrawingML frames of one OLE object share one allocated order.
-    /// This does not normalize VML z-index: its signed order is not represented by the reader.
+    /// A VML preview's is its `z-index` ([`set_vml_order`]).
     /// Stop at each outer anchor or inline frame: nested drawings have their own placement.
     fn retained_anchor_order(&mut self, e: &mut El, float: &Float, order: &mut Option<u32>, depth: usize) {
         if depth > MAX_DEPTH {
@@ -863,6 +871,21 @@ fn vml_style_with(style: &str, w: f32, h: f32, float: &Float) -> String {
         out.push(format!("flip:{}", flip.join(" ")));
     }
     out.join(";")
+}
+
+/// Give a floating VML shape the stacking order `order` (its `relativeHeight`), unless its `z-index`
+/// already says it.
+fn set_vml_order(e: &mut El, order: u32, behind: bool) {
+    let Some((_, style)) = e.attrs.iter_mut().find(|(k, _)| k == "style") else { return };
+    let stated = crate::read::vml_style(style, "z-index").and_then(crate::units::int);
+    if crate::read::vml_stacking(stated) == order.saturating_add(1) {
+        return;
+    }
+    let is_order = |d: &&str| d.split_once(':').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("z-index"));
+    let mut kept: Vec<&str> = style.split(';').filter(|d| !d.trim().is_empty() && !is_order(d)).collect();
+    let order = format!("z-index:{}", crate::read::vml_z_index(order, behind));
+    kept.push(&order);
+    *style = kept.join(";");
 }
 
 /// Points for a VML style: finite, bounded, at most two decimals.
