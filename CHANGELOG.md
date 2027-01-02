@@ -4106,6 +4106,11 @@ Each is off, or as before, unless the app sets it.
 - A family that `Catalog::load_family` loaded without a face whose file couldn't be read loads again after the next
   rescan. It stayed without that face until a rescan found a change.
 
+### craft-ui-panels: a tool rail's columns hold its buttons in every interface font
+
+- A docked `ToolRail` is as wide as the buttons it draws when the interface font has tall lines, as in Arabic and Urdu. Its
+  second column was cut at the edge. `DockSizes::rail_button_least` is the least side a rail button is drawn at.
+
 ### craft-draw: a transform box left at a width of 0 opens again after an undo and in other fields
 
 - A `TransformRow` that a W or H of 0 left in `TransformFields` carries the open box, and so does each undo step of a
