@@ -650,6 +650,7 @@ font-source = ["dep:craft-font-source"]
 
 font-store = ["dep:craft-font-store"]
 font-store-bundled-index = ["font-store", "craft-font-store/bundled-index"]
+font-store-test-support = ["font-store", "craft-font-store/test-support"]
 
 font-subset = ["dep:craft-font-subset"] # native only: HarfBuzz's C++ builds with the target's C++ compiler
 

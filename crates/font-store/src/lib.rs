@@ -35,6 +35,8 @@ mod service;
 mod signed;
 mod source;
 mod sources;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod verify;
 mod webfont;
 

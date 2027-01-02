@@ -383,6 +383,18 @@ A crash leaves nothing the store loses track of:
 - The catalog lists a copy as a system face beside the store's face. Both have the same family, style and PostScript name, so `Catalog::faces` keeps one: the store's, wherever the folders sort.
 - Copies take disk space beside the store's files; there are no hard links, so a font editor saving over a copy can't change the store's file.
 
+### Testing a build that takes a host's fonts
+
+The feature `test-support` has the inputs of RFC-0034's acceptance tests 1 to 3 in `craft_font_store::test_support`, so every app runs the same cases (the `craft` facade's feature is `font-store-test-support`). Turn it on under `[dev-dependencies]`. Nothing in it is fetched: a test hands the app the bytes a host would serve.
+
+| Acceptance test | Give the app | It passes when |
+|---|---|---|
+| 1. A bad index is refused whole | each of `refused_indexes()` | the app refuses it, and lists none of `REFUSED_FAMILIES` |
+| 2. Only the faces that type uses are fetched | `index(family, postscript)` | listing `family` asks for nothing, then type in `UNLISTED_STYLE` asks for nothing, then type in `STYLE` asks for that one face. In this order, a build that fetches the nearest style is caught |
+| 3. A face that isn't what its index says is refused | each of `face_cases()`: its `index`, then type set in its `family`, then `served` as the answer for `url` | the face is used exactly when `accepted` |
+
+For test 5 (a failed face is retried), have the app refuse "other bytes of the same size" or "a file cut short", then serve that case's `font(family, postscript)`. In the other refused cases the index lists the wrong font itself, so no file is right. Each case has a family of its own, so the cases can share a font database.
+
 ## Web
 
 The index (`from_host_bytes` included), the lookups, `verify_font`, `verify_face`, `IndexPin` and the signed record checks build for `wasm32-unknown-unknown`. The store folder and the HTTP client are native only; the web keeps fonts elsewhere.
