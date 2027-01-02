@@ -25,6 +25,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `craft_zip::Archive::repeated_virtual_names` lists the names that several entries share.
   `SeekableArchive::duplicate_names` now reads Info-ZIP Unicode Path fields, as the index does.
 
+### craft-pathops: a stack with raised areas tells when the areas were left out
+
+- New `pathfinder_woven_outcome` and `regions_woven_outcome` give the pieces of `pathfinder_woven` and `regions_woven`
+  together with a `Result`. It is an error when the shapes and their raised areas are more than one sweep takes, so that
+  the pieces follow the plain stacking order, and when Divide leaves open paths out. Before, a caller could not tell
+  either from a complete result without making the map again. The existing functions return what they did.
+
+### craft-pathops: a point inside a path is found in one pass for each line
+
+- `interior_point` takes the winding of each run of a line from the directions in which the path passes the line. It
+  tests the widest run against the whole path, and narrower ones only when rounding makes that fail. Before, a path whose gaps widen from left to right was
+  gone through once for each gap. The point is the same, except that a run so far from 0 that no number lies between
+  its ends gives none, and that the number of runs it tests has a limit. When rounding makes the widest runs of a path
+  with more runs than that fail, it tests some of the others, spread down to the narrowest. It can then give a
+  different point, or `None` when all of these fail too.
+
+### craft-pathops: path tools find crossings close to an anchor of a segment with long handles
+
+- `crossings`, `crossings_on`, `insert_at`, `insert_at_mapped` and `spans` took every place with a parameter within 1e-6
+  of a segment's end for its anchor, and all but `spans` took two places that close for one. With handles 100,000 pt
+  long these can be 0.1 pt apart. They now count as one only when the segment also stays within 0.001 pt between them.
+  `spans` still joins places that the path runs between without moving 0.001 pt away, whatever their parameters are.
+- `slide_anchor` now makes such a small move on a long segment too, and `slide_stops` gives the stops there.
+  `slide_stops` also finds stops that are close together, in both directions of the path, a stop close to an anchor
+  without a handle, and one where the tangent only touches a multiple of 45°.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

@@ -1338,17 +1338,31 @@ pub fn unite_all(paths: &[(&PathData, FillRule)]) -> PathData {
 
 /// [`unite_all`] refit to `precision`, dropping slivers thinner than it.
 pub fn unite_all_with(paths: &[(&PathData, FillRule)], precision: f64) -> PathData {
+    unite_all_outcome(paths, precision).0
+}
+
+/// [`unite_all_with`], and the error of the first path that is refused and left out, or else that of the
+/// union, which is then empty.
+pub(crate) fn unite_all_outcome(paths: &[(&PathData, FillRule)], precision: f64) -> (PathData, Result<(), PathOpsError>) {
     match crate::sweep_axis::turned_fills(paths) {
         Some(turned) => {
             let refs: Vec<(&PathData, FillRule)> = turned.iter().map(|(p, r)| (p, *r)).collect();
-            crate::sweep_axis::unturn(unite_all_upright(&refs, precision))
+            let (path, outcome) = unite_all_upright_outcome(&refs, precision);
+            (crate::sweep_axis::unturn(path), outcome)
         }
-        None => unite_all_upright(paths, precision),
+        None => unite_all_upright_outcome(paths, precision),
     }
 }
 
-/// [`unite_all_with`] with the sweeps run on `paths` as they are.
+/// [`unite_all_with`] with the sweeps run on `paths` as they are, for comparison in tests.
+#[cfg(test)]
 pub(crate) fn unite_all_upright(paths: &[(&PathData, FillRule)], precision: f64) -> PathData {
+    unite_all_upright_outcome(paths, precision).0
+}
+
+/// [`unite_all_outcome`] with the sweeps run on `paths` as they are.
+fn unite_all_upright_outcome(paths: &[(&PathData, FillRule)], precision: f64) -> (PathData, Result<(), PathOpsError>) {
+    let mut outcome = Ok(());
     let mut inputs = Vec::new();
     let mut parts = Vec::new();
     for &(p, r) in paths {
@@ -1356,7 +1370,13 @@ pub(crate) fn unite_all_upright(paths: &[(&PathData, FillRule)], precision: f64)
         if bp.elements().is_empty() {
             continue;
         }
-        let Ok(c) = normalize_bez(&bp, r) else { continue };
+        let c = match normalize_bez(&bp, r) {
+            Ok(c) => c,
+            Err(refused) => {
+                outcome = outcome.and(Err(refused));
+                continue;
+            }
+        };
         // As in `try_unite_all_upright_budgeted`.
         if c.contours().next().is_none() {
             continue;
@@ -1364,7 +1384,10 @@ pub(crate) fn unite_all_upright(paths: &[(&PathData, FillRule)], precision: f64)
         parts.push((c, bp.segments().count()));
         inputs.push(bp);
     }
-    unite_parts(parts, inputs, precision, crate::budget::MAX_SEGMENT_PAIRS).unwrap_or_default()
+    match unite_parts(parts, inputs, precision, crate::budget::MAX_SEGMENT_PAIRS) {
+        Ok(path) => (path, outcome),
+        Err(refused) => (PathData::default(), outcome.and(Err(refused))),
+    }
 }
 
 /// The union of `parts`, each the contours [`normalize_bez`] made of one input with that input's
