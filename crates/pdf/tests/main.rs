@@ -27,4 +27,5 @@ mod text_fill_stroke;
 mod unicode_writing;
 mod upstream_compatibility;
 mod upstream_raster;
+mod upstream_text;
 mod writing;
