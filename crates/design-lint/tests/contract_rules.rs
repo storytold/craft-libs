@@ -322,15 +322,18 @@ fn a_recursive_match_knows_an_enum_of_another_file() {
     let bar = "use crate::row::Row;\nfn offered(row: &Row) -> bool {\n    match row {\n        Row::Submenu(rows) => rows.iter().all(offered),\n        _ => true,\n    }\n}\n";
     // An inline module imports the enum, and the pattern names it through that module.
     let nested = "mod api {\n    pub(crate) use crate::row::Row;\n}\nfn offered(row: &api::Row) -> bool { match row { api::Row::Submenu(rows) => rows.iter().all(offered),\n    _ => true,\n} }\n";
+    // Another enum of that name has a variant of the same name.
+    let beside = "use crate::{model, row};\nfn offered(row: &row::Row, cell: &model::Row) -> bool {\n    let keyed = matches!(cell, model::Row::Keyed(_));\n    match row { row::Row::Submenu(rows) => rows.iter().all(|row| offered(row, cell)),\n        _ => keyed,\n    }\n}\n";
     for (file, src) in [
-        ("lib.rs", "mod bar;\nmod model;\nmod nested;\nmod renamed;\nmod row;\n"),
+        ("lib.rs", "mod bar;\nmod beside;\nmod model;\nmod nested;\nmod renamed;\nmod row;\n"),
         // One variant names the enum by its path, and `Value::Model` holds another enum of the same name.
         (
             "row.rs",
             "pub(crate) enum Row {\n    Item,\n    Keyed(Box<crate::row::Row>),\n    Submenu(Vec<Row>),\n}\npub(crate) enum Value {\n    Model(crate::model::Value),\n    Group(Vec<Value>),\n}\n",
         ),
-        ("model.rs", "pub(crate) enum Value {\n    Number(f64),\n}\n"),
+        ("model.rs", "pub(crate) enum Value {\n    Number(f64),\n}\npub(crate) enum Row {\n    Keyed(u32),\n}\n"),
         ("bar.rs", bar),
+        ("beside.rs", beside),
         ("renamed.rs", renamed),
         ("nested.rs", nested),
     ] {
@@ -342,7 +345,10 @@ fn a_recursive_match_knows_an_enum_of_another_file() {
     };
     let (alone, in_crate) = (found(&StaticScope::new()), found(&StaticScope::new().crate_tree(root, "fx", "src/lib.rs").unwrap()));
     assert_eq!(alone, [], "the file alone does not tell what the enum holds");
-    assert_eq!(in_crate, ["src/bar.rs", "src/nested.rs", "src/renamed.rs"].map(|file| (file.to_owned(), 5, "contract/recursive-match")));
+    assert_eq!(
+        in_crate,
+        ["src/bar.rs", "src/beside.rs", "src/nested.rs", "src/renamed.rs"].map(|file| (file.to_owned(), 5, "contract/recursive-match"))
+    );
 }
 
 #[test]
@@ -592,6 +598,40 @@ impl rows::Row {
     }
 }
 
+fn beside_a_cell(row: &rows::Row, cell: &cells::Row) -> usize {
+    let keyed = matches!(cell, cells::Row::Keyed(_));
+    match row {
+        rows::Row::Group(rows) => rows.iter().map(|row| beside_a_cell(row, cell)).sum(),
+        _ => usize::from(keyed), // reported
+    }
+}
+
+fn named_by_another_path(row: &rows::Row) -> usize {
+    if let self::rows::Row::Keyed(_) = row {
+        return 0;
+    }
+    match row {
+        rows::Row::Group(rows) => rows.iter().map(named_by_another_path).sum(),
+        _ => 1,
+    }
+}
+
+impl rows::Row {
+    fn first_cell(&self, cells: &[cells::Row]) -> usize {
+        match self {
+            Self::Group(_) => cells.first().map_or(0, cells::Row::first_cell),
+            _ => 1,
+        }
+    }
+
+    fn first_row(&self) -> usize {
+        match self {
+            Self::Group(rows) => rows.first().map_or(0, self::rows::Row::first_row),
+            _ => 1, // reported
+        }
+    }
+}
+
 fn of_the_root(row: &Row) -> usize {
     match row {
         self::Row::Group(rows) => rows.iter().map(of_the_root).sum(),
@@ -670,6 +710,42 @@ fn passed(row: &Row) -> usize {
 "#;
     let found = found_by("contract/recursive-match", src, &scope(), false);
     assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), marked_lines(src), "{found:?}");
+}
+
+/// The other side of a `Result`, a map or a tuple, and a list of rows, have a method of the same name.
+#[test]
+fn a_recursive_match_follows_each_part_of_a_field_on_its_own() {
+    for (arm, reported) in [
+        ("Self::Read(rows) => rows.as_ref().map_or_else(|code| code.count_ones(), |_| 0)", 0),
+        ("Self::Read(rows) => rows.as_ref().map_or_else(|_| 0, |rows| rows[0].count_ones())", 1),
+        ("Self::Read(rows) => rows.as_ref().map_or(0, |rows| rows.count_ones())", 0),
+        ("Self::Read(rows) => rows.as_ref().unwrap_err().count_ones()", 0),
+        ("Self::Failed(row) => row.as_ref().map_or_else(|row| row.count_ones(), |code| *code)", 1),
+        ("Self::Failed(row) => row.as_ref().map_or_else(|_| 0, |code| code.count_ones())", 0),
+        ("Self::Failed(row) => row.as_ref().map_err(|row| row.count_ones()).unwrap_or_default()", 1),
+        ("Self::Failed(row) => row.as_ref().err().map_or(0, |row| row.count_ones())", 1),
+        ("Self::Failed(row) => row.as_ref().ok().map_or(0, |code| code.count_ones())", 0),
+        ("Self::Failed(Err(row)) => row.count_ones()", 1),
+        ("Self::Failed(Ok(code)) => code.count_ones()", 0),
+        ("Self::Pair((code, _)) => code.count_ones()", 0),
+        ("Self::Pair((.., row)) => row.count_ones()", 1),
+        ("Self::Named(rows) => rows.iter().map(|(code, _)| code.count_ones()).sum()", 0),
+        ("Self::Named(rows) => rows.iter().map(|(_, row)| row.count_ones()).sum()", 1),
+        ("Self::Named(rows) => rows[&1].count_ones()", 1),
+        ("Self::Named(rows) => rows.get(&1).map_or(0, |row| row.count_ones())", 1),
+        ("Self::Many(Some(rows)) => rows.count_ones()", 0),
+        ("Self::Many(Some(rows)) => rows[0].count_ones()", 1),
+        ("Self::Group(rows) => match rows.as_slice() { [_, rest @ ..] => rest.count_ones(), _ => 0 }", 0),
+        ("Self::Group(rows) => match rows.as_slice() { [first, ..] => first.count_ones(), _ => 0 }", 1),
+        ("Self::Group(rows) => rows.get(1..).map_or(0, |rows| rows.count_ones())", 0),
+    ] {
+        let src = format!(
+            "enum Row {{\n    Leaf,\n    Group(Vec<Row>),\n    Read(Result<Vec<Row>, u32>),\n    Failed(Result<u32, Box<Row>>),\n    \
+             Pair((u32, Box<Row>)),\n    Named(HashMap<u32, Row>),\n    Many(Option<Vec<Row>>),\n}}\n\
+             impl Row {{\n    fn count_ones(&self) -> u32 {{\n        match self {{\n            {arm},\n            _ => 0,\n        }}\n    }}\n}}\n"
+        );
+        assert_eq!(found_by("contract/recursive-match", &src, &scope(), false).len(), reported, "{arm}");
+    }
 }
 
 /// The method of a number has the name of the method around it.

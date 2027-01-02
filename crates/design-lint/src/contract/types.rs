@@ -50,30 +50,80 @@ pub struct Holding {
 }
 
 /// How a field or a name holds values of an enum.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Held {
     /// It is one value, also behind a reference or in a `Box`, an `Rc` or an `Arc`.
     One,
-    /// It is an `Option`, a list or another type around the values.
-    Within,
-    /// It is a pair of a position and a value, or an iterator or an `Option` of such pairs.
-    Counted,
+    /// It is an `Option`, a list, an iterator or another type around what the inner one describes.
+    Each(Box<Held>),
+    /// It is a tuple. A field that holds no value is `None`.
+    Tuple(Vec<Option<Held>>),
+    /// It is a map with these keys and values.
+    Map(Payload, Payload),
+    /// It is a `Result` with this in its `Ok` and this in its `Err`.
+    Outcome(Payload, Payload),
 }
 
+/// What one of the two sides of a map or a `Result` holds; `None` when it holds no value of the enum.
+type Payload = Option<Box<Held>>;
+
 impl Held {
-    /// What is inside a wrapper that holds values this way.
-    pub(crate) fn inside(self) -> Self {
-        if self == Self::Counted { self } else { Self::One }
+    /// An `Option`, a list or an iterator of `inner`.
+    pub(crate) fn each(inner: Self) -> Self {
+        Self::Each(Box::new(inner))
     }
+
+    /// What a loop, a `?`, an `unwrap` or a pattern such as `Some(_)` or `Ok(_)` takes out of it.
+    pub(crate) fn item(&self) -> Option<Self> {
+        match self {
+            Self::One | Self::Tuple(_) => None,
+            Self::Each(inner) => Some(inner.as_ref().clone()),
+            Self::Map(key, value) => Some(Self::Tuple(vec![key.as_deref().cloned(), value.as_deref().cloned()])),
+            Self::Outcome(value, _) => value.as_deref().cloned(),
+        }
+    }
+
+    /// What an index or a key finds in it.
+    pub(crate) fn element(&self) -> Option<Self> {
+        if let Self::Map(_, value) = self { value.as_deref().cloned() } else { self.item() }
+    }
+
+    /// What the `Err` of a `Result` holds.
+    pub(crate) fn error(&self) -> Option<Self> {
+        if let Self::Outcome(_, error) = self { error.as_deref().cloned() } else { None }
+    }
+}
+
+/// A type and its variants that hold a value of it.
+#[derive(Clone, Debug)]
+pub(crate) struct Definition {
+    pub home: Home,
+    /// Empty for a struct, and for an enum that does not hold itself.
+    pub holding: Vec<Holding>,
+}
+
+/// Where a type is declared, which tells it from another one of its name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Home {
+    /// The crate, the module and the name.
+    Crate(String, Vec<String>, String),
+    /// The line and the column of the name in the file that is checked.
+    File(usize, usize),
+}
+
+/// The names of `path`. One that starts with `::` has `::` in front, so it leads to no module of the file.
+pub(crate) fn segments(path: &syn::Path) -> Vec<String> {
+    let start = path.leading_colon.iter().map(|_| "::".to_owned());
+    start.chain(path.segments.iter().map(|segment| segment.ident.to_string())).collect()
 }
 
 /// The facts of the type names a file mentions.
 #[derive(Clone, Debug, Default)]
 pub struct Types {
     by_name: HashMap<String, TypeFacts>,
-    /// [`TypeFacts::holding`] of the types that each module of the file defines or imports, by the path of the module in the
-    /// file. Two modules can give one name to two types.
-    holding: HashMap<Vec<String>, HashMap<String, Vec<Holding>>>,
+    /// The types that each module of the file defines, imports or names by a path, by the path of the module in the file and
+    /// by the name or the path, as in `rows::Row`. Two modules can give one name to two types.
+    definitions: HashMap<Vec<String>, HashMap<String, Definition>>,
 }
 
 impl Types {
@@ -85,20 +135,20 @@ impl Types {
         self.by_name.insert(name, facts);
     }
 
-    /// The variants that hold their own enum, of the type that is `name` in the module at the path `module` in the file.
-    /// `None` when the crate's facts do not have the type.
-    pub(crate) fn holding(&self, module: &[String], name: &str) -> Option<&[Holding]> {
-        self.holding.get(module)?.get(name).map(Vec::as_slice)
+    /// The type that the module at the path `module` in the file calls `name`, which can be a path. `None` when the crate's
+    /// facts do not have the type.
+    pub(crate) fn definition(&self, module: &[String], name: &str) -> Option<&Definition> {
+        self.definitions.get(module)?.get(name)
     }
 
-    pub(crate) fn insert_holding(&mut self, module: &[String], name: String, holding: Vec<Holding>) {
-        self.holding.entry(module.to_vec()).or_default().insert(name, holding);
+    pub(crate) fn insert_definition(&mut self, module: &[String], name: String, definition: Definition) {
+        self.definitions.entry(module.to_vec()).or_default().insert(name, definition);
     }
 
     /// `self` with every entry of `over` replacing the entry of that name.
     pub(crate) fn overlaid(mut self, over: &Types) -> Self {
         self.by_name.extend(over.by_name.iter().map(|(k, v)| (k.clone(), v.clone())));
-        self.holding.extend(over.holding.iter().map(|(k, v)| (k.clone(), v.clone())));
+        self.definitions.extend(over.definitions.iter().map(|(k, v)| (k.clone(), v.clone())));
         self
     }
 }
@@ -219,8 +269,9 @@ pub(crate) fn variants_holding(item: &syn::ItemEnum, is_item: &dyn Fn(&[String])
     let held = |(at, field): (usize, &syn::Field)| {
         let mut names = Names { is_item, found: false };
         names.visit_type(&field.ty);
-        let held = if is_one(&field.ty, is_item) { Held::One } else { Held::Within };
-        names.found.then(|| (field.ident.as_ref().map_or_else(|| at.to_string(), ToString::to_string), held))
+        // A type that `shape` does not read, such as `dyn Iterator<Item = Row>`, counts as a list.
+        let held = || shape(&field.ty, is_item).unwrap_or_else(|| Held::each(Held::One));
+        names.found.then(|| (field.ident.as_ref().map_or_else(|| at.to_string(), ToString::to_string), held()))
     };
     let holding = |variant: &syn::Variant| {
         let fields: Vec<_> = variant.fields.iter().enumerate().filter_map(held).collect();
@@ -234,23 +285,39 @@ fn leads_to(path: &syn::Path, is_item: &dyn Fn(&[String]) -> bool) -> bool {
     matches!(segments.as_slice(), [only] if only == "Self") || is_item(&segments)
 }
 
-/// Whether `ty` is the type itself, also behind a reference or in a `Box`, an `Rc` or an `Arc`.
-fn is_one(ty: &syn::Type, is_item: &dyn Fn(&[String]) -> bool) -> bool {
+/// How a value of the type `ty` holds values of the type that `is_item` knows; `None` when `ty` does not show that it does.
+fn shape(ty: &syn::Type, is_item: &dyn Fn(&[String]) -> bool) -> Option<Held> {
     match ty {
-        syn::Type::Reference(inner) => is_one(&inner.elem, is_item),
-        syn::Type::Paren(inner) => is_one(&inner.elem, is_item),
-        syn::Type::Group(inner) => is_one(&inner.elem, is_item),
-        syn::Type::Path(ty) if ty.qself.is_none() => {
-            let Some(last) = ty.path.segments.last() else { return false };
-            let pointer = ["Box", "Rc", "Arc"].iter().any(|pointer| last.ident == pointer);
-            match &last.arguments {
-                syn::PathArguments::AngleBracketed(inner) if pointer => {
-                    inner.args.iter().any(|arg| matches!(arg, syn::GenericArgument::Type(ty) if is_one(ty, is_item)))
-                }
-                _ => leads_to(&ty.path, is_item),
-            }
+        syn::Type::Reference(inner) => shape(&inner.elem, is_item),
+        syn::Type::Paren(inner) => shape(&inner.elem, is_item),
+        syn::Type::Group(inner) => shape(&inner.elem, is_item),
+        syn::Type::Slice(list) => shape(&list.elem, is_item).map(Held::each),
+        syn::Type::Array(list) => shape(&list.elem, is_item).map(Held::each),
+        syn::Type::Tuple(tuple) => {
+            let parts: Vec<_> = tuple.elems.iter().map(|part| shape(part, is_item)).collect();
+            parts.iter().any(Option::is_some).then_some(Held::Tuple(parts))
         }
-        _ => false,
+        syn::Type::Path(ty) if ty.qself.is_none() => {
+            let last = ty.path.segments.last()?;
+            let syn::PathArguments::AngleBracketed(arguments) = &last.arguments else {
+                return leads_to(&ty.path, is_item).then_some(Held::One);
+            };
+            let mut inner = arguments.args.iter().filter_map(|argument| match argument {
+                syn::GenericArgument::Type(ty) => Some(shape(ty, is_item)),
+                syn::GenericArgument::AssocType(bound) => Some(shape(&bound.ty, is_item)),
+                _ => None,
+            });
+            let sides = match last.ident.to_string().as_str() {
+                "Box" | "Rc" | "Arc" => return inner.next()?,
+                "Result" => Held::Outcome,
+                "HashMap" | "BTreeMap" | "IndexMap" => Held::Map,
+                _ if leads_to(&ty.path, is_item) => return Some(Held::One),
+                _ => return inner.flatten().next().map(Held::each),
+            };
+            let (first, second) = (inner.next().flatten(), inner.next().flatten());
+            (first.is_some() || second.is_some()).then(|| sides(first.map(Box::new), second.map(Box::new)))
+        }
+        _ => None,
     }
 }
 

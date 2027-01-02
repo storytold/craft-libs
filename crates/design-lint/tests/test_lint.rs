@@ -1573,7 +1573,17 @@ fn the_list_of_functions_with_a_font_type_matches_the_code() {
     assert_eq!(found(src, listed), []);
     let (new, map) = ("CharacterMap::new".to_owned(), "CharacterMap::map".to_owned());
     assert_eq!(found(src, Path::new("crates/x/src/character_map.rs")), [(FONT_TYPE, 4, new), (FONT_TYPE, 5, map.clone())]);
-    assert_eq!(found(&src.replace("-> GlyphId", "-> u32"), listed), [(FONT_TYPE, 1, map)]);
+    assert_eq!(found(&src.replace("-> GlyphId", "-> u32"), listed), [(FONT_TYPE, 1, map.clone())]);
+
+    // A type of that name in a module is another one.
+    let nested = "pub mod extra {\n    pub struct CharacterMap;\n    impl CharacterMap {\n        pub fn map(&self) -> skrifa::GlyphId { todo!() }\n    }\n}\n";
+    let (both, extra) = (format!("{src}{nested}"), "extra::CharacterMap::map".to_owned());
+    assert_eq!(found(&both, listed), [(FONT_TYPE, 10, extra.clone())]);
+    assert_eq!(found(&both.replace("-> GlyphId", "-> u32"), listed), [(FONT_TYPE, 1, map), (FONT_TYPE, 10, extra)]);
+
+    // The listed type keeps its name in an `impl` of another module.
+    let moved = src.replace("impl CharacterMap {", "mod build {\nuse super::*;\nimpl super::CharacterMap {") + "}\n";
+    assert_eq!(found(&moved, listed), []);
 }
 
 /// The rule reads the code of the image readers outside tests.

@@ -4,14 +4,17 @@
 //! Button` in `component.rs`). The facts are keyed by the defining crate and module path, found through the crate's module
 //! index, and every file gets the facts of the names it defines, imports or implements.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use syn::Item;
+use syn::visit::{self, Visit};
+use syn::{Item, ItemImpl, ItemMod, Macro};
 
 use crate::resolve::{Index, Module};
+use crate::test_lint::{evaluated_macro_args, type_path};
 
-use super::types::{TypeFacts, Types, add_impl, definition, registered_idents, self_name, variants_holding};
+use super::bindings::matched;
+use super::types::{Definition, Home, TypeFacts, Types, add_impl, definition, registered_idents, segments, self_name, variants_holding};
 
 type Key = (String, Vec<String>, String);
 
@@ -23,6 +26,41 @@ fn key_of_path(index: &Index, krate: &str, module: &Module, path: &[String]) -> 
 
 fn key_of(index: &Index, krate: &str, module: &Module, name: &str) -> Option<Key> {
     key_of_path(index, krate, module, &[name.to_owned()])
+}
+
+/// The names of a module, the types of its `impl` blocks, and the types whose variants and functions its code names.
+struct Written(HashSet<Vec<String>>);
+
+impl<'ast> Visit<'ast> for Written {
+    // A module has facts of its own.
+    fn visit_item_mod(&mut self, _: &'ast ItemMod) {}
+
+    fn visit_item_impl(&mut self, block: &'ast ItemImpl) {
+        self.0.extend(type_path(&block.self_ty));
+        visit::visit_item_impl(self, block);
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        let mut of = segments(path);
+        of.pop();
+        // The name of a module starts with a small letter.
+        if of.last().is_some_and(|name| name != "Self" && name.starts_with(char::is_uppercase)) {
+            self.0.insert(of);
+        }
+        visit::visit_path(self, path);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        if mac.path.is_ident("matches")
+            && let Ok((value, pat, guard)) = mac.parse_body_with(matched)
+        {
+            self.visit_expr(&value);
+            self.visit_pat(&pat);
+            guard.iter().for_each(|guard| self.visit_expr(guard));
+        } else {
+            evaluated_macro_args(mac).iter().for_each(|arg| self.visit_expr(arg));
+        }
+    }
 }
 
 /// The facts each file of the index's crates sees, by file path as `rel` shows it.
@@ -68,8 +106,17 @@ pub(crate) fn build(index: &Index, rel: &dyn Fn(&Path) -> PathBuf) -> BTreeMap<P
             let impl_names = index.items(module).into_iter().filter_map(|i| if let Item::Impl(imp) = i { self_name(imp) } else { None });
             for name in module.names.keys().cloned().chain(impl_names) {
                 if let Some(facts) = key_of(index, krate, module, &name).and_then(|k| defs.get(&k)) {
-                    types.insert_holding(&module.inline, name.clone(), facts.holding.clone());
                     types.insert(name, facts.clone());
+                }
+            }
+            let mut written = Written(module.names.keys().map(|name| vec![name.clone()]).collect());
+            index.items(module).into_iter().for_each(|item| written.visit_item(item));
+            for path in written.0 {
+                let Some(key) = key_of_path(index, krate, module, &path) else { continue };
+                if let Some(facts) = defs.get(&key) {
+                    let (krate, module_path, name) = key;
+                    let definition = Definition { home: Home::Crate(krate, module_path, name), holding: facts.holding.clone() };
+                    types.insert_definition(&module.inline, path.join("::"), definition);
                 }
             }
         }

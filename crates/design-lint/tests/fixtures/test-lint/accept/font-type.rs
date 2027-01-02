@@ -106,6 +106,40 @@ mod partly {
 }
 pub use partly::shown;
 
+// The other names of a module and of its function stay in the file too.
+mod spare {
+    pub fn read(font: &skrifa::FontRef) {}
+    pub use self::read as renamed;
+
+    pub fn count() -> usize {
+        0
+    }
+}
+use self::spare as second;
+pub use second::count;
+
+// A glob that is not `pub` shows nothing, and the one of another module does not bring in its imports.
+mod listed {
+    use skrifa::MetadataProvider;
+
+    pub fn all(font: &skrifa::FontRef) {}
+}
+pub mod beside_it {
+    use super::listed::*;
+
+    pub fn provided(provider: &impl MetadataProvider) {}
+}
+
+// Two globs that lead to each other.
+pub mod left_side {
+    pub use super::right_side::*;
+}
+pub mod right_side {
+    pub use super::left_side::*;
+
+    pub fn joined(side: Side) {}
+}
+
 // A generic parameter hides the import of its name.
 pub fn drawn<OutlinePen>(pen: OutlinePen) {}
 

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use syn::visit::{self, Visit};
-use syn::{GenericParam, Generics, ImplItemFn, Item, ItemImpl, ItemMod, ItemTrait, Signature, TraitItemFn, Type, Visibility};
+use syn::{GenericParam, Generics, ImplItemFn, Item, ItemImpl, ItemMod, ItemTrait, ItemUse, Signature, TraitItemFn, Type, Visibility};
 
 use super::{FONT_TYPE, finding, for_tests};
 use crate::report::Finding;
@@ -14,7 +14,8 @@ use crate::time_bounds::item_attrs;
 /// The crates whose types differ from one version to the next. `craft_skrifa` is the copy of skrifa in `vendor`.
 const FONT_CRATES: [&str; 7] = ["skrifa", "craft_skrifa", "harfrust", "read_fonts", "write_fonts", "font_types", "fontique"];
 
-/// The public functions that take or return such a type on purpose, by file. A method has its type in front.
+/// The public functions that take or return such a type on purpose, by file. A method has its type in front, and what is in
+/// an inline module has the path of the module in front, as in `tables::Name::read`.
 const ALLOWED: [(&str, &[&str]); 5] = [
     // The tables of a face that the catalog loaded, for a caller that reads more than the catalog does.
     ("crates/font-catalog/src/face_data.rs", &["FaceData::skrifa"]),
@@ -53,14 +54,20 @@ pub(super) fn check(tree: &syn::File, path: &Path, crate_root: bool) -> Vec<Find
     if for_tests(&tree.attrs) {
         return Vec::new();
     }
-    let mut functions = Functions { crate_root, modules: Vec::new(), owner: None, generics: Vec::new(), found: Vec::new() };
-    functions.in_module(&tree.items, Shown::All);
+    let tree = Tree::of(&tree.items, crate_root);
+    let mut functions = Functions { tree: &tree, at: 0, owner: None, generics: Vec::new(), found: Vec::new() };
+    for (at, module) in tree.modules.iter().enumerate() {
+        functions.at = at;
+        module.items.iter().for_each(|item| functions.visit_item(item));
+    }
+    let mut found = functions.found;
+    found.sort_by_key(|found| found.span.start());
     let allowed = allowed(path);
-    let gone = allowed.iter().filter(|listed| !functions.found.iter().any(|found| found.name == **listed)).map(|listed| {
+    let gone = allowed.iter().filter(|listed| !found.iter().any(|found| found.name == **listed)).map(|listed| {
         let message = format!("`{listed}` is no public function with a type of a font crate; take it off the list in `test_lint/font_type.rs`");
         Finding::new(FONT_TYPE, 1, 1, 1, message)
     });
-    let new = functions.found.iter().filter(|found| !allowed.contains(&found.name.as_str())).map(|found| {
+    let new = found.iter().filter(|found| !allowed.contains(&found.name.as_str())).map(|found| {
         let Found { name, span, font } = found;
         finding(
             FONT_TYPE,
@@ -76,175 +83,276 @@ pub(super) fn check(tree: &syn::File, path: &Path, crate_root: bool) -> Vec<Find
 
 /// A public function with a type of a font crate in its signature.
 struct Found {
+    /// The name of the function behind its type and its modules, as [`ALLOWED`] writes it.
     name: String,
     span: proc_macro2::Span,
     /// The font crate.
     font: &'static str,
 }
 
-/// The last segment of a path that stands for every public item.
-const GLOB: &str = "*";
-
 /// The first segment of a path that starts with `::`, so its next segment is a crate.
 const ABSOLUTE: &str = "::";
 
-/// The public items of a module that code outside the file can name.
-enum Shown {
-    All,
-    /// Those at these paths, which start in the module and can end in [`GLOB`].
-    Paths(Vec<Vec<String>>),
+/// What a path leads to through the modules and the imports of the file.
+enum End {
+    /// The module at this place in [`Tree::modules`].
+    Module(usize),
+    /// A name in the module at this place. The file need not define it.
+    Item(usize, String),
+    /// A path that starts at a crate, or at a name that the file does not explain.
+    Outside(Vec<String>),
 }
 
-/// What a module brings in and defines.
-struct Module {
-    /// It is the root of its crate, which `crate::` names.
-    crate_root: bool,
-    shown: Shown,
+/// A module of the file: what it brings in and defines outside test code.
+#[derive(Default)]
+struct Module<'a> {
+    items: &'a [Item],
+    /// The names of the modules from the top of the file to this one.
+    path: Vec<String>,
+    /// The module around it; `None` for the file itself.
+    parent: Option<usize>,
+    public: bool,
     /// The paths behind each name that a `use` item brings in: more than one when each is for another system.
     imports: HashMap<String, Vec<Vec<String>>>,
-    /// The names and the paths of its `pub use` items. A glob has no name.
-    reexports: Vec<(Option<String>, Vec<String>)>,
-    /// The types and traits that are not `pub`.
-    private: Vec<String>,
-    /// The modules in this one. A path that starts at one of them leads to no crate.
-    children: Vec<String>,
+    /// The paths of the `pub use` items that give a name.
+    reexports: Vec<Vec<String>>,
+    /// The paths of the `use` items that end in `*`, and whether each is `pub`.
+    globs: Vec<(bool, Vec<String>)>,
+    /// The modules of this file that [`Self::globs`] lead to.
+    brought: Vec<(bool, usize)>,
+    /// The modules in this one by name. A module in another file has no place.
+    children: HashMap<String, Vec<usize>>,
+    /// The functions, types and traits.
+    defined: HashSet<String>,
+    /// The names that are `pub`, those of modules and `use` items too.
+    shown: HashSet<String>,
 }
 
-impl Module {
-    fn of(items: &[Item], shown: Shown, crate_root: bool) -> Self {
-        let (reexports, private, children) = (Vec::new(), Vec::new(), Vec::new());
-        let mut module = Self { crate_root, shown, imports: HashMap::new(), reexports, private, children };
-        for item in items {
+impl Module<'_> {
+    fn import(&mut self, import: &ItemUse) {
+        let mut names = Vec::new();
+        let mut start: Vec<String> = import.leading_colon.iter().map(|_| ABSOLUTE.to_owned()).collect();
+        flatten_use(&mut start, &import.tree, &mut names);
+        let public = is_public(&import.vis);
+        for (name, path) in names {
+            let Some(name) = name else {
+                self.globs.push((public, path));
+                continue;
+            };
+            if public {
+                self.shown.insert(name.clone());
+                self.reexports.push(path.clone());
+            }
+            self.imports.entry(name).or_default().push(path);
+        }
+    }
+
+    /// Whether code in the module can use `name`, without the globs.
+    fn has(&self, name: &str) -> bool {
+        self.defined.contains(name) || self.imports.contains_key(name) || self.children.contains_key(name)
+    }
+
+    /// Whether `name` is a type of the module that is not `pub`.
+    fn hides(&self, name: &str) -> bool {
+        self.defined.contains(name) && !self.shown.contains(name)
+    }
+}
+
+/// The modules of a file and what code outside the file can name of them.
+struct Tree<'a> {
+    /// Whether the file is the root of its crate.
+    crate_root: bool,
+    /// The file itself first, and each module before those in it.
+    modules: Vec<Module<'a>>,
+    /// The modules whose public items all have a name outside the file.
+    open: HashSet<usize>,
+    /// The names in other modules that a `pub use` takes out of them.
+    named: HashSet<(usize, String)>,
+}
+
+impl<'a> Tree<'a> {
+    fn of(items: &'a [Item], crate_root: bool) -> Self {
+        let mut tree = Self { crate_root, modules: Vec::new(), open: HashSet::new(), named: HashSet::new() };
+        tree.add(items, Module { public: true, ..Module::default() });
+        tree.follow_globs();
+        tree.open_modules();
+        tree
+    }
+
+    /// Adds `module` with `items` and the modules in it.
+    fn add(&mut self, items: &'a [Item], module: Module<'a>) -> usize {
+        let at = self.modules.len();
+        let path = module.path.clone();
+        self.modules.push(Module { items, ..module });
+        for item in items.iter().filter(|item| !for_tests(item_attrs(item))) {
             let (vis, name) = match item {
                 Item::Use(import) => {
-                    if for_tests(&import.attrs) {
-                        continue;
-                    }
-                    let mut names = Vec::new();
-                    let mut start: Vec<String> = import.leading_colon.iter().map(|_| ABSOLUTE.to_owned()).collect();
-                    flatten_use(&mut start, &import.tree, &mut names);
-                    for (name, mut path) in names {
-                        if path.first().is_some_and(|first| first == "self" || crate_root && first == "crate") {
-                            path.remove(0);
-                        }
-                        if let Some(name) = &name {
-                            module.imports.entry(name.clone()).or_default().push(path.clone());
-                        }
-                        if is_public(&import.vis) {
-                            module.reexports.push((name, path));
-                        }
-                    }
+                    self.modules[at].import(import);
                     continue;
                 }
                 Item::Mod(child) => {
-                    if !for_tests(&child.attrs) {
-                        module.children.push(child.ident.to_string());
+                    let name = child.ident.to_string();
+                    let inside = child.content.as_ref().map(|(_, items)| {
+                        let path = [path.as_slice(), &[name.clone()]].concat();
+                        self.add(items, Module { path, parent: Some(at), public: is_public(&child.vis), ..Module::default() })
+                    });
+                    self.modules[at].children.entry(name.clone()).or_default().extend(inside);
+                    if is_public(&child.vis) {
+                        self.modules[at].shown.insert(name);
                     }
                     continue;
                 }
+                Item::Fn(item) => (&item.vis, &item.sig.ident),
                 Item::Struct(item) => (&item.vis, &item.ident),
                 Item::Enum(item) => (&item.vis, &item.ident),
                 Item::Union(item) => (&item.vis, &item.ident),
                 Item::Trait(item) => (&item.vis, &item.ident),
                 _ => continue,
             };
-            if !is_public(vis) {
-                module.private.push(name.to_string());
+            let module = &mut self.modules[at];
+            module.defined.insert(name.to_string());
+            if is_public(vis) {
+                module.shown.insert(name.to_string());
             }
         }
-        module
+        at
     }
 
-    /// Whether code outside the file can name the public item `name`.
-    fn shows(&self, name: &str) -> bool {
-        match &self.shown {
-            Shown::All => true,
-            Shown::Paths(paths) => paths.iter().any(|path| matches!(path.as_slice(), [only] if only == name || only == GLOB)),
-        }
-    }
-
-    /// What code outside the file can name of the module `child` in this one.
-    fn shown_of(&self, child: &ItemMod) -> Shown {
-        let name = child.ident.to_string();
-        if is_public(&child.vis) && self.shows(&name) {
-            return Shown::All;
-        }
-        let mut reached: Vec<Vec<String>> = Vec::new();
-        if let Shown::Paths(paths) = &self.shown {
-            reached.extend(paths.iter().cloned());
-        }
-        for (bound, path) in &self.reexports {
-            match (bound, &self.shown) {
-                (Some(bound), _) => reached.extend(self.shows(bound).then(|| path.clone())),
-                (None, Shown::All) => reached.push([path.as_slice(), &[GLOB.to_owned()]].concat()),
-                // The glob can bring in each name that is asked of this module.
-                (None, Shown::Paths(paths)) => reached.extend(paths.iter().map(|asked| [path.as_slice(), asked].concat())),
+    /// Fills [`Module::brought`]. A glob can lead through a module that another glob brings in, so each round uses what the
+    /// one before it found.
+    fn follow_globs(&mut self) {
+        for _ in 0..=self.modules.len() {
+            let modules_at = |at: usize, (public, path): &(bool, Vec<String>)| {
+                let ends = self.ends(at, path).into_iter();
+                ends.filter_map(|end| if let End::Module(from) = end { Some((*public, from)) } else { None }).collect::<Vec<_>>()
+            };
+            let found = self.modules.iter().enumerate().map(|(at, module)| module.globs.iter().flat_map(|glob| modules_at(at, glob)).collect());
+            let found: Vec<Vec<(bool, usize)>> = found.collect();
+            if self.modules.iter().zip(&found).all(|(module, found)| module.brought == *found) {
+                return;
+            }
+            for (module, found) in self.modules.iter_mut().zip(found) {
+                module.brought = found;
             }
         }
-        let inside = reached.into_iter().filter(|path| path.len() > 1 && path[0] == name);
-        Shown::Paths(inside.map(|path| path[1..].to_vec()).collect())
     }
-}
 
-/// A path and the modules around its start, the innermost last.
-type End<'m> = (&'m [Module], Vec<String>);
-
-/// The paths that `path` leads to from the innermost of `modules` through the imports. There is more than one when a name has
-/// an import for each system.
-fn ends<'m>(modules: &'m [Module], path: &[String]) -> Vec<End<'m>> {
-    let mut out = Vec::new();
-    follow(modules, path, &mut HashSet::new(), &mut out);
-    out
-}
-
-/// Adds the [`ends`] of `path` to `out`. `seen` has the names that were followed in each module, so names that lead to each
-/// other end.
-fn follow<'m>(modules: &'m [Module], path: &[String], seen: &mut HashSet<(usize, String)>, out: &mut Vec<End<'m>>) {
-    let (Some((module, around)), Some((first, rest))) = (modules.split_last(), path.split_first()) else { return };
-    match first.as_str() {
-        "self" => return follow(modules, rest, seen, out),
-        "super" => return follow(around, rest, seen, out),
-        "crate" if modules[0].crate_root => return follow(&modules[..1], rest, seen, out),
-        _ => {}
+    /// Fills [`Self::open`] and [`Self::named`], from the file itself through its public modules and `pub use` items.
+    fn open_modules(&mut self) {
+        let (mut open, mut named, mut next) = (HashSet::new(), HashSet::new(), vec![0]);
+        while let Some(at) = next.pop() {
+            if !open.insert(at) {
+                continue;
+            }
+            let module = &self.modules[at];
+            next.extend(module.children.values().flatten().filter(|child| self.modules[**child].public));
+            next.extend(module.brought.iter().filter(|(public, _)| *public).map(|(_, from)| *from));
+            for path in &module.reexports {
+                let (mut passed, mut ends) = (HashSet::new(), Vec::new());
+                self.follow(at, path, &mut passed, &mut ends);
+                // A name that the path passes is public too, and the file need not show what is behind it.
+                named.extend(passed);
+                for end in ends {
+                    match end {
+                        End::Module(from) => next.push(from),
+                        End::Item(home, name) => drop(named.insert((home, name))),
+                        End::Outside(_) => {}
+                    }
+                }
+            }
+        }
+        (self.open, self.named) = (open, named);
     }
-    match module.imports.get(first).filter(|_| seen.insert((modules.len(), first.clone()))) {
-        Some(paths) => paths.iter().for_each(|path| follow(modules, &[path.as_slice(), rest].concat(), seen, out)),
-        None => out.push((modules, path.to_vec())),
+
+    /// What `path` leads to from the module at `at`. There is more than one end when a name has an import for each system,
+    /// and none when the path leaves the file through `super`, `crate` or a module in another file.
+    fn ends(&self, at: usize, path: &[String]) -> Vec<End> {
+        let mut out = Vec::new();
+        self.follow(at, path, &mut HashSet::new(), &mut out);
+        out
     }
-}
 
-/// Whether code outside the file can name the type or trait at `path`, which the innermost of `modules` names. Where the path
-/// leads through a module that is not around the code, the last name of `path` decides.
-fn shows_type(modules: &[Module], path: &[String]) -> bool {
-    let (Some(module), Some(written)) = (modules.last(), path.last()) else { return true };
-    let ends = ends(modules, path);
-    // The path leaves the file.
-    if ends.is_empty() {
-        return module.shows(written);
-    }
-    ends.iter().any(|(at, end)| match (at.last(), end.as_slice()) {
-        (Some(home), [name]) => home.shows(name) && !home.private.contains(name) || is_reexported(at, home, end),
-        _ => module.shows(written),
-    })
-}
-
-/// Whether a `pub use` of the module `home`, the innermost of `modules`, gives the type at `end` a name that code outside the
-/// file can use.
-fn is_reexported(modules: &[Module], home: &Module, end: &[String]) -> bool {
-    let shown = home.reexports.iter().filter(|(bound, _)| bound.as_ref().is_some_and(|bound| home.shows(bound)));
-    shown.flat_map(|(_, path)| ends(modules, path)).any(|(at, path)| at.len() == modules.len() && path == end)
-}
-
-/// The font crate that `path` leads to from the innermost of `modules`.
-fn font_crate(modules: &[Module], path: &[String]) -> Option<&'static str> {
-    ends(modules, path).iter().find_map(|(at, path)| {
-        let name = match path.as_slice() {
-            [start, name, ..] if start == ABSOLUTE => name,
-            [name, ..] if !at.last()?.children.contains(name) => name,
-            _ => return None,
+    /// Adds the [`Self::ends`] of `path` to `out`. `seen` has the names that were followed in each module, so names that lead
+    /// to each other end.
+    fn follow(&self, at: usize, path: &[String], seen: &mut HashSet<(usize, String)>, out: &mut Vec<End>) {
+        let module = &self.modules[at];
+        let Some((first, rest)) = path.split_first() else { return out.push(End::Module(at)) };
+        let start = match first.as_str() {
+            ABSOLUTE => return out.push(End::Outside(rest.to_vec())),
+            "self" => Some(at),
+            "super" => module.parent,
+            "crate" => self.crate_root.then_some(0),
+            _ => return self.follow_name(at, (first, rest), seen, out),
         };
-        FONT_CRATES.into_iter().find(|font| font == name)
-    })
+        if let Some(start) = start {
+            self.follow(start, rest, seen, out);
+        }
+    }
+
+    /// [`Self::follow`] of a path that starts with the name `first`.
+    fn follow_name(&self, at: usize, (first, rest): (&String, &[String]), seen: &mut HashSet<(usize, String)>, out: &mut Vec<End>) {
+        let module = &self.modules[at];
+        if let Some(paths) = module.imports.get(first)
+            && seen.insert((at, first.clone()))
+        {
+            return paths.iter().for_each(|path| self.follow(at, &[path.as_slice(), rest].concat(), seen, out));
+        }
+        let path = [std::slice::from_ref(first), rest].concat();
+        if let Some(children) = module.children.get(first) {
+            children.iter().for_each(|child| self.follow(*child, rest, seen, out));
+            // A function can have the name of a module.
+            if !rest.is_empty() || !module.defined.contains(first) {
+                return;
+            }
+        } else if !module.defined.contains(first) {
+            let brought = module.brought.iter().map(|(_, from)| *from);
+            let brought: Vec<usize> = brought.filter(|from| self.brings(*from, at, first, &mut HashSet::new())).collect();
+            if !brought.is_empty() {
+                if seen.insert((at, format!("{first}::*"))) {
+                    brought.into_iter().for_each(|from| self.follow(from, &path, seen, out));
+                }
+                return;
+            }
+        }
+        out.push(if rest.is_empty() { End::Item(at, first.clone()) } else { End::Outside(path) });
+    }
+
+    /// Whether a glob of the module `from` brings `name` into the module `into`. A module in `from` also sees what is not
+    /// `pub`. `seen` has the modules that were asked.
+    fn brings(&self, from: usize, into: usize, name: &str, seen: &mut HashSet<usize>) -> bool {
+        let inside = std::iter::successors(Some(into), |at| self.modules[*at].parent).any(|at| at == from);
+        let module = &self.modules[from];
+        if module.shown.contains(name) || inside && module.has(name) {
+            return true;
+        }
+        seen.insert(from) && module.brought.iter().any(|(public, next)| (*public || inside) && self.brings(*next, from, name, seen))
+    }
+
+    /// Whether code outside the file can name the public item `name` of the module at `at`.
+    fn shows(&self, at: usize, name: &str) -> bool {
+        self.open.contains(&at) || self.named.contains(&(at, name.to_owned()))
+    }
+
+    /// The modules and the name of the type or trait that `path` names in the module at `at`, or `None` when code outside the
+    /// file can not name it. Where the path leaves the file, the last name of `path` decides.
+    fn shown_type(&self, at: usize, path: &[String]) -> Option<Vec<String>> {
+        let ends = self.ends(at, path);
+        let of_file = ends.iter().find_map(|end| match end {
+            End::Item(home, name) if self.shows(*home, name) && !self.modules[*home].hides(name) => Some((*home, std::slice::from_ref(name))),
+            _ => None,
+        });
+        let leaves = ends.is_empty() || ends.iter().any(|end| !matches!(end, End::Item(..)));
+        let (home, name) = of_file.or_else(|| (leaves && self.shows(at, path.last()?)).then_some((at, path)))?;
+        Some([self.modules[home].path.as_slice(), name].concat())
+    }
+
+    /// The font crate that `path` leads to from the module at `at`.
+    fn font_crate(&self, at: usize, path: &[String]) -> Option<&'static str> {
+        self.ends(at, path).iter().find_map(|end| {
+            let End::Outside(path) = end else { return None };
+            FONT_CRATES.into_iter().find(|font| path.first().is_some_and(|name| name == font))
+        })
+    }
 }
 
 /// The path of a type, also behind a reference; `None` for a type without one.
@@ -265,32 +373,25 @@ fn is_public(vis: &Visibility) -> bool {
     matches!(vis, Visibility::Public(_))
 }
 
-struct Functions {
-    /// Whether the file is the root of its crate.
-    crate_root: bool,
-    /// The modules around the code being read, the innermost last.
-    modules: Vec<Module>,
-    /// The type or the trait whose functions are read.
-    owner: Option<String>,
+/// Looks for the public functions of a module.
+struct Functions<'a> {
+    tree: &'a Tree<'a>,
+    /// The place of the module in [`Tree::modules`].
+    at: usize,
+    /// The modules and the name of the type or the trait whose functions are read.
+    owner: Option<Vec<String>>,
     /// The generic parameters of the `impl` or the trait whose functions are read.
     generics: Vec<String>,
     found: Vec<Found>,
 }
 
-impl Functions {
-    fn in_module(&mut self, items: &[Item], shown: Shown) {
-        let crate_root = self.crate_root && self.modules.is_empty();
-        self.modules.push(Module::of(items, shown, crate_root));
-        for item in items {
-            self.visit_item(item);
-        }
-        self.modules.pop();
-    }
-
-    /// Reads the functions of the type or the trait at `owner`, unless code outside the file can not name it.
-    fn in_type(&mut self, owner: Option<Vec<String>>, generics: &Generics, walk: impl FnOnce(&mut Self)) {
-        if owner.as_ref().is_none_or(|path| shows_type(&self.modules, path)) {
-            self.owner = owner.and_then(|mut path| path.pop());
+impl Functions<'_> {
+    /// Reads the functions of the type or the trait at `owner`, unless code outside the file can not name it. A type without a
+    /// path has no owner.
+    fn in_type(&mut self, owner: Option<&[String]>, generics: &Generics, walk: impl FnOnce(&mut Self)) {
+        let shown = owner.map(|path| self.tree.shown_type(self.at, path));
+        if !matches!(shown, Some(None)) {
+            self.owner = shown.flatten();
             self.generics = generic_names(generics).collect();
             walk(self);
             self.owner = None;
@@ -300,33 +401,28 @@ impl Functions {
 
     fn signature(&mut self, sig: &Signature) {
         let generics = self.generics.iter().cloned().chain(generic_names(&sig.generics)).collect();
-        let mut types = Types { modules: &self.modules, generics, font: None };
+        let mut types = Types { tree: self.tree, at: self.at, generics, font: None };
         types.visit_signature(sig);
         if let Some(font) = types.font {
-            let name = self.owner.as_ref().map_or_else(|| sig.ident.to_string(), |owner| format!("{owner}::{}", sig.ident));
+            let around = self.owner.as_ref().unwrap_or(&self.tree.modules[self.at].path);
+            let name = [around.as_slice(), &[sig.ident.to_string()]].concat().join("::");
             self.found.push(Found { name, span: sig.ident.span(), font });
         }
     }
 }
 
-impl<'ast> Visit<'ast> for Functions {
+impl<'ast> Visit<'ast> for Functions<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         if !for_tests(item_attrs(item)) {
             visit::visit_item(self, item);
         }
     }
 
-    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
-        let Some((_, items)) = &module.content else { return };
-        let shown = self.modules.last().map_or(Shown::All, |around| around.shown_of(module));
-        if !matches!(&shown, Shown::Paths(paths) if paths.is_empty()) {
-            self.in_module(items, shown);
-        }
-    }
+    // Each module of the tree is read on its own.
+    fn visit_item_mod(&mut self, _: &'ast ItemMod) {}
 
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
-        let shown = self.modules.last().is_some_and(|module| module.shows(&function.sig.ident.to_string()));
-        if is_public(&function.vis) && shown {
+        if is_public(&function.vis) && self.tree.shows(self.at, &function.sig.ident.to_string()) {
             self.signature(&function.sig);
         }
     }
@@ -334,13 +430,13 @@ impl<'ast> Visit<'ast> for Functions {
     // The signatures of a trait's functions are the trait's, which may be one of the font crate.
     fn visit_item_impl(&mut self, block: &'ast ItemImpl) {
         if block.trait_.is_none() {
-            self.in_type(type_path(&block.self_ty), &block.generics, |walk| visit::visit_item_impl(walk, block));
+            self.in_type(type_path(&block.self_ty).as_deref(), &block.generics, |walk| visit::visit_item_impl(walk, block));
         }
     }
 
     fn visit_item_trait(&mut self, item: &'ast ItemTrait) {
         if is_public(&item.vis) {
-            self.in_type(Some(vec![item.ident.to_string()]), &item.generics, |walk| visit::visit_item_trait(walk, item));
+            self.in_type(Some(&[item.ident.to_string()]), &item.generics, |walk| visit::visit_item_trait(walk, item));
         }
     }
 
@@ -359,8 +455,9 @@ impl<'ast> Visit<'ast> for Functions {
 
 /// Looks for a type or a trait of a font crate in a signature.
 struct Types<'a> {
-    /// The modules around the signature, the innermost last.
-    modules: &'a [Module],
+    tree: &'a Tree<'a>,
+    /// The place of the module around the signature in [`Tree::modules`].
+    at: usize,
     /// The generic parameters that the signature sees. Each hides an import of its name.
     generics: Vec<String>,
     font: Option<&'static str>,
@@ -371,7 +468,7 @@ impl<'ast> Visit<'ast> for Types<'_> {
         let start = path.leading_colon.iter().map(|_| ABSOLUTE.to_owned());
         let names: Vec<String> = start.chain(path.segments.iter().map(|segment| segment.ident.to_string())).collect();
         if !self.generics.contains(&names[0]) {
-            self.font = self.font.or_else(|| font_crate(self.modules, &names));
+            self.font = self.font.or_else(|| self.tree.font_crate(self.at, &names));
         }
         visit::visit_path(self, path);
     }

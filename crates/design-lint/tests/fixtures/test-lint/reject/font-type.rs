@@ -104,6 +104,49 @@ mod exported {
 }
 pub use exported::Target;
 
+// The `pub use` leads to the private module by another name.
+mod aliased {
+    pub struct Source;
+
+    impl Source {
+        pub fn read(font: &skrifa::FontRef) {} // reported
+    }
+}
+use self::aliased as alias;
+pub use alias::Source;
+
+mod whole {
+    pub fn all(font: &skrifa::FontRef) {} // reported
+}
+use self::whole as part;
+pub use self::part as entire;
+
+// The function is public under its other name alone.
+mod api {
+    pub fn read(font: &skrifa::FontRef) {} // reported
+    pub use self::read as renamed;
+}
+pub use api::renamed;
+
+// A glob brings in the public names of a private module, and the imports of the module around this one.
+mod first {
+    mod second {
+        pub fn counted(font: &skrifa::FontRef) {} // reported
+    }
+    pub use self::second::*;
+}
+pub use first::counted;
+
+pub mod around {
+    use super::*;
+
+    pub fn imported(glyph: Glyph) {} // reported
+
+    impl Target {
+        pub fn flush(font: &FontRef) {} // reported
+    }
+}
+
 // A constant hides no type.
 pub fn sized<const Glyph: usize>(glyph: Glyph) {} // reported
 
