@@ -415,7 +415,13 @@ pub fn restore_position_with_defaults(window: &winit::window::Window, placement:
     } else {
         [0.0; 2]
     };
-    let placement = craft_window::restore::place_framed(placement, frame, &monitors, defaults);
+    // On macOS the listed monitors share one scale and their positions are in pixels at it; a position saved on a
+    // display of another scale is taken to that scale first, or the two pixel spaces are compared directly.
+    let saved = match monitors.first() {
+        Some(monitor) if os == craft_host::target::Os::Mac => placement.at_scale(monitor.scale),
+        _ => placement.clone(),
+    };
+    let placement = craft_window::restore::place_framed(&saved, frame, &monitors, defaults);
     match placement.outer_position(os) {
         Some(OuterPosition::Points([x, y])) => window.set_outer_position(LogicalPosition::new(x, y)),
         Some(OuterPosition::Pixels([x, y])) => window.set_outer_position(PhysicalPosition::new(x, y)),
