@@ -215,6 +215,19 @@ impl PartialEq for SourcePool {
     }
 }
 
+/// A native import's optional archival copy, independent of its playable audio.
+/// This metadata grants no file access. Hosts must validate the name and check
+/// the file under the session's original-files directory before using it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OriginalAudio {
+    /// One generated filename within `Original Files/`, never the original source path.
+    pub file_name: String,
+    /// Length of the encoded file in bytes.
+    pub bytes: u64,
+    /// BLAKE3 of the encoded bytes, independent of decoded samples.
+    pub blake3: [u8; 32],
+}
+
 #[cfg(test)]
 mod tests {
     use super::FileFormat;

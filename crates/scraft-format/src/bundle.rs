@@ -45,6 +45,8 @@ pub enum BundleError {
 /// its format set to `Wav`, and `unsaved` cleared.
 pub fn write_bundle(session: &Session, limits: BundleLimits) -> Result<(Vec<u8>, Session), BundleError> {
     let mut fresh = session.clone();
+    // The portable archive carries playable media only.
+    fresh.originals.clear();
     let mut zip = Writer::new();
     let mut names = HashSet::new();
     let mut count = 0usize;
@@ -199,6 +201,68 @@ mod tests {
         let (text, files) = read_bundle(&bytes, DEFAULT_BUNDLE_LIMITS).unwrap();
         assert!(files.is_empty());
         assert_eq!(Session::from_json(&text).unwrap(), session);
+    }
+
+    #[test]
+    fn native_originals_round_trip_but_do_not_travel_in_a_bundle() {
+        let mut session = Session::default();
+        let legacy = session.to_json().unwrap();
+        assert!(!legacy.contains("\"originals\""));
+        assert!(Session::from_json(&legacy).unwrap().originals.is_empty());
+        let id = crate::SourceId(session.alloc());
+        session.sources.push(crate::Source {
+            id,
+            name: "Take".into(),
+            path: "Audio Files/take.wav".into(),
+            channels: 1,
+            frames: 16,
+            sample_rate: 48_000,
+            format: crate::FileFormat::Wav,
+            media_identity: None,
+            original_media_identity: None,
+            reference: Default::default(),
+            time_reference: 0,
+            unsaved: false,
+        });
+        session.pool.insert(id, std::sync::Arc::new(crate::SourceAudio::new(craft_audio::AudioBuffer::new(48_000, 1, 16))));
+        let original = crate::OriginalAudio { file_name: "take.flac".into(), bytes: 42, blake3: [7; 32] };
+        session.originals.insert(id, original);
+        let saved = Session::from_json(&session.to_json().unwrap()).unwrap();
+        assert_eq!(saved.originals, session.originals);
+        assert_eq!(saved.format_version, Session::from_json(&legacy).unwrap().format_version);
+        // A damaged optional record must not take another original or the song with it.
+        let mut damaged = serde_json::from_str::<serde_json::Value>(&session.to_json().unwrap()).unwrap();
+        damaged["originals"]["2"] = serde_json::json!({"blake3": [0]});
+        let recovered = Session::from_json(&damaged.to_string()).unwrap();
+        assert_eq!(recovered.originals, saved.originals);
+        assert_eq!(recovered.sources, saved.sources);
+        // A number too large for f64 is still JSON. Neither a damaged receipt
+        // nor its neighbours should affect the playable session.
+        let overflow = damaged.to_string().replace(r#"{"blake3":[0]}"#, r#"{"bytes":1e400}"#);
+        assert!(overflow.contains("1e400"));
+        let overflow = overflow.replace(r#""originals":"#, r#""orig\u0069nals":"#);
+        let recovered = Session::from_json(&overflow).unwrap();
+        let broken = overflow.replace(r#""sources":"#, r#""sources":false,"extra":"#);
+        assert!(Session::from_json(&broken).is_err());
+        assert!(Session::from_json(&overflow.replace("1e400", "1e+")).is_err());
+        assert_eq!(recovered.originals, saved.originals);
+        assert_eq!(recovered.sources, saved.sources);
+        for invalid in [serde_json::json!({"1": {"bytes": "unknown"}}), serde_json::json!(false)] {
+            damaged["originals"] = invalid;
+            let recovered = Session::from_json(&damaged.to_string()).unwrap();
+            assert!(recovered.originals.is_empty());
+            assert_eq!(recovered.sources, saved.sources);
+        }
+        damaged["sources"] = serde_json::json!(false);
+        assert!(Session::from_json(&damaged.to_string()).is_err());
+
+        let (bytes, fresh) = write_bundle(&session, DEFAULT_BUNDLE_LIMITS).unwrap();
+        assert!(fresh.originals.is_empty());
+        let (text, files) = read_bundle(&bytes, DEFAULT_BUNDLE_LIMITS).unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files.contains_key(&fresh.sources[0].path));
+        assert!(Session::from_json(&text).unwrap().originals.is_empty());
+        assert_eq!(session.originals, saved.originals);
     }
 
     #[test]

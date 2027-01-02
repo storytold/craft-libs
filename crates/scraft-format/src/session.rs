@@ -343,6 +343,86 @@ impl AutoName {
     }
 }
 
+/// Decode only the optional archive separately. A damaged receipt cannot prevent
+/// playback or erase a valid sibling. Invalid JSON still fails the whole read.
+fn read_originals<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<std::collections::BTreeMap<SourceId, crate::OriginalAudio>, D::Error> {
+    use serde::{Deserialize, de::IgnoredAny};
+    use std::collections::BTreeMap;
+
+    // Keep the fallback local. Enabling serde_json's raw_value feature here also
+    // changes how other workspace readers interpret arbitrary user object keys.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Receipt {
+        Valid(crate::OriginalAudio),
+        Invalid(IgnoredAny),
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Archive {
+        Records(BTreeMap<String, Receipt>),
+        Invalid(IgnoredAny),
+    }
+
+    let Archive::Records(records) = Archive::deserialize(deserializer).map_err(|e| serde::de::Error::custom(format!("originals: {e}")))? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(records
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let id = key.parse::<u64>().ok()?;
+            if id.to_string() != key {
+                return None;
+            }
+            let Receipt::Valid(record) = value else { return None };
+            Some((SourceId(id), record))
+        })
+        .collect())
+}
+
+/// Only used on a failed archive read, after the version pass has already checked
+/// the JSON structure. Let serde_json find the end of each value without converting
+/// its numbers to f64. Object keys can themselves contain escaped punctuation.
+fn member_ranges(text: &str) -> impl Iterator<Item = (String, std::ops::Range<usize>)> {
+    let mut rest = text.trim_start().strip_prefix('{').unwrap_or_default();
+    std::iter::from_fn(move || {
+        let mut keys = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let name = keys.next()?.ok()?;
+        let tail = rest.get(keys.byte_offset()..)?.trim_start().strip_prefix(':')?.trim_start();
+        let mut values = serde_json::Deserializer::from_str(tail).into_iter::<serde::de::IgnoredAny>();
+        values.next()?.ok()?;
+        let (value, after) = tail.split_at_checked(values.byte_offset())?;
+        rest = after.trim_start().strip_prefix(',').unwrap_or_default();
+        let start = text.len() - tail.len();
+        Some((name, start..start + value.len()))
+    })
+}
+
+/// An untagged receipt buffers numbers before it can ignore a bad record. Retry
+/// with the archive read one entry at a time, leaving all other fields unchanged.
+fn recover_originals(text: &str) -> Option<Session> {
+    let (_, range) = member_ranges(text).find(|(key, _)| key == "originals")?;
+    let archive = text.get(range.clone())?;
+    let mut document = String::with_capacity(text.len() - archive.len() + 2);
+    document.push_str(text.get(..range.start)?);
+    document.push_str("{}");
+    document.push_str(text.get(range.end..)?);
+    let mut session: Session = serde_json::from_str(&document).ok()?;
+    for (key, entry) in member_ranges(archive) {
+        let value = archive.get(entry)?;
+        if let Ok(id) = key.parse::<u64>()
+            && id.to_string() == key
+        {
+            if let Ok(record) = serde_json::from_str(value) {
+                session.originals.insert(SourceId(id), record);
+            } else {
+                session.originals.remove(&SourceId(id));
+            }
+        }
+    }
+    Some(session)
+}
+
 /// The document.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Session {
@@ -359,6 +439,10 @@ pub struct Session {
     pub key_signatures: Vec<(Samples, String)>,
     pub tracks: Vec<Track>,
     pub sources: Vec<Source>,
+    /// Optional native archival copies. Older readers may discard this metadata
+    /// on save without affecting playback, as with source digests.
+    #[serde(default, deserialize_with = "read_originals", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub originals: std::collections::BTreeMap<SourceId, crate::OriginalAudio>,
     /// Movies referenced by Video track clips.
     #[serde(default)]
     pub videos: Vec<VideoSource>,
@@ -412,6 +496,7 @@ impl serde::Serialize for SavedSession<'_> {
             key_signatures,
             tracks,
             sources,
+            originals,
             videos,
             busses,
             outputs,
@@ -427,7 +512,7 @@ impl serde::Serialize for SavedSession<'_> {
             pool: _,
             folder: _,
         } = self.0;
-        let len = 20 + usize::from(group_attribute_defaults.is_some()) + usize::from(room_tone.is_some());
+        let len = 20 + usize::from(!originals.is_empty()) + usize::from(group_attribute_defaults.is_some()) + usize::from(room_tone.is_some());
         let mut s = serializer.serialize_struct("Session", len)?;
         s.serialize_field("format_version", &self.0.saved_format_version())?;
         s.serialize_field("name", name)?;
@@ -439,6 +524,11 @@ impl serde::Serialize for SavedSession<'_> {
         s.serialize_field("key_signatures", key_signatures)?;
         s.serialize_field("tracks", tracks)?;
         s.serialize_field("sources", sources)?;
+        if originals.is_empty() {
+            s.skip_field("originals")?;
+        } else {
+            s.serialize_field("originals", originals)?;
+        }
         s.serialize_field("videos", videos)?;
         s.serialize_field("busses", busses)?;
         s.serialize_field("outputs", outputs)?;
@@ -560,6 +650,7 @@ impl Session {
             key_signatures: Vec::new(),
             tracks: Vec::new(),
             sources: Vec::new(),
+            originals: Default::default(),
             videos: Vec::new(),
             busses: Vec::new(),
             outputs: vec![OutputPath { name: "Out 1-2".into(), first_channel: 0, format: ChannelFormat::Stereo }],
@@ -976,7 +1067,15 @@ impl Session {
         if ver > u64::from(Self::FORMAT_VERSION) {
             return Err(SessionError::Version(u32::try_from(ver).unwrap_or(u32::MAX)));
         }
-        let mut s: Session = serde_json::from_str(text).map_err(|e| SessionError::Format(e.to_string()))?;
+        let mut s: Session = serde_json::from_str(text).or_else(|e| {
+            let detail = e.to_string();
+            if detail.starts_with("originals: ")
+                && let Some(recovered) = recover_originals(text)
+            {
+                return Ok(recovered);
+            }
+            Err(SessionError::Format(detail))
+        })?;
         s.sanitize();
         s.validate()?;
         Ok(s)
@@ -984,6 +1083,12 @@ impl Session {
 
     /// Repair invariants after loading untrusted data.
     pub fn sanitize(&mut self) {
+        // An archival reference is not an allocation. Drop detached keys before
+        // a later import can reuse them, even if the key is at the ID limit.
+        if !self.originals.is_empty() {
+            let sources: std::collections::BTreeSet<_> = self.sources.iter().map(|s| s.id).collect();
+            self.originals.retain(|id, _| sources.contains(id));
+        }
         let max_id = self
             .tracks
             .iter()
@@ -1145,6 +1250,28 @@ fn distinct(kind: &str, ids: impl Iterator<Item = u64>) -> Result<(), SessionErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_originals_cannot_exhaust_the_session_allocator() {
+        let mut session = Session::default();
+        let legacy = Session::from_json(&session.to_json().unwrap()).unwrap();
+        for id in [u64::MAX - 2, u64::MAX - 1, u64::MAX] {
+            session.originals.insert(SourceId(id), crate::OriginalAudio { file_name: "orphan.wav".into(), bytes: 72, blake3: [2; 32] });
+        }
+        let loaded = Session::from_json(&session.to_json().unwrap()).unwrap();
+        assert_eq!(loaded, legacy);
+    }
+
+    #[test]
+    fn new_sources_cannot_inherit_a_detached_original_after_load() {
+        let mut session = Session::default();
+        let key = SourceId(session.next_id);
+        session.originals.insert(key, crate::OriginalAudio { file_name: "prior.wav".into(), bytes: 72, blake3: [1; 32] });
+        let mut loaded = Session::from_json(&session.to_json().unwrap()).unwrap();
+        let allocated = SourceId(loaded.alloc());
+        assert_eq!(allocated, key, "the reference must not reserve an ID");
+        assert!(!loaded.originals.contains_key(&allocated));
+    }
 
     #[test]
     fn add_tracks_names_and_order() {
