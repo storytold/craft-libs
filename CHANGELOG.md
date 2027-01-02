@@ -7990,6 +7990,12 @@ default, and without them everything is drawn as before.
 - `TextStylesPanel::redefine_unchanged` sets where Redefine is on offer while the text overrides nothing of its style:
   on the footer button and in the panel menu (the default, as before), in the panel menu only, or in neither.
 
+### craft-video: APV frames numbered 0 or 0xFFFF decode
+
+- Phone APV recordings number their frame units from 0 and let the 16 bits wrap. The decoder refused both numbers, so
+  such a clip gave no first picture, and two more in a row each time the number wraps. Both are now taken like any
+  other number. The encoder is unchanged.
+
 ### craft-platform: high contrast on Cinnamon and GNOME follows the desktop while the app runs
 
 - Where the settings portal gives no contrast preference, `Watcher::contrast()` answers from the desktop's own settings

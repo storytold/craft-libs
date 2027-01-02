@@ -163,9 +163,8 @@ pub fn parse_au_pbus(data: &[u8]) -> Result<Vec<PbuSlice<'_>>> {
             // RFC 9924 §5.3.3: Decoders MUST ignore PBU with reserved_zero_8bits > 0.
             continue;
         }
-        if group_id == 0xFFFF || (group_id == 0 && pbu_type <= 64) {
-            return Err(Error::Invalid("invalid PBU group_id"));
-        }
+        // RFC 9924 §5.3.3 forbids 0 for frame units and reserves 0xFFFF, but a phone numbers its
+        // frames 0, 1, 2, … and lets the 16 bits wrap: both are taken like any other number.
         pbus.push(PbuSlice { pbu_type, group_id, payload: &pbu[4..] });
     }
     Ok(pbus)
