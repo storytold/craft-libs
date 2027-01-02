@@ -178,6 +178,8 @@ struct R<'a, 'b> {
     /// Visits and queued references left for source-clip searches over the whole document:
     /// distinct roots over one shared graph would otherwise each search it in full.
     search_budget: usize,
+    /// Visited and listed components left for timecode searches over the whole document.
+    timecode_budget: usize,
     slots: SlotIndex,
     /// Slots left to read from the slot lists of the mobs clips refer to. The index can drop a mob, and
     /// its list is then read again.
@@ -293,6 +295,7 @@ const MAX_COMPONENT_VISITS: usize = 1_000_000;
 
 /// Reported when the shared component budget runs out.
 const BUDGET_WARNING: &str = "OMF composition is too large to import completely (the remaining components are dropped)";
+const FADES_WARNING: &str = "clip fades were not imported";
 /// Effect slots and gain points one document may read; the same effect can be named from many places.
 const MAX_EFFECT_ENTRIES: usize = 4_000_000;
 /// Reported when an effect or its gain needs more than what is left of [`MAX_EFFECT_ENTRIES`].
@@ -314,6 +317,8 @@ const MAX_CLIP_SEARCH_VISITS: usize = 100_000;
 const MAX_CLIP_SEARCH_PENDING: usize = 1_000_000;
 /// Work all source-clip searches in one document may spend together.
 const MAX_DOCUMENT_SEARCH_WORK: usize = 2_000_000;
+/// Work all timecode searches in one document may spend together.
+const MAX_TIMECODE_SEARCH_WORK: usize = 1_000_000;
 
 pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
     read_with_budget(bytes, report, MAX_COMPONENT_VISITS)
@@ -407,6 +412,7 @@ impl<'a, 'b> R<'a, 'b> {
             sequences: HashMap::new(),
             components_kept: 0,
             search_budget: MAX_DOCUMENT_SEARCH_WORK,
+            timecode_budget: MAX_TIMECODE_SEARCH_WORK,
             slots: SlotIndex::default(),
             slot_budget: MAX_SLOT_READS,
             tape_timecodes: HashMap::new(),
@@ -578,6 +584,14 @@ impl R<'_, '_> {
         self.reference_budget = left;
         self.ref_entries(o, p)
     }
+    /// Whether the boolean or number `p` is there and not zero.
+    fn is_set(&self, o: u32, p: &str) -> bool {
+        self.c.prefix(o, p, 4).is_some_and(|v| v.iter().any(|b| *b != 0))
+    }
+    /// Whether `o` has a fade of the length property `length`; its type property `kind` is 0 for "no fade".
+    fn is_fade(&self, o: u32, length: &str, kind: &str) -> bool {
+        self.is_set(o, length) && (!self.c.has(o, kind) || self.is_set(o, kind))
+    }
     fn data_kind(&self, o: u32) -> String {
         self.r#ref(o, "OMFI:CPNT:DataKind").and_then(|d| self.keyword(d, "OMFI:DDEF:DataKindID")).unwrap_or_default()
     }
@@ -627,11 +641,17 @@ impl R<'_, '_> {
             tracks: Vec::new(),
             markers: Vec::new(),
         };
+        // Whether the slots were all read, one gave a timecode, and one was too large to search for it.
+        let (mut all_read, mut has_timecode, mut unsearched) = (true, false, false);
+        if self.is_fade(m, "OMFI:CMOB:DefFadeLength", "OMFI:CMOB:DefFadeType") {
+            self.report.warn(FADES_WARNING);
+        }
         let slots = self.ref_entries(m, "OMFI:MOBJ:Slots");
         let mut na = 0;
         for s in slots {
             if self.budget == 0 {
                 self.report.warn(BUDGET_WARNING);
+                all_read = false;
                 break;
             }
             // Every slot spends a unit, unresolved and skipped ones too: a list of up to 65,535 repeated slots
@@ -642,10 +662,18 @@ impl R<'_, '_> {
             let rate = self.rational(s, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((25, 1));
             let kind = self.data_kind(seg);
             if self.class(seg) == *b"TCCP" || kind == "omfi:data:Timecode" {
-                comp.rate = FrameRate::new(rate.0, rate.1);
-                if self.class(seg) == *b"TCCP" {
-                    comp.start_tc = self.i32(seg, "OMFI:TCCP:Start").unwrap_or(0);
-                    comp.drop = self.c.field(seg, "OMFI:TCCP:Drop").is_some_and(|[drop]| drop != 0);
+                let found = self.first_timecode(seg, 0);
+                // A slot without a timecode still says the frame rate, unless another slot gave both.
+                if !has_timecode || matches!(found, Ok(Some(_))) {
+                    comp.rate = FrameRate::new(rate.0, rate.1);
+                }
+                match found {
+                    Ok(Some((offset, tc))) => {
+                        has_timecode = true;
+                        self.set_timecode(&mut comp, tc, offset, rate);
+                    }
+                    Ok(None) => {}
+                    Err(SearchLimit) => unsearched = true,
                 }
                 continue;
             }
@@ -680,7 +708,51 @@ impl R<'_, '_> {
                 .min(6);
             comp.tracks.push(CTrack { kind: CKind::Sound, name: tname, number, channels, items });
         }
+        if unsearched && !has_timecode {
+            self.report.warn("an OMF composition's timecode is too large to search (it was not imported)");
+        } else if all_read && !has_timecode {
+            self.report.info(super::NO_TIMECODE);
+        }
         comp
+    }
+
+    /// Starts `comp` as the timecode `tc` says, `offset` edit units into a slot of `rate`.
+    fn set_timecode(&self, comp: &mut Composition, tc: u32, mut offset: i64, rate: (i64, i64)) {
+        comp.drop = self.c.field(tc, "OMFI:TCCP:Drop").is_some_and(|[drop]| drop != 0);
+        // A slot at the audio rate counts samples, but a start is in frames.
+        if rate.0 / rate.1 >= 8000
+            && let Some(fps) = self.u16(tc, "OMFI:TCCP:FPS").filter(|&fps| fps > 0)
+        {
+            comp.rate = timecode_rate(fps, comp.drop);
+            offset = comp.rate.frame_at(units_to_ticks(offset, rate.0, rate.1));
+        }
+        comp.start_tc = self.i32(tc, "OMFI:TCCP:Start").unwrap_or(0).saturating_sub(offset).max(0);
+    }
+
+    /// The first timecode at or under `seg`, which is one or a sequence of them, and its offset there
+    /// in edit units. `Err` when a limit ended the search.
+    fn first_timecode(&mut self, seg: u32, depth: usize) -> std::result::Result<Option<(i64, u32)>, SearchLimit> {
+        if self.class(seg) == *b"TCCP" {
+            return Ok(Some((0, seg)));
+        }
+        self.timecode_budget = self.timecode_budget.checked_sub(1).ok_or(SearchLimit)?;
+        match &self.class(seg) {
+            b"SEQU" if depth > MAX_COMPONENT_DEPTH => Err(SearchLimit),
+            b"SEQU" => {
+                let listed = self.u16(seg, "OMFI:SEQU:Components").map_or(0, usize::from);
+                self.timecode_budget = self.timecode_budget.checked_sub(listed).ok_or(SearchLimit)?;
+                let mut offset = 0i64;
+                // After a component that is not found, the place of the others is not known.
+                for c in self.ref_entries(seg, "OMFI:SEQU:Components").into_iter().map_while(|c| c) {
+                    if let Some((inner, tc)) = self.first_timecode(c, depth + 1)? {
+                        return Ok(Some((offset.saturating_add(inner), tc)));
+                    }
+                    offset = offset.saturating_add(self.len(c));
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
     }
 
     fn segment(&mut self, seg: u32, rate: (i64, i64), depth: usize) -> Vec<CItem> {
@@ -866,6 +938,7 @@ impl R<'_, '_> {
         if id == [0; 12] {
             return vec![CItem::Filler(len)];
         }
+        self.report_fades(c);
         let mut items = Vec::new();
         let mut done = Tick::ZERO;
         loop {
@@ -889,6 +962,13 @@ impl R<'_, '_> {
                 return items;
             }
             self.budget -= 1;
+        }
+    }
+
+    fn report_fades(&mut self, clip: u32) {
+        let fades_in = self.is_fade(clip, "OMFI:SCLP:FadeInLength", "OMFI:SCLP:FadeInType");
+        if fades_in || self.is_fade(clip, "OMFI:SCLP:FadeOutLength", "OMFI:SCLP:FadeOutType") {
+            self.report.warn(FADES_WARNING);
         }
     }
 
@@ -1244,6 +1324,7 @@ impl R<'_, '_> {
                         return None;
                     }
                 };
+                self.report_fades(clip);
                 if in_effect {
                     self.report.warn("an effect in a master mob was not imported (its input is used)");
                 }
@@ -1366,6 +1447,11 @@ impl R<'_, '_> {
             }
         }
     }
+}
+
+/// The frame rate of a timecode that counts `fps` frames a second: drop-frame counts 30 for 29.97.
+fn timecode_rate(fps: u16, drop: bool) -> FrameRate {
+    if drop && fps.is_multiple_of(30) { FrameRate::new(i64::from(fps) * 1000, 1001) } else { FrameRate::new(fps.into(), 1) }
 }
 
 #[cfg(test)]

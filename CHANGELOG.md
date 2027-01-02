@@ -8858,6 +8858,12 @@ Breaking (migrate as shown):
   adjustment layers, every sequence with nested clips, links, markers, Motion, levels in dB, Lumetri through the
   app's catalog and joined transitions. What the model has no place for is reported or kept in `ext` under `"prproj"`.
 
+### craft-aaf: the OMF reader reports clip fades and a missing timecode, and finds a timecode in a sequence
+
+- The fades of clips, which are not imported, give a warning. A composition without timecode puts the new
+  `omf::NO_TIMECODE` in the report.
+- The start of a composition's timecode is read when it is inside a sequence. It was 0.
+
 ### craft-host, craft-platform, craft-web-host: Save a Copy tells the host
 
 - `WriteIntent::Copy`: write a copy elsewhere, the document keeps its own place.

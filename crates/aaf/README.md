@@ -62,6 +62,9 @@ It follows nested scopes (`NEST`) and scope references (`SREF`) that start where
 A clip of a master mob with a sequence takes the part of the sequence at its time, and a
 transition there is imported as a cut. The reader does not read OMF 1.0 files.
 
+The OMF reader also takes a composition's timecode inside a sequence. It reports clip fades, which it does not
+import, and a composition without timecode (`omf::NO_TIMECODE`).
+
 Not represented: speed changes, video effects other than transitions, OMF picture and markers.
 
 Private tags, first written by FilmCraft and kept so existing files read back: AAF tagged values
