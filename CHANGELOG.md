@@ -9546,6 +9546,10 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-ui-widgets: a check box can have a spoken name apart from its label
+
+- `Checkbox::spoken` names a box for assistive technology where two boxes of one panel show the same label. The shown label stays.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
