@@ -3587,6 +3587,231 @@ fn formatting_runs_break_where_the_chpx_changes() {
     assert_eq!(shape, [(4, Some(true), None), (7, None, None), (3, Some(true), None), (4, None, Some(true))], "{shape:?}");
 }
 
+/// Measured in Word for Windows on .doc files Word saved: Thai text takes the complex-script font
+/// and size only in a run that is complex script or right to left by its own properties
+/// (sprmCFComplexScripts, sprmCFBiDi) or its paragraph style; a character style saying so
+/// doesn't count, and a run saying it isn't overrides its paragraph style. Elsewhere the text
+/// takes the run's other font and size, as in a DOCX.
+#[test]
+fn thai_text_takes_the_complex_script_formatting_only_in_a_complex_script_run() {
+    let on = &[0x01u8][..];
+    let off = &[0x00u8][..];
+    // Normal: 10 pt, complex script 20 pt (sprmCHps, sprmCHpsBi); fonts Angsana New and Tahoma.
+    let normal = |extra: &[(u16, &[u8])]| {
+        let mut prls: Vec<(u16, &[u8])> = vec![(0x4A43, &[20, 0]), (0x4A61, &[40, 0])];
+        prls.extend_from_slice(extra);
+        grpprl(&prls)
+    };
+    let read_case = |normal_extra: &[(u16, &[u8])], run: &[(u16, &[u8])]| {
+        let spec = RichSpec {
+            text: "\u{e17}\u{e14}\u{e2a}\u{e2d}\u{e1a}\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), normal(normal_extra)), (2, 0x0FFF, "CsChar", Vec::new(), grpprl(&[(0x0882, on)]))],
+            fonts: vec!["Angsana New", "Tahoma"],
+            chpx_runs: vec![(0, grpprl(run))],
+            papx_entries: vec![(0, 0, Vec::new())],
+        };
+        let doc = read(&rich_doc_with(&spec, &RichExtra { standard_fonts: Some([0, 0, 0, 1]), ..Default::default() })).expect("opens");
+        let p = para0(&doc);
+        let rc = doc.styles.resolve_char(p.props.style.as_deref(), &p.runs[0].props);
+        let complex = rc.uses_complex('\u{e17}');
+        let (font, size) = if complex { (rc.font_cs.clone(), rc.size_cs) } else { (rc.font.clone(), rc.size) };
+        (font, size)
+    };
+    let plain = (String::from("Angsana New"), 10.0);
+    let cs = (String::from("Tahoma"), 20.0);
+    let istd_cs_char: &[u8] = &[1, 0];
+    for (what, normal_extra, run, want) in [
+        ("plain", vec![], vec![], &plain),
+        ("the run's sprmCFComplexScripts", vec![], vec![(0x0882u16, on)], &cs),
+        ("the run's sprmCFBiDi", vec![], vec![(0x085A, on)], &cs),
+        ("Normal's sprmCFComplexScripts", vec![(0x0882u16, on)], vec![], &cs),
+        ("a character style's sprmCFComplexScripts", vec![], vec![(0x4A30, istd_cs_char)], &plain),
+        ("Normal complex script, the run not", vec![(0x0882, on)], vec![(0x0882, off)], &plain),
+    ] {
+        assert_eq!(&read_case(&normal_extra, &run), want, "{what}");
+    }
+    // The complex-script bold and italic are read too.
+    let spec = RichSpec {
+        text: "\u{e17}\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+        fonts: vec!["Angsana New"],
+        chpx_runs: vec![(0, grpprl(&[(0x0882, on), (0x085C, on), (0x085D, on)]))],
+        papx_entries: vec![(0, 0, Vec::new())],
+    };
+    let run = &para0(&read(&rich_doc(&spec)).expect("opens")).runs[0].props;
+    assert_eq!((run.cs, run.bold_cs, run.italic_cs), (Some(true), Some(true), Some(true)));
+}
+
+/// The complex-script bold and italic toggles (sprmCFBoldBi, sprmCFItalicBi) work against the
+/// style's own complex-script value, off where the style leaves it out, whatever its ordinary
+/// bold and italic ([MS-DOC] 2.9.336 ToggleOperand): under a bold, italic Normal with no
+/// complex-script bold or italic, 0x81 (the style's value inverted) turns complex-script bold on
+/// and 0x80 (the style's value) leaves complex-script italic off.
+#[test]
+fn complex_script_bold_and_italic_toggles_follow_the_styles_own_value() {
+    let on = &[0x01u8][..];
+    let spec = RichSpec {
+        text: "\u{e17}\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), grpprl(&[(0x0835, on), (0x0836, on)]))],
+        fonts: vec!["Angsana New"],
+        chpx_runs: vec![(0, grpprl(&[(0x0882, on), (0x085C, &[0x81]), (0x085D, &[0x80])]))],
+        papx_entries: vec![(0, 0, Vec::new())],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let p = para0(&doc);
+    let run = &p.runs[0].props;
+    assert_eq!((run.bold_cs, run.italic_cs), (Some(true), Some(false)), "{run:?}");
+    let rc = doc.styles.resolve_char(p.props.style.as_deref(), run).complex();
+    assert_eq!((rc.bold, rc.italic), (true, false));
+}
+
+/// A paragraph's style is known before its characters are formatted, so the complex-script
+/// toggles read its value: under a Normal with complex-script bold and italic on, 0x80 (the
+/// style's value) keeps complex-script bold on and 0x81 (inverted) turns complex-script italic
+/// off.
+#[test]
+fn complex_script_toggles_read_the_paragraph_styles_value() {
+    let on = &[0x01u8][..];
+    let spec = RichSpec {
+        text: "\u{e17}\u{e14}\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), grpprl(&[(0x085C, on), (0x085D, on)]))],
+        fonts: vec!["Angsana New"],
+        chpx_runs: vec![(0, grpprl(&[(0x0882, on), (0x085C, &[0x80]), (0x085D, &[0x81])]))],
+        papx_entries: vec![(0, 0, Vec::new())],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let p = para0(&doc);
+    assert_eq!(p.props.style.as_deref(), Some("Normal"));
+    let run = &p.runs[0].props;
+    assert_eq!((run.bold_cs, run.italic_cs), (Some(true), Some(false)), "{run:?}");
+    let rc = doc.styles.resolve_char(p.props.style.as_deref(), run).complex();
+    assert_eq!((rc.bold, rc.italic), (true, false));
+}
+
+/// The style-relative toggles of a paragraph mark and of an inline picture's anchor read the
+/// paragraph style's value too, as the text's do: under a Normal that is bold, complex-script
+/// bold and complex-script italic, 0x81 (inverted) turns the first two off and 0x80 (the style's
+/// value) keeps the third on. The picture comes first in its paragraph, before any text looked
+/// the style up.
+#[test]
+fn toggles_on_a_mark_and_a_picture_read_the_paragraph_styles_value() {
+    let on = &[0x01u8][..];
+    let normal = std_bytes(1, 0x0FFF, "Normal", &[], &grpprl(&[(0x0835, on), (0x085C, on), (0x085D, on)]));
+    let text = "\u{1}\r\r";
+    let run = grpprl(&[(0x6A03, &0u32.to_le_bytes()), (0x0835, &[0x81]), (0x085C, &[0x81]), (0x085D, &[0x80])]);
+    let spec = StructSpec {
+        extra_pairs: vec![(1, stsh_bytes(&[normal]))],
+        data_stream: picf_with_png(24),
+        chpx_runs: vec![(0, run)],
+        ..structured_spec(text, 3)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 2);
+    let want = (Some(false), Some(false), Some(true));
+    let toggles = |p: &craft_wordmodel::props::CharProps| (p.bold, p.bold_cs, p.italic_cs);
+    assert_eq!(paras[0].objects.len(), 1, "the picture is read");
+    assert_eq!(toggles(&paras[0].runs[0].props), want, "the picture");
+    for p in &paras {
+        assert_eq!(p.props.style.as_deref(), Some("Normal"));
+        assert_eq!(toggles(&p.mark), want, "the mark");
+    }
+}
+
+/// Looking ahead for a paragraph's style reads no more characters, over the whole document, than
+/// the character budget lets the walk read, however often the piece table names the same bytes:
+/// in one long stretch without a paragraph mark, and in many paragraphs.
+#[test]
+fn looking_ahead_for_styles_stays_within_the_character_budget() {
+    let block = 1000u32;
+    let n = 2_000u32;
+    for last in ['a', '\r'] {
+        let mut text = vec![b'a'; block as usize - 1];
+        text.push(last as u8);
+        let cps: Vec<u32> = (0..=n).map(|i| i * block).collect();
+        let fcs = vec![(2 * TEXT_FC) | 0x4000_0000; n as usize];
+        let f = raw_piece_doc(&cps, &fcs, &text, n * block);
+        super::LOOKED_AHEAD.with(|c| c.set(0));
+        let over = read(&f);
+        assert!(matches!(&over, Err(crate::DocbinError::Limit(m)) if m.contains("repeats")), "{over:?}");
+        let looked = super::LOOKED_AHEAD.with(std::cell::Cell::get);
+        let budget = 2 * u64::from(TEXT_FC + block);
+        assert!(looked > 0 && looked <= budget, "looked at {looked} characters ahead with a budget of {budget} (last {last:?})");
+    }
+}
+
+/// A large ordinary document keeps its style-relative formatting in every paragraph, up to a
+/// character limit that is exactly its length, and looking ahead takes nothing from the work
+/// budget that its links, alt text, floating objects and bookmarks share.
+#[test]
+fn a_large_document_keeps_its_formatting_and_its_work_budget() {
+    let (paragraphs, len) = (40usize, 50_000usize);
+    let text: &'static str = Box::leak(format!("{}\r", "a".repeat(len - 1)).repeat(paragraphs).into_boxed_str());
+    let spec = RichSpec {
+        text,
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), grpprl(&[(0x0835, &[0x01])]))],
+        fonts: vec!["Angsana New"],
+        chpx_runs: vec![(0, grpprl(&[(0x0835, &[0x81])]))],
+        papx_entries: vec![(0, 0, Vec::new())],
+    };
+    let limits = super::Limits { max_chars: (paragraphs * len) as u64, ..super::Limits::default() };
+    let doc = super::read_with_limits(&rich_doc(&spec), None, limits).expect("opens");
+    assert_eq!(doc.body.len(), paragraphs);
+    for p in doc.body.iter().filter_map(|b| b.as_para()) {
+        let runs: Vec<_> = p.runs.iter().map(|r| (r.len, r.props.bold)).collect();
+        assert_eq!(runs, [(len - 1, Some(false))]);
+    }
+    assert!(super::LAST_DROPPED.with(|d| d.borrow().is_empty()), "nothing is reported as left out");
+    assert_eq!(super::LAST_WORK_LEFT.with(std::cell::Cell::get), super::MAX_WORK);
+}
+
+/// Pieces that can't be read are not characters, so looking ahead past them is charged to the
+/// work budget: with enough of it the style is found behind them, and once it is spent the
+/// lookahead stops there and what it leaves out is noted.
+#[test]
+fn looking_ahead_past_unreadable_pieces_is_charged_to_the_work_budget() {
+    const UNREADABLE: u32 = 1000;
+    // "a", 1,000 one-character pieces past the end of the stream, then the paragraph mark.
+    let word = b"a\r";
+    let mut clx = vec![0x02u8];
+    clx.extend_from_slice(&(4 + 12 * (UNREADABLE + 2)).to_le_bytes());
+    clx.extend((0..=UNREADABLE + 2).flat_map(u32::to_le_bytes));
+    for fc in std::iter::once(0).chain(std::iter::repeat_n(1_000_000, UNREADABLE as usize)).chain([1]) {
+        clx.extend_from_slice(&[0, 0]);
+        clx.extend_from_slice(&((2 * fc) | 0x4000_0000u32).to_le_bytes());
+        clx.extend_from_slice(&[0, 0]);
+    }
+    let pieces = crate::piece::PieceTable::parse(&clx, 0, clx.len() as u32).expect("pieces");
+    let bins = crate::fkp::Bins::parse(&[], 0, 0).expect("bins");
+    let raw_styles = [crate::stsh::RawStyle { stk: 1, istd_base: 0x0FFF, name: "Normal".into(), ..Default::default() }];
+    let look = |budget: u32| {
+        let work = super::Work::new(u64::from(budget));
+        let ctx = super::WalkCtx {
+            word,
+            data: &[],
+            pieces: &pieces,
+            chpx_bins: &bins,
+            papx_bins: &bins,
+            fonts: &[],
+            raw_styles: &raw_styles,
+            sheet: &craft_wordmodel::styles::StyleSheet::default(),
+            notes: &[],
+            marks: &[],
+            drawn: &[],
+            sect_ends: &[],
+            chars: &super::CharBudget::new(1000, 1000),
+            paragraphs: &super::ParaBudget::new(10),
+            work: &work,
+            revs: &crate::rmark::Revisions::none(),
+        };
+        super::LOOKED_AHEAD.with(|c| c.set(0));
+        let style = super::para_style_ahead(&ctx, 0, UNREADABLE + 2);
+        (style, work.left.get(), work.dropped(), super::LOOKED_AHEAD.with(std::cell::Cell::get))
+    };
+    let all = u64::from(UNREADABLE) + 2;
+    assert_eq!(look(UNREADABLE + 5), (Some("Normal".to_string()), 5, vec![], all));
+    assert_eq!(look(10), (None, 0, vec![super::Cost::Formatting], 12));
+}
 #[test]
 fn tracked_formatting_changes_keep_prior_properties_for_all_six_scopes() {
     use craft_wordmodel::RevisionKind;

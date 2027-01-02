@@ -87,7 +87,9 @@ const MAX_WORK: u64 = 64 << 20;
 /// What the [`MAX_WORK`] budget pays for, and leaves out once it is spent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cost {
-    /// A piece's Prm grpprl: past the budget the piece keeps its CHPX formatting only.
+    /// A piece's Prm grpprl: past the budget the piece keeps its CHPX formatting only. Also the
+    /// unreadable pieces skipped on the way to a paragraph's mark ([`para_style_ahead`]): past it
+    /// the paragraph's toggles are read without its style.
     Formatting,
     /// A hyperlink target copied into a run of its result: past it the text is kept, unlinked.
     LinkTarget,
@@ -157,7 +159,10 @@ impl Work {
             log::warn!(".doc: the document repeats more than WordCraft copies ({MAX_WORK} bytes): {}", c.left_out());
         }
         #[cfg(test)]
-        LAST_DROPPED.with(|d| *d.borrow_mut() = dropped);
+        {
+            LAST_DROPPED.with(|d| *d.borrow_mut() = dropped);
+            LAST_WORK_LEFT.with(|n| n.set(self.left.get()));
+        }
     }
 }
 
@@ -165,6 +170,10 @@ impl Work {
 thread_local! {
     /// What the last document read on this thread left out for the work budget ([`Work::log`]).
     static LAST_DROPPED: std::cell::RefCell<Vec<Cost>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What it left of its work budget.
+    static LAST_WORK_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The characters and unreadable pieces [`para_style_ahead`] has looked at on this thread.
+    static LOOKED_AHEAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 /// `sprmCPicLocation`: the fc of a picture in the Data stream.
 const C_PIC_LOCATION: u16 = 0x6A03;
@@ -710,6 +719,9 @@ struct ParaBuild {
     run_gen: Option<u64>,
     /// Inline objects, each anchored at a U+FFFC pushed into `text`.
     objects: Vec<InlineObject>,
+    /// The paragraph's style was looked up from its mark ahead of its characters
+    /// ([`para_style_ahead`]).
+    style_looked_up: bool,
 }
 
 impl ParaBuild {
@@ -837,7 +849,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
     // Field assembly state: instruction characters are swallowed, the result is kept until
     // the end character, then emitted as one object (hyperlinks keep their result text).
     let mut field: Option<FieldBuild> = None;
-    let mut fmt = FmtState::default();
+    let mut fmt = FmtState { cp_end, ..FmtState::default() };
     while cp < cp_end {
         marks.emit_through(cp, &mut pb);
         let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
@@ -888,7 +900,8 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 apply_para_sprms(&mut pb.props, papx, ctx.revs);
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
-                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
+                let base = fmt.style_base(ctx.sheet, pb.props.style.as_deref());
+                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, base, ctx.work, ctx.revs);
                 let done = std::mem::take(&mut pb);
                 out.push(ParaOut {
                     para: Paragraph {
@@ -946,7 +959,9 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                         // Every anchor of a picture gets its own copy of the alt text; the
                         // copies are charged to the work budget (#3709).
                         let alt = if ctx.work.charge(p.alt.len() as u64, Cost::AltText) { p.alt.clone() } else { String::new() };
-                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
+                        look_up_style(&mut pb, ctx, cp, cp_end);
+                        let base = fmt.style_base(ctx.sheet, pb.props.style.as_deref());
+                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, base, ctx.work, ctx.revs);
                         pb.push('\u{FFFC}', props);
                         pb.objects.push(InlineObject::Image {
                             media: p.key.clone(),
@@ -1004,6 +1019,11 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
             end_cp: cp_end,
             row: None,
         });
+    }
+    // Word draws a run's text with the complex-script formatting only when the run is complex
+    // script by its own properties, its paragraph style or the defaults, in a .doc as in a DOCX.
+    for p in &mut out {
+        ctx.sheet.mark_runs_as_word_draws_them(&mut p.para, None);
     }
     out
 }
@@ -1130,6 +1150,55 @@ fn num_of(ilfo: i32) -> Option<u32> {
     }
 }
 
+/// The style of the paragraph `cp` is in, before `cp_end`: the style its mark's PAPX names, as the
+/// mark reads it in [`walk`]. A paragraph's characters come before its mark, and their
+/// style-relative toggles need the style.
+///
+/// It reads no further than the walk itself still can: `cp`'s character is spent from
+/// [`WalkCtx::chars`] already, and each one after it will be, so a mark past what is left there is
+/// one the walk never reaches (the read fails first, [`DocbinError::Limit`]). It runs once a
+/// paragraph, so all the lookaheads of a document together read no more characters than that
+/// budget holds, and take nothing from it. Text that can't be read is skipped a piece at a time,
+/// each charged to the work budget, since it isn't counted as characters. `None` when the mark
+/// isn't found: it gives the paragraph its style when the walk gets there.
+fn para_style_ahead(ctx: &WalkCtx<'_>, mut cp: u32, cp_end: u32) -> Option<String> {
+    let cp_end = cp_end.min(ctx.pieces.cp_end());
+    let mut chars = ctx.chars.left.get().saturating_add(1);
+    while cp < cp_end && chars > 0 {
+        #[cfg(test)]
+        LOOKED_AHEAD.with(|n| n.set(n.get() + 1));
+        let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
+            Ok(found) => found,
+            Err(next) => {
+                if !ctx.work.charge(1, Cost::Formatting) {
+                    return None;
+                }
+                cp = next;
+                continue;
+            }
+        };
+        chars -= 1;
+        if matches!(c, '\r' | '\u{7}') || (c == '\u{C}' && ctx.sect_ends.binary_search(&cp.saturating_add(1)).is_ok()) {
+            let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
+            let (istd, _) = ctx.papx_bins.papx(ctx.word, fc);
+            return ctx.raw_styles.get(istd as usize).filter(|s| !s.name.is_empty()).map(|st| fmt::style_id(&st.name));
+        }
+        cp = cp.saturating_add(units);
+    }
+    None
+}
+
+/// Gives the paragraph being built its style from its mark ahead ([`para_style_ahead`]), once,
+/// before its first character is formatted: a style-relative toggle (0x80, 0x81) reads the style's
+/// value.
+fn look_up_style(pb: &mut ParaBuild, ctx: &WalkCtx<'_>, cp: u32, cp_end: u32) {
+    if !std::mem::replace(&mut pb.style_looked_up, true)
+        && let Some(id) = para_style_ahead(ctx, cp, cp_end)
+    {
+        pb.props.style = Some(id);
+    }
+}
+
 /// Resolve the character properties for the character at `cp`: the CHPX grpprl of its FC,
 /// plus the piece's Prm, over the paragraph style's base character props. Inside a field,
 /// the character is recorded into the instruction or the cached result instead of (or as
@@ -1154,19 +1223,12 @@ fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, f
     };
     let grpprl = run.grpprl;
     let prm = span.map_or(0, |s| s.prm());
+    look_up_style(pb, ctx, cp, st.cp_end);
     let style = pb.props.style.as_deref();
     let hit = st.memo.as_ref().is_some_and(|m| std::ptr::eq(m.chpx, grpprl) && m.prm == prm && m.style.as_deref() == style);
     if !hit {
-        let default;
-        let base = match style.and_then(|id| ctx.sheet.get(id)) {
-            Some(sty) => &sty.chr,
-            None => {
-                default = CharProps::default();
-                &default
-            }
-        };
         let piece_prm = ctx.pieces.piece_prm(cp);
-        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, base, ctx.work, ctx.revs);
+        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, st.style_base(ctx.sheet, style), ctx.work, ctx.revs);
         st.memo = Some(FmtMemo { chpx: grpprl, prm, style: style.map(str::to_owned), props });
         st.generation += 1;
     }
@@ -1207,8 +1269,26 @@ struct FmtState<'a> {
     span: Option<piece::PieceSpan<'a>>,
     chpx: Option<fkp::ChpxRun<'a>>,
     memo: Option<FmtMemo<'a>>,
+    /// The end of the CP range being walked, as far as a paragraph's mark is looked for.
+    cp_end: u32,
     /// Counts the memo's replacements, so equal values mean the same properties.
     generation: u64,
+    /// The paragraph style last asked for ([`FmtState::style_base`]), and what it gives.
+    base_style: Option<String>,
+    base: CharProps,
+}
+
+impl FmtState<'_> {
+    /// The run formatting paragraph style `style` gives, through its chain, which style-relative
+    /// toggles are read against ([MS-DOC] 2.9.336 ToggleOperand); nothing for no style. It is
+    /// worked out again only when the style changes, not at every formatting change and mark.
+    fn style_base(&mut self, sheet: &StyleSheet, style: Option<&str>) -> &CharProps {
+        if self.base_style.as_deref() != style {
+            self.base = style.filter(|id| sheet.get(id).is_some()).map(|id| sheet.para_style_props(id).1).unwrap_or_default();
+            self.base_style = style.map(str::to_owned);
+        }
+        &self.base
+    }
 }
 
 /// The last character formatting resolved, reused while the CHPX, the piece's Prm and the
@@ -1297,8 +1377,10 @@ fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], 
 
 /// Character props from a CHPX grpprl and a piece's Prm, including tracked insertions,
 /// deletions, and formatting revisions (`sprmCWall` + `sprmCPropRMark`).
+/// These are the run's direct formatting: its style-relative toggles (0x80, 0x81) are read against
+/// `base` (what the paragraph style gives), which the run doesn't copy.
 fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base: &CharProps, work: &Work, revs: &rmark::Revisions) -> CharProps {
-    let mut p = base.clone();
+    let mut p = CharProps::default();
     let mut old: Option<CharProps> = None;
     let mut prop_rmark = rmark::PropRMark::default();
     let mut apply = |prl: &Prl<'_>| {
