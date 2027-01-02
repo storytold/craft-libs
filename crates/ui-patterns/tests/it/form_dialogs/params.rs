@@ -1978,35 +1978,36 @@ fn a_row_drag_lifts_to_one_gesture_and_a_typed_value_to_the_fields_one() {
 /// The number that each row of [`number_rows`] starts with.
 const START: f64 = 72.0;
 
-/// A row of each kind that edits one number, with the key `row`.
-fn number_rows() -> [(&'static str, Param); 9] {
+/// A row of each kind that edits one number, with the key `row`, and the number that it holds once 7 is typed: 7 inches
+/// are 504 points.
+fn number_rows() -> [(&'static str, Param, f64); 9] {
     let row = |kind: ParamKind| Param::new("row", "Row", kind);
     let number = || row(ParamKind::number(Some(0.0), Some(100.0), START, 1.0, 0));
     let range = || row(ParamKind::range(0.0, 100.0, START, SliderScale::Linear));
     let inches = || vec![NumberUnit::new("in", UnitKind::Inches, "Inches", 72.0)];
     [
-        ("a number", number()),
-        ("a number shown in its range", number().clamp_display()),
-        ("a strict whole number", number().strict_whole()),
-        ("a whole number", row(ParamKind::int(Some(0), Some(100), 72))),
-        ("a slider", range()),
-        ("a popup slider", range().popup_slider()),
-        ("an angle", row(ParamKind::angle(START))),
-        ("a number with a unit menu", Param::number_with_units("row", "Row", START, 1.0, 0, inches())),
-        ("a number in a shared unit", Param::number_in_units("row", "Row", START, 1.0, 0, "units", inches())),
+        ("a number", number(), 7.0),
+        ("a number shown in its range", number().clamp_display(), 7.0),
+        ("a strict whole number", number().strict_whole(), 7.0),
+        ("a whole number", row(ParamKind::int(Some(0), Some(100), 72)), 7.0),
+        ("a slider", range(), 7.0),
+        ("a popup slider", range().popup_slider(), 7.0),
+        ("an angle", row(ParamKind::angle(START)), 7.0),
+        ("a number with a unit menu", Param::number_with_units("row", "Row", START, 1.0, 0, inches()), 504.0),
+        ("a number in a shared unit", Param::number_in_units("row", "Row", START, 1.0, 0, "units", inches()), 504.0),
     ]
 }
 
 /// Escape after a typed number gives a number row its number from before the typing, in the values and in the cancel.
 #[trial]
 fn escape_in_a_number_row_gives_its_number_back() {
-    for (kind, param) in number_rows() {
+    for (kind, param, typed) in number_rows() {
         let values = Rc::new(RefCell::new(DialogFields::new()));
         let (mut fixture, log) = logged_rows(vec![param], &values, false);
         let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
         fixture.click(&field).settle();
         fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
-        assert_eq!(values.borrow().number("row"), Some(7.0), "{kind}: the typed number applies");
+        assert_eq!(values.borrow().number("row"), Some(typed), "{kind}: the typed number applies");
         fixture.key(Key::Escape, Modifiers::NONE).settle();
         assert_eq!(values.borrow().number("row"), Some(START), "{kind}: the row has its number from before the typing");
         let given = log.borrow().last().and_then(EditEvent::landed).and_then(|fields| fields.number("row"));
@@ -2018,7 +2019,7 @@ fn escape_in_a_number_row_gives_its_number_back() {
 /// the edit as a cancel that gives this number, also when it arrives in the same frame as the deletion.
 #[trial]
 fn a_number_row_left_empty_keeps_its_number_and_cancels_its_edit() {
-    for (kind, param) in number_rows() {
+    for (kind, param, typed) in number_rows() {
         for (leave, one_frame) in [(Key::Enter, false), (Key::Enter, true), (Key::Tab, false), (Key::Tab, true)] {
             let case = format!("{kind}, {leave:?}, the deletion in the same frame: {one_frame}");
             let values = Rc::new(RefCell::new(DialogFields::new()));
@@ -2029,7 +2030,7 @@ fn a_number_row_left_empty_keeps_its_number_and_cancels_its_edit() {
             let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
             fixture.click(&field).settle();
             fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
-            assert_eq!(held(), Some(7.0), "{case}: the typed number applies");
+            assert_eq!(held(), Some(typed), "{case}: the typed number applies");
 
             let (deletion, leave) = (key_press(Key::Backspace, Modifiers::NONE), key_press(leave, Modifiers::NONE));
             if one_frame {

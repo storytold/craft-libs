@@ -2026,7 +2026,8 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
   - `pub fn set(before: Mixed<T>, after: T, label: Arc<str>, doc_key: Option<DocKey>) -> Self`. A one-step change, named the way a `Begin` names its gesture.
   - `pub fn id(&self) -> Option<GestureId>`. The gesture the event belongs to; a `Set` belongs to none.
   - `pub fn map<U>(self, f: impl Fn(T) -> U) -> EditEvent<U>`. Maps the carried values and keeps the gesture.
-  - `pub fn filter_map<U>(self, f: impl Fn(T) -> Option<U>) -> Option<EditEvent<U>>`. Maps the carried values and keeps the gesture; `None` when `f` has no value for one of them.
+  - `pub fn filter_map<U>(self, f: impl Fn(T) -> Option<U>) -> Option<EditEvent<U>>`. Maps the carried values and keeps the gesture.
+  - `pub fn filter_map_or_cancel<U>(self, f: impl Fn(T) -> Option<U>) -> Option<EditEvent<U>>`. Maps the carried values and keeps the gesture complete. `f` gives no value for what the new type cannot hold, such as the `None` of a number field whose text was deleted.
   - `pub fn value(&self) -> Option<&T>`. The value the event carries: a proposal, a commit or a set.
   - `pub fn landed(&self) -> Option<&T>`. The value the binding holds after the event: the carried value, or the value a cancel restores.
   - `pub fn phase(&self) -> Option<GesturePhase>`. Where the gesture stands after this event; a `Set` is not a gesture.
@@ -2047,6 +2048,8 @@ The value core of chapter 10: the bound every value type meets, `Mixed`, edit ev
   - `pub fn cancel_reason(&self) -> Option<CancelReason>`. Why a gesture was cancelled in this pass; the latest cancel.
   - `pub fn map<U>(self, f: impl Fn(T) -> U) -> EditEvents<U>`. Maps the carried values of every event.
   - `pub fn filter_map<U>(self, f: impl Fn(T) -> Option<U>) -> EditEvents<U>`. Maps the carried values of every event, dropping the events `f` has no value for.
+  - `pub fn filter_map_or_cancel<U>(self, f: impl Fn(T) -> Option<U>) -> EditEvents<U>`. Maps the carried values of every event with [`EditEvent::filter_map_or_cancel`].
+  - `pub fn landed_number(&self) -> Option<&T>`. The number that the binding of a number field holds after the events, when a field left empty keeps its value:
 - `craft_behavior::value::EditPolicy`: `pub enum EditPolicy { WriteThrough, OnCommit }`. When a write-through source is written: on every proposal of a gesture or only on its commit.
 - `craft_behavior::value::Gesture`: `pub struct Gesture<V> { pub id: GestureId, pub before: Option<Mixed<V>>, pub proposal: Option<V>, pub last_given: Option<Mixed<V>>, pub emitted: Option<Mixed<V>>, pub reported: Option<V>, pub dead: bool, pub cancel_seen: u64, pub watched: bool, pub wheel: bool, pub adopted: Option<(GestureId, GestureId)>, pub note: Option<GestureNote> }`. The running gesture of a value component, kept in shown memory under the component.
   - `pub fn ended(&self, dead: bool) -> Gesture<V>`. The gesture after it ended: no value, its id and the record of the adopted child gesture kept, and `dead` while the press that carried it is held.
