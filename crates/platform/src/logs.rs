@@ -9,7 +9,8 @@
 //! another instance still writes `<app>.log` leaves it alone and writes `<app>-<pid>.log`.
 //! On native targets, `AppLogger::log_paths` lists the log of this run and those of earlier runs.
 //!
-//! Levels: `info` for the app's own crates, `warn` for the rest (wgpu and naga are chatty).
+//! Levels: `info` for the app's own crates and for craft-dialogs, whose lines tell how a file
+//! dialog ended, `warn` for the rest (wgpu and naga are chatty).
 //! `RUST_LOG` replaces that with env_logger-style directives (`debug`, `warn,photocraft_gpu=trace`);
 //! a directive ending in `*` matches every target starting with it (`photocraft*=debug`). No
 //! directive raises `ureq_proto::util` and `ureq::util` above `debug`. At `trace` the HTTP client
@@ -80,10 +81,10 @@ impl LogNames {
         format!("{}.log", self.stem)
     }
 
-    /// The filter when `RUST_LOG` is unset or blank: `warn,<stem>*=info`.
+    /// The filter when `RUST_LOG` is unset or blank: `warn,<stem>*=info,craft_dialogs=info`.
     pub fn default_filter(&self) -> String {
         // pc: apps/photocraft/src/logging.rs:37
-        format!("warn,{}*=info", self.stem)
+        format!("warn,{}*=info,craft_dialogs=info", self.stem)
     }
 
     /// `<stem>.<n>.log`, and [`Self::file`] for `n == 0`.

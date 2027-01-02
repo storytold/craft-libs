@@ -1,12 +1,12 @@
-//! Integration tests of the rules of `test-lint` for sockets, PNG palettes, areas of polygons and vendored copies. Each
-//! has code that the rule reports and the nearest code that it lets pass.
+//! Integration tests of the rules of `test-lint` for sockets, PNG palettes, panics of decoders, areas of polygons and
+//! vendored copies. Each has code that the rule reports and the nearest code that it lets pass.
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use std::path::Path;
 
 use craft_design_lint::{
-    AREA_FROM_ORIGIN, STALE_HASH, TEST_MARKER, UNBOUNDED_CONNECT, UNCHECKED_PALETTE, UNLISTED_PATCH, analyze_tests, check_tests,
+    AREA_FROM_ORIGIN, STALE_HASH, TEST_MARKER, UNBOUNDED_CONNECT, UNCAUGHT_PANIC, UNCHECKED_PALETTE, UNLISTED_PATCH, analyze_tests, check_tests,
 };
 use craft_testkit::TempDir;
 
@@ -173,6 +173,33 @@ fn a_name_is_the_one_that_the_code_around_it_imports() {
     assert_eq!(hits(&format!("fn f() {{\n{std}\n{{\n{tokio}\n{call}\n}}\n{call}\n}}\n")), [(UNBOUNDED_CONNECT, 7)]);
     let inner = "{\nuse near::load_from_memory;\nload_from_memory(bytes);\n}";
     assert_eq!(hits(&format!("use image::load_from_memory;\nfn f() {{\n{inner}\nload_from_memory(bytes);\n}}\n")), [(UNCHECKED_PALETTE, 7)]);
+    assert_eq!(hits(&format!("fn f() {{\n{std}\n#[cfg(test)]\n{tokio}\n{call}\n}}\n")), [(UNBOUNDED_CONNECT, 5)]);
+}
+
+/// A function inside a block sees the imports of that block, and a module inside it does not.
+#[test]
+fn a_function_inside_a_block_has_the_imports_of_the_block() {
+    let decoder = "use zune_jpeg::JpegDecoder;";
+    let read = "fn read(bytes: &[u8]) {\nlet mut d = JpegDecoder::new(ZCursor::new(bytes));\nd.decode();\n}";
+    assert_eq!(hits(&format!("{decoder}\n{read}\n")), [(UNCAUGHT_PANIC, 4)]);
+    assert_eq!(hits(&format!("fn outer() {{\n{decoder}\n{read}\n}}\n")), [(UNCAUGHT_PANIC, 5)]);
+    let parameter = "fn read(d: &mut JpegDecoder<Cursor>) {\nd.decode_into(out);\n}";
+    assert_eq!(hits(&format!("fn outer() {{\n{decoder}\nimpl Reader {{\n{parameter}\n}}\n}}\n")), [(UNCAUGHT_PANIC, 5)]);
+
+    let std = "use std::os::unix::net::UnixStream;";
+    let tokio = "use tokio::net::UnixStream;";
+    let connect = "fn f() { UnixStream::connect(path); }";
+    assert_eq!(hits(&format!("fn outer() {{\n{std}\n{{\n{connect}\n}}\n}}\n")), [(UNBOUNDED_CONNECT, 4)]);
+    assert_eq!(hits(&format!("{std}\nfn outer() {{\n{tokio}\n{connect}\n}}\n{connect}\n")), [(UNBOUNDED_CONNECT, 6)]);
+    assert_eq!(hits(&format!("fn outer() {{\n{std}\nmod near {{\n{connect}\n}}\n}}\n{connect}\n")), []);
+    assert_eq!(hits(&format!("fn outer() {{\n#[cfg(test)]\n{{\n{std}\n{connect}\n}}\n}}\n")), []);
+    let own = format!("{{\nstruct UnixStream;\n{connect}\n}}");
+    assert_eq!(hits(&format!("fn outer() {{\n{std}\n{own}\n{connect}\n}}\n")), [(UNBOUNDED_CONNECT, 7)]);
+    let absolute = "fn f() { ::std::os::unix::net::UnixStream::connect(path); }";
+    assert_eq!(hits(&format!("fn outer() {{\nuse core as std;\n{absolute}\n}}\n")), [(UNBOUNDED_CONNECT, 3)]);
+
+    let load = "fn f() { load_from_memory(bytes); }";
+    assert_eq!(hits(&format!("fn outer() {{\nuse image::load_from_memory;\n{load}\n}}\n")), [(UNCHECKED_PALETTE, 3)]);
 }
 
 #[test]
@@ -261,6 +288,99 @@ fn palette_bindings_follow_their_scope_and_outer_readers_keep_their_configuratio
 }
 
 #[test]
+fn a_panic_of_a_decoder_that_nothing_catches_is_found() {
+    let decoders = "use hayro_jpeg2000::Image; use std::panic::{AssertUnwindSafe, catch_unwind}; use zune_jpeg::JpegDecoder;";
+    reports(
+        UNCAUGHT_PANIC,
+        decoders,
+        &[
+            "JpegDecoder::new(file).decode()",
+            "Image::new(file, &settings)",
+            "Image::from_codestream(file, 3, &settings)",
+            "let mut d = JpegDecoder::new(file); d.decode_headers()?; d.decode_into(&mut out)?;",
+            "let mut d = JpegDecoder::new(file); files.map(|file| d.decode())",
+            "let mut d: JpegDecoder<_> = open(file); d.decode()",
+            "let mut d; if strict { d = JpegDecoder::new(file); } else { d = open(file); } d.decode()",
+            "if let Some(mut d) = file.map(JpegDecoder::new) { d.decode(); }",
+            "match file.map(JpegDecoder::new) { Some(mut d) => d.decode(), None => return }",
+            "for mut d in files.map(JpegDecoder::new) { d.decode(); }",
+            "for mut d in [JpegDecoder::new(file)] { d.decode(); }",
+            "for mut d in vec![JpegDecoder::new(file)] { d.decode(); }",
+            "let mut all = vec![JpegDecoder::new(file); 1]; all[0].decode()",
+            "let d = JpegDecoder::new(file); for mut d in vec![d] { d.decode(); }",
+            "while let Some(mut d) = files.next().map(JpegDecoder::new) { d.decode(); }",
+            "let open = || JpegDecoder::new(file); open().decode()",
+            "decode_all(files, JpegDecoder::decode)",
+            "decode_all(files, <JpegDecoder<_>>::decode)",
+            "let decode = other; <JpegDecoder<_>>::decode(&mut open(file))",
+            "<Image>::new(file, &settings)",
+            "let read; read = || JpegDecoder::new(file).decode(); read()",
+            "let read; read = JpegDecoder::new(file).decode(); catch_unwind(read)",
+            "check!(JpegDecoder::new(file).decode());",
+            "other(|| JpegDecoder::new(file).decode())",
+            "let read = || JpegDecoder::new(file).decode(); read()",
+            "let read = || JpegDecoder::new(file).decode(); catch_unwind(read); read()",
+            "let read = || JpegDecoder::new(file).decode(); { let read = other; catch_unwind(read); }",
+            // What makes the argument runs before the guard does.
+            "guarded(JpegDecoder::new(file).decode())",
+            "guarded(other(|| JpegDecoder::new(file).decode()))",
+            "guarded(files.map(|file| JpegDecoder::new(file).decode()))",
+            "guarded({ let read = || JpegDecoder::new(file).decode(); read(); other })",
+        ],
+    );
+    reports(UNCAUGHT_PANIC, "", &["hayro_jpeg2000::Image::new(file, &settings)", "zune_jpeg::JpegDecoder::new(file).decode()"]);
+    let renamed = "use hayro_jpeg2000::Image as Picture; use zune_jpeg as jpeg;";
+    reports(UNCAUGHT_PANIC, renamed, &["Picture::new(file, &settings)", "jpeg::JpegDecoder::new(file).decode()"]);
+    reports(UNCAUGHT_PANIC, "use other::run as guarded;", &["guarded(|| zune_jpeg::JpegDecoder::new(file).decode())"]);
+    let parameter = "fn f(d: &mut zune_jpeg::JpegDecoder<Cursor>) {\nd.decode_into(out);\n}";
+    assert_eq!(hits(parameter), [(UNCAUGHT_PANIC, 2)]);
+    passes(
+        decoders,
+        &[
+            "catch_unwind(|| JpegDecoder::new(file).decode())",
+            "std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| JpegDecoder::new(file).decode()))",
+            "let image = guarded(|| Image::new(file, &settings))?; guarded(|| image.decode_into(&mut out, &mut context))?;",
+            "let read = || JpegDecoder::new(file).decode(); catch_unwind(read)",
+            "let read; read = || JpegDecoder::new(file).decode(); catch_unwind(read)",
+            "guarded(|| <JpegDecoder<_>>::decode(&mut open(file)))",
+            "let read = AssertUnwindSafe(|| JpegDecoder::new(file).decode()); catch_unwind(read)",
+            "let read = || JpegDecoder::new(file).decode(); guarded(|| read())",
+            "guarded({ let read = || JpegDecoder::new(file).decode(); read })",
+            "let mut d = JpegDecoder::new(file); d.decode_headers()?; d.info()",
+            "for d in vec![JpegDecoder::new(file)] { d.info(); }",
+            "for d in vec![other] { d.decode(); }",
+            "let d = JpegDecoder::new(file); { let d = other; d.decode(); }",
+            "let d; { let d; d = JpegDecoder::new(file); d.info(); } d = other; d.decode()",
+            "let d = other; while let Some(d) = files.next().map(JpegDecoder::new) { d.info(); } d.decode()",
+            "#[cfg(test)] let shown = JpegDecoder::new(file).decode();",
+            "match kind { #[cfg(test)] Kind::Test => JpegDecoder::new(file).decode(), Kind::Other => other }",
+        ],
+    );
+    passes("use std::panic::catch_unwind as run; use zune_jpeg::JpegDecoder;", &["run(|| JpegDecoder::new(file).decode())"]);
+    passes("use image::Image; use zune_jpeg::errors::DecodeErrors;", &["Image::new(file, &settings)?.decode()"]);
+}
+
+/// Code of a vendored copy ships unless a declaration in another file makes it test code. The other rules and their
+/// markers do not count there.
+#[test]
+fn a_panic_of_a_decoder_in_a_vendored_copy_is_found() {
+    let decode = "fn f() {\n    zune_jpeg::JpegDecoder::new(file).decode();\n}\n";
+    let connect = "fn f() {\n    std::os::unix::net::UnixStream::connect(path);\n}\n// test/sleep: allow()\n";
+    let marked = "fn f() {\n    // image/uncaught-panic: allow(a reason)\n    zune_jpeg::JpegDecoder::new(file).decode();\n}\n";
+    let workspace = workspace_with(&[
+        ("vendor/jpeg/src/lib.rs", "mod decode;\nmod marked;\n#[cfg(test)]\nmod checks;\nmod connect;\n"),
+        ("vendor/jpeg/src/decode.rs", decode),
+        ("vendor/jpeg/src/marked.rs", marked),
+        ("vendor/jpeg/src/checks.rs", decode),
+        ("vendor/jpeg/src/connect.rs", connect),
+        ("vendor/jpeg/tests/it.rs", decode),
+        ("vendor/jpeg/tests/fixtures/broken.rs", "a file that is not Rust"),
+        ("vendor/other/src/lib.rs", "a file that is not Rust"),
+    ]);
+    assert_eq!(found_in(&workspace), [(UNCAUGHT_PANIC, "vendor/jpeg/src/decode.rs".to_owned(), 2)]);
+}
+
+#[test]
 fn an_area_measured_from_the_origin_is_found() {
     reports(
         AREA_FROM_ORIGIN,
@@ -334,6 +454,11 @@ fn all_findings(root: &Path) -> Vec<(&'static str, String, usize, String)> {
     found.map(|f| (f.rule, f.path.to_string_lossy().replace('\\', "/"), f.line, f.message)).collect()
 }
 
+/// The rule, the path and the line of each finding in `workspace`.
+fn found_in(workspace: &TempDir) -> Vec<(&'static str, String, usize)> {
+    all_findings(workspace.path()).into_iter().map(|(rule, path, line, _)| (rule, path, line)).collect()
+}
+
 #[test]
 fn a_patched_file_that_the_readme_of_a_copy_does_not_name_is_found() {
     let sources = &format!(
@@ -359,9 +484,8 @@ fn a_patched_file_that_the_readme_of_a_copy_does_not_name_is_found() {
         ("vendor/no-sources/README.craft.md", "# no-sources\n"),
     ];
     let workspace = workspace_with(&files);
-    let found: Vec<_> = all_findings(workspace.path()).into_iter().map(|(rule, path, line, _)| (rule, path, line)).collect();
     let expected = [(UNLISTED_PATCH, "vendor/missing/README.craft.md", 3), (STALE_HASH, "vendor/no-list/SOURCE.json", 1)];
-    assert_eq!(found, expected.map(|(rule, path, line)| (rule, path.to_owned(), line)));
+    assert_eq!(found_in(&workspace), expected.map(|(rule, path, line)| (rule, path.to_owned(), line)));
 }
 
 /// The SHA-256 of `abc`, the first example of FIPS 180.
@@ -529,12 +653,13 @@ fn a_linked_source_of_a_copy_without_an_entry_is_found_and_a_linked_folder_is_no
     let copy = workspace.path().join("vendor/copy");
     symlink("a.rs", copy.join("src/inside.rs")).unwrap();
     symlink("../../other/src/a.rs", copy.join("src/outside.rs")).unwrap();
+    symlink("missing.rs", copy.join("src/nowhere.rs")).unwrap();
     symlink("../other/src", copy.join("linked")).unwrap();
     symlink(".", copy.join("src/again")).unwrap();
     symlink("../other/src", copy.join("linked.rs")).unwrap();
     let found = stale_in(&workspace);
     let named: Vec<_> = found.iter().map(|(_, message)| (message.split('`').nth(1).unwrap_or_default(), message.contains(ABC))).collect();
-    assert_eq!(named, [("src/inside.rs", true), ("src/outside.rs", false)]);
+    assert_eq!(named, [("src/inside.rs", true), ("src/nowhere.rs", false), ("src/outside.rs", false)]);
 }
 
 #[cfg(unix)]
@@ -559,6 +684,55 @@ fn a_link_in_a_copy_counts_as_a_file_only_when_it_stays_in_the_copy() {
     symlink("outside.rs", copy.join("src/outside.rs")).unwrap();
     let error = check_tests(workspace.path()).unwrap_err().to_string();
     assert!(error.contains("outside.rs"), "{error}");
+}
+
+#[test]
+fn a_copy_of_a_package_without_a_record_is_found() {
+    let manifest = "[package]\nname = \"copy\"\nversion = \"0.0.0\"\n";
+    let record = format!(r#"{{ "files": [{{ "path": "src/a.rs", "sha256": "{ABC}" }}] }}"#);
+    let workspace = workspace_with(&[
+        ("vendor/README.md", "abc"),
+        ("vendor/assets/a.txt", "abc"),
+        ("vendor/nested/inner/Cargo.toml", manifest),
+        // The name of a record counts as it is stored, also where the file system ignores case.
+        ("vendor/other-case/Cargo.toml", manifest),
+        ("vendor/other-case/source.json", &record),
+        ("vendor/other-record/Cargo.toml", manifest),
+        ("vendor/other-record/README.craft.md", "# other-record\n"),
+        ("vendor/other-record/upstream-source.json", &record),
+        ("vendor/other-record/src/a.rs", "abc"),
+        ("vendor/recorded/Cargo.toml", manifest),
+        ("vendor/recorded/SOURCE.json", &record),
+        ("vendor/recorded/src/a.rs", "abc"),
+        ("vendor/unrecorded/Cargo.toml", manifest),
+    ]);
+    let found = all_findings(workspace.path());
+    let places: Vec<_> = found.iter().map(|(rule, path, line, _)| (*rule, path.as_str(), *line)).collect();
+    let expected = ["vendor/other-case/Cargo.toml", "vendor/other-record/Cargo.toml", "vendor/unrecorded/Cargo.toml"];
+    assert_eq!(places, expected.map(|path| (STALE_HASH, path, 1)));
+    for (_, path, _, message) in &found {
+        assert!(message.contains("no `SOURCE.json`"), "{path}: {message}");
+    }
+}
+
+/// A link to itself cannot be looked up, which is not the same as a file that is missing.
+#[cfg(unix)]
+#[test]
+fn a_record_or_a_copy_that_cannot_be_looked_up_is_an_error_of_the_run() {
+    use std::os::unix::fs::symlink;
+
+    for (link, target) in [("vendor/copy/SOURCE.json", "SOURCE.json"), ("vendor/loop", "loop")] {
+        let workspace = workspace_with(&[("vendor/copy/src/a.rs", "abc")]);
+        symlink(target, workspace.path().join(link)).unwrap();
+        let error = check_tests(workspace.path()).unwrap_err().to_string();
+        assert!(error.contains(link), "{error}");
+    }
+
+    // The README is only read for a copy that has a record.
+    let workspace = workspace_with(&[("vendor/copy/Cargo.toml", "")]);
+    symlink("README.craft.md", workspace.path().join("vendor/copy/README.craft.md")).unwrap();
+    let found = all_findings(workspace.path());
+    assert!(matches!(&found[..], [(STALE_HASH, path, 1, _)] if path == "vendor/copy/Cargo.toml"), "{found:?}");
 }
 
 #[test]

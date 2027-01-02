@@ -2,6 +2,7 @@
 
 use crate::object::ObjectIdentifier;
 use crate::object::ObjectLike;
+use crate::object::indirect::Chain;
 use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
 use core::fmt::{Debug, Formatter};
@@ -90,6 +91,15 @@ where
     pub(crate) fn resolve(self, ctx: &ReaderContext<'a>) -> Option<T> {
         match self {
             Self::Ref(r) => ctx.xref().get_with::<T>(r.into(), ctx),
+            Self::NotRef(t) => Some(t),
+        }
+    }
+
+    /// Craft patch (shared resources): [`Self::resolve`] for a resource dictionary or one of its
+    /// categories, which is read as [`Chain::Unrecorded`].
+    pub(crate) fn resolve_shared(self, ctx: &ReaderContext<'a>) -> Option<T> {
+        match self {
+            Self::Ref(r) => ctx.xref().get_in_chain::<T>(r.into(), ctx, Chain::Unrecorded),
             Self::NotRef(t) => Some(t),
         }
     }

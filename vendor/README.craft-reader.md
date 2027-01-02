@@ -426,6 +426,9 @@ ported.
   rest of the page is drawn. Only the second decode of deep palette indices keeps the image, with its
   indices rounded to 8 bits. This needs the `std` feature and a target where panics unwind. Test:
   `filter::jpx::tests::a_panic_in_the_decoder_is_caught` in hayro-syntax.
+- A panic in the JPEG decoder counts as an error of the decoder, so the image is refused and the rest
+  of the page is drawn. This needs the `std` feature and a target where panics unwind. Test:
+  `filter::dct::tests::an_image_that_makes_the_decoder_panic_is_refused` in hayro-syntax.
 - A JPEG 2000 image whose components have different numbers of decomposition levels is drawn, which
   takes `hayro-jpeg2000` 0.6.0. An image whose data ends before its codestream or one of its tile
   parts does is refused, because the decoder would take what there is of it. Tests:
@@ -608,6 +611,15 @@ bounding box was visited, so a five-point open polyline whose ends reached the c
 as that box (VectorCraft #2920: an open zigzag in an `.ai` file opened as a closed rectangle), and
 a clip of that shape was dropped. Tests: `context::path_as_rect_tests` and the `rectangles`
 module of `crates/pdf/tests/interpretation.rs`, which fails without the change.
+
+From [PdfCraft #7027](https://github.com/storytold/pdfcraft/pull/7027) (storytold/pdfcraft#6990),
+hayro-interpret, marked `PdfCraft patch (#7027)` in the source: a `/FontFile3` of a simple font
+whose program is not CFF but Type 1 (PFB segments, or cleartext and an eexec section), as
+Calamus SL writes it under `/Subtype /Type1C`, is read as Type 1. Before, it fell back to the
+standard substitute. CFF is still tried first, and a Type 1 program without glyphs keeps the
+substitute, since it would draw nothing. Test:
+`type1c_font_files::a_type1c_font_file_holding_a_type1_program_draws_with_it` in
+`crates/pdf/tests/upstream_raster.rs`, which fails without the change.
 
 Local fixes on top of these ports, marked `Craft patch` or in the comments of the ported
 code: an inflated patch-mesh triangle is rebuilt with `Triangle::new`, so its stored dot
@@ -925,3 +937,7 @@ A craft-libs patch, labeled `Craft patch (outline widths)` in code comments of `
 ## PNG palettes that end inside a color
 
 A craft-libs patch, labeled `Craft patch (PNG palettes)` in code comments of `vello_common`. `png` 0.18 panics when it expands a palette that ends inside a color. `Pixmap::from_png` returns an error for an indexed PNG with such a palette. The `vello_cpu` paints example calls this function to load an image for a pattern. Test: `pixmap::pdfcraft_tests::a_png_with_a_cut_palette_is_an_error` in `vello_common`.
+
+## Resource dictionaries that a page and its forms share
+
+A craft-libs patch, labeled `Craft patch (shared resources)` in code comments of `hayro-syntax`. The reader records the indirect objects that it is inside, and it refuses to enter one of them again. A form XObject can name the resource dictionary of its page as its own `/Resources`, and the form is found through that dictionary. The reader therefore does not record a dictionary that it reads for `/Resources`, nor one that it reads for a category of a resource dictionary. Forms, patterns, soft masks and Type 3 fonts are still recorded, so none of them finds itself among its own resources. Tests: `page::resources_scope_tests` in `hayro-syntax` and `self_draw_tests` in `hayro-interpret`.

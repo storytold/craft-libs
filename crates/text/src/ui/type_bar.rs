@@ -28,6 +28,8 @@ use crate::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
 
 #[cfg(feature = "font-picker")]
 use crate::ui::character::FontPickerSource;
+#[cfg(feature = "font-picker")]
+use craft_font_manager::picker::FontPick;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -75,6 +77,13 @@ pub struct TypeBarOutput {
     pub preview_style: Option<String>,
     /// The family the pointer rested on in the open font list.
     pub rested_family: Option<String>,
+    /// The key of the host's font row picked in this pass (only with `font-picker`).
+    /// Such a row is no family, so [`Self::edits`] has no edit for it.
+    pub host_picked: Option<String>,
+    /// How the font picker picked the family or the host row of this pass: a row of the open list, a typed name, or a
+    /// step of the closed field. `None` in a pass without such a pick.
+    #[cfg(feature = "font-picker")]
+    pub family_picked_by: Option<FontPick>,
     /// The colour well was clicked.
     pub requests: HostRequests,
     /// A value typed into the size field outside its range was clamped to the nearest limit, in the pass it
@@ -208,7 +217,9 @@ impl<'a> TypeBar<'a> {
         let mut edits: Vec<EditEvent<TypeBarChange>> = Vec::new();
         let mut preview_family = Preview::Unchanged;
         let mut preview_style = None;
-        let mut rested_family = None;
+        let (mut rested_family, mut host_picked) = (None, None);
+        #[cfg(feature = "font-picker")]
+        let mut family_picked_by = None;
         let mut requests = HostRequests::new();
         let (mut warp, mut panels) = (false, false);
         let mut size_out_of_range = None;
@@ -234,6 +245,11 @@ impl<'a> TypeBar<'a> {
             preview_family = family.preview;
             preview_style = family.preview_style;
             rested_family = family.rested;
+            host_picked = family.host_picked;
+            #[cfg(feature = "font-picker")]
+            {
+                family_picked_by = family.picked_by;
+            }
             edits.extend(family.edits.into_iter().map(|event| event.map(TypeBarChange::Character)));
 
             // Once the style select has focus, the wheel leaves the style alone; the keys and the list still pick.
@@ -307,6 +323,9 @@ impl<'a> TypeBar<'a> {
             preview_family,
             preview_style,
             rested_family,
+            host_picked,
+            #[cfg(feature = "font-picker")]
+            family_picked_by,
             requests,
             size_out_of_range,
             size_invalid_entry,

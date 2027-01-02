@@ -1,5 +1,8 @@
 //! Photo Filter: its presets, value and editor.
 
+use std::sync::Arc;
+
+use craft_behavior::EditEvent;
 use craft_theme::Srgba;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft_ui::contract::{
@@ -238,9 +241,14 @@ impl std::ops::Deref for PhotoFilterOutput {
 /// Luminosity.
 ///
 /// - Filter or Color is view state of the editor, Color at first when the value's colour is no preset
-///   ([`PhotoFilterPreset::of`]). The other row's control is disabled.
-/// - The preset select lists [`PhotoFilterPreset::ALL`], with "Custom" first while the colour is no preset; picking
-///   one is a `Set` of its colour.
+///   ([`PhotoFilterPreset::of`]). The other row's control is disabled, except the preset select in a dialog: there
+///   it stays enabled while Color is selected, and picking a preset selects Filter. The Properties panel keeps it
+///   disabled under Color.
+/// - The preset select lists [`PhotoFilterPreset::ALL`], with "Custom" first while the colour is no preset (the colour
+///   a running gesture began with, so the open list keeps its entries). A pick is a `Set` of its colour, or the
+///   `Commit` of a running preview: the arrow keys in the open list preview the entry they reach as a running edit
+///   (`Begin`, `Update`), which Enter, Tab or the end of a wheel run commits and Escape cancels: the colour goes back
+///   and Filter or Color stays as it was.
 /// - The swatch asks for a colour through [`PhotoFilterOutput::pick_color`].
 /// - Density 0..100 % in the dialog, default 25 on a reset; Preserve Luminosity a `Set`.
 /// - In the Properties panel ([`AdjustContext::properties`]) Density runs 1..100 % and its field takes whole numbers:
@@ -299,11 +307,15 @@ impl<'a> PhotoFilterEditor<'a> {
             let now = PhotoFilter { density: if context.is_dialog() { held } else { density.round(held) }, ..stored };
             let preset = PhotoFilterPreset::of(now.color);
             let use_color = cx.memory::<FilterMemory>().use_color.unwrap_or(preset.is_none());
+            // The entries stay as they are while a gesture runs: the open list keeps its rows by position, so "Custom"
+            // goes only once the edit that left the custom colour has ended.
+            let began = cx.memory::<FilterMemory>().began;
+            let lists_custom = PhotoFilterPreset::of(began.unwrap_or(now).color).is_none();
             let mut preset_edit = None;
             let mut pick_color = None;
             let group = RadioGroup::new(filter_word.clone(), Bind::given(use_color)).show(ui, |ui, _| {
                 let mut entries: Vec<Entry<Option<PhotoFilterPreset>>> = Vec::new();
-                if preset.is_none() {
+                if lists_custom {
                     entries.push(Entry::new(None, words.custom.clone()));
                 }
                 entries.extend(PhotoFilterPreset::ALL.into_iter().map(|each| Entry::new(Some(each), each.label(&words))));
@@ -312,7 +324,7 @@ impl<'a> PhotoFilterEditor<'a> {
                         Radio::new(false).label(filter_word.clone()).show(ui);
                         preset_edit = Some(
                             Select::new(filter_word.clone(), Bind::given(preset), &entries)
-                                .enabled(!use_color)
+                                .enabled(!use_color || context.is_dialog())
                                 .sizing(select_sizing)
                                 .id_salt("preset")
                                 .show(ui),
@@ -328,17 +340,41 @@ impl<'a> PhotoFilterEditor<'a> {
                 });
             });
             let mode = group.output.value().copied();
-            let mut run = Run::start(&mut value, context, now, cx.memory::<FilterMemory>().began).stored(stored);
-            if let Some(&entry) = preset_edit.as_ref().and_then(|picked| picked.value()).filter(|&&entry| entry != preset) {
-                run.set(cx, &words.filter, PhotoFilter { color: entry.map_or(now.color, PhotoFilterPreset::color), ..now });
-            }
+            let mut run = Run::start(&mut value, context, now, began).stored(stored);
+            // A preset picked this pass (from Color, only a dialog's select takes a pick); "Custom" is no preset. A
+            // preview the arrow keys make in the open list is no pick.
+            let chosen = preset_edit.as_ref().and_then(|picked| picked.events.committed()).copied().flatten();
             run.slider_row(ui, cx, &density, now.density, |now, density| PhotoFilter { density, ..*now });
             let out_of_range = run.take_out_of_range().filter(|_| !context.is_dialog());
+            // The select's edit is the same gesture on the value, so a preview that Escape cancels puts the colour back.
+            // Closing the list is not the editor's Enter or Escape, and picking the entry already shown is no edit. The
+            // edit is named "Filter" in both contexts, whatever the select's caption reads ("Filter:" in the panel), and
+            // carries the Density the row shows, not a stored one outside the layer's range that a gesture began with.
+            if let Some(mut picked) = preset_edit {
+                picked.submitted = false;
+                picked.escaped = false;
+                picked.events = std::mem::take(&mut picked.events)
+                    .into_iter()
+                    .filter(|event| !matches!(event, EditEvent::Set { after, .. } if *after == preset))
+                    .map(|mut event| {
+                        if let EditEvent::Begin { label, .. } | EditEvent::Set { label, .. } = &mut event {
+                            *label = Arc::from(words.filter.as_str());
+                        }
+                        event
+                    })
+                    .collect();
+                run.push(cx, picked, |base, entry| PhotoFilter {
+                    color: entry.map_or(base.color, PhotoFilterPreset::color),
+                    density: now.density,
+                    ..*base
+                });
+            }
             let preserve = Checkbox::new(Bind::given(now.preserve_luminosity)).label(preserve_label.clone()).show(ui);
             run.push(cx, preserve, |now, on| PhotoFilter { preserve_luminosity: *on, ..*now });
             let memory = cx.memory::<FilterMemory>();
             memory.began = run.began();
-            memory.use_color = Some(mode.unwrap_or(use_color));
+            // Picking a preset selects Filter.
+            memory.use_color = Some(if chosen.is_some() { false } else { mode.unwrap_or(use_color) });
             out = Some((run.finish(), pick_color, out_of_range));
         });
         let (edit, pick_color, out_of_range) =

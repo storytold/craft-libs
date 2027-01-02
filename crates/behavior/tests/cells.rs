@@ -659,7 +659,8 @@ fn a_toggle_takes_out_the_cell_selected_in_place_of_a_lost_one() {
         assert!(taken_out.toggle(lost, &wide));
         assert_eq!(taken_out.fitted_active(&narrow), None);
         assert!(taken_out.toggle(shown, &narrow));
-        assert!(taken_out.placed(&rows).holds_cell(2, 2));
+        assert_eq!((taken_out.ranges(), taken_out.toggled()), (with(shown).as_slice(), [].as_slice()));
+        assert_eq!((taken_out.current(), taken_out.active()), (Some(&CellRange::cell(shown)), Some(&shown)));
     }
     let mut sel = CellSelection::range(r((2, 0), (2, 5)));
     assert!(sel.toggle(shown, &wide));
@@ -667,6 +668,66 @@ fn a_toggle_takes_out_the_cell_selected_in_place_of_a_lost_one() {
     assert!(sel.toggle(lost, &wide));
     assert_eq!(sel.active(), Some(&lost));
     assert_eq!(sel.fitted_active(&narrow), None);
+}
+
+/// A rule that adds to the selection.
+type Adds = fn(&mut CellSelection<u32>, &CellSpace<'_, u32>) -> bool;
+
+// Cmd+click on a cell or a header keeps what is selected: the other ranges, the cell selected in place of a lost one, and
+// the cells taken out, which a new range selects again only when it holds them. Shift and a drag from the new cell keep
+// them too.
+#[test]
+fn cmd_click_keeps_the_rest_of_the_selection() {
+    let rows = Positions::new(4);
+    let (wide, narrow) = (CellSpace::new(&rows, 6), CellSpace::new(&rows, 3));
+    let (block, shown, new) = (r((0, 0), (1, 1)), CellRange::cell(c(2, 2)), CellRange::cell(c(3, 0)));
+    // A lost cell after a block, the block with its first cell taken out beside another range, and that alone.
+    let replaced = CellSelection::from_ranges(vec![block.clone(), CellRange::cell(c(2, 5))], c(2, 5)).unwrap();
+    let mut taken_out = CellSelection::from_ranges(vec![block.clone(), shown.clone()], c(2, 2)).unwrap();
+    assert!(taken_out.toggle(c(0, 0), &wide));
+    let mut alone = CellSelection::range(block.clone());
+    assert!(alone.toggle(c(0, 0), &wide));
+    let cell: Adds = |sel, space| sel.toggle(c(3, 0), space);
+    let line: Adds = |sel, space| sel.add_range(r((3, 0), (3, 5)), space);
+    let column: Adds = |sel, space| sel.add_range(r((0, 0), (3, 0)), space);
+    let dragged: Adds = |sel, space| sel.toggle(c(3, 0), space) && sel.extend_to(c(3, 1), space);
+    let stepped: Adds = |sel, space| sel.toggle(c(3, 0), space) && sel.extend(CellDirection::Right, space);
+    let headers: Adds = |sel, space| sel.add_range(r((3, 0), (3, 5)), space) && sel.extend_current(r((2, 0), (3, 5)), space);
+    let both = [block.clone(), shown.clone()];
+    let out = c(0, 0);
+    // The selection, the rule, the ranges that stay, the new one, and the cells that stay out.
+    let cases = [
+        ("a cell beside a replaced one", &replaced, cell, &both[..], new.clone(), vec![]),
+        ("a line beside a replaced one", &replaced, line, &both[..], r((3, 0), (3, 2)), vec![]),
+        ("a cell beside one taken out", &taken_out, cell, &both[..], new.clone(), vec![out]),
+        ("a cell beside one taken out of the only range", &alone, cell, &both[..1], new, vec![out]),
+        ("a line beside one taken out", &taken_out, line, &both[..], r((3, 0), (3, 2)), vec![out]),
+        ("a column over one taken out", &taken_out, column, &both[..], r((0, 0), (3, 0)), vec![]),
+        ("a drag from the new cell", &taken_out, dragged, &both[..], r((3, 0), (3, 1)), vec![out]),
+        ("a step from the new cell", &taken_out, stepped, &both[..], r((3, 0), (3, 1)), vec![out]),
+        ("a drag over headers", &taken_out, headers, &both[..], r((2, 0), (3, 2)), vec![out]),
+    ];
+    for (what, before, rule, stay, added, toggled) in cases {
+        let mut sel = before.clone();
+        assert!(rule(&mut sel, &narrow), "{what}");
+        assert_eq!(sel.ranges(), [stay, std::slice::from_ref(&added)].concat(), "{what}");
+        assert_eq!((sel.current(), sel.toggled()), (Some(&added), toggled.as_slice()), "{what}");
+    }
+    // The cell selected in place of a lost one also stays when Cmd+click takes out another cell.
+    let mut sel = replaced;
+    assert!(sel.toggle(out, &narrow));
+    assert_eq!((sel.ranges(), sel.toggled()), (both.as_slice(), [out].as_slice()));
+}
+
+// Cmd+click keeps the other ranges when the row of the active cell left the order.
+#[test]
+fn cmd_click_keeps_the_ranges_whose_rows_are_still_there() {
+    let (all, fewer) = (Positions::new(4), Positions::new(3));
+    let block = r((0, 0), (1, 1));
+    let mut sel = CellSelection::from_ranges(vec![block.clone(), r((3, 2), (3, 2))], c(3, 2)).unwrap();
+    assert_eq!(sel.active_at(&CellSpace::new(&all, 3)), Some(c(3, 2)));
+    assert!(sel.toggle(c(2, 0), &CellSpace::new(&fewer, 3)));
+    assert_eq!(sel.ranges(), [block, r((2, 0), (2, 0))]);
 }
 
 // A step from past the last row or column goes the way it goes from the nearest cell.

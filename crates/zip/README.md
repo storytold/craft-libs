@@ -44,6 +44,9 @@ assert_eq!(zip.budget().used(), 4);
 - A clone shares the directory and the bytes and keeps its own count, for reading behind `&self`.
 - `budget_mut` is for a caller with its own charging rule (charging a failed read, say).
 - `Error::is_limit` tells a limit from a broken archive.
+- An empty entry that is marked as deflated and has no compressed data reads as empty. Code that reads
+  an entry of a `zip::ZipArchive` itself finds such an entry with `entry::zip_file_has_no_data`; the
+  decoder of `zip` refuses it.
 
 ## Writing
 

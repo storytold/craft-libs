@@ -188,6 +188,15 @@ pub struct BoxRule {
     pub pixels: BoxPixels,
 }
 
+impl BoxRule {
+    /// Whether the box [`box_drag`] makes under this rule is the drag squared: `square` with neither a usable `fixed`
+    /// size, which ignores it, nor a usable `ratio`, which turns the squared drag into a box of its ratio. The Triangle
+    /// tool draws its equilateral triangle only in such a box ([`equilateral_in`]).
+    pub fn is_square(&self) -> bool {
+        self.square && self.fixed.and_then(positive).is_none() && self.ratio.and_then(positive).is_none()
+    }
+}
+
 /// How a box drag puts its box on the pixel grid ([`BoxRule::pixels`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
