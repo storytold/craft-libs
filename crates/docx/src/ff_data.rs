@@ -148,8 +148,11 @@ pub(crate) fn to_fld_data(ff: &El) -> Option<String> {
                 bits |= EXACT_SIZE;
                 size = v.clamp(*SIZES.start(), *SIZES.end());
             }
-            default = u16::from(state(block, "w:default") == Some(true));
-            bits |= state(block, "w:checked").map_or(RES_UNDEFINED, u16::from) << 2;
+            let on = state(block, "w:default") == Some(true);
+            default = u16::from(on);
+            // [MS-DOC] has an undefined check box count as unchecked, so one that is checked by
+            // default says so itself.
+            bits |= state(block, "w:checked").or(on.then_some(true)).map_or(RES_UNDEFINED, u16::from) << 2;
         }
         DROP_DOWN => {
             let pick = |name: &str| number(block, name).filter(|i| usize::from(*i) < entries.len());

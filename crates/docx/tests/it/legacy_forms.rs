@@ -218,6 +218,13 @@ fn form_fields_keep_their_settings_in_word_2003_xml() {
     assert_eq!(ff_data_through_2003_xml(&body), want);
 }
 
+/// [MS-DOC] counts a check box without a state as unchecked, whatever its default.
+#[test]
+fn a_box_checked_by_default_is_checked_in_word_2003_xml() {
+    let form = &ff_data_through_2003_xml(&format!("<w:p>{}</w:p>", checkbox("Yes", true)))[0];
+    assert!(form.contains("<w:checked/>"), "{form}");
+}
+
 /// A check box's `w:fldData` laid out by hand from [MS-DOC] FFData, so that reader and writer
 /// can't agree on a wrong layout. Cut short anywhere, the field stays, without settings.
 #[test]
