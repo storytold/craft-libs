@@ -1577,6 +1577,9 @@ fn a_flatpak_id_read_by_code_that_ships_is_found() {
         "command.env(\"FLATPAK_ID\", std::env::var_os(\"FLATPAK_ID\").unwrap_or_default())",
         "Command::env(command, \"FLATPAK_ID\", std::env::var_os(\"FLATPAK_ID\").unwrap_or_default())",
         "Vars::env(vars, \"FLATPAK_ID\")",
+        "let id = std::env::var_os(&\"FLATPAK_ID\")",
+        "command.env(&\"FLATPAK_ID\", std::env::var_os(&\"FLATPAK_ID\").unwrap_or_default())",
+        "Command::env(command, (\"FLATPAK_ID\"), std::env::var_os((\"FLATPAK_ID\")).unwrap_or_default())",
     ] {
         assert_eq!(hits_at(OWN, &of(body)), [(INHERITED_ID, 2)], "{body}");
     }
@@ -1585,6 +1588,11 @@ fn a_flatpak_id_read_by_code_that_ships_is_found() {
         "command.env_remove(\"FLATPAK_ID\")",
         "std::process::Command::env_remove(command, \"FLATPAK_ID\")",
         "command.env(\"FLATPAK_ID\", \"org.example.App\").arg(\"run\")",
+        "command.env_remove(&\"FLATPAK_ID\")",
+        "command.env_remove((\"FLATPAK_ID\"))",
+        "command.env(&(\"FLATPAK_ID\"), \"org.example.App\")",
+        "Command::env_remove(command, &\"FLATPAK_ID\")",
+        "Command::env(command, (\"FLATPAK_ID\"), \"org.example.App\")",
         "log::info!(\"FLATPAK_ID is not read\")",
         "let id = std::env::var_os(\"CRAFT_FLATPAK_ID\")",
         "match command { #[cfg(test)] _ => std::env::var_os(\"FLATPAK_ID\"), _ => None }",

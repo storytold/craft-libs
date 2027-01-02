@@ -6,7 +6,7 @@ use syn::{
     Arm, Expr, ExprCall, ExprLit, ExprMethodCall, FieldValue, ImplItemConst, ImplItemFn, Item, Lit, LitStr, Macro, Stmt, TraitItemConst, TraitItemFn,
 };
 
-use super::{INHERITED_ID, evaluated_macro_args, finding, for_tests};
+use super::{INHERITED_ID, evaluated_macro_args, finding, for_tests, peel};
 use crate::report::Finding;
 use crate::time_bounds::{expr_attrs, item_attrs, stmt_attrs};
 
@@ -30,8 +30,9 @@ pub(super) fn check(tree: &syn::File) -> Vec<Finding> {
     names.findings
 }
 
+/// Whether `e` is the variable's name, also behind `&` or in parentheses.
 fn is_variable(e: &Expr) -> bool {
-    matches!(e, Expr::Lit(ExprLit { lit: Lit::Str(text), .. }) if text.value() == VARIABLE)
+    matches!(peel(e), Expr::Lit(ExprLit { lit: Lit::Str(text), .. }) if text.value() == VARIABLE)
 }
 
 /// Whether `func` is one of [`SETTERS`] by its path, as in `std::process::Command::env`.

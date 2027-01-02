@@ -218,9 +218,9 @@
 //! - `flatpak/inherited-id`: outside test code, the string `"FLATPAK_ID"`, as in `std::env::var_os("FLATPAK_ID")`. A
 //!   program on the host inherits the variable when the one that starts it has it, so it does not show that the process is
 //!   in a Flatpak. `/.flatpak-info` exists in every Flatpak and has the app's id. The string passes as the first argument of
-//!   `env(..)` or `env_remove(..)`, the methods that set a child's variable or take it away. The rule does not see a name put
-//!   together from parts. It skips macros whose arguments it cannot read as expressions. The rule reads the files that
-//!   `thread/spawn` reads;
+//!   `env(..)` or `env_remove(..)`, the methods that set a child's variable or take it away, also behind `&` or in
+//!   parentheses. The rule does not see a name put together from parts. It skips macros whose arguments it cannot read as
+//!   expressions. The rule reads the files that `thread/spawn` reads;
 //! - `test/harness`: a `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[test_case(..)]` that never runs, because no target
 //!   that the standard harness runs compiles its file: a target with `harness = false` does, or only targets that
 //!   `cargo test` skips do. It skips targets with `test = false`, and examples and benchmarks without `test = true`.

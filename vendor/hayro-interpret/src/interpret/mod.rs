@@ -10,12 +10,12 @@ use crate::interpret::path::{
 };
 use crate::interpret::state::{TextStateFont, handle_gs};
 use crate::interpret::text::TextRenderingMode;
-use crate::pattern::{Pattern, ShadingPattern};
+use crate::pattern::{Pattern, ShadingPattern, TilingCell};
 use crate::shading::Shading;
 use crate::util::{OptionLog, RectExt};
 use crate::x_object::{
     FormXObject, ImageXObject, XObject, draw_form_xobject, draw_image_xobject, draw_xobject,
-    image_shows, outside_view, xobject_oc,
+    form_shows, image_shows, outside_view, xobject_oc,
 };
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
@@ -584,7 +584,8 @@ fn named_color_space<'a>(
 }
 
 /// The pattern `name`. Craft patch (external streams): and whether it is missing because its cell is
-/// in another file, which is reported when something is painted with it (see `path::get_paint`).
+/// in another file, which is reported when something is painted with it (see `path::get_paint`). A
+/// pattern that would paint nothing, such as one whose box has no area, does not count as missing.
 fn named_pattern<'a>(
     name: &hayro_syntax::object::Name<'_>,
     resources: &Resources<'a>,
@@ -592,7 +593,8 @@ fn named_pattern<'a>(
     context: &Context<'a>,
 ) -> (Option<Pattern<'a>>, bool) {
     let Some(object) = resources.get_pattern(name) else {
-        return (None, resources.external_pattern(name).is_some());
+        let external = resources.external_pattern(name);
+        return (None, external.is_some_and(|dict| TilingCell::new(&dict).is_some()));
     };
     (Pattern::new(object, context, resources, defaults), false)
 }
@@ -600,7 +602,7 @@ fn named_pattern<'a>(
 /// Craft patch (external streams): reports the X object `name`, which could not be read, if it keeps
 /// its data in another file: an image as one that failed to decode, a form as content left out. One
 /// that would not show, because of its `/OC` entry, an empty clip or, with `cull`, its place, is not
-/// reported, nor is an image that covers no area.
+/// reported, nor is an image or a form that covers no area.
 fn report_external_x_object(
     name: &hayro_syntax::object::Name<'_>,
     resources: &Resources<'_>,
@@ -623,7 +625,7 @@ fn report_external_x_object(
         Some(b"Image") if image_shows(context) => {
             (context.settings.warning_sink)(InterpreterWarning::ImageDecodeFailure);
         }
-        Some(b"Form") => crate::context::note_content_left_out(),
+        Some(b"Form") if form_shows(&dict, context) => crate::context::note_content_left_out(),
         _ => {}
     }
 }

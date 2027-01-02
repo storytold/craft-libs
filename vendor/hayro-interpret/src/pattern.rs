@@ -232,15 +232,18 @@ impl Debug for TilingPattern<'_> {
     }
 }
 
-impl<'a> TilingPattern<'a> {
-    pub(crate) fn new(
-        stream: Stream<'a>,
-        ctx: &Context<'a>,
-        resources: &Resources<'a>,
-    ) -> Option<Self> {
-        let cache_key = stream.cache_key();
-        let dict = stream.dict();
+/// What the dictionary of a tiling pattern says about its cell.
+pub(crate) struct TilingCell {
+    bbox: Rect,
+    x_step: f32,
+    y_step: f32,
+    is_color: bool,
+}
 
+impl TilingCell {
+    /// The cell of the pattern with the dictionary `dict`. `None` if the pattern paints nothing: a
+    /// required entry is missing, a step is 0 or the box has no area.
+    pub(crate) fn new(dict: &Dict<'_>) -> Option<Self> {
         let bbox = dict.get::<hayro_syntax::object::Rect>(BBOX)?.to_kurbo();
         let x_step = dict.get::<f32>(X_STEP)?;
         let y_step = dict.get::<f32>(Y_STEP)?;
@@ -250,6 +253,20 @@ impl<'a> TilingPattern<'a> {
         }
 
         let is_color = dict.get::<u8>(PAINT_TYPE)? == 1;
+        Some(Self { bbox, x_step, y_step, is_color })
+    }
+}
+
+impl<'a> TilingPattern<'a> {
+    pub(crate) fn new(
+        stream: Stream<'a>,
+        ctx: &Context<'a>,
+        resources: &Resources<'a>,
+    ) -> Option<Self> {
+        let cache_key = stream.cache_key();
+        let dict = stream.dict();
+
+        let TilingCell { bbox, x_step, y_step, is_color } = TilingCell::new(dict)?;
         let matrix = dict
             .get::<[f64; 6]>(MATRIX)
             .map(Affine::new)

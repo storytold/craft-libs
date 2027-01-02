@@ -143,6 +143,43 @@ fn artwork_in_another_file_that_would_not_show_is_not_reported() {
     }
 }
 
+/// A form or a pattern in another file is reported exactly when the same one in this file paints.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_form_or_a_pattern_without_an_area_is_neither_drawn_nor_reported() {
+    let form = "/Type /XObject /Subtype /Form";
+    let pattern = "/Type /Pattern /PatternType 1 /TilingType 1 /Resources << >>";
+    let steps = "/PaintType 1 /XStep 40 /YStep 40";
+    let fill = "/Pattern cs /P scn 0 0 40 40 re f";
+    let stroke = "/Pattern CS /P SCN 40 w 0 20 m 40 20 l S";
+    for (content, dict, paints) in [
+        ("/X Do", format!("{form} /BBox [0 0 40 40]"), true),
+        // The corners in another order.
+        ("/X Do", format!("{form} /BBox [40 0 0 40]"), true),
+        ("/X Do", format!("{form} /BBox [0 0 0 0]"), false),
+        ("/X Do", format!("{form} /BBox [20 0 20 40]"), false),
+        ("/X Do", format!("{form} /BBox [0 20 40 20]"), false),
+        ("/X Do", form.to_owned(), false),
+        // Collapsed to a line by its own matrix and by the page's.
+        ("/X Do", format!("{form} /BBox [0 0 40 40] /Matrix [1 0 0 0 0 20]"), false),
+        ("q 1 0 0 0 0 20 cm /X Do Q", format!("{form} /BBox [0 0 40 40]"), false),
+        (fill, format!("{pattern} {steps} /BBox [40 40 0 0]"), true),
+        (fill, format!("{pattern} {steps} /BBox [0 0 0 40]"), false),
+        (stroke, format!("{pattern} {steps} /BBox [0 0 40 0]"), false),
+        (fill, format!("{pattern} {steps}"), false),
+        (fill, format!("{pattern} /PaintType 1 /XStep 0 /YStep 40 /BBox [0 0 40 40]"), false),
+        (fill, format!("{pattern} /PaintType 1 /XStep 40 /YStep 0 /BBox [0 0 40 40]"), false),
+        (fill, format!("{pattern} /XStep 40 /YStep 40 /BBox [0 0 40 40]"), false),
+    ] {
+        let here = render(content, (&dict, b"1 0 0 rg 0 0 40 40 re f"), ("", b""));
+        let middle = if paints { RED } else { [255; 3] };
+        assert_eq!(here, Render { image_failed: false, content_truncated: false, color_fallback: false, middle }, "{content} {dict}");
+
+        let elsewhere = render(content, (&format!("{dict} /F (art.bin)"), b""), ("", b""));
+        assert_eq!((elsewhere.image_failed, elsewhere.content_truncated), (false, paints), "{content} {dict}");
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_pattern_in_another_file_is_reported_only_where_it_would_show() {

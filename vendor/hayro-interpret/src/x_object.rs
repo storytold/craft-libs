@@ -123,12 +123,8 @@ pub(crate) fn outside_view(dict: &Dict<'_>, context: &Context<'_>) -> bool {
     let (local, placed) = match dict.get::<Name<'_>>(SUBTYPE).as_deref() {
         Some(IMAGE) => (Rect::new(0.0, 0.0, 1.0, 1.0), Affine::IDENTITY),
         Some(FORM) => {
-            // Read as `FormXObject::new` reads it, so both agree on a box past `f32`'s range.
-            let Some([x0, y0, x1, y1]) = dict.get::<[f32; 4]>(BBOX).map(|b| b.map(f64::from)) else {
-                return false;
-            };
-            let matrix = dict.get::<[f64; 6]>(MATRIX).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-            (Rect::new(x0, y0, x1, y1).abs(), Affine::new(matrix))
+            let Some(placed) = form_box(dict) else { return false };
+            placed
         }
         _ => return false,
     };
@@ -144,10 +140,27 @@ pub(crate) fn outside_view(dict: &Dict<'_>, context: &Context<'_>) -> bool {
             || device.y0 > view.y1)
 }
 
+/// The `/BBox` and the `/Matrix` of the form with the dictionary `dict`, if the box can be read. They
+/// are read as `FormXObject::new` reads them, so both agree on a box past `f32`'s range.
+fn form_box(dict: &Dict<'_>) -> Option<(Rect, Affine)> {
+    let [x0, y0, x1, y1] = dict.get::<[f32; 4]>(BBOX)?.map(f64::from);
+    let matrix = dict.get::<[f64; 6]>(MATRIX).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    Some((Rect::new(x0, y0, x1, y1).abs(), Affine::new(matrix)))
+}
+
 /// Whether an image drawn now can show: the clip has an area, and so does the unit square that the
 /// image covers.
 pub(crate) fn image_shows(context: &Context<'_>) -> bool {
     !context.clip_is_empty() && !is_flat(&context.get().ctm)
+}
+
+/// Craft patch (external streams): whether the form with the dictionary `dict`, drawn now, can show:
+/// the clip has an area, and so does the form's `/BBox` where the form's `/Matrix` and the page put
+/// it. A form without a readable box is not drawn.
+pub(crate) fn form_shows(dict: &Dict<'_>, context: &Context<'_>) -> bool {
+    !context.clip_is_empty()
+        && form_box(dict)
+            .is_some_and(|(bbox, matrix)| !bbox.is_zero_area() && !is_flat(&(context.get().ctm * matrix)))
 }
 
 pub(crate) fn draw_xobject<'a>(
