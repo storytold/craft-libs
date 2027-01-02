@@ -52,7 +52,7 @@ fn retype_first_position(fixture: &mut Fixture, text: &str) {
 /// where that change put it.
 #[trial]
 fn a_position_edit_ended_by_another_change_keeps_that_change() {
-    let (gesture, held) = (GestureId(1), Mixed::Same(Some(36.0)));
+    let (gesture, held) = (GestureId::new(1), Mixed::Same(Some(36.0)));
     for (reason, before, left) in [(CancelReason::Escape, Some(held), 36.0), (CancelReason::HostChanged, None, 50.0)] {
         let left_tab = |position| stop(position, TabAlign::Left, TabLeader::None);
         let mut dialog = TabStopsDialog::new(vec![left_tab(36.0), left_tab(72.0)], 36.0);
