@@ -1,5 +1,5 @@
-//! The `+` of a Drop Shadow in the Layer Style dialog's effect list (storytold/photocraft#14889): on the selected row it
-//! adds a copy of that shadow; elsewhere it adds a fresh one with the spec's defaults.
+//! The `+` of a Drop Shadow in the Layer Style dialog's effect list (storytold/photocraft#14889): on a shadow's row it
+//! adds a copy of that shadow; adding one to a layer that has none takes the spec's defaults.
 
 use std::cell::RefCell;
 use std::rc::Rc;
