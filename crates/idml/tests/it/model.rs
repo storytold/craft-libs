@@ -2,8 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use craft_idml::model::{
-    GraphicKind, IDENTITY, ItemChild, ItemKind, MAX_PATH_POINTS, PageChild, PathGeometry, PathPoint, Spread, SpreadChild, SubPath, Values, apply,
-    concat, spreads,
+    CrossReferenceBuildingBlock, CrossReferenceFormatValues, GraphicKind, IDENTITY, ItemChild, ItemKind, MAX_PATH_POINTS, PageChild, PathGeometry,
+    PathPoint, Spread, SpreadChild, SubPath, Values, apply, concat, spreads,
 };
 use craft_idml::{El, Package, designmap_xml, parse_part, part_root, part_xml, write_package};
 
@@ -575,6 +575,32 @@ fn transparency_setting_keeps_shadows_glows_bevel_and_satin() {
     let off_el = off.to_el("u1");
     assert_eq!(off_el.child(craft_idml::Local("SatinSetting")).and_then(|s| s.attr("Applied")), Some("false"));
     assert_eq!(TransparencySetting::from_el(&off_el).satin, off.satin);
+}
+
+#[test]
+fn partial_paragraph_cross_reference_uses_schema_block_type() {
+    let el = CrossReferenceFormatValues::to_el("u1", "F", "<partialPara delim=\":\" includeDelim=\"true\"/>");
+    let block = el.elements().next().unwrap();
+    assert_eq!(block.attr("BlockType"), Some("ParagraphTextBuildingBlock"));
+    assert_eq!(block.attr("AppliedDelimiter"), Some(":"));
+    assert_eq!(block.attr("IncludeDelimiter"), Some("true"));
+    let expected = vec![CrossReferenceBuildingBlock::PartialParagraph { delimiter: ":".to_owned(), include_delimiter: true }];
+    assert_eq!(CrossReferenceFormatValues::from_el(&el).blocks, expected);
+    let plain = CrossReferenceFormatValues::to_el("u2", "P", "<paraText/>");
+    assert_eq!(CrossReferenceFormatValues::from_el(&plain).blocks, vec![CrossReferenceBuildingBlock::ParagraphText]);
+}
+
+#[test]
+fn old_partial_paragraph_block_type_still_parses() {
+    let xml = concat!(
+        r#"<CrossReferenceFormat Self="u1" Name="F">"#,
+        r#"<BuildingBlock Self="b" BlockType="PartialParagraphBuildingBlock" AppliedDelimiter=":" IncludeDelimiter="false"/>"#,
+        "</CrossReferenceFormat>"
+    );
+    let part = parse_part(xml.as_bytes()).unwrap();
+    let values = CrossReferenceFormatValues::from_el(&part);
+    let expected = vec![CrossReferenceBuildingBlock::PartialParagraph { delimiter: ":".to_owned(), include_delimiter: false }];
+    assert_eq!(values.blocks, expected);
 }
 
 #[test]

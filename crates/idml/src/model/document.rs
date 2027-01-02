@@ -128,12 +128,22 @@ impl CrossReferenceFormatValues {
             let parsed = match values.get("BlockType").unwrap_or("") {
                 "CustomStringBuildingBlock" => Some(CrossReferenceBuildingBlock::CustomText(text("CustomText"))),
                 "FullParagraphBuildingBlock" => Some(CrossReferenceBuildingBlock::FullParagraph),
-                "ParagraphTextBuildingBlock" => Some(CrossReferenceBuildingBlock::ParagraphText),
+                "ParagraphTextBuildingBlock" => {
+                    // The schema has no partial-paragraph type: a paragraph-text block with a delimiter is one.
+                    let delimiter = text("AppliedDelimiter");
+                    let include_delimiter = values.get("IncludeDelimiter") == Some("true");
+                    if delimiter.is_empty() && !include_delimiter {
+                        Some(CrossReferenceBuildingBlock::ParagraphText)
+                    } else {
+                        Some(CrossReferenceBuildingBlock::PartialParagraph { delimiter, include_delimiter })
+                    }
+                }
                 "ParagraphNumberBuildingBlock" => Some(CrossReferenceBuildingBlock::ParagraphNumber),
                 "PageNumberBuildingBlock" => Some(CrossReferenceBuildingBlock::PageNumber),
                 "BookmarkNameBuildingBlock" => Some(CrossReferenceBuildingBlock::BookmarkName),
                 "ChapterNumberBuildingBlock" => Some(CrossReferenceBuildingBlock::ChapterNumber),
                 "FileNameBuildingBlock" => Some(CrossReferenceBuildingBlock::FileName),
+                // Older files wrote a block type the schema does not have; keep reading it.
                 "PartialParagraphBuildingBlock" => Some(CrossReferenceBuildingBlock::PartialParagraph {
                     delimiter: text("AppliedDelimiter"),
                     include_delimiter: values.get("IncludeDelimiter") == Some("true"),
@@ -180,7 +190,7 @@ impl CrossReferenceFormatValues {
                 "txtAnchrName" => block(&mut root, "BookmarkNameBuildingBlock", "", "", false),
                 "chapNum" => block(&mut root, "ChapterNumberBuildingBlock", "", "", false),
                 "fileName" => block(&mut root, "FileNameBuildingBlock", "", "", false),
-                "partialPara" => block(&mut root, "PartialParagraphBuildingBlock", "", attr("delim"), attr("includeDelim") == "true"),
+                "partialPara" => block(&mut root, "ParagraphTextBuildingBlock", "", attr("delim"), attr("includeDelim") == "true"),
                 _ => block(&mut root, "CustomStringBuildingBlock", &rest[start..start + end + 1], "", false),
             }
             rest = &rest[start + end + 1..];
