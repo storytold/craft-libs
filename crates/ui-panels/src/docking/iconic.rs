@@ -19,6 +19,7 @@ use crate::contract::{
 };
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::TextRun;
+use crate::runtime::commands::{CommandChain, CommandSet as _, CommandState, Commands as _, take_around};
 use crate::runtime::env::{Env, EnvValue, Label, with_env};
 use crate::runtime::focus::{self, ActivateKeys, FocusTarget, KeyUse};
 use crate::runtime::frame::request_repaint;
@@ -76,6 +77,13 @@ struct IconMenuAsked(Option<(PanelKey, Pos2)>);
 
 #[derive(Clone, Copy, Default)]
 struct IconMenuShowHidden(bool);
+
+/// The menu an icon opened last, a shown slot of the column, and the panel its rows were built for: a dock command from
+/// those rows reaches the menu a pass after the click, when it has closed.
+const ICON_MENU_ROWS: &str = "icon_menu_rows";
+
+#[derive(Clone, Copy, Default)]
+struct IconMenuRows(Option<(Id, PanelKey)>);
 
 #[derive(Clone, Copy, Default)]
 struct EndedShown(bool);
@@ -152,6 +160,13 @@ pub fn forget_flyouts(ctx: &egui::Context, dock: Id) {
 /// column of a dock for good calls it; [`forget_flyouts`] does it for all of them.
 pub fn forget_column_flyouts(ctx: &egui::Context, column: Id) {
     FlyoutRecords::with(ctx, |records| records.0.remove(&column));
+}
+
+/// The panel whose icon has its menu open in the [`IconicColumn`] with the id `column`. The menu's rows read that panel,
+/// so a memoized view over the column keys on its version too. `None` where no such menu is open.
+#[doc(hidden)]
+pub fn icon_menu_panel(ctx: &egui::Context, column: Id) -> Option<PanelKey> {
+    crate::runtime::memory::with_shown(ctx, column, sub(column, ICON_MENU_AT), |at: &mut IconMenuAt| at.0.map(|(panel, _)| panel))
 }
 
 /// Moves flyout records in `docks` to the dock and column returned by `place`, or drops them if it returns `None`.
@@ -234,6 +249,9 @@ type IconRowsFn<'a, P> = &'a dyn Fn(&P) -> Vec<PanelRow>;
 
 /// Whether a dock command may run on an icon's panel.
 type IconRunsFn<'a, P> = &'a dyn Fn(&P, super::DockCommands) -> bool;
+
+/// The states of the dock commands as they apply to an icon's panel.
+type IconStatesFn<'a, P> = &'a dyn Fn(&P) -> Vec<(super::DockCommands, CommandState)>;
 
 /// The sizes of an iconic column on top of the column sizes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -349,6 +367,9 @@ pub struct IconicColumnOutput<P> {
     /// ([`icon_menu`](IconicColumn::icon_menu)), Expand Panels (Collapse to Icons beside a rail's expanded column) or
     /// Auto-Collapse Iconic Panels.
     pub icon_picked: Option<(P, GroupItem)>,
+    /// The dock commands the user ran from the host's rows of an icon's menu
+    /// ([`icon_menu_after`](IconicColumn::icon_menu_after)), each with that icon's panel, which the host runs it on.
+    pub icon_commands: Vec<(P, super::DockCommands)>,
     /// The width the user gave a docked iconic column on its inner edge this pass. A floating window's sides set the
     /// width of the column it holds (`FloatingGroupOutput::collapsed_width`).
     pub width: Option<f32>,
@@ -549,10 +570,16 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     #[prop]
     icon_menu: Option<IconRowsFn<'a, P>>,
     /// The rows the host puts at the bottom of an icon's menu for the icon's panel, below the column's own rows
-    /// (Expand Panels and Auto-Collapse Iconic Panels). Command rows run by themselves; the rows are built only while
-    /// the menu is open.
+    /// (Expand Panels and Auto-Collapse Iconic Panels). A dock command ([`DockCommands`](super::DockCommands)) comes back
+    /// in [`IconicColumnOutput::icon_commands`] with the icon's panel; other command rows run by themselves. The rows are
+    /// built only while the menu is open.
     #[prop]
     icon_menu_after: Option<IconRowsFn<'a, P>>,
+    /// The states of the dock commands among the [`icon_menu_after`](IconicColumn::icon_menu_after) rows, as they apply to
+    /// the icon's panel ([`dock_states`](super::dock_states)): they enable, check and title those rows. A command with no
+    /// state shows enabled. Read only while the menu is open.
+    #[prop]
+    icon_menu_command_states: Option<IconStatesFn<'a, P>>,
     /// The rows the host puts at the end of the menu of the column's own bar, whose first row then has the name it has
     /// in the tab menu (Collapse to Icons, Expand Panels). A dock row comes back in
     /// [`IconicColumnOutput::after_picked`] and a dock command ([`DockCommands`](super::DockCommands)) in
@@ -576,6 +603,8 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     collapse_pressed: Option<&'a Cell<bool>>,
     /// The row picked in an icon's menu this pass, with the icon's panel.
     icon_picked: Option<(P, GroupItem)>,
+    /// The dock commands run from an icon's menu this pass, each with the icon's panel.
+    icon_commands: Vec<(P, super::DockCommands)>,
     /// Where a right click on a grip opened the column menu last.
     menu_asked: Option<MenuAsk>,
 }
@@ -661,11 +690,13 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             front: None,
             icon_menu: None,
             icon_menu_after: None,
+            icon_menu_command_states: None,
             column_menu_after: None,
             column_menu_command_states: None,
             icon_command_enabled: None,
             collapse_pressed: None,
             icon_picked: None,
+            icon_commands: Vec::new(),
             menu_asked: None,
         }
         .label(label)
@@ -1403,6 +1434,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             after_picked: self.record.after_picked,
             after_commands: self.record.after_commands,
             icon_picked: self.icon_picked,
+            icon_commands: self.icon_commands,
             width: self.width,
             flyout: self.flyout,
             dragging: self.dragging,
@@ -1439,6 +1471,7 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
         let popup = cx.popup("icon_menu");
         let at_id = sub(cx.core.id, ICON_MENU_AT);
         let hidden_id = sub(cx.core.id, ICON_MENU_SHOW_HIDDEN);
+        self.take_icon_commands(cx);
         if !popup.is_open(cx) {
             cx.core.memory.shown::<IconMenuAt>(at_id).0 = None;
             cx.core.memory.shown::<IconMenuShowHidden>(hidden_id).0 = false;
@@ -1454,9 +1487,28 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
         let name = (self.spec)(&panel).label;
         let layer = crate::menu::layer(false).anchor(Anchor::Point(at));
         let show_hidden = cx.core.memory.shown::<IconMenuShowHidden>(hidden_id).0;
-        if let Some(Some(shown)) = ui.show(popup, layer, |ui, _| {
-            Menu::inline(name.clone()).show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show_hidden(show_hidden).show(ui)).inner
-        }) {
+        let states = self.icon_menu_command_states.filter(|_| self.icon_menu_after.is_some()).map_or_else(Vec::new, |states| states(&panel));
+        let mut menu_id = None;
+        let shown = ui.show(popup, layer, |ui, _| {
+            let mut menu = Menu::inline(name.clone());
+            // A dock command of the host's resolves in the menu, not in the group that has the focus.
+            if self.icon_menu_after.is_some() {
+                menu = menu.command_scope(super::DockCommands::SCOPE);
+            }
+            let menu = menu.show(ui, |ui, cx| {
+                // The states come before the rows that read them.
+                for (command, state) in &states {
+                    cx.publish(*command, state.clone());
+                }
+                PanelMenu::new(Vec::new(), rows.clone()).show_hidden(show_hidden).show(ui)
+            });
+            menu_id = Some(menu.output.response.id);
+            menu.inner
+        });
+        if let Some(menu) = menu_id.filter(|_| self.icon_menu_after.is_some()) {
+            cx.core.memory.shown::<IconMenuRows>(sub(cx.core.id, ICON_MENU_ROWS)).0 = Some((menu, PanelKey::of(&panel)));
+        }
+        if let Some(Some(shown)) = shown {
             if let Some(item) = shown.picked {
                 self.icon_picked = Some((panel, item));
             }
@@ -1465,6 +1517,16 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
                 cx.core.memory.shown::<IconMenuShowHidden>(hidden_id).0 = true;
                 cx.core.ctx.request_repaint();
             }
+        }
+    }
+
+    /// Takes the dock commands run from the host's rows of the icon menu shown last, for the panel its rows were built for.
+    /// They are dropped when that panel has left the column.
+    fn take_icon_commands(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some((menu, key)) = cx.core.memory.shown::<IconMenuRows>(sub(cx.core.id, ICON_MENU_ROWS)).0 else { return };
+        let panel = self.column.panels().find(|panel| PanelKey::of(*panel) == key);
+        while let Some((command, _)) = take_around::<super::DockCommands>(&cx.core.ctx, menu, &CommandChain::default()) {
+            self.icon_commands.extend(panel.map(|panel| (panel.clone(), command)));
         }
     }
 

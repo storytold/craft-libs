@@ -13,8 +13,8 @@ use crate::docking::SplitFramesCx as _;
 use crate::docking::stack::{StackSection, StackSections};
 use crate::docking::tree::{FrameRules, stacked_leaves};
 use crate::docking::{
-    Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, forget_flyouts, native, open_requests,
-    place_flyouts,
+    Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, float_follow_ups, forget_flyouts, icon_menu_panel, native,
+    open_requests, place_flyouts,
 };
 use crate::docking::{
     ColumnArrow, ColumnBar, ColumnBeside, ColumnsBeside, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig,
@@ -1850,6 +1850,8 @@ struct ColumnWork<P> {
     after_commands: Vec<DockCommands>,
     /// The row picked in an icon's menu of an iconic column, with that icon's panel.
     icon_picked: Option<(P, GroupItem)>,
+    /// The dock commands run from the host's rows of an icon's menu, each with that icon's panel.
+    icon_commands: Vec<(P, DockCommands)>,
     resized: Vec<(P, f32)>,
     /// The expanded width the user gave an expanded column, or the iconic width of an iconic one.
     width: Option<f32>,
@@ -4137,7 +4139,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// window, so the ids inside stay while its tabs move.
     fn shown_column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>, place: impl Hash + Debug) {
         let id = column_id(self.dock, place);
-        let (Some(key), Some(first)) = (self.column_key(ui.ctx(), column, &at), column.panels().next().cloned()) else {
+        let (Some(key), Some(first)) = (self.column_key(ui.ctx(), column, &at, id), column.panels().next().cloned()) else {
             self.column(ui, name, column, at, id);
             return;
         };
@@ -4467,9 +4469,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// The key of `column` shown at `at` ([`Pass::area_key`], its size, any unshifted coordinates its splitters or open
     /// flyout read, and the versions of the panels it shows, a tab behind with its menu open among them, and of its
-    /// first panel, whose menu its bar opens), or `None` where one of those panels has no version
-    /// ([`DockPanels::content`]).
-    fn column_key(&self, ctx: &Context, column: &Column<P>, at: &ColumnAt<P>) -> Option<u128> {
+    /// first panel, whose menu its bar opens, and of the panel whose icon has its menu open), or `None` where one of
+    /// those panels has no version ([`DockPanels::content`]).
+    fn column_key(&self, ctx: &Context, column: &Column<P>, at: &ColumnAt<P>, id: Id) -> Option<u128> {
         let scene = self.scene;
         let open = at.open.as_ref().filter(|panel| column.iconic && column.panels().any(|held| held == *panel));
         let mut key = self.area_key(open);
@@ -4514,7 +4516,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let inline = self.revealing_dock || in_window || column.iconic;
         self.revealing_dock.key(&mut key);
         self.feed_column(ctx, &mut key, self.dock, column, [open, scene.rail_footer], inline)?;
-        self.feed_menu(&mut key, column, in_window)?;
+        self.feed_menu(ctx, &mut key, column, id, in_window)?;
         Some(key.finish())
     }
 
@@ -4599,9 +4601,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 };
                 // A revealed dock's groups register in the registry of its layer (`show_tree`).
                 let dock = if layered { revealed_dock_registry(self.scene.dock, *side) } else { self.dock };
-                for column in columns {
+                for (at, column) in columns.iter().enumerate() {
                     self.feed_column(ctx, key, dock, column, [open, self.scene.rail_footer], column.iconic || layered)?;
-                    self.feed_menu(key, column, false)?;
+                    self.feed_menu(ctx, key, column, column_id(dock, docked_place(*side, at)), false)?;
                 }
                 Some(())
             }
@@ -4635,12 +4637,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// Feeds the version of the first panel of the docked `column`, whose rows and holds its bar's menu reads
     /// (`DockPanels::tab_rows`, `DockPanels::dock_command_enabled`) with `DockConfig::tab_context_menu`, whichever
     /// panel its first group shows; the menu opens from the bar and from an icon group's grip. A window's column has no
-    /// such menu. `None` where the panel has no version.
-    fn feed_menu(&self, key: &mut MemoKey, column: &Column<P>, in_window: bool) -> Option<()> {
-        if in_window || !self.scene.config.tab_context_menu {
+    /// such menu. A column that shows icons, an iconic one (in a window too) or an expanded one beside its rail
+    /// ([`Scene::rail_beside`]), feeds the version of the panel whose icon has its menu open as well: the menu's rows read
+    /// that panel, shown or not. `id` is the column's ([`column_id`]). `None` where one of those panels has no version.
+    fn feed_menu(&self, ctx: &Context, key: &mut MemoKey, column: &Column<P>, id: Id, in_window: bool) -> Option<()> {
+        if !self.scene.config.tab_context_menu {
             return Some(());
         }
-        self.feed_versions(key, column.panels().next().into_iter())
+        let icons = column.iconic || (!in_window && self.scene.rail_beside(column));
+        let asked = if icons { icon_menu_panel(ctx, iconic_id(id)) } else { None };
+        self.feed_versions(key, asked.and_then(|asked| column.panels().find(|panel| PanelKey::of(*panel) == asked)).into_iter())?;
+        self.feed_versions(key, column.panels().next().filter(|_| !in_window).into_iter())
     }
 
     /// Feeds the version of the panel of `group` whose tab is behind the shown one and has its menu open in the dock
@@ -5098,12 +5105,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let column_after = || column.panels().next().map_or_else(Vec::new, |first| panels.borrow_mut().tab_rows(first));
         // The dock commands among them read the first panel's states, as in its group's scope.
         let (names, command_words) = (Env::of(ui).get::<DockCommandNames>(), Env::of(ui).words::<DockCommandWords>());
-        let column_states = || {
-            let Some(first) = column.panels().next() else { return Vec::new() };
-            let mut states = menu_states(scene, &**panels.borrow(), first);
+        let icon_states = |panel: &P| {
+            let mut states = menu_states(scene, &**panels.borrow(), panel);
             names.retitle(&mut states, &command_words);
             states
         };
+        let column_states = || column.panels().next().map_or_else(Vec::new, icon_states);
         let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>, beside: ColumnsBeside| {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);
@@ -5132,7 +5139,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .icon_menu(&icon_rows)
                     .icon_command_enabled(&icon_runs)
                     .collapse_pressed(&collapsed);
-                let shown = if scene.config.tab_context_menu { shown.icon_menu_after(&icon_after) } else { shown };
+                let shown =
+                    if scene.config.tab_context_menu { shown.icon_menu_after(&icon_after).icon_menu_command_states(&icon_states) } else { shown };
                 let shown = if scene.config.tab_context_menu && !in_window {
                     shown.column_menu_after(&column_after).column_menu_command_states(&column_states)
                 } else {
@@ -5203,6 +5211,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 after_picked: output.after_picked,
                 after_commands: output.after_commands,
                 icon_picked: output.icon_picked,
+                icon_commands: output.icon_commands,
                 resized: Vec::new(),
                 width,
                 flyout: output.flyout,
@@ -5236,6 +5245,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     after_picked: output.after_picked,
                     after_commands: output.after_commands,
                     icon_picked: output.icon_picked,
+                    icon_commands: output.icon_commands,
                     resized: Vec::new(),
                     width: None,
                     flyout: None,
@@ -5442,6 +5452,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 after_picked: output.after_picked,
                 after_commands: output.after_commands,
                 icon_picked: None,
+                icon_commands: Vec::new(),
                 resized: output.resized,
                 width,
                 flyout: None,
@@ -5478,6 +5489,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
         if let Some((panel, item)) = work.icon_picked {
             self.pick(&panel, item);
+        }
+        for (panel, command) in work.icon_commands {
+            // A dock command of the host's there is that panel's, run as one from the column menu is.
+            let space = self.scene.space.clone();
+            self.run_shown(&panel, vec![command], None, &space);
         }
         for (anchor, height) in work.resized {
             self.report.resizes.push(Action::resize_group(anchor, Some(height)));

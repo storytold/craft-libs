@@ -2236,6 +2236,15 @@ Each is off, or as before, unless the app sets it.
 - An invalid HTTPS address is refused before it can replace a source or clear its cached index.
 - A download that ends after its address left the list is left out of the result and the cache.
 
+### craft-ui-panels, craft-ui-patterns: a dock command in an icon's menu runs on that icon's panel
+
+- With `DockConfig::tab_context_menu`, a dock command (`DockCommands`) among the host's `DockPanels::tab_rows` in the menu
+  of a collapsed column's icon reads the state of that icon's panel and runs on it, under the host's hold on it. Before,
+  it read and ran on the panel of the group that had the focus, so Close could close a panel elsewhere in the dock.
+- `IconicColumn` shown without a `DockArea` gives these commands back in the new `IconicColumnOutput::icon_commands`, each
+  with the icon's panel, and no longer leaves them to the focused group. The new
+  `IconicColumn::icon_menu_command_states` enables, checks and titles their rows.
+
 ### craft-ui: `Link::spoken`
 
 - `Link::spoken` gives a link an accessible name other than its text, for a link whose text is the value it edits.

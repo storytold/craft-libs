@@ -67,12 +67,12 @@ pub use dock_column::{
     fit_widths, group_heights, group_rects, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
 };
 pub use flyout::{Flyout, FlyoutOutput, FlyoutShown, FlyoutStyle, GroupAt};
-#[doc(hidden)]
-pub use iconic::place_flyouts;
 pub use iconic::{
     FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes, forget_column_flyouts,
     forget_flyouts,
 };
+#[doc(hidden)]
+pub use iconic::{icon_menu_panel, place_flyouts};
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{
