@@ -419,6 +419,29 @@ fn the_fixture_maps_onto_the_rest_shape() {
 }
 
 #[test]
+fn a_padding_side_the_file_leaves_out_is_zero() {
+    let msg = message();
+    let current = SCHEMA.replace("float stackVerticalPadding,", "float stackVerticalPadding, float stackPaddingRight, float stackPaddingBottom,");
+    let current = Schema::parse(&current).unwrap();
+    // The button stores its left and top padding only.
+    for out in [mapped(&msg), to_rest_with_schema(&msg, &current, "Fixture", &Options::default())] {
+        let button = named(&out.json, "Button");
+        assert!(button["paddingLeft"].as_f64() > Some(0.0) && button["paddingTop"].as_f64() > Some(0.0));
+        assert_eq!((button["paddingRight"].as_f64(), button["paddingBottom"].as_f64()), (Some(0.0), Some(0.0)));
+    }
+}
+
+#[test]
+fn an_older_schema_gives_one_padding_for_both_opposite_sides() {
+    let msg = message();
+    // The fixture's schema has `stackHorizontalPadding` and `stackVerticalPadding` only.
+    let out = to_rest_with_schema(&msg, &schema(), "Fixture", &Options::default());
+    let button = named(&out.json, "Button");
+    assert_eq!((button["paddingLeft"].as_f64(), button["paddingRight"].as_f64()), (Some(12.0), Some(12.0)));
+    assert_eq!((button["paddingTop"].as_f64(), button["paddingBottom"].as_f64()), (Some(4.0), Some(4.0)));
+}
+
+#[test]
 fn a_complete_board_sticky_maps_to_a_native_board_item() {
     let record = |id: u64, mut fields: Vec<(&'static str, Kv<'static>)>| {
         fields.push(("guidPath", o(vec![("guids", arr(vec![o(vec![("sessionID", u(40_000_000)), ("localID", u(id))])]))])));
