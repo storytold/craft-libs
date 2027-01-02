@@ -2,15 +2,23 @@
 //! style, primitives, contract, layout and test kit of craft-ui-contract, and the layout components of
 //! craft-ui-widgets), with its path, its signature line and the first sentence of its doc comment.
 //!
-//! `cl cargo run -p craft-ui-gallery --bin contract-api` rewrites the file. The sources are parsed with `syn`,
-//! following `mod`, `pub mod` and `pub use` from each crate root, so a re-export is listed under the path it is public
-//! at. Items are listed under their `craft_ui::…` path: the craft-ui facade re-exports each module of the crates it is
-//! built from under the same name, so `craft_ui::runtime` is `craft_ui_contract::runtime`. Setters that
-//! `#[derive(Props)]` writes and impls written by other derives have no source to parse; the item's own docs and
-//! `Props` list them.
+//! `cl cargo run -p craft-ui-gallery --bin contract-api` rewrites the file; with `--print` it writes the page to the
+//! standard output and leaves the file alone. The `contract_api` trials of craft-ui-gallery compare the items of the
+//! file with the items of the printed page. When a source is missing or cannot be read or parsed, the program names it,
+//! writes no page and fails.
+//!
+//! The sources are those of the workspace whose package `CARGO_MANIFEST_DIR` names while the program runs, as Cargo and
+//! nextest set it. Without that variable they are those of the workspace that the program was built in.
+//!
+//! The sources are parsed with `syn`, following `mod`, `pub mod` and `pub use` from each crate root, so a re-export is
+//! listed under the path it is public at. Items are listed under their `craft_ui::…` path: the craft-ui facade
+//! re-exports each module of the crates it is built from under the same name, so `craft_ui::runtime` is
+//! `craft_ui_contract::runtime`. Setters that `#[derive(Props)]` writes and impls written by other derives have no
+//! source to parse; the item's own docs and `Props` list them.
 
 use quote::ToTokens;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -84,10 +92,14 @@ struct Tree {
     impls: Vec<Impl>,
     /// Exported macros, by crate root.
     macros: Vec<(String, Def)>,
+    /// A message for each source that is missing or that cannot be read or parsed.
+    unread: Vec<String>,
 }
 
+/// The folder two levels above the package folder, which `CARGO_MANIFEST_DIR` names.
 fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    let package = std::env::var_os("CARGO_MANIFEST_DIR").filter(|folder| !folder.is_empty());
+    package.map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from).join("../..")
 }
 
 /// The text of the doc comment's lines, trimmed.
@@ -445,25 +457,53 @@ fn collect_use(tree: &UseTree, prefix: &mut Vec<String>, found: &mut Vec<(Vec<St
     }
 }
 
-/// A child module to walk: its name, its directory, whether it is public from the root and its inline content with doc.
-type PendingModule = (String, PathBuf, bool, Option<(String, Vec<Item>)>);
+/// A child module to walk: its name, the path that its `path` attribute names, whether it is public from the root and its
+/// inline content with doc.
+type PendingModule = (String, Option<PathBuf>, bool, Option<(String, Vec<Item>)>);
+
+/// The value of a `#[path = "..."]` attribute.
+fn declared_path(attrs: &[Attribute]) -> Option<String> {
+    attrs.iter().filter(|attr| attr.path().is_ident("path")).find_map(|attr| match &attr.meta {
+        Meta::NameValue(pair) => match &pair.value {
+            Expr::Lit(value) => match &value.lit {
+                Lit::Str(text) => Some(text.value()),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// The folder that holds the file at `path`.
+fn folder_of(path: &Path) -> &Path {
+    path.parent().unwrap_or(path)
+}
 
 struct Walker<'a> {
     tree: &'a mut Tree,
 }
 
 impl Walker<'_> {
-    fn file(&mut self, path: &Path, module: &str, reachable: bool) {
-        let Ok(source) = fs::read_to_string(path) else { return };
-        let Ok(file) = syn::parse_file(&source) else { return };
-        let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
-        let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let dir = if matches!(stem, "lib" | "mod" | "main") { parent } else { parent.join(stem) };
+    /// Walks the source at `path`. The sources of its modules are in the folder `dir`.
+    fn file(&mut self, path: &Path, dir: &Path, module: &str, reachable: bool) {
+        let parsed = fs::read_to_string(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))
+            .and_then(|source| syn::parse_file(&source).map_err(|error| format!("cannot parse {}: {error}", path.display())));
+        let file = match parsed {
+            Ok(file) => file,
+            Err(message) => {
+                self.tree.unread.push(message);
+                return;
+            }
+        };
         let doc = doc_summary(&file.attrs);
-        self.items(&file.items, module, &dir, reachable, doc);
+        self.items(&file.items, module, (dir, folder_of(path)), reachable, doc);
     }
 
-    fn items(&mut self, items: &[Item], module: &str, dir: &Path, reachable: bool, doc: String) {
+    /// Walks the items of a module. Of the two folders, the first holds the sources of its modules, and the `path`
+    /// attributes of its modules are relative to the second.
+    fn items(&mut self, items: &[Item], module: &str, (dir, beside): (&Path, &Path), reachable: bool, doc: String) {
         let mut entry = Module { doc, reachable, defs: Vec::new(), reexports: Vec::new(), children: Vec::new() };
         let mut pending: Vec<PendingModule> = Vec::new();
         for item in items {
@@ -481,7 +521,8 @@ impl Walker<'_> {
                     let public = is_public(&declared.vis);
                     entry.children.push(name.clone());
                     let inline = declared.content.as_ref().map(|(_, content)| content.clone());
-                    pending.push((name, dir.to_path_buf(), reachable && public, inline.map(|content| (doc_summary(&declared.attrs), content))));
+                    let explicit = declared_path(&declared.attrs).map(|path| beside.join(path));
+                    pending.push((name, explicit, reachable && public, inline.map(|content| (doc_summary(&declared.attrs), content))));
                 }
                 Item::Use(import) => Self::uses(import, &mut entry, is_hidden(&import.attrs)),
                 Item::Impl(imp) if imp.trait_.is_none() => {
@@ -531,18 +572,26 @@ impl Walker<'_> {
             }
         }
         self.tree.modules.insert(module.to_owned(), entry);
-        for (name, dir, reachable, inline) in pending {
+        for (name, explicit, reachable, inline) in pending {
             let child = format!("{module}::{name}");
+            let below = dir.join(&name);
             if let Some((doc, content)) = inline {
-                self.items(&content, &child, &dir.join(&name), reachable, doc);
+                let below = explicit.unwrap_or(below);
+                self.items(&content, &child, (&below, &below), reachable, doc);
+                continue;
+            }
+            if let Some(path) = explicit {
+                self.file(&path, folder_of(&path), &child, reachable);
                 continue;
             }
             let flat = dir.join(format!("{name}.rs"));
-            let nested = dir.join(&name).join("mod.rs");
+            let nested = below.join("mod.rs");
             if flat.exists() {
-                self.file(&flat, &child, reachable);
+                self.file(&flat, &below, &child, reachable);
             } else if nested.exists() {
-                self.file(&nested, &child, reachable);
+                self.file(&nested, &below, &child, reachable);
+            } else {
+                self.tree.unread.push(format!("the module {child} has no source at {} or {}", flat.display(), nested.display()));
             }
         }
     }
@@ -753,17 +802,22 @@ fn write_module(tree: &Tree, path: &str, out: &mut String) {
     }
 }
 
-fn listing(root: &Path) -> String {
+/// The text of the page from the sources below `root`, or a message for each source that could not be used.
+fn listing(root: &Path) -> Result<String, Vec<String>> {
     let mut tree = Tree::default();
     for (name, file) in CRATES {
-        let mut walker = Walker { tree: &mut tree };
-        walker.file(&root.join(file), name, true);
+        let path = root.join(file);
+        Walker { tree: &mut tree }.file(&path, folder_of(&path), name, true);
     }
     let (child, file) = LAYOUT_COMPONENTS;
     if let Some(ui) = tree.modules.get_mut("craft_ui") {
         ui.children.push(child.to_owned());
     }
-    Walker { tree: &mut tree }.file(&root.join(file), &format!("craft_ui::{child}"), true);
+    let path = root.join(file);
+    Walker { tree: &mut tree }.file(&path, folder_of(&path), &format!("craft_ui::{child}"), true);
+    if !tree.unread.is_empty() {
+        return Err(tree.unread);
+    }
     tree.resolve_targets();
     tree.attach_impls();
     let mut out = String::new();
@@ -781,16 +835,37 @@ fn listing(root: &Path) -> String {
     for (name, _) in CRATES {
         write_module(&tree, name, &mut out);
     }
-    out
+    Ok(out)
 }
 
 fn main() -> ExitCode {
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let print = match arguments.as_slice() {
+        [] => false,
+        [only] if only == "--print" => true,
+        _ => {
+            let _ = writeln!(std::io::stderr(), "contract-api takes no argument, or --print alone; it was given {arguments:?}");
+            return ExitCode::FAILURE;
+        }
+    };
     let root = workspace_root();
-    let text = listing(&root);
-    match fs::write(root.join(OUTPUT), text) {
+    let text = match listing(&root) {
+        Ok(text) => text,
+        Err(messages) => {
+            let _ = writeln!(std::io::stderr(), "no page is written:\n{}", messages.join("\n"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let (target, written) = if print {
+        let mut stdout = std::io::stdout().lock();
+        ("the standard output", stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush()))
+    } else {
+        (OUTPUT, fs::write(root.join(OUTPUT), text))
+    };
+    match written {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(std::io::stderr(), "cannot write {OUTPUT}: {error}");
+            let _ = writeln!(std::io::stderr(), "cannot write {target}: {error}");
             ExitCode::FAILURE
         }
     }

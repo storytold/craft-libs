@@ -6109,6 +6109,7 @@ dependencies = [
  "craft-review",
  "craft-settings",
  "craft-table",
+ "craft-testkit",
  "craft-text",
  "craft-theme",
  "craft-timeline",

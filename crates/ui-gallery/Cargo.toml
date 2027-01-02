@@ -10,7 +10,8 @@ publish = false
 autotests = false
 default-run = "craft-ui-gallery"
 
-# The components-index and contract-api binaries read and write files from the workspace root.
+# The components-index and contract-api binaries read and write files from the workspace root, and the contract_api
+# trials read the committed page.
 [package.metadata.craft]
 reads = ["."]
 
@@ -113,4 +114,5 @@ craft-update = { workspace = true, features = ["suite"], optional = true }
 wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]
+craft-testkit = { workspace = true }
 toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }

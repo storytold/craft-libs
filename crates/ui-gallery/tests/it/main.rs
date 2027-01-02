@@ -1,5 +1,7 @@
 //! The viewer's integration tests: one binary, run by `libtest-mimic` over the registered trials.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod contract_api;
 pub(crate) mod frame_looks;
 pub(crate) mod mock;
 pub(crate) mod overview;

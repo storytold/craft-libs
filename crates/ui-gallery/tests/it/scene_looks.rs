@@ -1,11 +1,13 @@
 //! Nothing in a mock app's scene overlaps or cuts into a neighbour, and no heading or label shows twice.
 
+#[cfg(feature = "menu")]
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui_gallery::mock_apps::reader;
 use egui::vec2;
 
 /// How many text nodes of `fixture`'s tree are named `name`.
+#[cfg(feature = "menu")]
 fn named(fixture: &Fixture, name: &str) -> usize {
     let tree = fixture.tree();
     tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some(name) && tree.role_of(*key) == Some(Role::LABEL)).count()
