@@ -658,6 +658,33 @@ fn marker_urls_roundtrip_in_otio_and_warn_in_other_formats() {
     assert_eq!(retained, unsafe_url);
 }
 
+/// Two nested stacks of one name, or with none, are different sequences when they hold different
+/// clips; uses of the same stack still share one.
+#[trial]
+fn nested_stacks_of_one_name_keep_their_own_contents() {
+    for name in ["", "Scene"] {
+        let stack = |media: &str| {
+            format!(
+                r#"{{"OTIO_SCHEMA": "Stack.1", "name": "{name}", "source_range": {range}, "children": [{{"OTIO_SCHEMA": "Track.1", "kind": "Video", "children": [
+                    {{"OTIO_SCHEMA": "Clip.1", "name": "{media}", "source_range": {range}, "media_reference": {{"OTIO_SCHEMA": "ExternalReference.1", "target_url": "file:///m/{media}.mov"}}}}]}}]}}"#,
+                range = tr(0.0, 24.0, 24.0)
+            )
+        };
+        let doc = format!(
+            r#"{{"OTIO_SCHEMA": "Timeline.1", "name": "T", "tracks": {{"OTIO_SCHEMA": "Stack.1", "children": [{{"OTIO_SCHEMA": "Track.1", "kind": "Video", "children": [{}, {}, {}]}}]}}}}"#,
+            stack("a"),
+            stack("b"),
+            stack("a")
+        );
+        let (imp, _) = import(doc.as_bytes(), Format::Otio, None).unwrap();
+        let p = &imp.project;
+        let uses: Vec<ItemId> = p.sequence(only_seq(&imp)).unwrap().video_tracks[0].items.iter().map(|i| i.item).collect();
+        let media: Vec<String> = uses.iter().map(|id| media_key(p, p.sequence(*id).unwrap().video_tracks[0].items[0].item)).collect();
+        assert_eq!(media, ["/m/a.mov", "/m/b.mov", "/m/a.mov"], "{name:?}");
+        assert_eq!(uses[0], uses[2], "{name:?}: one stack used twice is one sequence");
+    }
+}
+
 /// filmcraft#2195: a relative `target_url` is a URL: `Clip%20A.mov` is the file `Clip A.mov`.
 #[trial]
 fn relative_target_urls_are_percent_decoded() {

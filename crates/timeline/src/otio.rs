@@ -1081,7 +1081,12 @@ impl Imp<'_, '_, '_> {
     fn nested(&mut self, c: &Value, kind: TrackKind, pos: Tick) -> Option<TrackItem> {
         let (src_in, dur) = c.get("source_range").and_then(read_tr)?;
         let meta = self.meta(c);
-        let key = format!("stack:{}", meta.and_then(|m| m.get("item")).and_then(Value::as_u64).map(|i| i.to_string()).unwrap_or_else(|| name_of(c)));
+        // Uses of one nested sequence share its item. Documents of ours name the item; in others,
+        // a name (often empty) does not tell stacks apart, so what they hold must be equal too.
+        let key = match meta.and_then(|m| m.get("item")).and_then(Value::as_u64) {
+            Some(item) => format!("stack:item:{item}"),
+            None => format!("stack:{}", json!([c.get("name"), c.get("children"), c.get("markers")])),
+        };
         let item = match self.b.find_media(&key) {
             Some(i) => i,
             None => {
