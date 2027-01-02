@@ -84,6 +84,66 @@ fn dropped(view: BinView, down: f32) -> Option<Option<u32>> {
     })
 }
 
+/// Where an OS file drop lands in `files_dropped`: on the Interviews bin (3), on the Beach.mov item (10), or on
+/// the empty view under them.
+#[derive(Clone, Copy)]
+enum OsTarget {
+    Bin,
+    Item,
+    Empty,
+}
+
+/// Files dropped from the OS at `target` in `view`, with bin 1 shown: the `FilesDrop` events they report.
+fn files_dropped(view: BinView, target: OsTarget) -> Vec<BinEvent<u32>> {
+    let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
+    let events = seen.clone();
+    // Over the empty view the shown bin is the empty Interviews bin (3); elsewhere bin 1 (Footage) is shown.
+    let mut state = BinState::<u32> { shown: Some(if matches!(target, OsTarget::Empty) { 3 } else { 1 }), ..Default::default() };
+    state.settings.view = view;
+    let mut fixture = Fixture::new(move |ui| {
+        let out = MediaBin::new("Project", Bind::bound(&mut state), &Project).show(ui);
+        events.borrow_mut().extend(out.events.into_iter().filter(|event| matches!(event, BinEvent::FilesDrop { .. })));
+    });
+    fixture.room(vec2(600.0, 700.0)).settle();
+    let label = |fixture: &Fixture, name: &str| {
+        fixture.by_label(name).or_else(|| fixture.by_label(&format!("{name}, 0 items"))).unwrap_or_else(|| panic!("{name} shows"))
+    };
+    let to = match target {
+        OsTarget::Bin => label(&fixture, "Interviews").center(),
+        OsTarget::Item => label(&fixture, "Beach.mov").center(),
+        OsTarget::Empty => egui::pos2(300.0, 350.0),
+    };
+    fixture.hover_files(&["clip.mov"]);
+    fixture.frame(vec![egui::Event::PointerMoved(to)]).idle(2);
+    fixture.drop_files(&["clip.mov"]);
+    fixture.frame(vec![]).idle(2);
+    seen.take()
+}
+
+/// An OS file dropped straight onto a bin lands in that bin, in every view, not in the bin shown.
+#[trial]
+fn os_files_dropped_on_a_bin_land_in_it() {
+    for view in [BinView::List, BinView::Icon, BinView::Freeform] {
+        let events = files_dropped(view, OsTarget::Bin);
+        assert!(
+            matches!(events.as_slice(), [BinEvent::FilesDrop { files, into: Some(3) }]
+                if files.files.iter().any(|file| file.path.as_deref().is_some_and(|path| path.ends_with("clip.mov")))),
+            "{view:?}: {events:?}"
+        );
+    }
+}
+
+/// An OS file dropped on the empty view lands in the shown bin, and one dropped on an item lands nowhere.
+#[trial]
+fn os_files_dropped_elsewhere_in_the_view() {
+    for view in [BinView::List, BinView::Icon] {
+        let events = files_dropped(view, OsTarget::Empty);
+        assert!(matches!(events.as_slice(), [BinEvent::FilesDrop { into: Some(3), .. }]), "{view:?} empty: {events:?}");
+        let events = files_dropped(view, OsTarget::Item);
+        assert!(events.is_empty(), "{view:?} on an item: {events:?}");
+    }
+}
+
 /// The host names a row's whole key tail, so a kind of bin of its own (a search bin) keeps its own key in the List and
 /// Icon views, beside a plain bin's.
 #[trial]

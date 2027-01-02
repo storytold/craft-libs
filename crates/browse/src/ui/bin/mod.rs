@@ -13,6 +13,7 @@
 //!         BinEvent::Activate(id) => open_source(id),
 //!         BinEvent::Rename { key, text } => cmd("project.rename", key, text),
 //!         BinEvent::FooterDrop { action: 0, keys } => cmd("project.newSequence", keys),
+//!         BinEvent::FilesDrop { files, into, .. } => import(files, into),
 //!         _ => {}
 //!     }
 //! }
@@ -37,8 +38,8 @@ use craft_ui::bars::{Bar, BarKind, BreadcrumbBar};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Bind, BodyCx, ColumnEvent, ColumnSort, ColumnSpec, CommandSet, Commands as _, ContextMenuRequest, DragPayload, DragSelection, Entry, Gap,
-    ListDrag, NoValue, OpenChange, Outcome, Pad, PadEdges, Pattern, Props as _, ReorderMove, RowAlign, Show as _, ShowContainer as _, Sizing,
-    clicked,
+    ListDrag, NoValue, OpenChange, OsFiles, Outcome, Pad, PadEdges, Pattern, Props as _, ReorderMove, RowAlign, Show as _, ShowContainer as _,
+    Sizing, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
@@ -312,6 +313,14 @@ pub enum BinEvent<K> {
         /// The target bin; `None` is the shown bin.
         into: Option<K>,
     },
+    /// Files dropped from the OS into a bin (`None`: the shown bin).
+    #[non_exhaustive]
+    FilesDrop {
+        /// The dropped files.
+        files: OsFiles,
+        /// The bin they land in; `None` is the shown bin.
+        into: Option<K>,
+    },
     /// A reorder in a bin shown in User Order. `to` counts the rows shown, open bins' children included.
     Reorder(EditEvent<ReorderMove<K>>),
     /// Delete or Backspace.
@@ -575,7 +584,8 @@ type ItemKeyFn<'a, K> = Box<dyn Fn(&K) -> String + 'a>;
 ///   scrub, In and Out bars; a drag from the space between tiles selects with a marquee.
 /// - **Freeform view** (`free_view.rs`): a `FreeBin` of the host's [`FreeformCard`] positions.
 /// - **Drag and drop.** Rows and cards drag the selection (`Drag`); a bin takes a drag from another list
-///   (`Drop { into: Some(bin) }`), the view background takes drops into the shown bin (`into: None`). A
+///   (`Drop { into: Some(bin) }`) and files dropped from the OS onto it (`FilesDrop`), the view background
+///   takes drops into the shown bin (`into: None`). A
 ///   drop reports nothing for items already in the target bin, and none into a bin that is, or lies
 ///   inside, one of the dragged items. In User Order a drag of the List view's own rows reorders them,
 ///   and a drag onto a bin row's middle moves them into the bin.
