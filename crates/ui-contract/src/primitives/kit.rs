@@ -234,7 +234,8 @@ impl Checker {
     }
 
     /// The checkerboard over `area` as one textured shape: square cells of the light and dark colours, a light cell
-    /// with its top-left corner at `origin`. A painter's clip cuts it.
+    /// with its top-left corner at `origin`. A rect's cells run along the screen's axes, a quad's along its first and
+    /// last edges, so the cells of a turned or mirrored document turn with it. A painter's clip cuts it.
     pub fn shape(&self, ctx: &Context, tokens: &UiTokens, area: CheckerArea, origin: Pos2) -> Shape {
         let (texture, side) = self.texture(ctx, tokens);
         // One texel per cell; the texture repeats every two cells.
@@ -244,13 +245,36 @@ impl Checker {
                 Shape::Rect(RectShape::filled(rect, radius, UNTINTED).with_texture(texture, Rect::from_min_max(uv(rect.min), uv(rect.max))))
             }
             CheckerArea::Quad(corners) => {
+                let along = quad_axes(&corners).map(|(x, y)| {
+                    // `p - origin` in the quad's axes: the solution of d = a x + b y.
+                    let det = x.x * y.y - x.y * y.x;
+                    move |p: Pos2| {
+                        let d = p - origin;
+                        (Vec2::new(d.x * y.y - d.y * y.x, x.x * d.y - x.y * d.x) / (det * 2.0 * side)).to_pos2()
+                    }
+                });
                 let mut mesh = Mesh::with_texture(texture);
-                mesh.vertices.extend(corners.iter().map(|&pos| Vertex { pos, uv: uv(pos), color: UNTINTED }));
+                mesh.vertices.extend(corners.iter().map(|&pos| Vertex {
+                    pos,
+                    uv: along.map_or_else(|| uv(pos), |along| along(pos)),
+                    color: UNTINTED,
+                }));
                 mesh.indices.extend([0, 1, 2, 0, 2, 3]);
                 Shape::mesh(mesh)
             }
         }
     }
+}
+
+/// The unit vectors along `corners`' first edge (corner 0 to 1) and last edge (corner 0 to 3), the axes of the area the
+/// quad shows; `None` when the quad is too thin to have two.
+fn quad_axes(corners: &[Pos2; 4]) -> Option<(Vec2, Vec2)> {
+    let unit = |v: Vec2| {
+        let len = v.length();
+        (len.is_finite() && len > f32::EPSILON).then(|| v / len)
+    };
+    let (x, y) = (unit(corners[1] - corners[0])?, unit(corners[3] - corners[0])?);
+    ((x.x * y.y - x.y * y.x).abs() > 1e-3).then_some((x, y))
 }
 
 /// Where a [`Checker`] paints.
@@ -259,7 +283,7 @@ impl Checker {
 pub enum CheckerArea {
     /// A rect with these corners.
     Rect(Rect, CornerRadius),
-    /// A convex quad, its corners in order around it (a turned document).
+    /// A convex quad, its corners in order around it from the area's top-left corner (a turned document).
     Quad([Pos2; 4]),
 }
 
