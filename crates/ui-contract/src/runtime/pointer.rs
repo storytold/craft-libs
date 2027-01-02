@@ -54,6 +54,9 @@ pub struct PointerFrame {
     pub release: Option<PointerButton>,
     /// Every button release of the pass, in order, with the latched modifiers added.
     pub(crate) releases: Vec<input::PointerRelease>,
+    /// Where the secondary press that ended in the pass went down and came up, unless the pointer moved past slop
+    /// between them.
+    pub(crate) secondary_click: Option<(Pos2, Pos2)>,
     /// The modifiers of each button's latest release, in this pass or an earlier one: a press reports its release a
     /// pass late when the button came up in the pass that started its drag.
     pub(crate) release_mods: ReleaseMods,
@@ -96,22 +99,27 @@ pub struct PointerFrame {
     pub target: f32,
 }
 
-/// The modifiers each button's latest release carried, with the latched ones added.
+/// Each button's latest release: the modifiers it carried, with the latched ones added, and whether the host added it.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ReleaseMods(SmallVec<[(PointerButton, Mods); 3]>);
+pub(crate) struct ReleaseMods(SmallVec<[input::PointerRelease; 3]>);
 
 impl ReleaseMods {
-    /// Keeps the modifiers `mods` of a release of `button` in place of its earlier one's.
-    fn keep(&mut self, button: PointerButton, mods: Mods) {
-        match self.0.iter_mut().find(|(kept, _)| *kept == button) {
-            Some((_, kept)) => *kept = mods,
-            None => self.0.push((button, mods)),
+    /// Keeps `released` in place of the earlier release of its button.
+    fn keep(&mut self, released: input::PointerRelease) {
+        match self.0.iter_mut().find(|kept| kept.button == released.button) {
+            Some(kept) => *kept = released,
+            None => self.0.push(released),
         }
     }
 
     /// The modifiers of the latest release of `button`, `None` when it never came up in the viewport.
     pub(crate) fn of(&self, button: PointerButton) -> Option<Mods> {
-        self.0.iter().find(|(kept, _)| *kept == button).map(|(_, mods)| *mods)
+        self.0.iter().find(|kept| kept.button == button).map(|kept| kept.mods)
+    }
+
+    /// Whether the host added the latest release of `button`, because the window never got one.
+    fn lost(&self, button: PointerButton) -> bool {
+        self.0.iter().any(|kept| kept.button == button && kept.synthesized)
     }
 }
 
@@ -190,9 +198,16 @@ pub(crate) struct Memory {
     /// The latest primary press, kept also once it moves past slop: where it went down in the viewport, and when
     /// ([`press_viewport_origin`]).
     latest_press: Option<(Pos2, f64)>,
-    /// The latest press of the click run on each target that acts on double clicks ([`presses_on`]), none once a primary
-    /// press starts a new run. One press can count for several targets: a container's surface and that of one inside it.
+    /// The number of the running click run, which the next press of any button that starts a run raises by one.
+    click_run: u64,
+    /// The primary presses of the running pass and the two before them. A press can report its `Down` a pass late, when
+    /// another button may have started a new run: a press keeps the run it went down in.
+    primary_presses: SmallVec<[PrimaryPress; 4]>,
+    /// The latest press on each target that acts on double clicks ([`presses_on`]), for the runs of `primary_presses`.
+    /// One press can count for several targets: a container's surface and that of one inside it.
     target_presses: SmallVec<[TargetPress; 4]>,
+    /// Where the secondary press that is down went down, until the pointer moves past slop.
+    secondary_origin: Option<Pos2>,
     /// The primary down modifiers, kept past slop and deferred release phases for recorded hit qualifiers.
     primary_press_mods: Option<Mods>,
     /// The modifiers of each button's latest release, kept for a press that reports its release in a later pass.
@@ -492,7 +507,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     let egui_press_layer = egui_origin.and_then(|origin| ctx.layer_id_at(origin));
     let other_pressed =
         read.events.iter().any(|event| matches!(event, PointerEvent::Pressed { button: PointerButton::Middle | PointerButton::Secondary, .. }));
-    let (events, targets, touched, moved, release_mods) = PerViewport::<Memory>::with(ctx, viewport, |memory| {
+    let (events, targets, touched, moved, release_mods, secondary_click) = PerViewport::<Memory>::with(ctx, viewport, |memory| {
         match egui_origin {
             Some(origin) => {
                 if any_pressed || memory.egui_held_press.map(|(at, _)| at) != Some(origin) {
@@ -520,25 +535,22 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         let mut events = read.events.clone();
         // Every button's press runs on the click run, as a click of any button did in the old apps: a middle-button pan
         // click between two clicks makes the second a triple click. Only a primary press carries its count.
-        memory.target_presses.retain(|before| before.run != TargetRun::Over);
+        memory.drop_ended_runs();
+        let mut secondary_click = None;
         for event in &mut events {
             match event {
                 PointerEvent::Pressed { button, pos, time, clicks, .. } => {
                     let press_mods = press_mods.unwrap_or(mods);
                     let counted = count_clicks(memory.last_press, *pos, *time, press_mods, hit.slop);
-                    // The release of an earlier primary press can come in this pass, or after another button's press: its
-                    // count stays readable until then.
-                    for before in &mut memory.target_presses {
-                        if *button == PointerButton::Primary && (counted == 1 || before.run == TargetRun::Ended) {
-                            before.run = TargetRun::Over;
-                        } else if counted == 1 {
-                            before.run = TargetRun::Ended;
-                        }
-                    }
+                    memory.click_run += u64::from(counted == 1);
                     memory.last_press = Some((*pos, *time, counted, press_mods));
                     memory.held = true;
                     memory.press_origin = Some(*pos);
+                    if *button == PointerButton::Secondary {
+                        memory.secondary_origin = Some(*pos);
+                    }
                     if *button == PointerButton::Primary {
+                        memory.primary_presses.push(PrimaryPress { time: *time, clicks: counted, run: memory.click_run });
                         memory.latest_press = Some((*pos, *time));
                         // H0 ends this pass's input at its first press, so no later button can replace this down's modifiers.
                         memory.primary_press_mods = Some(press_mods);
@@ -547,10 +559,17 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                 }
                 // A press moved past slop is a drag, not a click: the next press starts a new run, as only clicks
                 // counted toward a double click in the old apps.
-                PointerEvent::Moved { at, .. } if memory.held && memory.last_press.is_some_and(|(from, ..)| from.distance(*at) > hit.slop) => {
-                    memory.last_press = None;
+                PointerEvent::Moved { at, .. } => {
+                    if memory.held && memory.last_press.is_some_and(|(from, ..)| from.distance(*at) > hit.slop) {
+                        memory.last_press = None;
+                    }
+                    memory.secondary_origin = memory.secondary_origin.filter(|from| from.distance(*at) <= hit.slop);
                 }
-                PointerEvent::Released { .. } => {
+                PointerEvent::Released { button, pos } => {
+                    if *button == PointerButton::Secondary {
+                        let origin = memory.secondary_origin.take().filter(|from| from.distance(*pos) <= hit.slop);
+                        secondary_click = origin.map(|origin| (origin, *pos));
+                    }
                     memory.held = false;
                     memory.press_origin = None;
                     memory.press_chain.clear();
@@ -562,9 +581,10 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
             memory.press_targets = PressTargets { click: hits.0, drag: hits.1 };
         }
         for released in &read.releases {
-            memory.release_mods.keep(released.button, released.mods);
+            memory.release_mods.keep(*released);
         }
-        (events, memory.press_targets, memory.taps.feed(&read.touches, read.time), moved, memory.release_mods.clone())
+        let touched = memory.taps.feed(&read.touches, read.time);
+        (events, memory.press_targets, touched, moved, memory.release_mods.clone(), secondary_click)
     });
     // Where a modal holds the wheel off the canvas, a tap is not reported and a touch under way is dropped, by the
     // wheel's own rule.
@@ -586,6 +606,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         press_mods,
         release: read.release,
         releases: read.releases,
+        secondary_click,
         release_mods,
         mods,
         pick_mods: read.released_at.map_or(mods, |(_, released)| with_latched(released, latched)),
@@ -800,18 +821,34 @@ struct TargetPress {
     target: Id,
     start: PressStart,
     count: u32,
-    run: TargetRun,
+    /// The click run the press belongs to ([`PrimaryPress::run`]): only a press of the same run can follow it.
+    run: u64,
 }
 
-/// Whether a later press can follow a [`TargetPress`] in its run of clicks.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TargetRun {
-    /// The next press of the run can.
-    Open,
-    /// None can: another button started a new run. The primary button can still be down.
-    Ended,
-    /// None can, and the primary button went down again in this pass: the next pass drops the count.
-    Over,
+/// A primary press as the pointer read it: when it went down, its place in its click run, and the run's number
+/// ([`Memory::click_run`]).
+#[derive(Clone, Copy)]
+struct PrimaryPress {
+    time: f64,
+    clicks: u32,
+    run: u64,
+}
+
+impl Memory {
+    /// Keeps the last two primary presses before the running pass, and the counts of their runs: the release of the
+    /// earlier one can come in the same pass as the later one, and the later one can report its `Down` a pass late.
+    fn drop_ended_runs(&mut self) {
+        let Memory { primary_presses, target_presses, .. } = self;
+        let older = primary_presses.len().saturating_sub(2);
+        primary_presses.drain(..older);
+        target_presses.retain(|before| primary_presses.iter().any(|press| press.run == before.run));
+    }
+
+    /// The click run the primary press `start` went down in.
+    fn run_of(&self, start: &PressStart) -> u64 {
+        let read = self.primary_presses.iter().rfind(|press| press.time == start.time && press.clicks == start.clicks);
+        read.map_or(self.click_run, |press| press.run)
+    }
 }
 
 /// How many presses in a row of the running click run went down on `target`, the primary press `start` included: 1 for a
@@ -823,28 +860,39 @@ pub(crate) fn presses_on(ctx: &Context, target: Id, start: PressStart) -> u32 {
         return 0;
     }
     PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| {
+        let run = memory.run_of(&start);
         let count = match memory.target_presses.iter().find(|before| before.target == target) {
             // A measuring run and the real run, or a later phase of the same press, get the same answer. Only the origin can
             // differ, in a body with a transform.
             Some(read) if read.start.time == start.time && read.start.clicks == start.clicks => return read.count,
-            Some(before) if before.run == TargetRun::Open && start.clicks == before.start.clicks.saturating_add(1) => before.count.saturating_add(1),
+            Some(before) if before.run == run && start.clicks == before.start.clicks.saturating_add(1) => before.count.saturating_add(1),
             _ => 1,
         };
         // Only the press right before this one in the run can still be followed by one on its target.
-        memory.target_presses.retain(|before| before.target != target && before.start.clicks.saturating_add(1) >= start.clicks);
-        memory.target_presses.push(TargetPress { target, start, count, run: TargetRun::Open });
+        memory
+            .target_presses
+            .retain(|before| before.target != target && (before.run != run || before.start.clicks.saturating_add(1) >= start.clicks));
+        memory.target_presses.push(TargetPress { target, start, count, run });
         count
     })
 }
 
-/// Whether the secondary release of this pass is one the host added because it lost the button, which ends a press and is
-/// no click.
+/// Whether the latest secondary release is one the host added because it lost the button, which ends a press and is no
+/// click. A press that reports its release in a later pass than the button came up in gets the same answer.
 #[doc(hidden)]
 pub fn secondary_lost(ctx: &Context) -> bool {
-    with_pass_raw(ctx, |pass| {
-        let releases = pass.frame.as_ref().map_or(&[][..], |frame| frame.releases.as_slice());
-        releases.iter().rfind(|up| up.button == PointerButton::Secondary).is_some_and(|up| up.synthesized)
-    })
+    with_pass_raw(ctx, |pass| pass.frame.as_ref().is_some_and(|frame| frame.release_mods.lost(PointerButton::Secondary)))
+}
+
+/// Where the secondary press that comes up on `part` of `root` in this pass went down and came up, in the viewport's
+/// coordinates, whatever the press went down on. `None` where the pointer moved past slop in between, or where
+/// something else lies on top of the part.
+#[doc(hidden)]
+pub fn secondary_click_on(ctx: &Context, root: Id, part: PartRef) -> Option<(Pos2, Pos2)> {
+    // The tracked read that the release steps: a memoized view runs again on it.
+    crate::runtime::replay::note_input(ctx, Input::Press);
+    let (origin, up) = with_pass_raw(ctx, |pass| pass.frame.as_ref().and_then(|frame| frame.secondary_click))?;
+    hover_at(ctx, root, up).filter(|hit| hit.owner == root && hit.part == Some(part)).map(|_| (origin, up))
 }
 
 /// Where `start` went down in the running viewport's coordinates. A member of a transformed body reads its press in the
@@ -1034,6 +1082,7 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
         press_mods: None,
         release: None,
         releases: Vec::new(),
+        secondary_click: None,
         release_mods: ReleaseMods::default(),
         mods: Mods::NONE,
         pick_mods: Mods::NONE,

@@ -3326,7 +3326,8 @@ fn an_overflowing_fitting_strip_shows_the_shown_tab_whole() {
     }
 }
 
-/// A disabled tab that peeks out takes no click, as a disabled tab in the strip takes none; an enabled one is picked.
+/// A disabled tab that peeks out takes no click, as a disabled tab in the strip takes none; an enabled one is picked. A
+/// tab that is disabled while a secondary press is down on it asks for no menu.
 #[trial]
 fn a_disabled_tab_that_peeks_out_takes_no_click() {
     use craft_behavior::{DisplayOrder, ItemSource};
@@ -3353,7 +3354,8 @@ fn a_disabled_tab_that_peeks_out_takes_no_click() {
     let enabled = Rc::new(Cell::new(false));
     let picked = Rc::new(Cell::new(None));
     let source = Source { titles: (0..12).map(view_title).collect(), enabled: enabled.clone() };
-    let seen = picked.clone();
+    let menus = Rc::new(Cell::new(0));
+    let (seen, asked) = (picked.clone(), menus.clone());
     let mut fixture = Fixture::new(move |ui| {
         ui.set_max_width(700.0);
         let strip = TabStrip::new("Documents").kind(TabKind::Document).shown(0);
@@ -3361,6 +3363,7 @@ fn a_disabled_tab_that_peeks_out_takes_no_click() {
         if out.picked.is_some() {
             seen.set(out.picked);
         }
+        asked.set(asked.get() + usize::from(out.menu.is_some()));
     });
     fixture.root_value(DocumentTabLook::Fitting);
     fixture.room(egui::vec2(900.0, 100.0)).settle();
@@ -3379,6 +3382,18 @@ fn a_disabled_tab_that_peeks_out_takes_no_click() {
     let at = peek(&fixture);
     fixture.click(&at).settle();
     assert!(picked.get().is_some_and(|key: usize| key > 0), "the enabled tab is picked: {:?}", picked.get());
+
+    let at = peek(&fixture).center();
+    for (stays, requests) in [(true, 1), (false, 0)] {
+        enabled.set(true);
+        fixture.advance(1.0).frame(vec![moved(at)]).settle();
+        menus.set(0);
+        fixture.frame(vec![secondary(at, true)]);
+        enabled.set(stays);
+        fixture.frame(vec![]);
+        fixture.frame(vec![secondary(at, false)]).settle();
+        assert_eq!(menus.get(), requests, "the tab stays enabled: {stays}");
+    }
 }
 
 /// A tab dragged onto the tab that peeks out drops before it, as on any tab of the row; it is not torn off.
@@ -3587,6 +3602,18 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
     fixture.advance(1.0).frame(vec![moved(inside)]).frame(vec![secondary(inside, true)]);
     fixture.frame(vec![secondary(past, false)]).settle();
     assert_eq!(menus.take(), [], "a release past the tab that peeks out asks for no menu of it");
+
+    let start = peek_node(&fixture, hidden).left_center();
+    let (before, inside) = (start - egui::vec2(1.5, 0.0), start + egui::vec2(1.5, 0.0));
+    fixture.advance(1.0).frame(vec![moved(before)]).frame(vec![secondary(before, true)]);
+    fixture.frame(vec![secondary(inside, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, false, Some(inside))], "a press beside the tab that is released on it asks for its menu");
+    let far = start - egui::vec2(40.0, 0.0);
+    fixture.advance(1.0).frame(vec![moved(far)]).frame(vec![secondary(far, true)]);
+    fixture.frame(vec![moved(inside), secondary(inside, false)]).settle();
+    assert_eq!(menus.take(), [], "a release farther away than a click may move asks for none");
+    fixture.advance(1.0).frame(vec![moved(at)]).frame(vec![secondary(at, true), secondary(at, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, true, Some(at))], "a click within one frame asks once");
     fixture.advance(1.0).frame(vec![moved(at)]);
 
     fixture.frame(vec![secondary(at, true)]);
@@ -3598,7 +3625,8 @@ fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
 }
 
 /// A secondary press on the tab that peeks out whose release the window never got is no click on the tab: the host ends the
-/// press when it finds the button up.
+/// press when it finds the button up. That holds also for a press that came in one frame with the release before it, whose
+/// own release the tab hears of a pass after the host added it.
 #[trial]
 fn a_lost_secondary_release_is_no_click_on_the_tab_that_peeks_out() {
     use craft_host::target::ShellInfo;
@@ -3606,7 +3634,7 @@ fn a_lost_secondary_release_is_no_click_on_the_tab_that_peeks_out() {
     use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
     use craft_ui::testing::windows::{FakeSystem, HeldButtons};
     use std::sync::Arc;
-    for lost in [false, true] {
+    for (lost, again, expected) in [(false, false, vec![true]), (true, false, vec![false]), (true, true, vec![true, false])] {
         let system = Arc::new(FakeSystem::new());
         let mut frames = Frames::uninstalled();
         craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default(), system.clone())).unwrap();
@@ -3633,6 +3661,9 @@ fn a_lost_secondary_release_is_no_click_on_the_tab_that_peeks_out() {
         }
         system.set_buttons_held(Some(HeldButtons::SECONDARY));
         frames.frame(vec![secondary(at, true)], &mut show);
+        if again {
+            frames.frame(vec![secondary(at, false), secondary(at, true)], &mut show);
+        }
         let events = if lost {
             system.set_buttons_held(Some(HeldButtons::NONE));
             vec![]
@@ -3641,7 +3672,7 @@ fn a_lost_secondary_release_is_no_click_on_the_tab_that_peeks_out() {
         };
         frames.frame(events, &mut show);
         frames.idle(2, &mut show);
-        assert_eq!(clicks.borrow().contains(&true), !lost, "lost: {lost}, the requests: {:?}", clicks.borrow());
+        assert_eq!(*clicks.borrow(), expected, "lost: {lost}, a second press: {again}");
     }
 }
 
