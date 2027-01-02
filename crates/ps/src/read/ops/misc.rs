@@ -50,6 +50,9 @@ pub fn readstring(ip: &mut Interp) -> R {
         }
     }
     let full = n == s.len;
+    if n > 0 {
+        ip.srcs.settle(f);
+    }
     let sub = s.interval(0, n).ok_or(PsErr::Ps("rangecheck"))?;
     ip.push(Obj::Str(sub, false))?;
     ip.push(Obj::Bool(full))

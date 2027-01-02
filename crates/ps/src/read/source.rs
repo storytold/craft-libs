@@ -12,6 +12,11 @@ use std::rc::Rc;
 const MAX_DECODED: usize = 256 << 20;
 /// How deep files may sit on one another.
 const MAX_CHAIN: usize = 16;
+/// The most bytes `settle` looks through for a written end marker; one further on stays unread.
+const MAX_MARKER_GAP: usize = 1024;
+/// The most `settle` reads, at every level of a filter chain together: well over what usual
+/// chains take to refill (a decompressor takes up to 4096 bytes at a time).
+const MAX_SETTLE_READS: u64 = 64 << 10;
 
 pub enum Dec {
     Hex {
@@ -144,11 +149,16 @@ pub struct Sources {
     /// The most bytes that may be read; past it every file is at its end and `exhausted` is set.
     pub max_read: u64,
     pub exhausted: bool,
+    /// While `settle` looks ahead: where its reads stop, below `max_read`.
+    pub(super) look_until: Option<u64>,
+    /// Set when they did. The files are then not at their end, so a filter that wanted more gives
+    /// back what it took and stays as it was.
+    pub(super) cut: bool,
 }
 
 impl Default for Sources {
     fn default() -> Self {
-        Sources { list: Vec::new(), read: 0, max_read: u64::MAX, exhausted: false }
+        Sources { list: Vec::new(), read: 0, max_read: u64::MAX, exhausted: false, look_until: None, cut: false }
     }
 }
 
@@ -167,6 +177,10 @@ impl Sources {
     }
 
     fn read_depth(&mut self, id: usize, depth: usize) -> Option<u8> {
+        if self.look_until.is_some_and(|end| self.read >= end) {
+            self.cut = true;
+            return None;
+        }
         if self.read >= self.max_read {
             self.exhausted = true;
             return None;
@@ -231,11 +245,15 @@ impl Sources {
             }
         };
         loop {
+            let mut taken = Vec::new();
             let cipher = if hex {
                 let mut digits = [0u8; 2];
                 let mut n = 0;
                 while n < 2 {
-                    let c = self.read_depth(up, depth + 1)?;
+                    let Some(c) = self.take(up, depth, &mut taken) else {
+                        self.give_back(up, &taken);
+                        return None;
+                    };
                     if is_ws(c) {
                         continue;
                     }
@@ -263,7 +281,10 @@ impl Sources {
     fn leading_hex(&mut self, up: usize, depth: usize) -> Option<bool> {
         let mut skipped = Vec::new();
         let first = loop {
-            let c = self.read_depth(up, depth + 1)?;
+            let Some(c) = self.read_depth(up, depth + 1) else {
+                self.give_back(up, &skipped);
+                return None;
+            };
             if !is_ws(c) {
                 break c;
             }
@@ -278,10 +299,31 @@ impl Sources {
         }
         let hex = four.len() == 4 && four.iter().all(|c| hex_val(*c).is_some());
         self.unread_many(up, &four);
+        if self.cut {
+            self.unread_many(up, &skipped);
+            return None;
+        }
         if !hex {
             self.unread_many(up, &skipped);
         }
         Some(hex)
+    }
+
+    /// Read a byte of `up` for the source over it, noting it in `taken` while `settle` looks ahead.
+    fn take(&mut self, up: usize, depth: usize, taken: &mut Vec<u8>) -> Option<u8> {
+        let c = self.read_depth(up, depth + 1)?;
+        if self.look_until.is_some() {
+            taken.push(c);
+        }
+        Some(c)
+    }
+
+    /// When `settle`'s look ahead stopped short: give back what was `taken` of `up` for a step that
+    /// could not be finished.
+    fn give_back(&mut self, up: usize, taken: &[u8]) {
+        if self.cut {
+            self.unread_many(up, taken);
+        }
     }
 
     /// Push bytes back so they are read again, in order.
@@ -389,9 +431,11 @@ impl Sources {
             if *done {
                 return None;
             }
-            if !self.fill(id, depth)
-                && let Some(Source { kind: Kind::Filter { done, .. }, .. }) = self.list.get_mut(id)
-            {
+            let more = self.fill(id, depth);
+            if self.cut {
+                return None;
+            }
+            if !more && let Some(Source { kind: Kind::Filter { done, .. }, .. }) = self.list.get_mut(id) {
                 // What the last step produced is still read first.
                 *done = true;
             }
@@ -405,12 +449,14 @@ impl Sources {
         let up = *up;
         let mut produced: Vec<u8> = Vec::new();
         let mut more = true;
+        // Given back, with the decoder left as it was, when `settle`'s look ahead stops short.
+        let mut taken = Vec::new();
         match dec {
             Dec::Dct => more = false,
             Dec::Hex { hi } => {
                 let mut hi = *hi;
                 while produced.is_empty() {
-                    let Some(c) = self.read_depth(up, depth + 1) else {
+                    let Some(c) = self.take(up, depth, &mut taken) else {
                         more = false;
                         break;
                     };
@@ -427,6 +473,10 @@ impl Sources {
                 if !more && let Some(h) = hi.take() {
                     produced.push(h << 4);
                 }
+                if self.cut {
+                    self.give_back(up, &taken);
+                    return true;
+                }
                 if let Some(Source { kind: Kind::Filter { dec: Dec::Hex { hi: slot }, .. }, .. }) = self.list.get_mut(id) {
                     *slot = hi;
                 }
@@ -434,7 +484,7 @@ impl Sources {
             Dec::A85 { group, n, first } => {
                 let (mut group, mut n, mut first) = (*group, *n, *first);
                 while produced.is_empty() {
-                    let Some(c) = self.read_depth(up, depth + 1) else {
+                    let Some(c) = self.take(up, depth, &mut taken) else {
                         more = false;
                         break;
                     };
@@ -443,25 +493,27 @@ impl Sources {
                     }
                     if c == b'<' && first {
                         // A leading `<~` is optional; `<` is itself a valid ASCII85 digit.
-                        let next = self.read_depth(up, depth + 1);
+                        let next = self.take(up, depth, &mut taken);
                         if next == Some(b'~') {
                             first = false;
                             continue;
                         }
                         if next.is_some() {
                             self.unread(up);
+                            taken.pop();
                         }
                     }
                     first = false;
                     if c == b'~' {
                         // A line may end between the `~` and the `>`. A byte that is neither
                         // whitespace nor `>` is left for the source's next reader.
-                        let mut end = self.read_depth(up, depth + 1);
+                        let mut end = self.take(up, depth, &mut taken);
                         while end.is_some_and(is_ws) {
-                            end = self.read_depth(up, depth + 1);
+                            end = self.take(up, depth, &mut taken);
                         }
                         if end.is_some_and(|c| c != b'>') {
                             self.unread(up);
+                            taken.pop();
                         }
                         more = false;
                         break;
@@ -492,17 +544,21 @@ impl Sources {
                     produced.extend(u32::try_from(v).unwrap_or(u32::MAX).to_be_bytes().iter().take(n - 1));
                     n = 0;
                 }
+                if self.cut {
+                    self.give_back(up, &taken);
+                    return true;
+                }
                 if let Some(Source { kind: Kind::Filter { dec: Dec::A85 { group: g, n: nn, first: f }, .. }, .. }) = self.list.get_mut(id) {
                     *g = group;
                     *nn = n;
                     *f = first;
                 }
             }
-            Dec::RunLength => match self.read_depth(up, depth + 1) {
+            Dec::RunLength => match self.take(up, depth, &mut taken) {
                 None | Some(128) => more = false,
                 Some(len @ 0..=127) => {
                     for _ in 0..=len {
-                        match self.read_depth(up, depth + 1) {
+                        match self.take(up, depth, &mut taken) {
                             Some(c) => produced.push(c),
                             None => {
                                 more = false;
@@ -511,7 +567,7 @@ impl Sources {
                         }
                     }
                 }
-                Some(len) => match self.read_depth(up, depth + 1) {
+                Some(len) => match self.take(up, depth, &mut taken) {
                     Some(c) => produced.extend(std::iter::repeat_n(c, 257 - usize::from(len))),
                     None => more = false,
                 },
@@ -521,20 +577,20 @@ impl Sources {
                 if let Some(n) = left.as_mut() {
                     if *n == 0 {
                         more = false;
-                    } else if let Some(c) = self.read_depth(up, depth + 1) {
+                    } else if let Some(c) = self.take(up, depth, &mut taken) {
                         *n -= 1;
                         produced.push(c);
                     } else {
                         more = false;
                     }
                 } else if eod.is_empty() {
-                    match self.read_depth(up, depth + 1) {
+                    match self.take(up, depth, &mut taken) {
                         Some(c) => produced.push(c),
                         None => more = false,
                     }
                 } else {
                     while produced.is_empty() && more {
-                        let Some(c) = self.read_depth(up, depth + 1) else {
+                        let Some(c) = self.take(up, depth, &mut taken) else {
                             produced.extend(window.drain(..));
                             more = false;
                             break;
@@ -563,6 +619,10 @@ impl Sources {
                         }
                     }
                 }
+                if self.cut {
+                    self.give_back(up, &taken);
+                    return true;
+                }
                 if let Some(Source { kind: Kind::Filter { dec: Dec::SubFile { count: c, left: l, window: w, .. }, .. }, .. }) = self.list.get_mut(id)
                 {
                     *c = count;
@@ -579,7 +639,7 @@ impl Sources {
                 let mut eof = false;
                 if input.is_empty() {
                     while input.len() < 4096 {
-                        match self.read_depth(up, depth + 1) {
+                        match self.take(up, depth, &mut taken) {
                             Some(c) => input.push(c),
                             None => {
                                 eof = true;
@@ -587,6 +647,10 @@ impl Sources {
                             }
                         }
                     }
+                }
+                if self.cut {
+                    self.give_back(up, &taken);
+                    return true;
                 }
                 let mut buf = vec![0u8; 64 * 1024];
                 let (used, written, finished) = match self.list.get_mut(id).map(|s| &mut s.kind) {
@@ -628,6 +692,11 @@ impl Sources {
                     *pending = rest;
                 }
             }
+        }
+        // A run cut short (the other decoders have returned already).
+        if self.cut {
+            self.give_back(up, &taken);
+            return true;
         }
         // Predictors work on whole rows.
         let predicted = match self.list.get_mut(id).and_then(|s| s.predictor.as_mut()) {
@@ -693,6 +762,96 @@ impl Sources {
         while n < MAX_DECODED && self.read(id).is_some() {
             n += 1;
         }
+        self.settle(id);
+    }
+
+    /// After the last byte wanted from a filter: when its end marker is what comes next, read the
+    /// marker, and those of the filters beneath, so the program carries on after the data. An image
+    /// whose procedures read exactly its samples leaves the markers in the file. Data that goes on
+    /// (another image, or text with no marker) stays unread. Nobody asked for these reads, so they
+    /// must not be what ends the program: they take at most half of what may still be read (and
+    /// leave room for the files that were already being read when the limit was met), and a look ahead that stops there leaves every file as it was.
+    pub fn settle(&mut self, id: usize) {
+        let left = self.max_read.saturating_sub(self.read);
+        // Each file of the chain counts its byte after the one beneath it has.
+        let chain = MAX_CHAIN as u64 + 1;
+        self.look_until = Some(self.read.saturating_add(MAX_SETTLE_READS.min(left / 2).min(left.saturating_sub(chain))));
+        self.settle_chain(id);
+        self.look_until = None;
+        self.cut = false;
+    }
+
+    fn settle_chain(&mut self, mut id: usize) {
+        enum Marker {
+            Byte(u8),
+            Text(&'static [u8]),
+            InStream,
+        }
+        for _ in 0..=MAX_CHAIN {
+            let Some(Source { kind: Kind::Filter { up, dec, out, done, .. }, back, closed: false, .. }) = self.list.get(id) else { return };
+            if !out.is_empty() || !back.is_empty() {
+                return;
+            }
+            let (up, done) = (*up, *done);
+            let marker = match dec {
+                Dec::Hex { hi: None } => Marker::Text(b">"),
+                Dec::A85 { n: 0, .. } => Marker::Text(b"~>"),
+                Dec::RunLength => Marker::Byte(128),
+                // Their end is a code inside the data.
+                Dec::Flate { .. } | Dec::Lzw { .. } => Marker::InStream,
+                _ => return,
+            };
+            if !done {
+                match marker {
+                    Marker::Byte(end) => match self.read(up) {
+                        Some(c) if c == end => {}
+                        Some(_) => return self.unread(up),
+                        None => return,
+                    },
+                    Marker::Text(end) => {
+                        if !self.skip_past(up, end) {
+                            return;
+                        }
+                    }
+                    Marker::InStream => {
+                        if self.read(id).is_some() {
+                            return self.unread(id);
+                        }
+                        if self.cut {
+                            return;
+                        }
+                    }
+                }
+                if let Some(Source { kind: Kind::Filter { done, .. }, .. }) = self.list.get_mut(id) {
+                    *done = true;
+                }
+            }
+            id = up;
+        }
+    }
+
+    /// Read through `marker` when only whitespace comes before it or, as a line may end there,
+    /// between its bytes; otherwise read nothing.
+    fn skip_past(&mut self, id: usize, marker: &[u8]) -> bool {
+        let mut read = Vec::new();
+        let mut left = marker;
+        while let Some((&next, rest)) = left.split_first() {
+            if read.len() == MAX_MARKER_GAP {
+                break;
+            }
+            let Some(c) = self.read(id) else { break };
+            read.push(c);
+            if c == next {
+                left = rest;
+            } else if !is_ws(c) {
+                break;
+            }
+        }
+        if left.is_empty() {
+            return true;
+        }
+        self.unread_many(id, &read);
+        false
     }
 
     pub fn close(&mut self, id: usize) {
@@ -709,6 +868,21 @@ impl Sources {
             s.back.clear();
             s.closed = false;
         }
+    }
+
+    /// Where `id` and each file beneath it stand: the same again means nothing moved any of them.
+    pub fn positions(&self, mut id: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        while out.len() <= MAX_CHAIN
+            && let Some(at) = self.position(id)
+        {
+            out.push(at);
+            match self.list.get(id).map(|s| &s.kind) {
+                Some(Kind::Filter { up, .. } | Kind::Eexec { up, .. }) => id = *up,
+                _ => break,
+            }
+        }
+        out
     }
 
     pub fn position(&self, id: usize) -> Option<usize> {
