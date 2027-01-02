@@ -107,8 +107,10 @@ craft_ui::words! {
         center_columns: "guideLayoutDialog.centerColumns" = "Center Columns";
         clear_existing: "guideLayoutDialog.clearExisting" = "Clear Existing Guides";
         invalid: "guideLayoutDialog.invalid" = "Invalid guide layout";
-        does_not_fit: "guideLayoutDialog.doesNotFit" = "The columns or rows, their size and gutter must fit inside the margins.";
-        margins_too_large: "guideLayoutDialog.marginsTooLarge" = "The margins must leave space inside the target.";
+        does_not_fit: "guideLayoutDialog.doesNotFit" = "The columns, their size and gutter must fit inside the margins.";
+        rows_do_not_fit: "guideLayoutDialog.rowsDoNotFit" = "The rows, their size and gutter must fit inside the margins.";
+        margins_too_large: "guideLayoutDialog.marginsTooLarge" = "The left and right margins overlap inside the target.";
+        top_bottom_margins_too_large: "guideLayoutDialog.topBottomMarginsTooLarge" = "The top and bottom margins overlap inside the target.";
         nothing: "guideLayoutDialog.nothing" = "Turn on Columns, Rows or Margin.";
         too_many: "guideLayoutDialog.tooMany" = "The layout would make too many guides.";
         no_artboards: "guideLayoutDialog.noArtboards" = "Select an artboard or a layer inside one.";

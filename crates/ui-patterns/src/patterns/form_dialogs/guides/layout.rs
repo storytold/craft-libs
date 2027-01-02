@@ -243,10 +243,14 @@ impl Default for GuideLayoutOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum GuideLayoutError {
-    /// Columns or rows with their size and gutters are wider than the room inside the margins.
+    /// Columns with their size and gutters exceed the width inside the margins.
     DoesNotFit,
-    /// The margins leave no room inside a target.
+    /// Rows with their size and gutters exceed the height inside the margins.
+    RowsDoNotFit,
+    /// The left and right margins overlap inside a target.
     MarginsTooLarge,
+    /// The top and bottom margins overlap inside a target.
+    TopBottomMarginsTooLarge,
     /// Columns, Rows and Margin are all off (or empty).
     Nothing,
     /// More guide edges than a layout may make over all targets.
@@ -260,7 +264,9 @@ impl GuideLayoutError {
     pub(super) fn message(self, words: &GuideDialogWords) -> Label {
         match self {
             GuideLayoutError::DoesNotFit => words.does_not_fit.clone(),
+            GuideLayoutError::RowsDoNotFit => words.rows_do_not_fit.clone(),
             GuideLayoutError::MarginsTooLarge => words.margins_too_large.clone(),
+            GuideLayoutError::TopBottomMarginsTooLarge => words.top_bottom_margins_too_large.clone(),
             GuideLayoutError::Nothing => words.nothing.clone(),
             GuideLayoutError::TooMany => words.too_many.clone(),
             GuideLayoutError::NoArtboards => words.no_artboards.clone(),
@@ -294,7 +300,7 @@ fn axis_edges(start: f64, end: f64, count: u64, fixed: f64, gap: f64, center: bo
     let n = count as f64;
     let size = if fixed > 0.0 { fixed } else { (available - (n - 1.0) * gap) / n };
     let total = n * size + (n - 1.0) * gap;
-    if size <= 0.0 || !total.is_finite() || total > available + FIT_TOLERANCE {
+    if available <= 0.0 || size <= 0.0 || !total.is_finite() || total > available + FIT_TOLERANCE {
         return Err(GuideLayoutError::DoesNotFit);
     }
     let origin = if center && fixed > 0.0 { start + (available - total) / 2.0 } else { start };
@@ -338,12 +344,16 @@ impl GuideLayoutOptions {
         let (mut across_x, mut across_y): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
         for rect in targets {
             let (across, down) = (rect.width(), rect.height());
-            let sides = [(margin[0], down), (margin[1], across), (margin[2], down), (margin[3], across)];
-            let [top, left, bottom, right] = sides.map(|(length, extent)| pixels_of(length, units, extent).ok_or(GuideLayoutError::MarginsTooLarge));
-            let (top, left, bottom, right) = (top?, left?, bottom?, right?);
+            let top = pixels_of(margin[0], units, down).ok_or(GuideLayoutError::TopBottomMarginsTooLarge)?;
+            let left = pixels_of(margin[1], units, across).ok_or(GuideLayoutError::MarginsTooLarge)?;
+            let bottom = pixels_of(margin[2], units, down).ok_or(GuideLayoutError::TopBottomMarginsTooLarge)?;
+            let right = pixels_of(margin[3], units, across).ok_or(GuideLayoutError::MarginsTooLarge)?;
             let (x0, y0, x1, y1) = (rect.x0 + left, rect.y0 + top, rect.x1 - right, rect.y1 - bottom);
-            if x0 >= x1 || y0 >= y1 {
+            if x0 > x1 || (x0 == x1 && columns == 0 && (left <= 0.0 || right <= 0.0)) {
                 return Err(GuideLayoutError::MarginsTooLarge);
+            }
+            if y0 > y1 || (y0 == y1 && rows == 0 && (top <= 0.0 || bottom <= 0.0)) {
+                return Err(GuideLayoutError::TopBottomMarginsTooLarge);
             }
             if [top, left, bottom, right].iter().any(|m| *m != 0.0) {
                 add(&mut across_x, x0)?;
@@ -352,18 +362,20 @@ impl GuideLayoutOptions {
                 add(&mut across_y, y1)?;
             }
             // A disabled group's size and gutter are not read, so stale values can't fail it.
-            for (group, number, extent, from, to, out) in
-                [(&self.columns, columns, across, x0, x1, &mut across_x), (&self.rows, rows, down, y0, y1, &mut across_y)]
+            for (group, number, extent, from, to, out, error) in [
+                (&self.columns, columns, across, x0, x1, &mut across_x, GuideLayoutError::DoesNotFit),
+                (&self.rows, rows, down, y0, y1, &mut across_y, GuideLayoutError::RowsDoNotFit),
+            ]
             {
                 if number == 0 {
                     continue;
                 }
                 let size = match group.size {
-                    Some(size) => pixels_of(size, units, extent).ok_or(GuideLayoutError::DoesNotFit)?,
+                    Some(size) => pixels_of(size, units, extent).ok_or(error)?,
                     None => 0.0,
                 };
-                let gap = pixels_of(group.gutter, units, extent).ok_or(GuideLayoutError::DoesNotFit)?;
-                axis_edges(from, to, number, size, gap, self.center_columns, out)?;
+                let gap = pixels_of(group.gutter, units, extent).ok_or(error)?;
+                axis_edges(from, to, number, size, gap, self.center_columns, out).map_err(|_| error)?;
             }
         }
         if across_x.is_empty() && across_y.is_empty() {
