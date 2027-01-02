@@ -11,8 +11,9 @@ use craft_host::{AppInfo, Host, InlineJobs};
 use craft_imaging::trace::MaskSource;
 use craft_imaging::ui::mask_view::{MaskViewChange, MaskViewControls, MaskViewMode, MaskViewState};
 use craft_imaging::ui::select_mask::{
-    EditMode, EditPhase, LimitRefused, OutputTo, RefineSettings, RefineStroke, SelectMaskEdit, SelectMaskEvent, SelectMaskLimits, SelectMaskOp,
-    SelectMaskOpen, SelectMaskPanel, SelectMaskPreviewRequest, SelectMaskSession, SelectMaskSettings, SelectMaskSource, SelectMaskWorkspace,
+    EditMode, EditPhase, LimitRefused, OutputTo, RefineSettings, RefineStroke, SelectMaskBar, SelectMaskEdit, SelectMaskEvent, SelectMaskLimits,
+    SelectMaskOp, SelectMaskOpen, SelectMaskPanel, SelectMaskPreviewRequest, SelectMaskSession, SelectMaskSettings, SelectMaskSource, SelectMaskTool,
+    SelectMaskToolOptions, SelectMaskWorkspace,
 };
 use craft_imaging::ui::wide_angle::PreviewDone;
 use craft_ui::canvas::{PixelRect, RasterSource};
@@ -334,6 +335,35 @@ fn escape_in_the_opacity_field_changes_only_the_view_that_was_edited() {
         assert_eq!(opacities, expected, "the app shows another view: {app_switches}");
         let change = expected[0].map(|percent| MaskViewChange::Opacity(edited, percent));
         assert_eq!(*last.borrow(), change, "the last change that the app gets");
+    }
+}
+
+/// Escape in the Size field puts back the size of the tool. After the app showed another tool whose size is the typed one, it
+/// leaves the size of that tool alone.
+#[trial]
+fn escape_in_the_size_field_changes_only_the_tool_that_was_edited() {
+    for (app_switches, expected) in [(false, [30.0, 45.0]), (true, [45.0, 45.0])] {
+        let mut start = SelectMaskToolOptions::default();
+        (start.sizes.brush, start.sizes.quick) = (30.0, 45.0);
+        let state = Rc::new(RefCell::new((SelectMaskTool::Brush, start)));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (tool, options) = &mut *shown.borrow_mut();
+            let _ = SelectMaskBar::new(*tool, options).show(ui);
+        });
+        fixture.room(Vec2::new(1200.0, 200.0)).settle();
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        let field = fields.into_iter().find(|field| fixture.tree().name_of(field.node).is_some_and(|name| name.starts_with("Size")));
+        fixture.click(&field.expect("the Size field")).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("45").settle();
+        let sizes = || [state.borrow().1.sizes.brush, state.borrow().1.sizes.quick];
+        assert_eq!(sizes(), [45.0, 45.0], "the typed size shows at once");
+        if app_switches {
+            state.borrow_mut().0 = SelectMaskTool::Quick;
+            fixture.settle();
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(sizes(), expected, "the app shows another tool: {app_switches}");
     }
 }
 

@@ -448,12 +448,12 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                 let bar = VanishingPointBar::new(work.editor.tool(), &work.settings, work.session.paste, source.paste().is_some())
                     .has_strokes(!work.session.strokes.is_empty())
                     .show(ui);
-                if let Some(settings) = bar.edit.value() {
+                if let Some(settings) = bar.edit.landed() {
                     work.settings = *settings;
                 }
                 for event in bar.paste_width {
                     let at = work.session.paste.at;
-                    if let Some(width) = event.value() {
+                    if let Some(width) = event.landed() {
                         work.session.paste.width = *width;
                     }
                     out.push(VanishingPointEvent::Paste(event.map(|width| PasteImage::new(at, width))));

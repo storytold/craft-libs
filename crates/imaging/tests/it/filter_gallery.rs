@@ -302,6 +302,41 @@ fn escape_in_the_filter_list_keeps_settings_that_the_app_sets_before_the_next_pa
     }
 }
 
+/// The open Filter list applies the filter from before it again, with its default settings, and the app then changes one of
+/// them. Escape keeps the value of the app, also one that is the default, and puts back the setting that only the list
+/// changed. The list may apply another filter in between.
+#[trial]
+fn escape_in_the_filter_list_keeps_only_the_settings_that_the_app_set() {
+    for (from_app, another_filter, levels) in [(vec![8.0], false, 8.0), (vec![8.0], true, 8.0), (vec![8.0, 6.0], false, 6.0)] {
+        let case = format!("the app sets {from_app:?}, then another filter: {another_filter}");
+        let mut rig = rig(FilterGallerySession::new("cutout", &Catalog), true);
+        let settings = |rig: &Rig| {
+            let workspace = rig.workspace.borrow();
+            let effect = &workspace.session().effects[0];
+            (effect.filter.clone(), effect.fields.number("levels"), effect.fields.text("mode").map(str::to_owned))
+        };
+        let cutout = |levels: f64, mode: &str| ("cutout".to_owned(), Some(levels), Some(mode.to_owned()));
+        assert_eq!(set_fields(&rig, &[("params", serde_json::json!({"levels": 7, "mode": "hard"}))]), Ok(()));
+        rig.fixture.settle();
+        assert_eq!(settings(&rig), cutout(7.0, "hard"), "{case}: the layer has settings of its own");
+        open_filter_list(&mut rig);
+        rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(settings(&rig).0, "sponge", "{case}: the arrow key applies another filter");
+        rig.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(settings(&rig), cutout(6.0, "soft"), "{case}: the list applies the first filter with its defaults");
+        for levels in from_app {
+            assert_eq!(set_fields(&rig, &[("params", serde_json::json!({"levels": levels}))]), Ok(()));
+            rig.fixture.settle();
+        }
+        if another_filter {
+            rig.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+            assert_eq!(settings(&rig).0, "sponge", "{case}: the list applies another filter again");
+        }
+        rig.fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(settings(&rig), cutout(levels, "hard"), "{case}");
+    }
+}
+
 /// A filter put back need not be in the catalog, keeps the eye and the identity of the layer, and changes nothing twice.
 #[trial]
 fn a_filter_put_back_need_not_be_in_the_catalog() {

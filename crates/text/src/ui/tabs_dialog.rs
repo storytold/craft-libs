@@ -118,7 +118,8 @@ pub struct TabStopsDialog {
     cleared: Vec<f32>,
     default_interval: f32,
     selected: Option<usize>,
-    edited: Option<usize>,
+    /// The rows whose position changed since the last [`TabStopsDialog::normalize`], the latest change last.
+    edited: Vec<usize>,
     unit: DocUnit,
     /// The row and position an in-place position edit began from, for Escape.
     draft: Option<(usize, f32)>,
@@ -156,7 +157,7 @@ impl TabStopsDialog {
             cleared: Vec::new(),
             default_interval,
             selected: None,
-            edited: None,
+            edited: Vec::new(),
             unit: DocUnit::default(),
             draft: None,
             to_edit: false,
@@ -194,38 +195,39 @@ impl TabStopsDialog {
         self.stops.push(TabStop { position, align: TabAlign::Left, leader: TabLeader::None });
         self.stops.sort_by(|a, b| a.position.total_cmp(&b.position));
         self.selected = self.stops.iter().position(|stop| (stop.position - position).abs() < SAME_POSITION);
-        self.edited = None;
+        self.edited.clear();
         self.to_edit = self.selected.is_some();
     }
 
     /// Position order after in-place edits, merging stops within [`SAME_POSITION`] (the edited
-    /// row wins), the selection kept on its stop. A cleared position that a stop ends on is no longer cleared.
+    /// row wins, and the one edited last among several), the selection kept on its stop. A cleared position that a stop ends
+    /// on is no longer cleared.
     pub fn normalize(&mut self) {
-        if let Some(edited) = self.edited.take() {
-            self.order_and_merge(edited);
+        let edited = std::mem::take(&mut self.edited);
+        if !edited.is_empty() {
+            self.order_and_merge(&edited);
         }
         let stops = &self.stops;
         self.cleared.retain(|gone| !stops.iter().any(|stop| (stop.position - gone).abs() < SAME_POSITION));
     }
 
-    /// Puts the stops in position order and merges those within [`SAME_POSITION`]; the row `edited` wins over a row that
-    /// it meets.
-    fn order_and_merge(&mut self, edited: usize) {
+    /// Puts the stops in position order and merges those within [`SAME_POSITION`]. A row of `edited` wins over a row that
+    /// it meets, and a later one of `edited` over an earlier one.
+    fn order_and_merge(&mut self, edited: &[usize]) {
+        // `None` for a row that was not edited is less than every place in the list.
+        let turn = |at: usize| edited.iter().position(|row| *row == at);
         let followed = self.selected.and_then(|at| self.stops.get(at)).copied();
-        let mut kept: Vec<(usize, TabStop)> = Vec::with_capacity(self.stops.len());
-        for (at, stop) in self.stops.iter().enumerate() {
-            match kept.iter().position(|(_, other)| (other.position - stop.position).abs() < SAME_POSITION) {
-                // The edited row holds its ground; the row that drifted onto it goes.
-                Some(held) if kept.get(held).is_some_and(|(was, _)| *was == edited) => {}
-                Some(held) => {
-                    kept.remove(held);
-                    kept.push((at, *stop));
-                }
-                None => kept.push((at, *stop)),
+        let mut rows: Vec<(usize, TabStop)> = self.stops.iter().copied().enumerate().collect();
+        // The row that wins over all others comes first. Among rows that were not edited, the lower one wins.
+        rows.sort_by_key(|(at, _)| std::cmp::Reverse((turn(*at), *at)));
+        let mut kept: Vec<TabStop> = Vec::with_capacity(rows.len());
+        for (_, stop) in rows {
+            if !kept.iter().any(|other| (other.position - stop.position).abs() < SAME_POSITION) {
+                kept.push(stop);
             }
         }
-        kept.sort_by(|a, b| a.1.position.total_cmp(&b.1.position));
-        self.stops = kept.into_iter().map(|(_, stop)| stop).collect();
+        kept.sort_by(|a, b| a.position.total_cmp(&b.position));
+        self.stops = kept;
         self.selected = followed.and_then(|moved| self.stops.iter().position(|stop| (stop.position - moved.position).abs() < SAME_POSITION));
     }
 
@@ -238,7 +240,8 @@ impl TabStopsDialog {
         let range = self.position_range();
         let Some(stop) = self.stops.get_mut(at) else { return };
         stop.position = position.clamp(*range.start(), *range.end());
-        self.edited = Some(at);
+        self.edited.retain(|row| *row != at);
+        self.edited.push(at);
     }
 
     /// Selects the stop at index `at`, or none.
@@ -252,14 +255,17 @@ impl TabStopsDialog {
         let stop = self.stops.remove(at);
         self.cleared.push(stop.position);
         self.selected = None;
-        self.edited = None;
+        // The rows from `at` on hold other stops now.
+        self.edited = self.edited.iter().filter(|row| **row != at).map(|row| if *row > at { *row - 1 } else { *row }).collect();
+        self.draft = self.draft.filter(|(row, _)| *row < at);
     }
 
     /// Clear All.
     pub fn clear_all(&mut self) {
         self.cleared.extend(self.stops.drain(..).map(|stop| stop.position));
         self.selected = None;
-        self.edited = None;
+        self.edited.clear();
+        self.draft = None;
     }
 
     /// What OK returns: the stops normalized, the cleared positions and the default interval.
@@ -378,7 +384,7 @@ impl TabStopsDialog {
                     return Err(FieldRefusal::Rejects(value).message(field));
                 }
                 self.selected = fields.selected.filter(|at| *at < fields.stops.len());
-                self.edited = fields.stops.len().checked_sub(1);
+                self.edited = fields.stops.len().checked_sub(1).into_iter().collect();
                 self.stops = fields.stops;
                 self.draft = None;
                 self.to_edit = false;
@@ -423,7 +429,7 @@ impl StackDialog for TabStopsDialog {
     /// taken. A refused field puts back the stops, their selection, the cleared positions, the interval and a running
     /// position edit as they were before the first, and a refusal of OK stays shown.
     fn set_json_fields(&mut self, _: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
-        let before = (self.stops.clone(), self.cleared.clone(), self.default_interval, self.selected, self.edited, self.draft, self.to_edit);
+        let before = (self.stops.clone(), self.cleared.clone(), self.default_interval, self.selected, self.edited.clone(), self.draft, self.to_edit);
         for (field, value) in fields {
             if let Err(refusal) = self.write_field(field, value) {
                 (self.stops, self.cleared, self.default_interval, self.selected, self.edited, self.draft, self.to_edit) = before;
@@ -608,11 +614,15 @@ impl TabStopsDialog {
         {
             self.to_edit = !focus::request(ui.ctx(), FocusTarget::Id(*id));
         }
+        // The edits and the selection name rows in the order that the table shows, so the rows are sorted and merged after
+        // all of them. They keep their places while the position of another row is still being typed: a typed number can
+        // pass a stop, and a cancel takes it back.
+        let mut is_position_done = false;
         for (at, edit) in edits.into_inner() {
             match edit {
                 CellEdit::Position(event) => {
                     let event = event.map(|points| points.map(|p| p as f32));
-                    self.apply_position(at, event);
+                    is_position_done |= self.stage_position(at, event);
                 }
                 CellEdit::Align(align) => self.stops[at].align = align,
                 CellEdit::Leader(leader) => self.stops[at].leader = leader,
@@ -627,34 +637,50 @@ impl TabStopsDialog {
                 }
             }
         }
+        if is_position_done && self.draft.is_none() {
+            self.normalize();
+        }
     }
 
     /// An in-place position edit: rows keep their order until the edit ends. Escape restores the position the edit
     /// began from, and so does the end of an edit that leaves the field empty. An edit that ends because something else
-    /// changed the position leaves the position as it is.
+    /// changed the position leaves the position as it is. While the position of another row is being edited, the rows keep
+    /// their order until that edit ends too.
     pub fn apply_position(&mut self, at: usize, event: EditEvent<Option<f32>>) {
-        let Some(current) = self.stops.get(at).map(|stop| stop.position) else { return };
-        let Some(event) = event.filter_map_or_cancel(|position| position) else { return };
+        if self.stage_position(at, event) && self.draft.is_none() {
+            self.normalize();
+        }
+    }
+
+    /// Applies `event` to the position of the row `at` and leaves every row in its place. Returns whether the event ended
+    /// the edit: the rows then need [`normalize`](Self::normalize).
+    fn stage_position(&mut self, at: usize, event: EditEvent<Option<f32>>) -> bool {
+        let Some(current) = self.stops.get(at).map(|stop| stop.position) else { return false };
+        let Some(event) = event.filter_map_or_cancel(|position| position) else { return false };
         match event {
-            EditEvent::Begin { .. } => self.draft = Some((at, current)),
+            EditEvent::Begin { .. } => {
+                self.draft = Some((at, current));
+                false
+            }
             EditEvent::Update { value: position, .. } => {
                 self.draft.get_or_insert((at, current));
                 self.edit_position(at, position);
+                false
             }
             EditEvent::Commit { after: position, .. } | EditEvent::Set { after: position, .. } => {
-                self.draft = None;
+                self.draft = self.draft.filter(|(row, _)| *row != at);
                 self.edit_position(at, position);
-                self.normalize();
+                true
             }
             EditEvent::Cancel { reason, before, .. } => {
                 // The stops changed under the edit, and a revert would take that change back too.
                 let moved = before.is_none() || reason.document_moved();
-                if let Some((row, start)) = self.draft.take().filter(|_| !moved) {
+                if let Some((row, start)) = self.draft.take_if(|(row, _)| *row == at).filter(|_| !moved) {
                     self.edit_position(row, start);
                 }
-                self.normalize();
+                true
             }
-            _ => {}
+            _ => false,
         }
     }
 

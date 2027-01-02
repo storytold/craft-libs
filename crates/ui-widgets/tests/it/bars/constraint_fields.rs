@@ -6,6 +6,8 @@ use craft_host::{AppInfo, Host};
 use craft_ui::bars::{Bar, BarKind, ConstraintFields};
 use craft_ui::contract::{Bind, Entry, Role, ShowContainer as _};
 use craft_ui::runtime::env::UnitKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::Cell;
@@ -334,6 +336,49 @@ fn listed(fixture: &mut Fixture, asked: &[&'static str]) -> Vec<&'static str> {
 
 fn swap_button(fixture: &Fixture) -> Option<Target> {
     fixture.by_role(Role::BUTTON).into_iter().find(|button| fixture.tree().name_of(button.node) == Some("Swaps height and width"))
+}
+
+/// Two cells that report in one frame both apply: two sides, a side and the swap button, and a side set in the frame in
+/// which Escape ends the typing in the other. A style picked in the frame of a side begins with its own sides.
+#[trial]
+fn cells_that_report_in_one_frame_all_apply() {
+    for kind in [Constraint::Ratio as fn(f64, f64) -> Constraint, Constraint::Size] {
+        let start = kind(640.0, 480.0);
+        let set = |value: f64, field: &Target| access_request_on(AccessActionKind::SetValue(value), field);
+
+        let (mut fixture, state) = rig(start, None, true);
+        let (width, height) = fields(&fixture);
+        fixture.frame(vec![set(200.0, &width), set(300.0, &height)]).settle();
+        assert_eq!(state.get(), kind(200.0, 300.0), "{start:?}: both sides");
+
+        for (is_width, left) in [(true, kind(480.0, 200.0)), (false, kind(200.0, 640.0))] {
+            let (mut fixture, state) = rig(start, None, true);
+            let (width, height) = fields(&fixture);
+            let side = set(200.0, if is_width { &width } else { &height });
+            let swap = swap_button(&fixture).expect("the swap button");
+            fixture.frame(vec![side, access_request_on(AccessActionKind::Click, &swap)]).settle();
+            assert_eq!(state.get(), left, "{start:?}: a side and the swap, Width: {is_width}");
+        }
+
+        for (is_width, typed, left) in [(true, kind(9.0, 480.0), kind(640.0, 200.0)), (false, kind(640.0, 9.0), kind(200.0, 480.0))] {
+            let (mut fixture, state) = rig(start, None, true);
+            let (width, height) = fields(&fixture);
+            let (open, other) = if is_width { (width, height) } else { (height, width) };
+            fixture.click(&open).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+            assert_eq!(state.get(), typed, "{start:?}: the typed side applies, Width: {is_width}");
+            // Setting the other side moves the focus to it. The focus returns in the same frame, so Escape ends the typing.
+            let back = access_request_on(AccessActionKind::Focus, &open);
+            fixture.frame(vec![set(200.0, &other), back, key_press(Key::Escape, Modifiers::NONE)]).settle();
+            assert_eq!(state.get(), left, "{start:?}: a side set while the other is canceled, Width: {is_width}");
+        }
+
+        let (mut fixture, state) = rig(start, None, true);
+        let (width, _) = fields(&fixture);
+        let style = fixture.by_role(Role::COMBO_BOX)[0];
+        // The entry 0 of the styles is Normal.
+        fixture.frame(vec![set(0.0, &style), set(200.0, &width)]).settle();
+        assert_eq!(state.get(), Constraint::Free, "{start:?}: a side and a style");
+    }
 }
 
 /// PhotoCraft #26609: a slice tool's bar names the ratio style "Fixed Aspect Ratio", has no swap button and shows

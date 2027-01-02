@@ -1056,6 +1056,107 @@ fn a_scrub_ended_by_an_undo_keeps_the_undone_box() {
     assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the release emits no commit: {:?}", events.borrow());
 }
 
+/// Escape in a field, and Enter in an emptied one, take back what the field changed. What the app changed in the row after the
+/// last typed number, before or after the text is deleted, stays: a turn, a move, the side that follows through the link
+/// and the reference point.
+#[trial]
+fn a_value_that_the_app_changes_during_a_field_edit_stays() {
+    type Change = fn(&BoxState) -> BoxState;
+    let turned: Change = |state| state.turned_about_pivot(0.5);
+    let moved: Change = |state| state.moved(Vec2::new(10.0, 5.0));
+    let higher: Change = |state| state.scaled_about_pivot(1.0, 3.0);
+    let corner: Change = |state| BoxState::new(state.quad, state.quad[0]);
+    let delete = |h: &mut Harness| {
+        h.fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    };
+    // The last column is the box after the edit when the app changed it beside the typed number, made from the one before.
+    let cases: [(&str, &str, Change, Change); 6] = [
+        ("X position", "50", turned, turned),
+        ("X position", "50", corner, corner),
+        ("Width", "50", corner, corner),
+        ("Width", "50", turned, turned),
+        // The linked height was at a half when the app made it three times as high.
+        ("Width", "50", higher, |state| state.scaled_about_pivot(1.0, 1.5)),
+        ("Angle", "30", moved, moved),
+    ];
+    for (row, (label, text, app, beside)) in cases.into_iter().enumerate() {
+        for (end, deleted_first) in [(Key::Escape, false), (Key::Enter, false), (Key::Enter, true)] {
+            let case = format!("row {row}, {text} in {label}, {end:?}, deleted first: {deleted_first}");
+            let mut h = harness();
+            let start = h.row();
+            let field = h.target(label);
+            h.fixture.click(&field);
+            h.fixture.key(Key::A, Modifiers::COMMAND).type_text(text).settle();
+            assert_ne!(h.row().state, start.state, "{case}: the typed number applies");
+            if deleted_first {
+                delete(&mut h);
+                assert_eq!(h.row().state, start.state, "{case}: the emptied field gives the box back");
+            }
+            let changed = app(&h.row().state);
+            h.host.borrow_mut().row.state = changed;
+            h.fixture.settle();
+            if end == Key::Enter && !deleted_first {
+                delete(&mut h);
+            }
+            h.fixture.key(end, Modifiers::NONE).settle();
+            let (left, wanted) = (h.row().state, if deleted_first { app(&start.state) } else { beside(&start.state) });
+            let off = left.quad.iter().zip(&wanted.quad).map(|(a, b)| a.distance(*b)).fold(left.pivot.distance(wanted.pivot), f64::max);
+            assert!(off < 1e-6, "{case}: {left:?} against {wanted:?}");
+            assert!(matches!(h.host.borrow().events.last(), Some(EditEvent::Cancel { .. })), "{case}: the edit ends as a cancel");
+        }
+    }
+}
+
+/// A turn that the app makes in the pass in which it takes a typed number stays after Escape.
+#[trial]
+fn a_turn_in_the_pass_of_a_typed_number_stays_after_escape() {
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let row = Rc::new(RefCell::new(first));
+    let shown = Rc::clone(&row);
+    let mut linked = true;
+    let turned = Rc::new(RefCell::new(false));
+    let done = Rc::clone(&turned);
+    let mut fixture = Fixture::new(move |ui| {
+        let row = &mut *shown.borrow_mut();
+        let out = TransformFields::new("Transform", Bind::bound(&mut *row), START, Bind::bound(&mut linked)).show(ui);
+        let typed = out.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
+        if typed && !done.replace(true) {
+            row.state = row.state.turned_about_pivot(0.5);
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("X position").expect("the fields show X");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+    assert!(*turned.borrow(), "the app turns the box");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let (left, wanted) = (row.borrow().state, first.state.turned_about_pivot(0.5));
+    let off = left.quad.iter().zip(&wanted.quad).map(|(a, b)| a.distance(*b)).fold(left.pivot.distance(wanted.pivot), f64::max);
+    assert!(off < 1e-6, "{left:?} against {wanted:?}");
+}
+
+/// An app that stores whole units changes each value it is given. Escape still gives the box from before the edit back, with
+/// the side that followed through the link.
+#[trial]
+fn escape_gives_the_box_back_to_an_app_that_rounds_it() {
+    let first = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let row = Rc::new(RefCell::new(first));
+    let shown = Rc::clone(&row);
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let row = &mut *shown.borrow_mut();
+        let _ = TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(&mut linked)).show(ui);
+        *row = TransformRow::new(BoxState::new(row.state.quad.map(Point::round), row.state.pivot), row.skew_v);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Width").expect("the fields show Width");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.3").settle();
+    assert_ne!(row.borrow().state, first.state, "the typed number applies");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(row.borrow().state, first.state);
+}
+
 /// Four decimals for millimetres and one for everything else, as a host might ask.
 fn four_for_millimetres(kind: UnitKind) -> usize {
     if kind == UnitKind::Millimetres { 4 } else { 1 }

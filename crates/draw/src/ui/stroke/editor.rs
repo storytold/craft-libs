@@ -255,12 +255,13 @@ impl<'a> StrokeEditor<'a> {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Pending(Option<(Option<egui::IdSalt>, StrokeStyle, StrokeStyle)>);
 
-/// What one pass found: the events of the controls, the field of each event, the number field whose text is deleted, a
-/// choice pick and the last invalid edit.
+/// What one pass found: the events of the controls, the field of each event, the picked line style, the number field
+/// whose text is deleted, a choice pick and the last invalid edit.
 #[derive(Default)]
 struct Found {
     events: EditEvents<StrokeStyle>,
     fields: Vec<StrokeField>,
+    line_style: Option<LineStyle>,
     empty_draft: Option<StrokeField>,
     choice: Option<(String, String)>,
     invalid: Option<StrokeStyle>,
@@ -286,17 +287,38 @@ impl Found {
         }
     }
 
+    /// Whether the line style picked in this pass wrote the value of `field`, as [`StrokeStyle::with_line_style`] does.
+    fn is_written(&self, field: StrokeField) -> bool {
+        match field {
+            StrokeField::Dash(_) | StrokeField::DashOffset => self.line_style.is_some(),
+            StrokeField::Cap => self.line_style == Some(LineStyle::Dotted),
+            _ => false,
+        }
+    }
+
     /// Takes the events of the control `field`: each value set by `set` in the style that the controls before it leave.
+    /// A value from before an edit, which a cancel or deleted text gives back, does not replace one that a picked line
+    /// style wrote.
     fn edit<T>(&mut self, field: StrokeField, style: &StrokeStyle, events: EditEvents<T>, set: impl Fn(&mut StrokeStyle, T)) {
         if events.is_empty() {
             return;
         }
         let base = self.left(style);
-        let edits = events.map(|value| {
-            let mut next = base.clone();
-            set(&mut next, value);
-            next
-        });
+        let is_written = self.is_written(field);
+        let is_empty = self.empty_draft == Some(field);
+        let edits: EditEvents<StrokeStyle> = events
+            .into_iter()
+            .map(|event| {
+                let gives_back = matches!(event, EditEvent::Cancel { .. }) || (is_empty && matches!(event, EditEvent::Update { .. }));
+                event.map(|value| {
+                    let mut next = base.clone();
+                    if !(is_written && gives_back) {
+                        set(&mut next, value);
+                    }
+                    next
+                })
+            })
+            .collect();
         self.push(field, edits);
     }
 
@@ -383,6 +405,7 @@ impl Body<'_> {
     fn set_line_style(&self, found: &mut Found, field: StrokeField, preset: LineStyle) {
         let before = found.left(self.style);
         let next = before.with_line_style(preset);
+        found.line_style = Some(preset);
         found.push(field, EditEvent::set(Mixed::Same(before), next, self.name.clone(), None));
     }
 

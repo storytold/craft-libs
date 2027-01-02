@@ -771,7 +771,8 @@ fn quality_rows(ui: &mut Ui, fields: &mut DialogFields, name: &Label, preset: &L
                     set = Some(value.round() as u8);
                 }
                 let picked = Select::new(preset.clone(), Bind::given(current), &entries).id_salt("preset").show(ui);
-                let mut level = quality;
+                // A number that the field gives in this pass stays when the list is canceled in the same pass.
+                let mut level = set.unwrap_or(quality);
                 if picked.apply_to(&mut level, |level, picked| *level = *picked) != craft_behavior::Applied::Unchanged {
                     set = Some(level);
                 }

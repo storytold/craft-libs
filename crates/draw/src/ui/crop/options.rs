@@ -294,7 +294,7 @@ fn parse_number(text: &str) -> Option<f64> {
 }
 
 /// Both sides positive, finite and at most [`RATIO_MAX`].
-fn valid_sides(width: f64, height: f64) -> bool {
+pub(super) fn valid_sides(width: f64, height: f64) -> bool {
     [width, height].iter().all(|v| v.is_finite() && *v > 0.0 && *v <= RATIO_MAX)
 }
 

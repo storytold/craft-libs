@@ -137,9 +137,13 @@ impl<'a> WideAnglePanel<'a> {
                             Entry::new(ConstraintOrientation::Vertical, words.vertical.clone()),
                         ];
                         let name = words.orientation_of.fill(&[("n", number.as_str())]);
+                        // An edit ends without a change when another constraint takes this place in the list. The end points
+                        // tell the constraints apart.
+                        let target = (row.a.map(f64::to_bits), row.b.map(f64::to_bits));
                         let select = Select::new(name, Bind::given(row.orientation), &orientations)
                             .size(ControlSize::Sm)
                             .sizing(Sizing::Content)
+                            .edit_target(target)
                             .id_salt(("orientation", index));
                         if let Some(&orientation) = select.show(ui).landed() {
                             constraint = constraint.take().or(Some(WideAngleConstraintEdit::Orient { index, orientation }));

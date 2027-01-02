@@ -195,10 +195,17 @@ impl SizePart {
     }
 
     /// The part `start` with what another control changed since the edit `left` the part, where `now` is the current part.
-    /// The flag `linked` is true when the sides were linked for that change.
-    pub(super) fn merged(start: &Self, left: &Self, now: &Self, linked: bool) -> Self {
+    /// The flag `was_linked` is true when the sides were linked as the edit left the part, and `is_linked` when they are
+    /// linked now. Linking the sides sets the width again so that the height follows it, which is no change of the width.
+    pub(super) fn merged(start: &Self, left: &Self, now: &Self, (was_linked, is_linked): (bool, bool)) -> Self {
+        let mut now = now.clone();
+        if is_linked && !was_linked {
+            now.typed.clone_from(&left.typed);
+            now.edited_side = left.edited_side;
+            now.multiple_sides_edited = left.multiple_sides_edited;
+        }
         let moved = SizePart { ppi: newer_or_start(&start.ppi, &left.ppi, &now.ppi), ..now.clone() };
-        Self::merged_as(start, left, now, &moved, linked)
+        Self::merged_as(start, left, &now, &moved, was_linked && is_linked)
     }
 
     /// [`merged`](Self::merged) where the part `moved` stands for `now` at the resolution that the result has.

@@ -563,14 +563,26 @@ impl<W: TransformWarp> TransformSession<W> {
                     draft.set_reading(state.reading_after(&before, held, draft.frame));
                 });
             }
-            TransformEdit::Fields(event) => self.gesture(*event, now, false, |draft, row| {
-                if draft.state != row.state || draft.skew_v != row.skew_v {
-                    draft.quarter_turns = 0;
+            TransformEdit::Fields(event) => {
+                let differs = |draft: &TransformDraft<W>, row: &TransformRow| draft.state != row.state || draft.skew_v != row.skew_v;
+                let set = |draft: &mut TransformDraft<W>, row: &TransformRow| {
+                    if differs(draft, row) {
+                        draft.quarter_turns = 0;
+                    }
+                    draft.state = row.state;
+                    draft.set_reading(Reading::new(row.skew_v, row.half_turn_scales).as_typed(row.typed));
+                    draft.flat = row.flat;
+                };
+                // A canceled field gives a row other than the one from before when the app changed the box during the edit.
+                let left = match &*event {
+                    EditEvent::Cancel { before: Some(Mixed::Same(row)), .. } if self.before.is_some() && self.draft.warp.is_none() => Some(*row),
+                    _ => None,
+                };
+                self.gesture(*event, now, false, set);
+                if let Some(row) = left.filter(|row| differs(&self.draft, row)) {
+                    set(&mut self.draft, &row);
                 }
-                draft.state = row.state;
-                draft.set_reading(Reading::new(row.skew_v, row.half_turn_scales).as_typed(row.typed));
-                draft.flat = row.flat;
-            }),
+            }
             TransformEdit::Mode(mode) => self.mode = mode,
             TransformEdit::Preset(preset) => {
                 if let Some(state) = self.preset_state(preset) {

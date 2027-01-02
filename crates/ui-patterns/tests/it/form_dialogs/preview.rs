@@ -4,6 +4,7 @@ use craft_behavior::CanvasTransform;
 use craft_ui::contract::Show as _;
 use craft_ui::patterns::form_dialogs::{PreviewPane, PreviewView, PreviewZoom};
 use craft_ui::runtime::env::{ZoomPrecision, with_env};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::load::SizedTexture;
 use egui::{Key, Modifiers, Pos2, Rect, TextureId, Vec2, pos2, vec2};
@@ -58,6 +59,54 @@ fn a_typed_zoom_sets_the_preview_zoom_inside_its_range() {
 
     type_zoom(&mut fixture, "-50");
     assert!((view.borrow().transform.scale - 0.5).abs() < SAME, "the preview filters the minus sign");
+}
+
+/// A typed zoom that Escape cancels, or whose text is deleted, puts back the zoom from before the typing and whether the
+/// view followed the well. A fit that the app sets during the typing stays, and the zoom is held to a range that the app
+/// narrows during it.
+#[trial]
+fn a_canceled_zoom_puts_the_fit_back() {
+    /// A zoom and whether the view follows the well.
+    type Zoom = (f32, bool);
+    /// The zoom at the start, what the app does during the typing, whether the text is deleted, and the zoom at the end.
+    type Case = (Zoom, fn(&mut PreviewView), bool, Zoom);
+    let cases: [Case; 5] = [
+        ((0.3, true), |_| {}, false, (0.3, true)),
+        ((0.3, true), |_| {}, true, (0.3, true)),
+        ((0.3, false), |_| {}, false, (0.3, false)),
+        ((0.3, false), |view| view.fit = true, false, (2.0, true)),
+        ((4.0, false), |view| view.range = 0.5..=3.0, false, (3.0, false)),
+    ];
+    for (start, app, emptied, expected) in cases {
+        let case = format!("start: {start:?}, emptied: {emptied}, expected: {expected:?}");
+        let (scale, fit) = start;
+        let mut start = PreviewView::fitting();
+        start.transform.scale = scale;
+        start.fit = fit;
+        let view = Rc::new(RefCell::new(start));
+        let shown = view.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown.borrow().clone();
+            if let Some(next) = PreviewZoom::new(&current).show(ui).view {
+                *shown.borrow_mut() = next;
+            }
+        });
+        fixture.settle();
+        let zoom = || (view.borrow().transform.scale, view.borrow().fit);
+        let field = fixture.by_label("Zoom").expect("the row has a zoom field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("200").settle();
+        assert_eq!(zoom(), (2.0, false), "{case}: the typed zoom applies");
+        app(&mut view.borrow_mut());
+        fixture.settle();
+        if emptied {
+            fixture.key(Key::A, Modifiers::COMMAND);
+            fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+        } else {
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+        }
+        assert_eq!(zoom(), expected, "{case}");
+    }
 }
 
 /// The picture the click trials show.

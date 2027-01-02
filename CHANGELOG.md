@@ -64,13 +64,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   value with its unit. Before, the typed number stayed in the crop bar, and a percentage of a guide layout became a
   length in the ruler unit.
 - Two controls of an editor that report in the same pass both apply. Before, the later one replaced the earlier one, or
-  only the first one was reported. This is so in `StrokeEditor`, the artboard bar and the panels of Fill, Liquify, Select
-  and Mask, raw development, Wide Angle and Vanishing Point.
+  only the first one was reported. This is so in `StrokeEditor`, the artboard bar, `PinWarpBar` and the panels of Fill,
+  Liquify, Select and Mask, raw development, Wide Angle and Vanishing Point.
 - `StrokeEditorOutput::event_fields` names the field of each event. An app that reads `field` for every event of a pass
   uses `event_fields` instead.
 - In the Tabs dialog, a cleared position stays cleared when a typed number only passes it. Before, the first digits of a
   longer number could set it again. `TabStopsDialog::normalize` drops every cleared position that a stop holds, also
-  after several calls of `edit_position`.
+  after several calls of `edit_position`. Changes of several rows in one pass all reach their own rows.
+- Escape in the list of names of Go To puts back the name from before, also when the app reordered the names while the
+  list was open.
 - The crop bar, free transform, the pins of Puppet Warp, the Columns dialog and the lists above keep a change that the app
   makes during an edit, also of a value that the edited control does not show. Before, the end of the edit put back the
   values from before the change.
@@ -102,14 +104,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   of Export As or Save for Web are linked during the edit, the height follows the width that is given back. When
   another control changes one of two linked sides during the edit, both sides keep that change. When the page of
   `PageSetupDialog` is turned during the edit, the size and the margins that are given back are turned too.
+- A field of `TransformFields` that is canceled or left empty gives back only what it changed: another value of the row
+  that the app changed after the last typed number stays. In the crop bar each side of a ratio comes back on its own, with
+  every digit, also when the preset list is closed with Escape.
+- A line style picked in `StrokeEditor` in the pass in which a dash, a gap or the dash offset is canceled keeps its
+  pattern. In the popover of a `StrokeButton` over a mixed style, a control that is set in the pass in which a number is
+  canceled applies to every item. Before, it was lost.
+- The percent fields of `PaintBar` give back exactly the stored fraction, also one below the range of the field. Before,
+  a Load or Flow of 0 became 1 %.
 - A canceled edit gives back the exact value also where the field shows a rounded or limited one: the pixels and the
   scale of Export As, the size of Save for Web, both sides of a linked size, the alpha of a color row, and the zoom of
-  Content-Aware Fill when the view is outside the range of its field.
+  Content-Aware Fill and the numbers of Save Images when they are outside the range of their field.
 - Number fields of dialogs and bars that store the number themselves give back the number from before the typing when
   the deletion and Enter arrive in the same frame, and after Escape. Before, they kept the typed number. These are the
   fields of Export As, Save for Web, Save PDF, Image Size, New Guide, New Guide Layout, the shape size and slice
-  dialogs, Tabs, Save Images, the new plane of Vanishing Point, the full window zoom of Content-Aware Fill, `FillBar`,
-  `ConstraintFields`, `PreviewZoom`, `PrintPanel` and `TableProperties`. In the line width of
+  dialogs, Tabs, Save Images, the bar and the new plane of Vanishing Point, the full window zoom of Content-Aware Fill,
+  `FillBar`, `ConstraintFields`, `PreviewZoom`, `PrintPanel` and `TableProperties`. In the line width of
   `AnnotationToolbar`, the votes of a voting session and the numbers of `ConditionBuilder`, only the deletion in the
   same frame as Enter kept the typed number.
 - A field of `CurveEditor` in percent gives a point its own level back when the typed number is deleted. Before, the
@@ -147,6 +157,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the Up and Down keys of a field with `step_from_typed`.
 - While the text of a field of `LinkedFields` is deleted, every field of the group has its value from before the typing.
   Before, `LinkMode::Equal` set every field to the value of the empty one.
+- When two fields of `LinkedFields` report an edit in one pass, both edits apply. Before, the later field set the other
+  one back to its value from before the edit.
+- When the cells of `ConstraintFields` report in one pass, a typed Width, a typed Height and the swap button all apply.
+  Before, only the last one did. A style that is picked in that pass begins with its own sides.
 - Enter in a blank dash or gap field of `StrokeEditor` whose typed number is deleted ends the edit as a cancel. Before,
   it committed the unchanged pattern.
 - In the popover of a `StrokeButton` over a mixed style, deleting a typed number makes the value mixed again, and Enter

@@ -6,11 +6,12 @@
 //! report in one pass.
 
 use craft_behavior::EditEvent;
-use craft_draw::ui::stroke::{LineCap, StrokeEditor, StrokeField, StrokeSections, StrokeStyle, StrokeWords};
+use craft_draw::ui::stroke::{LineCap, LineStyle, StrokeEditor, StrokeField, StrokeSections, StrokeStyle, StrokeWords};
 use craft_i18n::WordSet as _;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use egui::{Key, Modifiers, vec2};
@@ -70,6 +71,35 @@ fn two_controls_that_report_in_the_same_pass_both_change_the_stroke() {
     let mut fields = passes.borrow().first().cloned().expect("the editor reports the edits");
     fields.dedup();
     assert_eq!(fields, [StrokeField::Cap, StrokeField::MiterLimit], "one pass reports both, in the order of the rows");
+}
+
+/// A line style picked in the pass in which a dash, a gap or the dash offset is canceled or deleted stays as it is picked:
+/// the field does not put its own number into the new pattern.
+#[trial]
+fn a_line_style_picked_while_a_dash_field_is_canceled_keeps_its_pattern() {
+    let start = StrokeStyle { dashes: vec![4.0, 2.0], dash_offset: 1.0, ..StrokeStyle::default() };
+    // The check of a dashed stroke makes it solid.
+    for (pick, left) in [("Dotted", LineStyle::Dotted), ("Dashed line", LineStyle::Solid)] {
+        for label in ["Dash 1", "Gap 1", "Dash offset"] {
+            for end in [Key::Escape, Key::Backspace] {
+                let case = format!("{pick}, {end:?} in {label}");
+                let style = Rc::new(RefCell::new(start.clone()));
+                let shown = Rc::clone(&style);
+                let mut fixture = Fixture::new(move |ui| {
+                    let mut style = shown.borrow_mut();
+                    let _ = StrokeEditor::new("Stroke", Bind::bound(&mut *style)).sections(StrokeSections::PANEL | StrokeSections::PRESETS).show(ui);
+                });
+                fixture.room(vec2(400.0, 800.0)).settle();
+                let field = fixture.by_label(label).unwrap_or_else(|| panic!("the editor shows {label}"));
+                fixture.click(&field);
+                fixture.key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+                assert_ne!(*style.borrow(), start, "{case}: the typed number applies");
+                let pick = fixture.by_label(pick).unwrap_or_else(|| panic!("the editor shows {pick}"));
+                fixture.frame(vec![access_request_on(AccessActionKind::Click, &pick), key_press(end, Modifiers::NONE)]).settle();
+                assert_eq!(*style.borrow(), start.with_line_style(left), "{case}");
+            }
+        }
+    }
 }
 
 /// The panel editor over a solid closed path, with `caps_on_closed` as given, and the style it writes through to.

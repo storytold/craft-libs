@@ -523,6 +523,28 @@ fn escape_in_the_quality_field_puts_the_quality_back() {
     assert_eq!(options.borrow().quality, 5);
 }
 
+/// The quality that Escape puts back is held to the steps of a format that the app sets during the typing.
+#[trial]
+fn escape_in_the_quality_field_holds_the_quality_to_the_steps_of_a_new_format() {
+    let options = Rc::new(RefCell::new(options("webp", 85)));
+    let shared = Rc::clone(&options);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = shared.borrow_mut();
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut *current)).formats(stepped_formats()).show(ui);
+    });
+    fixture.settle();
+    let fields = fixture.by_role(Role::SPIN_BUTTON);
+    let quality = fields.into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Quality")).expect("the quality field");
+    fixture.click(&quality).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+    assert_eq!(options.borrow().quality, 5, "the typed quality shows at once");
+    options.borrow_mut().format = "jpg".to_owned();
+    fixture.settle();
+    assert_eq!(options.borrow().quality, 5, "JPG takes the typed quality");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(options.borrow().quality, 7, "JPG has 7 steps");
+}
+
 /// A format that names Quality steps captions the two ends of its row and holds an edit to them, and
 /// opens a quality outside them on the nearer end. A format that names none keeps the 1 to 100 row,
 /// captions and all.
@@ -664,6 +686,26 @@ fn jpeg_quality_answers_its_opening_value_and_a_preset_pick() {
     fixture.click(&maximum).idle(10);
     ok(&mut fixture);
     assert_eq!(answers.borrow().as_slice(), [FormatOptions::Jpeg(JpegOptions::new(10))], "picking Maximum sets the quality to 10");
+}
+
+/// Escape in the open Preset list puts back the quality from before the list opened, or keeps the quality that assistive
+/// technology sets in the Quality field in the same frame.
+#[trial]
+fn escape_in_the_jpeg_preset_list_keeps_a_quality_set_in_the_same_frame() {
+    for (set, expected) in [(None, 8), (Some(6.0), 6)] {
+        let (mut fixture, answers) = jpeg_dialog(8);
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        let quality = fields.into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Quality")).expect("the quality field");
+        let preset = fixture.by_label("Preset").expect("the preset list sits beside the quality field");
+        fixture.click(&preset).idle(10);
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(10);
+        assert!(painted(&fixture).contains(&"10".to_owned()), "the arrow key applies Maximum: {:?}", painted(&fixture));
+        let mut events = vec![key_press(Key::Escape, Modifiers::NONE)];
+        events.extend(set.map(|value| access_request_on(AccessActionKind::SetValue(value), &quality)));
+        fixture.frame(events).idle(10);
+        ok(&mut fixture);
+        assert_eq!(answers.borrow().as_slice(), [FormatOptions::Jpeg(JpegOptions::new(expected))], "the quality set: {set:?}");
+    }
 }
 
 #[trial]
@@ -1124,4 +1166,28 @@ fn an_export_scale_unlinked_during_its_edit_comes_back_exactly() {
     fixture.key(Key::A, Modifiers::COMMAND);
     fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
     assert_eq!((options.borrow().size, options.borrow().lock_aspect), (ExportSize::Scale(100.0), false));
+}
+
+/// A height that is rounded to the height that the size had keeps its warning when a width typed at the same time is left
+/// empty, whether or not the typed width was rounded too. Without such a height the warning goes with the typed width.
+#[trial]
+fn the_warning_of_a_rounded_height_stays_when_a_typed_width_is_left_empty() {
+    for (typed, height, warns) in [("60", Some(50.4), true), ("60.4", Some(50.4), true), ("60.4", None, false)] {
+        let case = format!("width {typed}, height {height:?}");
+        let (mut fixture, options) = typed_unlinked("Width", typed);
+        assert_eq!(options.borrow().size, ExportSize::pixels(60, 50), "{case}: the typed width applies");
+        assert_eq!(fixture.by_label(INEXACT).is_some(), typed == "60.4", "{case}: only a rounded width shows the warning");
+        if let Some(height) = height {
+            let [width_field, height_field] = ["Width", "Height"].map(|label| fixture.by_label(label).expect("the size field"));
+            // Setting Height moves the focus to it. The focus returns to Width in the same frame, so the typing stays open.
+            let set = access_request_on(AccessActionKind::SetValue(height), &height_field);
+            fixture.frame(vec![set, access_request_on(AccessActionKind::Focus, &width_field)]).settle();
+            assert_eq!(options.borrow().size, ExportSize::pixels(60, 50), "{case}: the height is rounded to the one it had");
+            assert!(fixture.by_label(INEXACT).is_some(), "{case}: the rounded height shows the warning");
+        }
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+        assert_eq!(options.borrow().size, ExportSize::pixels(100, 50), "{case}: the width from before the typing is back");
+        assert_eq!(fixture.by_label(INEXACT).is_some(), warns, "{case}");
+    }
 }

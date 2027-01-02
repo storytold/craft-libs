@@ -1,9 +1,10 @@
 //! [`CropPresetList`]: the crop preset list as one cell for the crop bar and the task bar.
 
+use super::bar::merged_ratio;
 use super::bar_words::CropBarWords;
 use super::options::{CROP_RATIOS, CROP_SIZES, CropPresetChoice, CropRatio, CropSizeFields};
 use super::{CropDocument, CropRatioChange, CropSettings, CropUserPreset};
-use craft_behavior::{EditedPart, newer_or_start};
+use craft_behavior::EditedPart;
 use craft_ui::contract::{Bind, Entry, LabelKind, NoValue, Outcome, Props as _, Remember as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
 use craft_ui::pickers::Select;
@@ -113,9 +114,9 @@ impl<'a> CropPresetList<'a> {
         // the stored settings, which are not empty while Selection is chosen.
         let parts =
             |settings: &CropSettings, entry: CropPresetChoice| -> Parts { (settings.ratio, settings.ratio_fields, settings.size.clone(), entry) };
-        // The ratio and its fields belong together. Escape keeps what the app set in the meantime.
+        // Escape keeps what the app set in the meantime.
         let merged = |start: &Parts, left: &Parts, now: &Parts| -> Parts {
-            let (ratio, fields) = newer_or_start(&(start.0, start.1), &(left.0, left.1), &(now.0, now.1));
+            let (ratio, fields) = merged_ratio((start.0, start.1), (left.0, left.1), (now.0, now.1));
             (ratio, fields, CropSizeFields::merged(&start.2, &left.2, &now.2), start.3)
         };
         let set = |next: &mut Parts, choice: CropPresetChoice| {

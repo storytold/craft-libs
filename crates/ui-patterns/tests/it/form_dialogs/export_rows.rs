@@ -366,6 +366,56 @@ fn automation_edits_the_row_it_selects() {
     assert!(refused.is_some_and(|set| set.is_err()), "an id the list has no row for is refused");
 }
 
+/// The settings of each row that the dialog holds.
+fn row_options(host: &Rc<RefCell<DialogHost>>) -> Vec<ExportOptions> {
+    let host = host.borrow();
+    let rows = host.get::<HostedExportAs>().and_then(HostedExportAs::asset_rows).expect("the dialog holds rows");
+    rows.rows.iter().map(|row| row.options.clone()).collect()
+}
+
+/// Export As over two rows of equal assets with the settings `first` and `second`, after an edit of the first row's control
+/// named `label` that is still open: `typed` is typed into a field, and the Down key steps an open list.
+fn edit_first_row(label: &str, typed: Option<&str>, first: &ExportOptions, second: &ExportOptions) -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let asset = |id: &str, options: &ExportOptions| ExportAsAsset::new(id, id, PixelSize::new(400, 300)).options(options.clone());
+    let (host, mut fixture) = over(vec![asset("first", first), asset("second", second)], Vec2::new(1500.0, 1000.0));
+    let role = if typed.is_some() { Role::SPIN_BUTTON } else { Role::COMBO_BOX };
+    let controls = fixture.by_role(role);
+    let control = controls.into_iter().find(|target| fixture.tree().name_of(target.node) == Some(label)).expect("the control");
+    fixture.click(&control).idle(4);
+    match typed {
+        Some(text) => fixture.key(Key::A, Modifiers::COMMAND).type_text(text).idle(4),
+        None => fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4),
+    };
+    (host, fixture)
+}
+
+/// Escape after automation selects another row during an edit leaves that row's settings as they are, also where they equal
+/// what the edit made of the row before.
+#[trial]
+fn escape_after_a_row_change_keeps_the_settings_of_the_new_row() {
+    for (format, label, typed) in [
+        ("png", "Width", Some("200")),
+        ("png", "Height", Some("150")),
+        ("jpg", "Quality", Some("3")),
+        ("png", "Format", None),
+        ("tga", "Bits/Pixel", None),
+        ("png", "Resample", None),
+    ] {
+        let start = settings(format);
+        let (host, _) = edit_first_row(label, typed, &start, &start);
+        let edited = row_options(&host)[0].clone();
+        assert_ne!(edited, start, "{label}: the edit applies");
+
+        let (host, mut fixture) = edit_first_row(label, typed, &start, &edited);
+        assert_eq!(row_options(&host), [edited.clone(), edited.clone()], "{label}: the edit makes the first row equal to the second");
+        let set = host.borrow_mut().get_mut::<HostedExportAs>().map(|dialog| dialog.set_json_field(fixture.ctx(), "row", "second".into()));
+        assert_eq!(set, Some(Ok(())), "{label}: automation selects the second row");
+        fixture.idle(4);
+        fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+        assert_eq!(row_options(&host), [edited.clone(), edited], "{label}: both rows keep their settings");
+    }
+}
+
 /// A list whose last field is refused leaves the selected row, each row's own settings, the ticks and the empty path as
 /// they were; the same list without that field applies.
 #[trial]
