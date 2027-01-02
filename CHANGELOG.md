@@ -51,6 +51,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `slide_stops` also finds stops that are close together, in both directions of the path, a stop close to an anchor
   without a handle, and one where the tangent only touches a multiple of 45°.
 
+### craft-design-lint: new rules for recursive matches, double clicks and types of font crates
+
+- `contract/recursive-match` reports a function that calls itself on a variant that holds its own enum and takes another
+  such variant by the wildcard arm.
+- `contract/double-press` reports a double click that is read by the click count alone, which also counts a first press on
+  something else. `DOUBLE_PRESS` in `src/workspace.rs` lists the functions that already do so.
+- `test-lint` has the new rule `api/font-type`. It reports a public function whose signature names a type of a font crate
+  such as `skrifa`, because its callers then need the same version of that crate. The 13 functions that do so today are
+  on a list in the rule.
+- The `check` command that apps run has no new rule.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

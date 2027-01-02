@@ -34,7 +34,7 @@ pub(crate) struct Module {
     pub(crate) path: Vec<String>,
     pub(crate) file: PathBuf,
     /// The inline `mod name { .. }` blocks, outermost first, that hold the module inside `file`; empty for the file's own.
-    inline: Vec<String>,
+    pub(crate) inline: Vec<String>,
     pub(crate) names: HashMap<String, Name>,
     globs: Vec<Vec<String>>,
 }
@@ -55,10 +55,15 @@ pub(crate) struct CrateTree {
 pub(crate) struct Resolved {
     pub(crate) krate: String,
     pub(crate) module: Vec<String>,
-    pub(crate) is_module: bool,
+    /// The name of the item where it is defined; `None` for the module itself.
+    pub(crate) item: Option<String>,
 }
 
 impl Resolved {
+    fn is_module(&self) -> bool {
+        self.item.is_none()
+    }
+
     fn shown(&self) -> String {
         std::iter::once(self.krate.as_str()).chain(self.module.iter().map(String::as_str)).collect::<Vec<_>>().join("::")
     }
@@ -144,6 +149,8 @@ impl Index {
         let here = |rest| Some((krate.to_owned(), from.to_vec(), rest));
         match segs[0].as_str() {
             "crate" => Some((krate.to_owned(), Vec::new(), &segs[1..])),
+            // The next name is a crate, whatever the module calls so.
+            "::" => segs.get(1).filter(|name| self.trees.contains_key(*name)).map(|name| (name.clone(), Vec::new(), &segs[2..])),
             "self" => here(&segs[1..]),
             "super" => {
                 let mut module = from.to_vec();
@@ -171,7 +178,7 @@ impl Index {
 
     fn walk(&self, krate: &str, module_path: &[String], segs: &[String], lookup: &mut Lookup) -> Option<Resolved> {
         if segs.is_empty() {
-            return Some(Resolved { krate: krate.to_owned(), module: module_path.to_vec(), is_module: true });
+            return Some(Resolved { krate: krate.to_owned(), module: module_path.to_vec(), item: None });
         }
         let state = (krate.to_owned(), module_path.to_vec(), segs.to_vec());
         match lookup.get(&state) {
@@ -195,14 +202,14 @@ impl Index {
                 child.push(first.clone());
                 self.walk(krate, &child, rest, lookup)
             }
-            Some(Name::Defined) => Some(Resolved { krate: krate.to_owned(), module: module_path.to_vec(), is_module: false }),
+            Some(Name::Defined) => Some(Resolved { krate: krate.to_owned(), module: module_path.to_vec(), item: Some(first.clone()) }),
             Some(Name::Use(target)) => {
                 let target = self.resolve_in(krate, module_path, target, lookup)?;
-                if rest.is_empty() || !target.is_module { Some(target) } else { self.walk(&target.krate, &target.module, rest, lookup) }
+                if rest.is_empty() || !target.is_module() { Some(target) } else { self.walk(&target.krate, &target.module, rest, lookup) }
             }
             None => module.globs.iter().find_map(|glob| {
                 let target = self.resolve_in(krate, module_path, glob, lookup)?;
-                if target.is_module { self.walk(&target.krate, &target.module, segs, lookup) } else { Some(target) }
+                if target.is_module() { self.walk(&target.krate, &target.module, segs, lookup) } else { Some(target) }
             }),
         }
     }
@@ -216,17 +223,17 @@ impl Index {
 
     /// [`Self::expand`] of one module; `expanded` holds the modules already expanded, which glob cycles reach again.
     fn expand_into(&self, target: &Resolved, expanded: &mut HashSet<(String, Vec<String>)>, out: &mut Vec<Resolved>) {
-        let Some(module) = self.module(&target.krate, &target.module).filter(|_| target.is_module) else { return };
+        let Some(module) = self.module(&target.krate, &target.module).filter(|_| target.is_module()) else { return };
         if !expanded.insert((target.krate.clone(), target.module.clone())) {
             return;
         }
         for (name, kind) in &module.names {
             let resolved = match kind {
-                Name::Defined => Some(Resolved { krate: target.krate.clone(), module: target.module.clone(), is_module: false }),
+                Name::Defined => Some(Resolved { krate: target.krate.clone(), module: target.module.clone(), item: Some(name.clone()) }),
                 Name::Module => {
                     let mut child = target.module.clone();
                     child.push(name.clone());
-                    Some(Resolved { krate: target.krate.clone(), module: child, is_module: true })
+                    Some(Resolved { krate: target.krate.clone(), module: child, item: None })
                 }
                 Name::Use(path) => self.resolve(&target.krate, &target.module, path),
             };
@@ -561,12 +568,12 @@ mod tests {
     #[test]
     fn names_resolve_through_a_glob_cycle_and_misses_end() {
         let index = cyclic();
-        let swatch = Resolved { krate: "demo".to_owned(), module: path(&["palette", "m3"]), is_module: false };
+        let swatch = Resolved { krate: "demo".to_owned(), module: path(&["palette", "m3"]), item: Some("Swatch".to_owned()) };
         assert_eq!(index.resolve("demo", &path(&["palette"]), &path(&["Swatch"])), Some(swatch.clone()));
         assert_eq!(index.resolve("demo", &path(&["palette", "m0"]), &path(&["Swatch"])), Some(swatch.clone()));
         assert_eq!(index.resolve("demo", &path(&["palette", "m1"]), &path(&["Missing"])), None);
         assert_eq!(index.resolve("demo", &path(&["palette"]), &path(&["craft_theme", "Hsb"])), None);
-        let palette = Resolved { krate: "demo".to_owned(), module: path(&["palette"]), is_module: true };
+        let palette = Resolved { krate: "demo".to_owned(), module: path(&["palette"]), item: None };
         assert!(index.expand(&palette).contains(&swatch));
     }
 }

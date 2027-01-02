@@ -362,7 +362,7 @@ fn module_scope(scope: &[Frame]) -> &[Frame] {
 }
 
 /// The last two segments of a path, `("Vec2", "new")` for `egui::Vec2::new`.
-fn last_two(path: &syn::Path) -> Option<(String, String)> {
+pub(crate) fn last_two(path: &syn::Path) -> Option<(String, String)> {
     let n = path.segments.len();
     (n >= 2).then(|| (path.segments[n - 2].ident.to_string(), path.segments[n - 1].ident.to_string()))
 }
