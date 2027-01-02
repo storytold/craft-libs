@@ -243,6 +243,163 @@ fn reopened_text(bytes: &[u8]) -> TextDevice {
     device
 }
 
+#[test]
+fn actual_text_keeps_a_combining_cluster_with_its_next_letter() {
+    use hayro_syntax::{
+        Pdf,
+        content::ops::TypedInstruction,
+        object::{Object, String as PdfString},
+    };
+
+    // Derived from fonts-build's synthetic Tiny-glyf font. Its existing synthetic glyphs
+    // for A, 、 and ！ represent a, U+0303 and o. The mark has zero advance and GDEF class 3.
+    // `fixtures/README.md` records the derivation and `fixtures/make-tiny-combining.py` rebuilds it.
+    let font_bytes = include_bytes!("fixtures/Tiny-combining.ttf");
+    let face = ttf_parser::Face::parse(font_bytes, 0).unwrap();
+    let text = "ão ã o";
+    let glyphs = [
+        ('a', 0..2, 0.8),
+        ('\u{0303}', 0..2, 0.2),
+        ('o', 2..3, 1.0),
+        (' ', 3..4, 1.0),
+        ('a', 4..6, 0.8),
+        ('\u{0303}', 4..6, 0.2),
+        (' ', 6..7, 1.0),
+        ('o', 7..8, 1.0),
+    ]
+    .map(|(character, range, advance)| {
+        let id = face.glyph_index(character).unwrap();
+        KrillaGlyph::new(GlyphId::new(u32::from(id.0)), advance, 0.0, 0.0, 0.0, range, None)
+    });
+    assert_eq!(face.glyph_hor_advance(face.glyph_index('\u{0303}').unwrap()), Some(0));
+    let font = write::font(font_bytes, 0, None).unwrap();
+    let mut writer = Writer::new(backend::SerializeSettings::default(), Metadata::default());
+    let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(200.0, 100.0).unwrap());
+    let mut surface = page.surface();
+    surface.draw_glyphs(Point::from_xy(20.0, 50.0), &glyphs, font, text, 18.0, false);
+    surface.finish();
+    page.finish();
+
+    let output = Pdf::new(std::sync::Arc::new(writer.finish().unwrap())).unwrap();
+    let mut operations = output.pages()[0].typed_operations();
+    let mut replacements = Vec::new();
+    let mut inside_replacement = false;
+    let mut origins = Vec::new();
+    while let Some(operation) = operations.next() {
+        match operation {
+            TypedInstruction::BeginMarkedContentWithProperties(bdc) => {
+                if let Object::Dict(properties) = bdc.1
+                    && let Some(text) = properties.get::<PdfString<'_>>(b"ActualText")
+                {
+                    replacements.push(text.as_bytes().to_vec());
+                    inside_replacement = true;
+                }
+            }
+            TypedInstruction::SetTextMatrix(matrix) if inside_replacement && replacements.len() == 1 => {
+                origins.push(matrix.4.as_f32());
+            }
+            TypedInstruction::EndMarkedContent(_) => inside_replacement = false,
+            _ => {}
+        }
+    }
+    // The space between the two marked clusters belongs to the first replacement, so PDFium keeps it
+    // between the spans. The space before the single letter `o` stays outside, as ordinary text.
+    assert_eq!(replacements, [b"\xfe\xff\x00\xe3\x00o\x00\x20".as_slice(), b"\xfe\xff\x00\xe3"]);
+    assert_eq!(origins.len(), 3, "the following letter and the space after it keep their own drawing operations");
+    assert!((origins[0] - 20.0).abs() < 0.01);
+    assert!((origins[1] - 38.0).abs() < 0.01, "the original glyph advance positions the letter");
+    assert!((origins[2] - 56.0).abs() < 0.01, "the letter's advance positions the space");
+}
+
+/// The replacement texts of the page, each with the x origins of the drawing operations inside it.
+fn replacement_origins(text: &str, glyphs: &[(char, std::ops::Range<usize>, f32)]) -> Vec<(Vec<u8>, Vec<f32>)> {
+    use hayro_syntax::{
+        Pdf,
+        content::ops::TypedInstruction,
+        object::{Object, String as PdfString},
+    };
+
+    let font_bytes = include_bytes!("fixtures/Tiny-combining.ttf");
+    let face = ttf_parser::Face::parse(font_bytes, 0).unwrap();
+    let glyphs = glyphs.iter().map(|(character, range, advance)| {
+        let id = face.glyph_index(*character).unwrap();
+        KrillaGlyph::new(GlyphId::new(u32::from(id.0)), *advance, 0.0, 0.0, 0.0, range.clone(), None)
+    });
+    let glyphs: Vec<_> = glyphs.collect();
+    let font = write::font(font_bytes, 0, None).unwrap();
+    let mut writer = Writer::new(backend::SerializeSettings::default(), Metadata::default());
+    let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(200.0, 100.0).unwrap());
+    let mut surface = page.surface();
+    surface.draw_glyphs(Point::from_xy(20.0, 50.0), &glyphs, font, text, 18.0, false);
+    surface.finish();
+    page.finish();
+
+    let output = Pdf::new(std::sync::Arc::new(writer.finish().unwrap())).unwrap();
+    let mut operations = output.pages()[0].typed_operations();
+    let mut replacements: Vec<(Vec<u8>, Vec<f32>)> = Vec::new();
+    let mut inside_replacement = false;
+    while let Some(operation) = operations.next() {
+        match operation {
+            TypedInstruction::BeginMarkedContentWithProperties(bdc) => {
+                if let Object::Dict(properties) = bdc.1
+                    && let Some(text) = properties.get::<PdfString<'_>>(b"ActualText")
+                {
+                    replacements.push((text.as_bytes().to_vec(), Vec::new()));
+                    inside_replacement = true;
+                }
+            }
+            TypedInstruction::SetTextMatrix(matrix) if inside_replacement => {
+                if let Some((_, origins)) = replacements.last_mut() {
+                    origins.push(matrix.4.as_f32());
+                }
+            }
+            TypedInstruction::EndMarkedContent(_) => inside_replacement = false,
+            _ => {}
+        }
+    }
+    replacements
+}
+
+#[test]
+fn actual_text_covers_a_whole_word_with_a_combining_cluster() {
+    // "oáoa" has a combining cluster between its letters, and "áo" starts with one. Each word is one
+    // replacement. Its letters, the cluster and the space after it keep their own drawing operations.
+    let actual_text = |text: &str| {
+        let mut bytes = b"\xfe\xff".to_vec();
+        bytes.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        bytes
+    };
+    let glyphs = [
+        ('o', 0..1, 1.0),
+        ('a', 1..3, 0.8),
+        ('\u{0303}', 1..3, 0.2),
+        ('o', 3..4, 1.0),
+        ('a', 4..5, 0.8),
+        (' ', 5..6, 1.0),
+        ('a', 6..8, 0.8),
+        ('\u{0303}', 6..8, 0.2),
+        ('o', 8..9, 1.0),
+    ];
+    let found = replacement_origins("oáoa áo", &glyphs);
+    // Origins: the word's prefix, cluster, following letter and remainder, then the space. The space
+    // is inside the first replacement because the next word starts with a cluster.
+    assert_eq!(found.iter().map(|(text, _)| text.clone()).collect::<Vec<_>>(), [actual_text("oáoa "), actual_text("áo")]);
+    let [(_, first), (_, second)] = found.as_slice() else { panic!("two replacements: {found:?}") };
+    for (origins, expected) in [(first, [20.0, 38.0, 56.0, 74.0, 88.4].as_slice()), (second, [106.4, 124.4].as_slice())] {
+        assert_eq!(origins.len(), expected.len(), "one drawing operation per run: {origins:?}");
+        for (origin, expected) in origins.iter().zip(expected) {
+            assert!((origin - expected).abs() < 0.01, "{origins:?}");
+        }
+    }
+
+    // A word that starts after a space: the space is unspanned, and the word is still spanned whole.
+    let mut leading = vec![(' ', 0..1, 1.0)];
+    leading.extend(glyphs.iter().map(|(c, r, a)| (*c, r.start + 1..r.end + 1, *a)));
+    let found = replacement_origins(" oáoa áo", &leading);
+    assert_eq!(found.iter().map(|(text, _)| text.clone()).collect::<Vec<_>>(), [actual_text("oáoa "), actual_text("áo")]);
+    assert!(found[0].1.first().is_some_and(|origin| (origin - 38.0).abs() < 0.01), "the space before the word keeps its place: {found:?}");
+}
+
 fn fixture_fonts() -> [&'static [u8]; 3] {
     #[cfg(craft_pdf_unicode_fixtures)]
     {

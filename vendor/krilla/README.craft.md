@@ -29,6 +29,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/17-color-precision.patch` | Color precision | `graphics/{color,shading_function}.rs` |
 | `patches/18-subset-os2.patch` | Embedding permissions in TrueType subsets | `text/cid.rs` |
 | `patches/19-image-row-prediction.patch` | Sampled-image row prediction | `graphics/image.rs`, `stream.rs` |
+| `patches/20-actualtext-latin-combining.patch` | Keep a decomposed Latin accent and its next letter together for extraction | `content.rs`, `text/group.rs` |
 | `patches/21-actualtext-interword-space.patch` | Keep a mapped space between forward replacement spans | `content.rs`, `text/group.rs` |
 | `patches/22-custom-structure-types.patch` | Application-named structure types with a role-map entry | `interchange/tagging/{fmt,generated,mod,tag}.rs`, `serialize.rs` |
 | `patches/23-luma-mask-group-cs.patch` | Grayscale group color space for shading opacity soft masks | `graphics/{mask,xobject}.rs` |
@@ -37,6 +38,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/28-png-palette-length.patch` | PNG palettes that end inside a color | `graphics/image.rs` |
 | `patches/29-separation-images.patch` | Images in the tints of one spot color | `graphics/image.rs` |
 | `patches/30-replacement-text.patch` | One replacement text for glyphs drawn in several calls | `content.rs`, `error.rs`, `graphics/optional_content.rs`, `surface.rs`, `text/group.rs` |
+| `patches/31-actualtext-whole-word.patch` | Whole-word replacement text around a decomposed Latin letter | `text/group.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -491,6 +493,14 @@ raw fallback. JPEG DCT data and inversion remain unchanged by source review. The
 patch or historical measurement is used as new validation. Execution results are recorded by the
 consumer test run rather than inferred from this ledger.
 
+## 20: Latin combining marks in replacement text
+
+With a forward decomposed Latin letter, some positional extractors mistake the end of
+the combining mark's ActualText span for a word break. The span may include the next
+standalone ASCII letter when the font identifies the cluster as a base and a zero-advance
+mark and the next glyph as a positive-advance base. This keeps real spaces and subsequent
+clusters separate. The extra glyph retains its own drawing operation and mapping.
+
 ## 21: interword space between replacement spans
 
 Krilla wraps a shaped cluster of several glyphs in a marked-content span with `/ActualText`, so
@@ -513,8 +523,15 @@ space's own mapping. The rule is narrow:
   before such text keeps its regular Unicode mapping.
 - The glyphs are not split by an incompatible change (font, Type 3 font, y shift) at the space.
 
-The space keeps its own drawing operation. `GlyphSpan::Spanned` carries it as `trailing_space`,
-and `GlyphSpan::glyph_runs` yields the cluster glyphs and then the space as separate runs, which
+When patch 20 has extended the span over a standalone letter, the letter ends the span, so the
+space after the letter would fall between two spans. The same rule then applies to that space:
+it joins the span when it precedes another multi-glyph cluster, and it is mapped here as the
+glyph loop would map it. For `ão ã o` the first span reads `ão ` and the space before the lone
+`o` stays outside. An incompatible space stays outside the span.
+
+The space keeps its own drawing operation. `GlyphSpan::Spanned` carries the glyphs after the
+cluster as `trailing_glyph` (one letter, one space, or both; patch 31 replaces this with `runs`), and `GlyphSpan::glyph_runs`
+yields the cluster glyphs and then each trailing glyph as a separate run, which
 `ContentBuilder` feeds to `GlyphGrouper` one at a time. Glyph positions, advances and the
 page's rendering do not change; only the text payload of the span differs. Output without a
 qualifying space is the same as upstream's.
@@ -522,8 +539,11 @@ qualifying space is the same as upstream's.
 Test: `crates/pdf/tests/unicode_writing.rs`
 (`actual_text_keeps_the_space_between_forward_multi_glyph_clusters`) serializes a synthetic
 glyph run and checks the `/ActualText` payloads: the first includes the space, and the space
-before ordinary text stays outside the second. It checks the serialized spans, not what PDFium
-returns. A PDFium copy and search check on the rebuilt output remains pending.
+before ordinary text stays outside the second. The letter case is checked by
+`actual_text_keeps_a_combining_cluster_with_its_next_letter`, which serializes `ão ã o`: its
+first span reads `ão ` and the space after the letter keeps its own drawing operation. Both tests
+check the serialized spans, not what PDFium returns. A PDFium copy and search check on the rebuilt
+output remains pending.
 
 Dropping the patch: remove it once a Krilla release keeps the space itself, or once the PDFium
 versions the apps ship extract a space between adjacent `/ActualText` spans. To check, export a
@@ -659,3 +679,38 @@ Tests: `crates/pdf/tests/unicode_writing.rs` (`a_cluster_drawn_in_turned_parts_h
 `a_replacement_text_left_open_is_an_error`).
 
 Dropping the patch: remove it once Krilla can write one replacement text around several draws.
+
+## 31: whole-word replacement text around a Latin letter
+
+Patch 20 and 21 wrap only the letter and the space after it in `/ActualText`. A decomposed accent
+then falls inside a span that ends mid-word. PDFium inserts a space at that boundary: `jurídica`
+reads `juríd ica`, and whole-word search fails, while `ação` reads `ação ,` before its comma.
+
+`GlyphSpanner` now first tries a span over the whole word at the start of the slice, when that word
+has a qualifying cluster (the rules of patch 20: a single Latin letter, exactly two glyphs, a mark
+of GDEF class 3 with zero advance, and an ASCII letter after it in the same word):
+
+- The span starts at the slice start, which is the word start or the first glyph drawn. It covers
+  the word to its end, including the letters before the cluster and those after it.
+- Closing punctuation directly after the word (`, . ; : ! ?` and `) ] }`), one glyph each, joins the
+  span, so PDFium writes no space before it.
+- One space directly after that joins the span when the next word is spanned too or starts with a
+  multi-glyph cluster. Otherwise the space stays outside, as before.
+- The glyphs are drawn in runs that split at each cluster: the prefix, the cluster, the letter after
+  it, and the remainder (`jur | í | d | ica`, `ó | r | g | ã | o`). Each run has its own drawing
+  operation. `GlyphSpan::Spanned` carries these runs as `runs`.
+- A glyph with a codepoint mapping that differs from its text falls back to the patch 20 and 21
+  logic for that fragment. Reversed runs never use the whole-word span.
+- An unspanned run stops before a word whose Latin cluster it would otherwise take letters from, so
+  the next fragment spans that word whole.
+
+Glyph origins and advances are unchanged. Each consumed glyph is mapped once, in order, as the loop
+maps it.
+
+Test: `crates/pdf/tests/unicode_writing.rs` (`actual_text_covers_a_whole_word_with_a_combining_cluster`)
+checks the replacement texts `oáoa ` and `áo`, the drawing operations inside each, and the same word
+after a leading space. The trailing punctuation rule has no fixture in the tests: the synthetic font
+has no punctuation glyph, so that rule is checked by reading only.
+
+Dropping the patch: remove it once PDFium extracts and searches whole words that contain a
+decomposed accent in the form the patch 20 span gives, or once Krilla writes whole-word spans itself.

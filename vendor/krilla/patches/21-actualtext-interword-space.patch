@@ -1,100 +1,112 @@
-diff --git a/src/content.rs b/src/content.rs
-index 68779d6..09dad52 100644
---- a/src/content.rs
-+++ b/src/content.rs
-@@ -795,5 +795,7 @@ impl ContentBuilder {
-         // Segment into glyph runs that can be encoded in one go using a PDF
-         // text showing operator (i.e. no y shift, same Type3 font, etc.)
--        let segmented = GlyphGrouper::new(font_container.clone(), context_color, fragment.glyphs());
-+        let segmented = fragment
-+            .glyph_runs()
-+            .flat_map(|glyphs| GlyphGrouper::new(font_container.clone(), context_color, glyphs));
-
-         for glyph_group in segmented {
 diff --git a/src/text/group.rs b/src/text/group.rs
-index a61490e..bc880be 100644
+index f272cf2..b3c4e10 100644
 --- a/src/text/group.rs
 +++ b/src/text/group.rs
-@@ -13,16 +13,25 @@ where
- {
-     Unspanned(&'a [T]),
--    Spanned(&'a [T], &'a str),
-+    Spanned {
-+        glyphs: &'a [T],
-+        text: &'a str,
-+        trailing_space: Option<&'a [T]>,
-+    },
+@@ -29,7 +29,8 @@ where
+             GlyphSpan::Unspanned(glyphs) => (*glyphs, None),
+             GlyphSpan::Spanned { glyphs, trailing_glyph, .. } => (*glyphs, *trailing_glyph),
+         };
+-        std::iter::once(glyphs).chain(trailing_glyph)
++        // Each trailing glyph keeps its own drawing operation.
++        std::iter::once(glyphs).chain(trailing_glyph.unwrap_or_default().chunks(1))
+     }
+ 
+     pub(crate) fn actual_text(&self) -> Option<&str> {
+@@ -117,6 +118,15 @@ where
+             && classes.get(base.to_skrifa()) == 1
+             && font.advance_width(base).is_some_and(|width| width > 0.0)
+     }
++
++    /// Whether `space` is a space glyph that starts right where the span ending at `before` stops,
++    /// and whether the glyph at `index` starts a cluster of several glyphs directly after it.
++    fn space_before_cluster(&self, before: &Range<usize>, space: &Range<usize>, index: usize) -> bool {
++        before.end == space.start
++            && self.text.get(space.clone()) == Some(" ")
++            && matches!(self.slice.get(index..), Some([first, second, ..])
++                if first.text_range().start == space.end && first.text_range() == second.text_range())
++    }
  }
-
--impl<T> GlyphSpan<'_, T>
-+impl<'a, T> GlyphSpan<'a, T>
- where
-     T: Glyph,
- {
--    pub(crate) fn glyphs(&self) -> &[T] {
--        match self {
--            GlyphSpan::Unspanned(glyphs) => glyphs,
--            GlyphSpan::Spanned(glyphs, _) => glyphs,
--        }
-+    pub(crate) fn glyph_runs(&self) -> impl Iterator<Item = &'a [T]> {
-+        let (glyphs, trailing_space) = match self {
-+            GlyphSpan::Unspanned(glyphs) => (*glyphs, None),
-+            GlyphSpan::Spanned {
-+                glyphs,
-+                trailing_space,
-+                ..
-+            } => (*glyphs, *trailing_space),
-+        };
-+        std::iter::once(glyphs).chain(trailing_space)
-     }
-
-@@ -30,5 +39,5 @@ where
-         match self {
-             GlyphSpan::Unspanned(_) => None,
--            GlyphSpan::Spanned(_, text) => Some(text),
-+            GlyphSpan::Spanned { text, .. } => Some(text),
-         }
-     }
-@@ -145,4 +154,5 @@ where
+ 
+ impl<'a, T> Iterator for GlyphSpanner<'a, T>
+@@ -177,7 +187,8 @@ where
+ 
          let mut use_span = None;
          let mut count = 1;
-+        let mut trailing_space = false;
-
+-        let mut has_trailing_glyph = false;
++        // Glyphs after the span: a letter, a space, or both.
++        let mut trailing = 0;
+ 
          let mut iter = self.slice.iter();
-@@ -197,7 +207,20 @@ where
-                 // are part of the same cluster.
-                 Some(true) => {
--                    // If the next glyph is not part of the same cluster, terminate the current
--                    // span and don't include the next one.
-                     if prev_range != next_range {
+ 
+@@ -234,16 +245,53 @@ where
+                         // A narrow ActualText span around a base and its combining mark can
+                         // look like a word break to positional extractors. Include one adjacent
+                         // standalone letter while keeping its separate drawing operation.
+-                        if count == 2
++                        let letter_continues = count == 2
+                             && !self.reversed
+                             && !next_incompatible
+                             && prev_range.end == next_range.start
+                             && self.slice.get(count + 1).is_none_or(|glyph| glyph.text_range() != next_range)
+-                            && self.continues_latin_word(&prev_range, &next_range, next)
+-                        {
++                            && self.continues_latin_word(&prev_range, &next_range, next);
++
 +                        // PDFium can discard a space between two replacement spans. Include a
 +                        // directly adjacent space before another multi-glyph cluster in this
 +                        // span's text, while keeping the space's original drawing operation.
-+                        if !self.reversed
++                        let space_continues = !letter_continues
++                            && !self.reversed
 +                            && !next_incompatible
-+                            && prev_range.end == next_range.start
-+                            && &self.text[next_range.clone()] == " "
-+                            && matches!(self.slice.get(count + 1..), Some([first, second, ..])
-+                                if first.text_range().start == next_range.end
-+                                    && first.text_range() == second.text_range())
-+                        {
++                            && self.space_before_cluster(&prev_range, &next_range, count + 1);
++
++                        if letter_continues {
 +                            prev_range = next_range;
 +                            count += 1;
-+                            trailing_space = true;
-+                        }
++                            trailing += 1;
++
++                            // The letter ends the span, so the space after it would fall between
++                            // two spans and PDFium can drop it there. Include that space too when it
++                            // precedes another multi-glyph cluster. The loop does not reach this glyph
++                            // before the span ends, so map it here as the loop would. An incompatible
++                            // space stays outside the span.
++                            if let Some(space) = self.slice.get(count) {
++                                let space_range = space.text_range();
++                                if self.space_before_cluster(&prev_range, &space_range, count + 1) {
++                                    let (_, space_incompatible) = func(
++                                        space,
++                                        self.context_color,
++                                        Some(prev_range.clone()),
++                                        self.forbid_invalid_codepoints,
++                                        self.font_container.borrow_mut(),
++                                        self.text,
++                                    );
++                                    if !space_incompatible {
++                                        prev_range = space_range;
++                                        count += 1;
++                                        trailing += 1;
++                                    }
++                                }
++                            }
++                        } else if space_continues {
+                             prev_range = next_range;
+                             count += 1;
+-                            has_trailing_glyph = true;
++                            trailing += 1;
+                         }
                          break;
                      }
-@@ -248,5 +271,12 @@ where
-
+@@ -294,11 +342,11 @@ where
+ 
          let fragment = match use_span.unwrap_or(false) {
--            true => GlyphSpan::Spanned(head, &self.text[first_range]),
-+            true => {
-+                let (glyphs, space) = head.split_at(count - usize::from(trailing_space));
-+                GlyphSpan::Spanned {
-+                    glyphs,
-+                    text: &self.text[first_range.start..prev_range.end],
-+                    trailing_space: trailing_space.then_some(space),
-+                }
-+            }
+             true => {
+-                let (glyphs, tail) = head.split_at(count - usize::from(has_trailing_glyph));
++                let (glyphs, tail) = head.split_at(count - trailing);
+                 GlyphSpan::Spanned {
+                     glyphs,
+                     text: &self.text[first_range.start..prev_range.end],
+-                    trailing_glyph: has_trailing_glyph.then_some(tail),
++                    trailing_glyph: (trailing > 0).then_some(tail),
+                 }
+             }
              false => GlyphSpan::Unspanned(head),
-         };

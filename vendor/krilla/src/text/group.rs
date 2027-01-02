@@ -1,3 +1,4 @@
+use skrifa::raw::TableProvider;
 use std::cell::{RefCell, RefMut};
 use std::ops::Range;
 use std::rc::Rc;
@@ -13,9 +14,9 @@ where
 {
     Unspanned(&'a [T]),
     Spanned {
-        glyphs: &'a [T],
         text: &'a str,
-        trailing_space: Option<&'a [T]>,
+        // Consecutive runs of the span's glyphs. Each run is drawn by its own operation.
+        runs: Vec<&'a [T]>,
     },
 }
 
@@ -24,15 +25,11 @@ where
     T: Glyph,
 {
     pub(crate) fn glyph_runs(&self) -> impl Iterator<Item = &'a [T]> {
-        let (glyphs, trailing_space) = match self {
-            GlyphSpan::Unspanned(glyphs) => (*glyphs, None),
-            GlyphSpan::Spanned {
-                glyphs,
-                trailing_space,
-                ..
-            } => (*glyphs, *trailing_space),
+        let (unspanned, runs): (Option<&'a [T]>, Vec<&'a [T]>) = match self {
+            GlyphSpan::Unspanned(glyphs) => (Some(*glyphs), Vec::new()),
+            GlyphSpan::Spanned { runs, .. } => (None, runs.clone()),
         };
-        std::iter::once(glyphs).chain(trailing_space)
+        unspanned.into_iter().chain(runs)
     }
 
     pub(crate) fn actual_text(&self) -> Option<&str> {
@@ -93,6 +90,193 @@ where
             font_container,
         }
     }
+
+    /// Whether the two glyphs of the cluster at `index` are a Latin letter and a combining mark, and
+    /// the glyph after them is an ASCII letter with a positive advance that continues the word.
+    fn continues_latin_word(&self, index: usize) -> bool {
+        let (Some(cluster), Some(mark), Some(next)) =
+            (self.slice.get(index), self.slice.get(index + 1), self.slice.get(index + 2))
+        else {
+            return false;
+        };
+        let mut chars = self.text_of(cluster.text_range()).chars();
+        let Some(letter) = chars.next() else { return false };
+        let [next_letter] = self.text_of(next.text_range()).as_bytes() else { return false };
+        if !matches!(letter, '\u{00C0}'..='\u{024F}')
+            || !letter.is_alphabetic()
+            || chars.next().is_some()
+            || !next_letter.is_ascii_alphabetic()
+        {
+            return false;
+        }
+
+        // Check actual font properties: positioned advances include offsets from shaping.
+        let fonts = self.font_container.borrow();
+        let font = &fonts.font;
+        let Some(classes) = font.font_ref().gdef().ok().and_then(|gdef| gdef.glyph_class_def()?.ok()) else {
+            return false;
+        };
+        let mark = mark.glyph_id();
+        let base = next.glyph_id();
+        classes.get(cluster.glyph_id().to_skrifa()) == 1
+            && classes.get(mark.to_skrifa()) == 3
+            && font.advance_width(mark) == Some(0.0)
+            && classes.get(base.to_skrifa()) == 1
+            && font.advance_width(base).is_some_and(|width| width > 0.0)
+    }
+
+    /// The text of `range`, or nothing when it is not a valid part of the text.
+    fn text_of(&self, range: Range<usize>) -> &'a str {
+        self.text.get(range).unwrap_or_default()
+    }
+
+    /// The text of the glyph at `index`, if there is such a glyph.
+    fn glyph_text(&self, index: usize) -> Option<&'a str> {
+        self.text.get(self.slice.get(index)?.text_range())
+    }
+
+    /// Whether the glyph at `index` is one alphabetic character.
+    fn is_letter(&self, index: usize) -> bool {
+        let mut chars = self.glyph_text(index).unwrap_or_default().chars();
+        matches!((chars.next(), chars.next()), (Some(letter), None) if letter.is_alphabetic())
+    }
+
+    /// Whether the glyph at `index` is a letter that continues the word of the glyph before it: it
+    /// either follows that glyph's text directly, or shares it as a second glyph of one cluster.
+    fn joins_word(&self, index: usize) -> bool {
+        let (Some(before), Some(glyph)) = (index.checked_sub(1).and_then(|i| self.slice.get(i)), self.slice.get(index))
+        else {
+            return false;
+        };
+        let (before, range) = (before.text_range(), glyph.text_range());
+        (before == range || before.end == range.start) && self.is_letter(index - 1) && self.is_letter(index)
+    }
+
+    /// The index after the last glyph of the word that starts at `start`, a letter.
+    fn word_end(&self, start: usize) -> usize {
+        let mut end = start + 1;
+        while self.joins_word(end) {
+            end += 1;
+        }
+        end
+    }
+
+    /// The index of the first glyph of the word that the glyph at `index` belongs to.
+    fn word_start(&self, index: usize) -> usize {
+        let mut start = index;
+        while self.joins_word(start) {
+            start -= 1;
+        }
+        start
+    }
+
+    /// Whether the cluster at `index` is a Latin letter with a combining mark that is followed by a
+    /// letter inside the word ending at `end`. The cluster has exactly two glyphs and starts its own range.
+    fn is_latin_cluster(&self, index: usize, end: usize) -> bool {
+        let range = |i: usize| self.slice.get(i).map(|glyph| glyph.text_range());
+        index + 2 < end
+            && range(index) == range(index + 1)
+            && range(index + 2) != range(index)
+            && (index == 0 || range(index - 1) != range(index))
+            && self.continues_latin_word(index)
+    }
+
+    /// Whether the word that starts at `start` contains a Latin cluster that the whole-word span covers.
+    fn word_has_latin_cluster(&self, start: usize) -> bool {
+        self.is_letter(start) && {
+            let end = self.word_end(start);
+            (start..end).any(|index| self.is_latin_cluster(index, end))
+        }
+    }
+
+    /// Whether the glyph at `index` directly follows the glyph before it, with no gap in the text.
+    fn follows_directly(&self, index: usize) -> bool {
+        match (index.checked_sub(1).and_then(|i| self.slice.get(i)), self.slice.get(index)) {
+            (Some(before), Some(glyph)) => before.text_range().end == glyph.text_range().start,
+            _ => false,
+        }
+    }
+
+    /// Whether the glyph at `index` is a single glyph, not sharing its text with a neighbour.
+    fn is_alone(&self, index: usize) -> bool {
+        let range = |i: Option<usize>| i.and_then(|i| self.slice.get(i)).map(|glyph| glyph.text_range());
+        let own = range(Some(index));
+        own.is_some() && own != range(index.checked_sub(1)) && own != range(Some(index + 1))
+    }
+
+    /// Whether the glyph at `index` has no codepoint mapping that differs from its text.
+    fn is_compatible(&self, index: usize) -> bool {
+        let (Some(glyph), Some(text)) = (self.slice.get(index), self.glyph_text(index)) else {
+            return false;
+        };
+        let mut font_container = self.font_container.borrow_mut();
+        let (identifier, pdf_glyph) = font_container.add_glyph(ColoredGlyph::new(glyph.glyph_id(), self.context_color));
+        let Some(pdf_font) = font_container.get_from_identifier_mut(identifier) else {
+            return false;
+        };
+        pdf_font.get_codepoints(pdf_glyph).is_none_or(|codepoints| codepoints == text)
+    }
+
+    /// The whole word at the start of the slice, when it contains a Latin cluster. Returns the number
+    /// of glyphs the span covers and the runs they are drawn in, or `None` when the span must fall back
+    /// to the narrower logic.
+    ///
+    /// The span starts at the slice start, so a word that begins before the slice is covered from
+    /// its cluster on. It covers the word, then any directly adjacent closing punctuation, then one
+    /// space when the next word is itself spanned or starts with a multi-glyph cluster.
+    fn whole_word_span(&self) -> Option<(usize, Vec<Range<usize>>)> {
+        if self.reversed || !self.word_has_latin_cluster(0) {
+            return None;
+        }
+
+        let end = self.word_end(0);
+        // The prefix, each cluster, the letter after it and the letters up to the next cluster each
+        // get their own run.
+        let mut breaks = vec![0, end];
+        for index in (0..end).filter(|&index| self.is_latin_cluster(index, end)) {
+            breaks.extend([index, index + 2, index + 3]);
+        }
+        breaks.sort_unstable();
+        breaks.dedup();
+        let mut runs: Vec<Range<usize>> = breaks.windows(2).map(|pair| pair[0]..pair[1]).collect();
+
+        let mut count = end;
+        while count < self.slice.len()
+            && self.follows_directly(count)
+            && self.is_alone(count)
+            && self.glyph_text(count).is_some_and(|text| text.len() == 1 && ",.;:!?)]}".contains(text))
+        {
+            runs.push(count..count + 1);
+            count += 1;
+        }
+
+        // The space belongs to this span when the next word is spanned too, or starts with a cluster.
+        let before = count.checked_sub(1).and_then(|index| self.slice.get(index)).map(|glyph| glyph.text_range());
+        let space = self.slice.get(count).map(|glyph| glyph.text_range());
+        let is_space = self.follows_directly(count) && self.is_alone(count) && self.glyph_text(count) == Some(" ");
+        let next_continues = matches!((&before, &space), (Some(before), Some(space))
+            if self.space_before_cluster(before, space, count + 1))
+            || self.word_has_latin_cluster(count + 1);
+        if is_space && next_continues {
+            runs.push(count..count + 1);
+            count += 1;
+        }
+
+        // Any glyph that would carry an incompatible codepoint falls back to the narrower logic.
+        if (0..count).any(|index| !self.is_compatible(index)) {
+            return None;
+        }
+        Some((count, runs))
+    }
+
+    /// Whether `space` is a space glyph that starts right where the span ending at `before` stops,
+    /// and whether the glyph at `index` starts a cluster of several glyphs directly after it.
+    fn space_before_cluster(&self, before: &Range<usize>, space: &Range<usize>, index: usize) -> bool {
+        before.end == space.start
+            && self.text.get(space.clone()) == Some(" ")
+            && matches!(self.slice.get(index..), Some([first, second, ..])
+                if first.text_range().start == space.end && first.text_range() == second.text_range())
+    }
 }
 
 impl<'a, T> Iterator for GlyphSpanner<'a, T>
@@ -151,9 +335,34 @@ where
             (range, incompatible_codepoint)
         }
 
+        if let Some((count, runs)) = self.whole_word_span() {
+            let (head, tail) = self.slice.split_at(count);
+            // The span is never empty; if it were, the narrower logic below still runs on the untouched slice.
+            if let (Some(first), Some(last)) = (head.first(), head.last()) {
+                let text: &'a str = &self.text[first.text_range().start..last.text_range().end];
+                let runs = runs.into_iter().map(|run| &head[run]).collect();
+                // Map every glyph of the span in order, as the loop below would.
+                let mut previous_range = None;
+                for glyph in head {
+                    let (range, _) = func(
+                        glyph,
+                        self.context_color,
+                        previous_range.take(),
+                        self.forbid_invalid_codepoints,
+                        self.font_container.borrow_mut(),
+                        self.text,
+                    );
+                    previous_range = Some(range);
+                }
+                self.slice = tail;
+                return Some(GlyphSpan::Spanned { text, runs });
+            }
+        }
+
         let mut use_span = None;
         let mut count = 1;
-        let mut trailing_space = false;
+        // Glyphs after the span: a letter, a space, or both.
+        let mut trailing = 0;
 
         let mut iter = self.slice.iter();
 
@@ -171,6 +380,16 @@ where
         let mut prev_range = first_range.clone();
 
         for next in iter {
+            // An unspanned run stops before a word that the whole-word span covers. This is checked before
+            // the next glyph is mapped, so that only the glyphs the run keeps are mapped here.
+            if use_span == Some(false) && !self.reversed {
+                let word_start = self.word_start(count);
+                if 0 < word_start && word_start < count && self.word_has_latin_cluster(word_start) {
+                    count = word_start;
+                    break;
+                }
+            }
+
             let (next_range, next_incompatible) = func(
                 next,
                 self.context_color,
@@ -207,20 +426,56 @@ where
                 // are part of the same cluster.
                 Some(true) => {
                     if prev_range != next_range {
+                        // A narrow ActualText span around a base and its combining mark can
+                        // look like a word break to positional extractors. Include one adjacent
+                        // standalone letter while keeping its separate drawing operation.
+                        let letter_continues = count == 2
+                            && !self.reversed
+                            && !next_incompatible
+                            && prev_range.end == next_range.start
+                            && self.slice.get(count + 1).is_none_or(|glyph| glyph.text_range() != next_range)
+                            && self.continues_latin_word(0);
+
                         // PDFium can discard a space between two replacement spans. Include a
                         // directly adjacent space before another multi-glyph cluster in this
                         // span's text, while keeping the space's original drawing operation.
-                        if !self.reversed
+                        let space_continues = !letter_continues
+                            && !self.reversed
                             && !next_incompatible
-                            && prev_range.end == next_range.start
-                            && &self.text[next_range.clone()] == " "
-                            && matches!(self.slice.get(count + 1..), Some([first, second, ..])
-                                if first.text_range().start == next_range.end
-                                    && first.text_range() == second.text_range())
-                        {
+                            && self.space_before_cluster(&prev_range, &next_range, count + 1);
+
+                        if letter_continues {
                             prev_range = next_range;
                             count += 1;
-                            trailing_space = true;
+                            trailing += 1;
+
+                            // The letter ends the span, so the space after it would fall between
+                            // two spans and PDFium can drop it there. Include that space too when it
+                            // precedes another multi-glyph cluster. The loop does not reach this glyph
+                            // before the span ends, so map it here as the loop would. An incompatible
+                            // space stays outside the span.
+                            if let Some(space) = self.slice.get(count) {
+                                let space_range = space.text_range();
+                                if self.space_before_cluster(&prev_range, &space_range, count + 1) {
+                                    let (_, space_incompatible) = func(
+                                        space,
+                                        self.context_color,
+                                        Some(prev_range.clone()),
+                                        self.forbid_invalid_codepoints,
+                                        self.font_container.borrow_mut(),
+                                        self.text,
+                                    );
+                                    if !space_incompatible {
+                                        prev_range = space_range;
+                                        count += 1;
+                                        trailing += 1;
+                                    }
+                                }
+                            }
+                        } else if space_continues {
+                            prev_range = next_range;
+                            count += 1;
+                            trailing += 1;
                         }
                         break;
                     }
@@ -271,11 +526,11 @@ where
 
         let fragment = match use_span.unwrap_or(false) {
             true => {
-                let (glyphs, space) = head.split_at(count - usize::from(trailing_space));
+                let (glyphs, tail) = head.split_at(count - trailing);
                 GlyphSpan::Spanned {
-                    glyphs,
                     text: &self.text[first_range.start..prev_range.end],
-                    trailing_space: trailing_space.then_some(space),
+                    // Each trailing glyph keeps its own drawing operation.
+                    runs: std::iter::once(glyphs).chain(tail.chunks(1)).collect(),
                 }
             }
             false => GlyphSpan::Unspanned(head),
