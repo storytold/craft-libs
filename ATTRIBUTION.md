@@ -325,6 +325,17 @@ Sanitization, animation fitting and numeric output policy remain caller-owned.
 
 `crates/dex` extracts Craft Anything `crates/formats/src/dex.rs` and `dex_ops.rs` at `5979f9b13f16dcf1df3c7ae7f8e7735f452866f2` (MIT OR Apache-2.0). Five source-history ports preserve Brandon Thomas, BFlat and Afloat as primary authors. Five regression imports retain BFlat/Afloat authors and exact source revisions. The checked byte-reader/MUTF-8 subset and synthetic DEX fixture come from that app's `bytes.rs` and `testkit/src/android.rs`; deterministic noise/mutations come from its testkit. No application file I/O, APK logic or execution is imported. Shared neutral errors and workspace wiring are subsequent changes; existing per-file strings, member/handler and bytecode payload budgets are retained.
 
+## Codec-neutral video encoder
+
+`TrackEncoder` in `crates/video/src/encode.rs` adapts the encoder dispatch of el-j's EncoderCraft (MIT OR Apache-2.0) at
+`ddd596c131416768b26467965ce510a87450d3e8`, all in `crates/video-codecs/src`:
+[`dispatcher.rs`](https://github.com/el-j/encoderCraft/blob/ddd596c131416768b26467965ce510a87450d3e8/crates/video-codecs/src/dispatcher.rs), the packet type and encoder interface of [`encoder.rs`](https://github.com/el-j/encoderCraft/blob/ddd596c131416768b26467965ce510a87450d3e8/crates/video-codecs/src/encoder.rs),
+the parameters of [`params.rs`](https://github.com/el-j/encoderCraft/blob/ddd596c131416768b26467965ce510a87450d3e8/crates/video-codecs/src/params.rs), and the
+codec wrappers `h264.rs`, `hevc.rs`, `av1.rs`, `vp9.rs`, `mpeg2.rs`, `mpeg4.rs`, `prores.rs`, `dnx.rs`, `apv.rs`, `ffv1.rs` and `mjpeg.rs`.
+The trait objects became one configuration type and an enum over this crate's encoders. VP8 encoding was added here.
+EncoderCraft's notice for this code: "Copyright (c) 2026 ArtCraft Team and the EncoderCraft contributors", licensed MIT OR Apache-2.0,
+the licences of this repository (`LICENSE-MIT`, `LICENSE-APACHE`).
+
 ## EVM bytecode inspection
 
 `crates/evm` extracts Craft Anything `crates/formats/src/evm.rs` at `a31e995858f4312e0f1d59a007112da191ef2d26` (MIT OR Apache-2.0). Eight separate source-history ports preserve Brandon Thomas, Afloat, RRFZ and NetterSilver as primary authors with immutable source references. Synthetic EVM fixtures and deterministic mutation helpers come from the same app source; regression files retain their source provenance. Neutral errors and workspace integration are subsequent changes. No code execution or transaction behavior is imported.
