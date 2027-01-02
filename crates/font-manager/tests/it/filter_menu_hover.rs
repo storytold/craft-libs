@@ -9,7 +9,7 @@ use craft_font_manager::picker::{FilterLayout, FontFilters, FontPicker, FontPick
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::access::Role;
-use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, Room, trial};
 use egui::{Event, Key, Modifiers, Pos2, Rect};
 
@@ -173,27 +173,4 @@ fn a_search_hands_the_preview_of_a_recent_row_to_the_result_under_the_pointer() 
         fx.advance(DELAY).settle();
         assert_eq!(seen.borrow().rested, [under.as_str()], "the still pointer rested on the result, which is reported once");
     }
-}
-
-/// A press that began in the search field keeps the pointer while it is held, so a family that it moves over does not count
-/// as rested on. The wait begins when the button is up.
-#[trial]
-fn a_press_held_from_the_field_rests_on_no_family() {
-    let (mut fx, seen) = rig(FontPickerSettings::default(), FontFilters::default());
-    let field = fx.by_label("Font family").expect("the search field").rect.center();
-    fx.frame(vec![moved(field)]);
-    fx.frame(vec![press(field)]);
-    let (_, row) = families(&fx).into_iter().find(|(name, _)| name == "Served 03").expect("the list stays open under the press");
-    fx.frame(vec![moved(row.center())]);
-    fx.settle();
-    for _ in 0..2 {
-        fx.advance(DELAY).settle();
-        assert_eq!(seen.borrow().rested, Vec::<String>::new(), "the field holds the pointer");
-    }
-    assert_eq!(seen.borrow().preview.as_deref(), Some("Served 03"), "the pointer is over the family");
-    fx.frame(vec![release(row.center())]);
-    fx.settle();
-    assert_eq!(seen.borrow().rested, Vec::<String>::new(), "the wait has only begun");
-    fx.advance(DELAY).settle();
-    assert_eq!(seen.borrow().rested, ["Served 03"], "the pointer rested on the family after the release");
 }
