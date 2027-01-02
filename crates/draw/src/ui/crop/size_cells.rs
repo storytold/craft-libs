@@ -2,7 +2,7 @@
 
 use super::options::{CropLength, FIELD_MAX, LENGTH_MIN, ResolutionUnit, trim_number};
 use super::{CropBarWords, CropDocument, CropSizeFields};
-use craft_behavior::{Applied, EditEvent, IconId, NumberCodec};
+use craft_behavior::{Applied, EditEvent, IconId, NumberCodec, newer_or_start};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{Bind, BodyCx, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::form::Field;
@@ -227,10 +227,15 @@ pub(super) fn show(
             .automatic(true)
             .label_scrub_only()
             .show(ui);
-        let applied = field.edit.apply_to(&mut size.resolution, |text, value| {
+        // The field compares numbers only. A unit that the app sets during the typing stays with the number that it is for.
+        let mut entry = (size.resolution.clone(), unit);
+        let applied = field.edit.apply_to(&mut entry, |(text, _), value| {
             *text = value.filter(|v| *v > 0.0).map_or_else(String::new, |v| trim_number(v.clamp(low, high), limits.resolution_decimals));
         });
-        changed |= applied != Applied::Unchanged;
+        if applied != Applied::Unchanged {
+            (size.resolution, size.resolution_unit) = entry;
+            changed = true;
+        }
         alert = field.out_of_range;
     });
     if alert.is_some() {
@@ -243,18 +248,25 @@ pub(super) fn show(
     ];
     let pick = Select::new(words.resolution_unit.clone(), Bind::given(size.resolution_unit), &unit_entries).show(ui);
     let mut entry = (size.resolution.clone(), size.resolution_unit);
-    let applied = pick.apply_to(&mut entry, |(text, unit), next| {
-        if *next == *unit {
+    let convert = |(text, unit): &mut (String, ResolutionUnit), next: ResolutionUnit| {
+        if next == *unit {
             return;
         }
         // The same resolution in the other unit, as in Photoshop.
         if let Some(v) = resolution_of(text) {
-            let converted = if *next == ResolutionUnit::PixelsPerCentimetre { v / CM_PER_INCH } else { v * CM_PER_INCH };
-            let (low, high) = limits.resolution_bounds(*next);
+            let converted = if next == ResolutionUnit::PixelsPerCentimetre { v / CM_PER_INCH } else { v * CM_PER_INCH };
+            let (low, high) = limits.resolution_bounds(next);
             *text = trim_number(converted.clamp(low, high), limits.resolution_decimals);
         }
-        *unit = *next;
-    });
+        *unit = next;
+    };
+    // A resolution that the app sets while the list is open stays. Escape shows it in the unit from before.
+    let merged = |start: &(String, ResolutionUnit), left: &(String, ResolutionUnit), now: &(String, ResolutionUnit)| {
+        let mut next = now.clone();
+        convert(&mut next, newer_or_start(&start.1, &left.1, &now.1));
+        next
+    };
+    let applied = pick.apply_to_merged(&mut entry, merged, |entry, next| convert(entry, *next));
     if applied != Applied::Unchanged {
         (size.resolution, size.resolution_unit) = entry;
         changed = true;

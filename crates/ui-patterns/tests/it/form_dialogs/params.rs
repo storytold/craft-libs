@@ -3920,6 +3920,63 @@ fn each_kind_of_row_reports_its_cancel() {
     }
 }
 
+/// Escape in one field of a point takes back its coordinate alone: the other one, which the app set during the typing,
+/// stays.
+#[trial]
+fn escape_in_a_coordinate_keeps_the_other_one_that_the_app_set() {
+    let values = Rc::new(RefCell::new(DialogFields::from_pairs([("row", FieldValue::Point([72.0, 72.0]))])));
+    let mut fixture = rows(vec![Param::new("row", "Row", ParamKind::point([50.0, 50.0]))], &values);
+    let held = || values.borrow().get("row").cloned();
+    let fields = fixture.by_role(Role::SPIN_BUTTON).into_iter();
+    let field = fields.clone().find(|part| fixture.tree().name_of(part.node) == Some("Row X")).expect("the field of X");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+    assert_eq!(held(), Some(FieldValue::Point([7.0, 72.0])), "the typed coordinate applies");
+    values.borrow_mut().set("row", FieldValue::Point([7.0, 30.0]));
+    fixture.settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(held(), Some(FieldValue::Point([72.0, 30.0])));
+}
+
+/// An optional number whose check box is turned off in the frame in which Escape ends the typing in its field stays off, and
+/// the edit ends as a cancel.
+#[trial]
+fn an_optional_number_switched_off_as_its_edit_is_canceled_stays_off() {
+    let values = Rc::new(RefCell::new(DialogFields::from_pairs([("row", FieldValue::Number(72.0))])));
+    let control = ParamKind::optional_number(0.0, 100.0, None, 50.0, 0);
+    let (mut fixture, log) = logged_rows(vec![Param::new("row", "Row", control)], &values, false);
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+    let check = fixture.by_role(Role::CHECK_BOX).into_iter().next().expect("the row's check box");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+    assert_eq!(values.borrow().number("row"), Some(7.0), "the typed number applies");
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &check), key_press(Key::Escape, Modifiers::NONE)]).settle();
+    assert_eq!(values.borrow().get("row"), None, "the row has no number");
+    let log = log.borrow();
+    let count = |phase| log.iter().filter(|event| event.phase() == Some(phase)).count();
+    assert_eq!((count(GesturePhase::Begin), count(GesturePhase::Cancel)), (1, 1), "the edit ends: {log:?}");
+}
+
+/// The change rule of a row with a unit menu reads the unit that is picked in the frame in which the number changes.
+#[trial]
+fn the_change_rule_of_a_row_with_units_sees_the_unit_picked_with_the_number() {
+    fn note_unit(fields: &mut DialogFields) {
+        let unit = fields.text("row.unit").unwrap_or("none").to_owned();
+        fields.set("seen", FieldValue::Text(unit));
+    }
+    let units = vec![NumberUnit::new("px", UnitKind::Pixels, "Pixels", 1.0), NumberUnit::new("in", UnitKind::Inches, "Inches", 72.0)];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![Param::number_with_units("row", "Row", 50.0, 1.0, 0, units).on_change(note_unit)], &values);
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+    let menu = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&menu).key(Key::Escape, Modifiers::NONE).settle();
+    assert_ne!(values.borrow().text("row.unit"), Some("in"), "the row starts in pixels");
+    fixture.frame(vec![access_request_on(AccessActionKind::Increment, &field), key_press(Key::ArrowDown, Modifiers::NONE)]).settle();
+    let held = values.borrow();
+    assert_eq!(held.number("row"), Some(51.0), "the step counts in the unit from before the pick");
+    assert_eq!((held.text("row.unit"), held.text("seen")), (Some("in"), Some("in")));
+}
+
 /// A change rule that takes the value of `linked` away, so its row goes back to the default.
 fn clear_linked(fields: &mut DialogFields) {
     fields.remove("linked");

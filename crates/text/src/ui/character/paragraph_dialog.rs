@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 
 use crate::ui::length::{DocUnit, length_field, shown};
-use craft_behavior::{Axis, EditEvent, Metrics, Mixed, NumberCodec, SelectionChange, keyed};
+use craft_behavior::{Axis, EditEvent, Metrics, Mixed, NumberCodec, SelectionChange, keyed, newer_or_start};
 use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
@@ -810,7 +810,10 @@ impl ParagraphDialog {
             Field::new(words.special.clone()).show(ui, |ui, _| Select::new(words.special.clone(), Bind::given(current), &entries).show(ui)).inner;
         if let Some(picked) = picked {
             let mut indent = (self.format.special, self.format.by);
-            picked.apply_to(&mut indent, |(special, by), picked| {
+            type Indent = (Option<SpecialIndent>, Option<f32>);
+            let merged =
+                |start: &Indent, left: &Indent, now: &Indent| (newer_or_start(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1));
+            picked.apply_to_merged(&mut indent, merged, |(special, by), picked| {
                 if *special == Some(*picked) {
                     return;
                 }

@@ -919,7 +919,8 @@ fn top_to_bottom(fixture: &Fixture, texts: &[&str]) -> Vec<String> {
     found.into_iter().map(|painted| painted.text.clone()).collect()
 }
 
-/// A change of the color mode drops the profile of the old mode. Escape in the open Color Mode list puts it back.
+/// A change of the color mode drops the profile of the old mode. Escape in the open Color Mode list puts it back, and keeps
+/// the bit depth that the app set meanwhile.
 #[trial]
 fn escape_in_the_color_mode_list_puts_the_profile_back() {
     let mut start = DocumentOptions::default();
@@ -938,8 +939,12 @@ fn escape_in_the_color_mode_list_puts_the_profile_back() {
     fixture.key(Key::ArrowDown, Modifiers::NONE).idle(10);
     assert_ne!(held.borrow().color_mode, start.color_mode, "the arrow key applies the next mode");
     assert_eq!(held.borrow().profile, None, "the profile of the old mode is dropped");
+    assert_ne!(start.depth, BitDepth::Sixteen);
+    held.borrow_mut().depth = BitDepth::Sixteen;
+    fixture.idle(10);
     fixture.key(Key::Escape, Modifiers::NONE).idle(10);
-    assert_eq!(*held.borrow(), start, "Escape puts the document settings back");
+    start.depth = BitDepth::Sixteen;
+    assert_eq!(*held.borrow(), start, "Escape puts the mode and the profile back");
 }
 
 #[trial]

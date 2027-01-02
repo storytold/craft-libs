@@ -46,7 +46,7 @@ use crate::sections::Section;
 use crate::style::TypeRole;
 use crate::text::{NumberField, NumberPick};
 
-use craft_behavior::{ColumnKey, ColumnWidth, EditEvent, EditedPart, Mixed, PixelSize, Selection, keyed};
+use craft_behavior::{ColumnKey, ColumnWidth, EditEvent, EditedPart, Mixed, PixelSize, Selection, keyed, newer_or_start};
 
 use craft_theme::variant::Tone;
 use egui::{Pos2, Rect, Response, Ui};
@@ -1630,8 +1630,7 @@ impl Pass<'_> {
             let mut part = (options.format.clone(), options.quality, options.lossless);
             let edited = cx.memory::<EditedPart<(String, u8, bool)>>();
             edited.take_in(&part, |start, left, now| {
-                let format = if left.0 == now.0 { &start.0 } else { &now.0 };
-                (format.clone(), if left.1 == now.1 { start.1 } else { now.1 }, if left.2 == now.2 { start.2 } else { now.2 })
+                (newer_or_start(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1), newer_or_start(&start.2, &left.2, &now.2))
             });
             let base = options.clone();
             let wrote = edited.land(&picked.events.clone().map(Some), false, &mut part, |part, at| {

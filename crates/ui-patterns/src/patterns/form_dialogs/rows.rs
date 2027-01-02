@@ -36,7 +36,9 @@ use crate::text::{NumberField, NumberPrecision, PopupSliderPlace, RangeAlert, Se
 
 use crate::value_drag::{AngleDial, PointPicker, SliderScale};
 
-use craft_behavior::{CancelReason, EditEvent, EditEvents, EditedPart, GestureId, GesturePhase, IconId, Mixed, NumberCodec, decimals_for_step};
+use craft_behavior::{
+    CancelReason, EditEvent, EditEvents, EditedPart, GestureId, GesturePhase, IconId, Mixed, NumberCodec, decimals_for_step, newer_or_start,
+};
 use craft_host::PickRequest;
 use craft_keymap::{Chord, Key, Mods};
 
@@ -1581,8 +1583,8 @@ impl<'p> Pass<'p> {
 
     /// Writes `events`, the edit by the component `control`, to the row's value and runs the row's change rule for each
     /// value. A cancel puts back what the row had before the edit (every digit of its number, no value or the mixed
-    /// mark) and the other values that the rule changed since. One of those that something else changed after the rule
-    /// keeps the newer value.
+    /// mark) and the other values that the rule changed since. A value that something else changed in the meantime stays:
+    /// the row's own, a number of its point, grid or color, or one that the rule wrote.
     fn take(&mut self, ui: &Ui, line: &Line<'_>, control: Id, events: &EditEvents<FieldValue>) {
         if events.is_empty() {
             return;
@@ -1596,7 +1598,7 @@ impl<'p> Pass<'p> {
             }
             let mut row = RowValues { key: key.to_owned(), fields: self.work.clone() };
             let mut changed = Vec::new();
-            apply_edit(ui.ctx(), control, &EditEvents::from(event.clone()), &mut row, |row, value| {
+            apply_edit(ui.ctx(), control, &EditEvents::from(event.clone()), &mut row, RowValues::merged, |row, value| {
                 let before = row.fields.get(key).cloned();
                 row.fields.set(key, value.clone());
                 // A cancel puts the linked keys back below, each where nothing else changed it since.
@@ -2141,11 +2143,12 @@ impl<'p> Pass<'p> {
             let shown = field.show(ui);
             self.alert(shown.out_of_range);
             self.unparsed |= shown.edit.unparsed;
-            self.write(ui, line, &shown.edit, |v| v.map(|v| FieldValue::Number(v * factor)));
+            // The row's change rule runs as the number is written, and reads a unit that is picked in the same pass.
             let picked = shown.unit.landed().copied();
             if let Some(unit) = picked.and_then(|kind| choices.list().iter().find(|unit| unit.kind == kind)) {
                 self.work.set(choices.key(), FieldValue::Text(unit.id.clone()));
             }
+            self.write(ui, line, &shown.edit, |v| v.map(|v| FieldValue::Number(v * factor)));
         });
     }
 
@@ -2997,6 +3000,38 @@ struct RowValues {
 impl PartialEq for RowValues {
     fn eq(&self, other: &Self) -> bool {
         slot(&self.fields, &self.key) == slot(&other.fields, &self.key)
+    }
+}
+
+impl RowValues {
+    /// The values `now` with what a cancel puts back in the row: see [`newer_or_start`]. Of a point, a grid or a color
+    /// with opacity, each number comes back on its own.
+    fn merged(start: &Self, left: &Self, now: &Self) -> Self {
+        let held = |values: &Self| slot(&values.fields, &values.key);
+        let (start, left, was) = (held(start), held(left), held(now));
+        let own = match (&start.0, &left.0, &was.0) {
+            (Some(start), Some(left), Some(now)) => (Some(merged_value(start, left, now)), false),
+            _ => newer_or_start(&start, &left, &was),
+        };
+        let mut next = now.clone();
+        put_slot(&mut next.fields, &now.key, &own);
+        next
+    }
+}
+
+/// [`newer_or_start`] for the value of a row, number by number where the row's controls edit its numbers one by one.
+fn merged_value(start: &FieldValue, left: &FieldValue, now: &FieldValue) -> FieldValue {
+    match (start, left, now) {
+        (FieldValue::Point(start), FieldValue::Point(left), FieldValue::Point(now)) => {
+            FieldValue::Point([0, 1].map(|at| newer_or_start(&start[at], &left[at], &now[at])))
+        }
+        (FieldValue::Rgba(start), FieldValue::Rgba(left), FieldValue::Rgba(now)) => {
+            FieldValue::Rgba([0, 1, 2, 3].map(|at| newer_or_start(&start[at], &left[at], &now[at])))
+        }
+        (FieldValue::Grid(start), FieldValue::Grid(left), FieldValue::Grid(now)) if start.len() == now.len() && left.len() == now.len() => {
+            FieldValue::Grid(start.iter().zip(left).zip(now).map(|((start, left), now)| newer_or_start(start, left, now)).collect())
+        }
+        _ => newer_or_start(start, left, now),
     }
 }
 

@@ -7,7 +7,7 @@ use craft_ui::patterns::form_dialogs::{HostedPdfExport, PdfExportAnswer, PdfExpo
 use craft_ui::patterns::presets::PresetError;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Context, Modifiers, Rect, Vec2};
+use egui::{Context, Key, Modifiers, Rect, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -57,6 +57,36 @@ fn listed(host: &DialogHost, id: DialogId, field: &str) -> Value {
 /// Writes `value` to `field` of the open dialog `id`.
 fn write_field(host: &mut DialogHost, ctx: &Context, id: DialogId, field: &str, value: Value) -> Result<(), String> {
     host.set_json_field(ctx, id, field, value)
+}
+
+/// Escape in the open Standard or Compatibility list puts back every setting that the pick replaced, and keeps the trim
+/// marks that the app turned off meanwhile.
+#[trial]
+fn escape_in_a_list_of_the_pdf_dialog_keeps_what_the_app_set() {
+    // An arrow key applies PDF/X-1a, which allows neither tags nor layers, and a version before 1.4 has no tags.
+    for (name, version) in [("Standard", Compatibility::Pdf15), ("Compatibility", Compatibility::Pdf14)] {
+        let mut settings = PdfSettings { compatibility: version, tagged: true, create_layers: version == Compatibility::Pdf15, ..mine().settings };
+        settings.preserve_editing = true;
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let id = host.borrow_mut().open(HostedPdfExport::new("VectorCraft", settings));
+        fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+        let fields = ["standard", "compatibility", "tagged", "createLayers", "preserveEditing"];
+        let held = || fields.map(|field| listed(&host.borrow(), id, field));
+        let start = held();
+        assert!(!start.contains(&Value::Null), "the dialog lists the settings: {start:?}");
+        let lists = fixture.by_role(Role::COMBO_BOX);
+        let list = lists.into_iter().find(|list| fixture.tree().name_of(list.node).is_some_and(|label| label.starts_with(name)));
+        fixture.click(&list.unwrap_or_else(|| panic!("the {name} list"))).settle();
+        fixture.key(if name == "Standard" { Key::ArrowDown } else { Key::ArrowUp }, Modifiers::NONE).settle();
+        assert_ne!(held(), start, "{name}: the arrow key applies another entry");
+        write_field(&mut host.borrow_mut(), fixture.ctx(), id, "marks.trim", json!(false)).expect("the dialog takes the marks");
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(held(), start, "{name}: Escape puts back what the list replaced");
+        assert_eq!(listed(&host.borrow(), id, "marks.trim"), json!(false), "{name}: the marks of the app stay");
+    }
 }
 
 #[trial]

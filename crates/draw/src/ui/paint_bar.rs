@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft_behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, Value};
+use craft_behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, Value, newer_or_start};
 use craft_theme::Srgba;
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::choice::{Checkbox, Swatch, SwatchFill, SwatchImage};
@@ -873,7 +873,15 @@ impl<M: Value> Pass<'_, M> {
             .inner;
         if let Some(pick) = pick {
             let mut next = self.values.mixer.clone();
-            pick.apply_to(&mut next, |mixer, index| {
+            // Escape puts back what a combination sets, and keeps each value that the app changed in the meantime.
+            let merged = |start: &MixerValues, left: &MixerValues, now: &MixerValues| MixerValues {
+                combination: newer_or_start(&start.combination, &left.combination, &now.combination),
+                wet: newer_or_start(&start.wet, &left.wet, &now.wet),
+                load: newer_or_start(&start.load, &left.load, &now.load),
+                mix: newer_or_start(&start.mix, &left.mix, &now.mix),
+                ..now.clone()
+            };
+            pick.apply_to_merged(&mut next, merged, |mixer, index| {
                 mixer.combination = *index;
                 if let Some(Some((wet, load, mix))) = MIXER_COMBINATIONS.get(*index) {
                     (mixer.wet, mixer.load, mixer.mix) = (*wet, *load, *mix);

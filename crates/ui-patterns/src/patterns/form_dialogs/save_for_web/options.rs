@@ -33,7 +33,7 @@ use crate::sections::Section;
 use crate::style::TypeRole;
 use crate::text::{NumberField, TextField};
 
-use craft_behavior::{CancelReason, EditEvent, EditEvents, EditedPart, IconId, NumberCodec, PixelSize, Selection};
+use craft_behavior::{CancelReason, EditEvent, EditEvents, EditedPart, IconId, NumberCodec, PixelSize, Selection, newer_or_start};
 use craft_theme::{Rgba, Srgba};
 
 use egui::Ui;
@@ -609,21 +609,42 @@ struct HeldPreset {
     before: Option<String>,
     /// The preset that the list's last entry left as the picked one; `None` while the list has applied no entry.
     left: Option<Option<String>>,
+    /// What decides the generated palette, as the list's last entry left it.
+    palette: Option<Palette>,
 }
 
+/// What [`SaveForWebOptions::reduction`] gives.
+type Palette = (WebFormat, ColorTable, u16, bool);
+
 impl HeldPreset {
-    /// Follows a pass's `events` of the list. `applied` is the preset that the list applied in the pass, and `picked` the
-    /// picked preset before it. Returns the preset to pick again when a cancel puts the settings from before back.
-    fn follow<T>(&mut self, events: &EditEvents<T>, applied: Option<&String>, picked: Option<&String>, presets: &[WebPreset]) -> Option<String> {
+    /// Takes in `options`, the settings before the pass's events of the list. A color table or a count of colors that the
+    /// app set while the list is open stays, so the table of the preset is not picked again.
+    fn take_in(&mut self, options: &SaveForWebOptions) {
+        if self.palette.is_some_and(|palette| palette != options.reduction()) {
+            *self = HeldPreset::default();
+        }
+    }
+
+    /// Follows a pass's `events` of the list, which left the settings `options`. `applied` is the preset that the list
+    /// applied in the pass, `picked` the picked preset before it, given with the `presets`. Returns the preset to pick
+    /// again when a cancel puts the settings from before back.
+    fn follow<T>(
+        &mut self,
+        events: &EditEvents<T>,
+        options: &SaveForWebOptions,
+        applied: Option<&String>,
+        (picked, presets): (Option<&String>, &[WebPreset]),
+    ) -> Option<String> {
         if events.began() {
-            *self = HeldPreset { before: picked.cloned(), left: None };
+            *self = HeldPreset { before: picked.cloned(), left: None, palette: None };
         }
         if events.value().is_some() {
             self.left = Some(applied.cloned());
+            self.palette = Some(options.reduction());
             return None;
         }
         events.landed()?;
-        let HeldPreset { before, left } = std::mem::take(self);
+        let HeldPreset { before, left, .. } = std::mem::take(self);
         // A preset that the app picked while the list was open stays.
         let replaced = before.as_ref() != picked && left.is_some_and(|left| left.as_ref() == picked);
         before.filter(|name| replaced && presets.iter().any(|preset| preset.name == *name))
@@ -652,12 +673,13 @@ fn format_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
         let edit = cx.memory::<FormatEdit>();
         // Escape keeps each setting that the app changed while the list was open.
         edit.options.take_in(options, SaveForWebOptions::merged);
+        edit.preset.take_in(options);
         let applied = RefCell::new(None);
         edit.options.land(&picked.events.clone().map(Some), false, options, |options, format| {
             applied.replace(switch_format(options, kit.presets, format));
         });
         let applied = applied.into_inner().filter(|_| picked.value().is_some());
-        let again = edit.preset.follow(&picked.events, applied.as_ref(), live.picked_preset.as_ref(), kit.presets);
+        let again = edit.preset.follow(&picked.events, options, applied.as_ref(), (live.picked_preset.as_ref(), kit.presets));
         if let Some(name) = again.or(applied) {
             asked.picked_preset = Some(name);
         }
@@ -872,11 +894,12 @@ fn color_table_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
         let picked = select.show(ui);
         let edit = cx.memory::<TableEdit>();
         let mut table = (options.color_table, options.auto_colors);
-        edit.table.take_in(&table, |start, left, now| (if left.0 == now.0 { start.0 } else { now.0 }, if left.1 == now.1 { start.1 } else { now.1 }));
+        edit.table.take_in(&table, newer_or_start);
+        edit.preset.take_in(options);
         if edit.table.land(&picked.events.clone().map(Some), false, &mut table, |table, pick| *table = SaveForWebOptions::table_pick(pick)) {
             (options.color_table, options.auto_colors) = table;
         }
-        if let Some(name) = edit.preset.follow(&picked.events, None, live.picked_preset.as_ref(), kit.presets) {
+        if let Some(name) = edit.preset.follow(&picked.events, options, None, (live.picked_preset.as_ref(), kit.presets)) {
             asked.picked_preset = Some(name);
         }
     });

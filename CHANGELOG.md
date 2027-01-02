@@ -4,7 +4,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-text, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: Escape in an open list puts back the value from before
+### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-text, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: Escape in an open list puts back the value from before
 
 - Escape in the open list of a choice or blend row of `ParamRows`, and in a text row, puts back the value from before the
   edit. Before, the row kept the value that the arrow keys reached. What the change rule of the row set comes back too.
@@ -12,8 +12,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the contour editor, Save Images and the crop bar, the format and color table of Save for Web, the standard and version
   of Save PDF, the color mode of New Document, the paper of Page Setup and the lists of the Paragraph dialog.
 - `EditResponse::apply_to` and `apply_edit` write an edit to a state that the component shows in another form, and a
-  cancel puts the state back as it was when the edit began. `EditResponse::landed` gives the value to store after the
-  pass.
+  cancel puts the state back as it was when the edit began. When the app changed the state during the edit, the cancel
+  keeps the state of the app. `EditResponse::apply_to_merged` does the same for a state of several values that the app can
+  change one by one, and `newer_or_start` gives the value to put back for each. `EditResponse::landed` gives the value to
+  store after the pass.
 - Escape in the width, height and resolution of the crop bar, and in the lengths of New Guide Layout, puts back the stored
   value with its unit. Before, the typed number stayed in the crop bar, and a percentage of a guide layout became a
   length in the ruler unit.
@@ -24,8 +26,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   uses `event_fields` instead.
 - In the Tabs dialog, a cleared position stays cleared when a typed number only passes it. Before, the first digits of a
   longer number could set it again.
-- The crop bar, free transform, the pins of Puppet Warp and the Columns dialog keep a change that the app makes during an
-  edit. Before, the end of the edit put back the values from before the change.
+- The crop bar, free transform, the pins of Puppet Warp, the Columns dialog and the lists above keep a change that the app
+  makes during an edit, also of a value that the edited control does not show. Before, the end of the edit put back the
+  values from before the change.
 
 ### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-print, craft-review, craft-table, craft-text, craft-timeline, craft-ui-canvas, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: a number field left empty keeps its value
 

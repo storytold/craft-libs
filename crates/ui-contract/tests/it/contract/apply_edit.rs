@@ -1,6 +1,6 @@
 //! An edit that writes a state the component shows in another form: what each value sets, and what a cancel puts back.
 
-use craft_behavior::{Applied, CancelReason, EditEvent, EditEvents, GestureId, Mixed};
+use craft_behavior::{Applied, CancelReason, EditEvent, EditEvents, GestureId, Mixed, newer_or_start};
 use craft_ui::contract::{EditResponse, apply_edit};
 use craft_ui::testing::{Fixture, trial};
 use egui::Id;
@@ -58,9 +58,12 @@ fn the_landed_value_of_a_pass_follows_its_last_cancel() {
     }
 }
 
+/// What a cancel puts back of a state from before the edit, the state that the edit left and the current one.
+type Merged = fn(&State, &State, &State) -> State;
+
 /// Runs `passes` over [`START`], one in a frame with an idle frame after each. Returns the state they leave and what the
 /// last of them reported.
-fn run(passes: Vec<Pass>) -> (State, Applied) {
+fn run(passes: Vec<Pass>, merged: Merged) -> (State, Applied) {
     let state = Rc::new(RefCell::new((START, Applied::Unchanged)));
     let queued = Rc::new(RefCell::new(None::<Pass>));
     let (shown, next) = (state.clone(), queued.clone());
@@ -72,7 +75,7 @@ fn run(passes: Vec<Pass>) -> (State, Applied) {
             *state = set;
         }
         let events: EditEvents<u32> = events.into_iter().collect();
-        *applied = apply_edit(ui.ctx(), Id::unique("name"), &events, state, |state, name| *state = (*name, name * 10));
+        *applied = apply_edit(ui.ctx(), Id::unique("name"), &events, state, merged, |state, name| *state = (*name, name * 10));
     });
     for pass in passes {
         *queued.borrow_mut() = Some(pass);
@@ -107,13 +110,19 @@ fn a_cancel_puts_back_the_whole_state_from_before_the_edit() {
         (
             "the app changes the state and Escape has the value from before",
             vec![(None, vec![begin(1, 1), update(2)]), (Some((5, 5)), vec![escape()])],
-            (1, 10),
-            Applied::Restored,
+            (5, 5),
+            Applied::Unchanged,
+        ),
+        (
+            "the app changes the size alone and Escape has the value from before",
+            vec![(None, vec![begin(1, 1), update(2)]), (Some((2, 5)), vec![escape()])],
+            (2, 5),
+            Applied::Unchanged,
         ),
         (
             "the app changes the state between two updates",
             vec![(None, vec![begin(1, 1), update(2)]), (Some((5, 5)), vec![update(3)]), (None, vec![escape()])],
-            (1, 10),
+            (5, 5),
             Applied::Restored,
         ),
         (
@@ -158,6 +167,27 @@ fn a_cancel_puts_back_the_whole_state_from_before_the_edit() {
         ),
     ];
     for (case, passes, state, applied) in cases {
-        assert_eq!(run(passes), (state, applied), "{case}");
+        assert_eq!(run(passes, newer_or_start), (state, applied), "{case}");
+    }
+}
+
+/// With a state whose values come back on their own, a cancel keeps the value that the app changed and puts the other one
+/// back.
+#[trial]
+fn a_cancel_keeps_the_value_that_the_app_changed_and_puts_the_other_back() {
+    let each: Merged = |start, left, now| (newer_or_start(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1));
+    let escape = || cancel(CancelReason::Escape, Some(Mixed::Same(1)));
+    let cases: Vec<(&str, Vec<Pass>, State)> = vec![
+        ("no change by the app", vec![(None, vec![begin(1, 1), update(2)]), (None, vec![escape()])], START),
+        ("the size", vec![(None, vec![begin(1, 1), update(2)]), (Some((2, 5)), vec![escape()])], (1, 5)),
+        (
+            "the size before another update",
+            vec![(None, vec![begin(1, 1), update(2)]), (Some((2, 5)), vec![update(3)]), (None, vec![escape()])],
+            (1, 5),
+        ),
+        ("the name", vec![(None, vec![begin(1, 1), update(2)]), (Some((5, 20)), vec![escape()])], (5, 7)),
+    ];
+    for (case, passes, state) in cases {
+        assert_eq!(run(passes, each), (state, Applied::Restored), "{case}");
     }
 }

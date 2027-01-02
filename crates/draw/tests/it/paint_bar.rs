@@ -704,6 +704,27 @@ fn the_other_bars_percent_fields_keep_their_ranges_and_carry_no_mixer_tooltip() 
     }
 }
 
+/// Escape in the open combinations list puts back the combination, Wet and Mix, and keeps the Load that the app set
+/// meanwhile.
+#[trial]
+fn a_load_that_the_app_sets_while_the_combinations_are_open_stays() {
+    let (mut fixture, host) = harness(PaintTool::MixerBrush, EraserMode::Brush, |v| (v.mixer.wet, v.mixer.load, v.mixer.mix) = (0.71, 0.72, 0.73));
+    let start = host.borrow().values.mixer.clone();
+    let lists = fixture.by_role(Role::COMBO_BOX);
+    let list = lists.into_iter().find(|list| fixture.tree().name_of(list.node).is_some_and(|name| name.starts_with("Useful mixer")));
+    let list = fixture.visible(&list.expect("the combinations list")).expect("the list is on screen");
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let picked = host.borrow().values.mixer.clone();
+    assert_eq!(Some(Some((picked.wet, picked.load, picked.mix))), MIXER_COMBINATIONS.get(picked.combination).copied(), "the entry applies");
+    host.borrow_mut().values.mixer.load = 0.33;
+    fixture.settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let mut left = start;
+    left.load = 0.33;
+    assert_eq!(host.borrow().values.mixer, left);
+}
+
 /// A host that stored 0 in Load or Flow keeps seeing that 0 until it stores something else: the bar holds what the
 /// user types and steps, it does not rewrite the values it was given. Guard test, passes before and after.
 #[trial]

@@ -3,6 +3,7 @@
 use super::bar_words::CropBarWords;
 use super::options::{CROP_RATIOS, CROP_SIZES, CropPresetChoice, CropRatio, CropSizeFields};
 use super::{CropDocument, CropRatioChange, CropSettings, CropUserPreset};
+use craft_behavior::newer_or_start;
 use craft_ui::contract::{Bind, Entry, NoValue, Outcome, Show as _};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Units};
@@ -66,6 +67,9 @@ fn size_name(words: &CropBarWords, index: usize, units: &Units) -> String {
     settings.preset_name(words, units).unwrap_or_default()
 }
 
+/// What an entry of the list sets: the ratio, the ratio fields and the size.
+type Parts = (CropRatio, [f64; 2], CropSizeFields);
+
 impl<'a> CropPresetList<'a> {
     /// The list editing `settings` over `document`.
     pub fn new(settings: &'a mut CropSettings, document: &'a CropDocument) -> Self {
@@ -110,9 +114,14 @@ impl<'a> CropPresetList<'a> {
         let choice = pick.value().copied();
         // The list sets the ratio, the ratio fields and the size, so the edit keeps only these for Escape. They come from
         // the stored settings, which are not empty while Selection is chosen.
-        let parts = |settings: &CropSettings| (settings.ratio, settings.ratio_fields, settings.size.clone());
+        let parts = |settings: &CropSettings| -> Parts { (settings.ratio, settings.ratio_fields, settings.size.clone()) };
         let mut next = parts(&stored);
-        let applied = pick.apply_to(&mut next, |next, choice| {
+        // The ratio and its fields belong together. Escape keeps them or the size when the app set them in the meantime.
+        let merged = |start: &Parts, left: &Parts, now: &Parts| {
+            let (ratio, fields) = newer_or_start(&(start.0, start.1), &(left.0, left.1), &(now.0, now.1));
+            (ratio, fields, newer_or_start(&start.2, &left.2, &now.2))
+        };
+        let applied = pick.apply_to_merged(&mut next, merged, |next, choice| {
             if !matches!(choice, CropPresetChoice::NewPreset | CropPresetChoice::DeletePreset) {
                 let mut chosen = stored.clone();
                 (chosen.ratio, chosen.ratio_fields, chosen.size) = next.clone();

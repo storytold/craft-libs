@@ -6,7 +6,7 @@
 //! format the app has no writer for is listed but disabled, with the reason, and the JPEG metadata choices, which the
 //! app does not write yet, show disabled with a note.
 
-use craft_behavior::{Applied, IconId};
+use craft_behavior::{Applied, IconId, newer_or_start};
 use craft_theme::TypeRole;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
@@ -449,7 +449,22 @@ fn preset_row(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, w
         format_entry(SavePreset::SaveAsJpeg, &words.save_as_jpeg, SaveFormat::Jpeg),
     ];
     let picked = Select::new(words.preset.clone(), Bind::given(Pick::Preset(draft.preset)), &entries).id_salt("preset").show(ui);
-    let applied = picked.apply_to(draft, |draft, pick| {
+    // Escape puts back what a preset sets, and keeps each value that the app changed in the meantime. Such a value can make
+    // the options the user's own.
+    let merged = |start: &SaveImagesOptions, left: &SaveImagesOptions, now: &SaveImagesOptions| {
+        let mut next = SaveImagesOptions {
+            preset: newer_or_start(&start.preset, &left.preset, &now.preset),
+            format: newer_or_start(&start.format, &left.format, &now.format),
+            quality: newer_or_start(&start.quality, &left.quality, &now.quality),
+            depth: newer_or_start(&start.depth, &left.depth, &now.depth),
+            ..now.clone()
+        };
+        if next.clone().with_preset(next.preset) != next {
+            next.preset = SavePreset::Custom;
+        }
+        next
+    };
+    let applied = picked.apply_to_merged(draft, merged, |draft, pick| {
         if let Pick::Preset(preset) = pick {
             *draft = draft.clone().with_preset(*preset);
         }

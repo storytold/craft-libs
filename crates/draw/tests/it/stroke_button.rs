@@ -16,14 +16,14 @@ struct Host {
     open: bool,
 }
 
-/// A button over the host's style and open flag, its popover open.
+/// The button of an open path, which takes caps, over the host's style and open flag, its popover open.
 fn opened() -> (Fixture, Rc<RefCell<Host>>) {
     let host = Rc::new(RefCell::new(Host { style: StrokeStyle::default(), open: false }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut host = shown.borrow_mut();
         let Host { style, open } = &mut *host;
-        let _ = StrokeButton::new("Stroke Options", Bind::bound(style), Bind::bound(open)).show(ui);
+        let _ = StrokeButton::new("Stroke Options", Bind::bound(style), Bind::bound(open)).closed(false).show(ui);
     });
     fixture.settle();
     host.borrow_mut().open = true;

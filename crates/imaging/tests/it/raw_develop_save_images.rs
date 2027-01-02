@@ -6,6 +6,7 @@ use craft_imaging::save_images::{ExtensionCase, NameCase, NameInput, NamePart, S
 use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawFilmItem, RawTarget, SaveProgress};
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::trial;
+use egui::{Key, Modifiers};
 use serde_json::json;
 
 use super::raw_develop_sync::{Harness, NAMES, open_with, settings};
@@ -120,6 +121,25 @@ fn save_as_jpeg_saves_at_once_and_the_window_is_the_users_own_after_an_edit() {
     harness.set("saveOptions", json!({"quality": 5.0})).expect("a whole number written with a zero fraction");
     assert_eq!(harness.fields()["saveImages"]["options"]["quality"], 5);
     assert!(harness.set("saveOptions", json!({"quality": 5.5})).is_err(), "a fraction is refused");
+}
+
+/// Escape in the open Preset list puts back the format, the quality and the depth that the preset replaced, and keeps the
+/// first number that the app set meanwhile.
+#[trial]
+fn a_number_that_the_app_sets_while_the_preset_list_is_open_stays() {
+    let mut harness = Harness::new(open());
+    harness.set("saveImages", json!(true)).expect("the window opens");
+    harness.set("saveOptions", json!({"format": "tiff", "depth": "bits16", "quality": 4})).expect("the window takes the options");
+    let options = |harness: &Harness| harness.fields()["saveImages"]["options"].clone();
+    let mut start = options(&harness);
+    assert_eq!(start["preset"], "custom");
+    harness.click(Role::COMBO_BOX, "Preset");
+    harness.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(options(&harness)["preset"], "saveAsJpeg", "the arrow key applies the preset");
+    harness.set("saveOptions", json!({"begin": 9})).expect("the window takes the first number");
+    harness.fixture.key(Key::Escape, Modifiers::NONE).settle();
+    start["begin"] = json!(9);
+    assert_eq!(options(&harness), start);
 }
 
 #[trial]

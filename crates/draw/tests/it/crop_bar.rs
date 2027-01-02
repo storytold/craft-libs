@@ -4,7 +4,7 @@ use craft_behavior::geometry::CropBox;
 use craft_behavior::kurbo::{Rect, Size};
 use craft_draw::ui::crop::{
     CropBar, CropDocKey, CropDocument, CropLength, CropPresetChoice, CropPresetList, CropRatio, CropSettings, CropSizeFields, CropTool, RATIO_MAX,
-    RATIO_MIN,
+    RATIO_MIN, ResolutionUnit,
 };
 use craft_host::{AppInfo, Host as AppHost};
 use craft_ui::bars::{Bar, BarKind};
@@ -194,6 +194,64 @@ fn a_length_that_the_app_sets_in_another_unit_during_the_typing_stays() {
 }
 
 /// The bar over `settings`, under the `locale`'s number format, collecting the range and the invalid-entry reports.
+/// A value that the app sets beside the one that an edit shows stays after Escape, which takes back the edit alone: the other
+/// side of a typed ratio, the unit of a typed resolution, the resolution under an open unit list and the size under an open
+/// preset list.
+#[trial]
+fn a_value_that_the_app_sets_beside_the_edited_one_stays() {
+    /// What begins the edit: text typed into a field, or a list's next entry.
+    enum Edit {
+        Typed(&'static str, &'static str),
+        Next(&'static str),
+    }
+    let sized = |resolution: &str, unit| {
+        let size = CropSizeFields { resolution: resolution.to_owned(), resolution_unit: unit, ..CropSizeFields::default() };
+        CropSettings { ratio: CropRatio::Size, ratio_fields: [3.0, 7.0], size, ..CropSettings::default() }
+    };
+    let (inch, centimetre) = (ResolutionUnit::PixelsPerInch, ResolutionUnit::PixelsPerCentimetre);
+    let resolution: fn(&mut CropSettings) = |settings| settings.size.resolution = "50".to_owned();
+    let cases: [(&str, CropSettings, Edit, fn(&mut CropSettings), CropSettings); 4] = [
+        (
+            "the height of a ratio whose width is typed",
+            CropSettings::default(),
+            Edit::Typed("Width", "3"),
+            |settings| settings.set_ratio_field(1, 5.0),
+            CropSettings { ratio_fields: [0.0, 5.0], ..CropSettings::default() },
+        ),
+        (
+            "the unit of a typed resolution",
+            sized("300", inch),
+            Edit::Typed("Resolution", "150"),
+            |settings| settings.size.resolution_unit = ResolutionUnit::PixelsPerCentimetre,
+            sized("150", centimetre),
+        ),
+        // 50 pixels per centimetre are 127 pixels per inch.
+        ("the resolution under the open unit list", sized("300", inch), Edit::Next("Resolution unit"), resolution, sized("127", inch)),
+        ("the size under the open preset list", sized("300", inch), Edit::Next(""), resolution, sized("50", inch)),
+    ];
+    for (case, start, edit, app, left) in cases {
+        let (mut fixture, host) = strict_bar(start.clone(), "en");
+        match edit {
+            Edit::Typed(label, text) => {
+                let field = fixture.by_label(label).unwrap_or_else(|| panic!("{case}: the {label} field"));
+                fixture.click(&field).settle();
+                fixture.key(Key::A, Modifiers::COMMAND).type_text(text).settle();
+            }
+            Edit::Next(label) => {
+                let lists = fixture.by_role(Role::COMBO_BOX);
+                let list = lists.into_iter().find(|list| fixture.tree().name_of(list.node).is_some_and(|name| name.starts_with(label)));
+                fixture.click(&list.unwrap_or_else(|| panic!("{case}: the list"))).settle();
+                fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+            }
+        }
+        assert_ne!(host.borrow().settings, start, "{case}: the edit applies");
+        app(&mut host.borrow_mut().settings);
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(host.borrow().settings, left, "{case}");
+    }
+}
+
 struct Strict {
     settings: CropSettings,
     out_of_range: Vec<RangeAlert>,

@@ -7,7 +7,7 @@ use super::preset_list::CropPresetList;
 use super::session::CropDocument;
 use super::size_cells::{self, SizeLimits};
 use craft_behavior::quantity::is_unit_spelling;
-use craft_behavior::{EditEvent, EditEvents, IconId, NumberCodec};
+use craft_behavior::{EditEvent, EditEvents, IconId, NumberCodec, newer_or_start};
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
@@ -330,10 +330,62 @@ struct Report {
     invalid_entry: Option<craft_ui::text::RangeAlert>,
 }
 
-/// The ratio, its fields and the size when a scrub of a ratio field began, for Escape, and whether it began over the
-/// Selection entry (the settings the bar was given then were the stored ones, which the bar had emptied).
+/// The running edit of a ratio field, for Escape.
 #[derive(Clone, Default)]
-struct RatioStart(Option<(CropRatio, [f64; 2], CropSizeFields, bool)>);
+struct RatioStart(Option<RatioEdit>);
+
+/// The ratio, its fields and the size.
+type RatioParts = (CropRatio, [f64; 2], CropSizeFields);
+
+#[derive(Clone)]
+struct RatioEdit {
+    /// What Escape puts back.
+    start: RatioParts,
+    /// What the last pass left.
+    left: RatioParts,
+    /// Whether the edit began over the Selection entry (the settings the bar was given then were the stored ones, which
+    /// the bar had emptied). False once the app set some of the parts.
+    from_selection: bool,
+}
+
+/// The ratio, the ratio fields and the size of `settings`.
+fn ratio_parts(settings: &CropSettings) -> RatioParts {
+    (settings.ratio, settings.ratio_fields, settings.size.clone())
+}
+
+/// The two sides of a ratio that the fields set; `None` for a ratio with a name and for a size.
+fn typed_sides((ratio, fields, _): &RatioParts) -> Option<[f64; 2]> {
+    match ratio {
+        CropRatio::Sides { width, height } => Some([*width, *height]),
+        CropRatio::Free => Some(*fields),
+        _ => None,
+    }
+}
+
+impl RatioEdit {
+    /// Takes in a side of the ratio, a ratio or a size that the app set since the last pass, so Escape keeps it.
+    fn take_in(&mut self, settings: &CropSettings) {
+        let now = ratio_parts(settings);
+        if now == self.left {
+            return;
+        }
+        let (start, left) = (&self.start, &self.left);
+        let (ratio, fields) = match [start, left, &now].map(typed_sides) {
+            // Each typed side comes back on its own.
+            [Some(start), Some(left), Some(now_sides)] if (now.0, now.1) != (self.left.0, self.left.1) => {
+                let mut sides = CropSettings { ratio: CropRatio::Free, ratio_fields: start, ..CropSettings::default() };
+                for side in [0, 1] {
+                    sides.set_ratio_field(side, newer_or_start(&start[side], &left[side], &now_sides[side]));
+                }
+                (sides.ratio, sides.ratio_fields)
+            }
+            _ => newer_or_start(&(start.0, start.1), &(left.0, left.1), &(now.0, now.1)),
+        };
+        self.start = (ratio, fields, newer_or_start(&start.2, &left.2, &now.2));
+        self.left = now;
+        self.from_selection = false;
+    }
+}
 
 /// The two ratio fields with the swap button between them.
 #[expect(clippy::too_many_arguments, reason = "the bar's inputs")]
@@ -349,6 +401,9 @@ fn ratio_fields(
     units: &Units,
     report: &mut Report,
 ) {
+    if let Some(edit) = &mut cx.memory::<RatioStart>().0 {
+        edit.take_in(settings);
+    }
     let shown = settings.shown_ratio_fields(document);
     let mut changed = false;
     let mut editing = false;
@@ -359,6 +414,10 @@ fn ratio_fields(
     let original = settings.ratio == CropRatio::Original;
     let swap = IconButton::new(IconId::new("swap_horizontal")).label(words.swap.clone()).enabled(has_document || !original).show(ui);
     ratio_field(ui, cx, 1, &words.height, shown, settings, start, units, (&mut changed, &mut editing, &mut cancelled), (&mut alert, &mut invalid));
+    // A swap during an edit is a change by another control, which Escape keeps.
+    if let Some(edit) = &mut cx.memory::<RatioStart>().0 {
+        edit.left = ratio_parts(settings);
+    }
     let swapped = clicked(&swap);
     if swapped {
         if original {
@@ -443,7 +502,8 @@ fn ratio_field(
             EditEvent::Begin { .. } => {
                 // Over the Selection entry the bar has emptied the settings: Escape brings back the stored ones.
                 let origin = if selection_chosen { stored } else { &*settings };
-                cx.memory::<RatioStart>().0 = Some((origin.ratio, origin.ratio_fields, origin.size.clone(), selection_chosen));
+                let start = ratio_parts(origin);
+                cx.memory::<RatioStart>().0 = Some(RatioEdit { left: start.clone(), start, from_selection: selection_chosen });
                 *editing = true;
             }
             EditEvent::Update { value, .. } => {
@@ -457,12 +517,10 @@ fn ratio_field(
             EditEvent::Set { after: value, .. } => *changed |= apply(settings, value),
             EditEvent::Cancel { before, .. } => {
                 // Without a value from before the edit, the app changed the ratio and its settings stay.
-                if let Some((ratio, fields, size, from_selection)) = cx.memory::<RatioStart>().0.take().filter(|_| before.is_some()) {
-                    settings.ratio = ratio;
-                    settings.ratio_fields = fields;
-                    settings.size = size;
+                if let Some(edit) = cx.memory::<RatioStart>().0.take().filter(|_| before.is_some()) {
+                    (settings.ratio, settings.ratio_fields, settings.size) = edit.start;
                     *changed = true;
-                    *cancelled |= from_selection;
+                    *cancelled |= edit.from_selection;
                 }
             }
             _ => {}

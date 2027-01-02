@@ -9,7 +9,7 @@ use crate::patterns::form_dialogs::{LinkedSize, Resample};
 use crate::runtime::env::Label;
 use crate::runtime::env::UnitKind;
 use crate::runtime::memory::SaveKey;
-use craft_behavior::{PixelSize, Selection, SelectionChange, SelectionModel};
+use craft_behavior::{PixelSize, Selection, SelectionChange, SelectionModel, newer_or_start as kept};
 use egui::Context;
 use egui::load::SizedTexture;
 use serde::{Deserialize, Serialize};
@@ -815,18 +815,18 @@ impl SaveForWebOptions {
     }
 
     /// `start` with each setting that differs between `left`, the settings that an edit left, and `now`: what a cancel of
-    /// the edit puts back when something else changed the settings since.
+    /// the edit puts back when something else changed the settings since. The color table and its automatic count are one
+    /// setting.
     pub(super) fn merged(start: &Self, left: &Self, now: &Self) -> Self {
-        fn kept<T: Clone + PartialEq>(start: &T, left: &T, now: &T) -> T {
-            if now == left { start.clone() } else { now.clone() }
-        }
+        let table = |options: &Self| (options.color_table, options.auto_colors);
+        let (color_table, auto_colors) = kept(&table(start), &table(left), &table(now));
         SaveForWebOptions {
             format: kept(&start.format, &left.format, &now.format),
             quality: kept(&start.quality, &left.quality, &now.quality),
             blur: kept(&start.blur, &left.blur, &now.blur),
-            color_table: kept(&start.color_table, &left.color_table, &now.color_table),
+            color_table,
             colors: kept(&start.colors, &left.colors, &now.colors),
-            auto_colors: kept(&start.auto_colors, &left.auto_colors, &now.auto_colors),
+            auto_colors,
             dither: kept(&start.dither, &left.dither, &now.dither),
             dither_amount: kept(&start.dither_amount, &left.dither_amount, &now.dither_amount),
             transparency: kept(&start.transparency, &left.transparency, &now.transparency),

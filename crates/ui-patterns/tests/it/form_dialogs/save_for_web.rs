@@ -2653,6 +2653,79 @@ fn escape_in_the_format_list_puts_the_settings_back() {
     assert_eq!(current(&host), start, "Escape puts the settings back");
 }
 
+/// The combo box whose name starts with `name`.
+fn list_named(fixture: &Fixture, name: &str) -> craft_ui::testing::Target {
+    let lists = fixture.by_role(Role::COMBO_BOX).into_iter();
+    let mut named = lists.filter(|list| fixture.tree().name_of(list.node).is_some_and(|label| label.starts_with(name)));
+    named.next().unwrap_or_else(|| panic!("the {name} list"))
+}
+
+/// Sets `fields` of the open dialog in turn, as automation does.
+fn set_fields(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, fields: &[(&str, serde_json::Value)]) {
+    for (field, value) in fields {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        web.set_json_field(fixture.ctx(), field, value.clone()).unwrap_or_else(|refusal| panic!("{field}: {refusal}"));
+    }
+    fixture.idle(4);
+}
+
+/// The Restrictive table and its automatic count are one setting: a count that the app sets under an open list stays, and
+/// Escape does not make it automatic again or take the table away alone.
+#[trial]
+fn a_count_that_the_app_sets_under_an_open_list_keeps_its_table() {
+    // The arrow key in the Color Table list applies Restrictive, and the one in the Format list a preset with another table.
+    for (name, table) in [("Color Table", ColorTable::Adaptive), ("Format", ColorTable::Restrictive)] {
+        let mut options = gif(16);
+        (options.color_table, options.auto_colors) = (table, table == ColorTable::Restrictive);
+        let presets = [WebFormat::Jpeg, WebFormat::Png8, WebFormat::Png24].map(|format| {
+            let mut options = gif(16);
+            (options.format, options.color_table) = (format, ColorTable::Adaptive);
+            WebPreset::new(format!("{format:?} 16"), options).switched_from([WebFormat::Gif])
+        });
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).presets(presets.to_vec()));
+        fixture.settle();
+        let start = current(&host);
+        let list = list_named(&fixture, name);
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+        assert_ne!(current(&host).color_table, start.color_table, "{name}: the arrow key applies another table");
+        if name == "Format" {
+            set_fields(&host, &mut fixture, &[("colorTable", "restrictive".into())]);
+        }
+        set_fields(&host, &mut fixture, &[("colors", 32.into())]);
+        fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+        let left = current(&host);
+        assert_eq!(left.format, start.format, "{name}: Escape puts the format back");
+        assert_eq!((left.color_table, left.auto_colors, left.colors), (ColorTable::Restrictive, false, 32), "{name}: the count of the app stays");
+    }
+}
+
+/// A color table that the app sets while the Format list is open stays after Escape: the host is not asked for the table of
+/// the preset from before.
+#[trial]
+fn a_table_that_the_app_sets_under_the_format_list_is_not_replaced_by_the_presets() {
+    let (host, mut fixture) =
+        open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(vec![WebPreset::new("GIF 16", gif(16))]));
+    let picker = fixture.by_label("Preset").expect("the Preset list");
+    fixture.click(&picker).settle();
+    let entry = fixture.by_label("GIF 16").expect("the preset entry");
+    fixture.click(&entry).settle();
+    let picked = ColorTableEdit::Preset("GIF 16".into());
+    let asked = |host: &Rc<RefCell<DialogHost>>| table_events(host).iter().filter(|(edit, _)| *edit == picked).count();
+    assert_eq!(asked(&host), 1, "the pick asks for the preset's table");
+    let format = current(&host).format;
+    let list = list_named(&fixture, "Format");
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_ne!(current(&host).format, format, "the arrow key applies another format");
+    assert_ne!(current(&host).color_table, ColorTable::Adaptive);
+    set_fields(&host, &mut fixture, &[("colorTable", "adaptive".into())]);
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!((current(&host).format, current(&host).color_table), (format, ColorTable::Adaptive), "the table of the app stays");
+    assert_eq!(asked(&host), 1, "no second request: {:?}", table_events(&host));
+}
+
 /// Escape in the open Format list or Color Table list asks the host again for the color table of the preset that was
 /// picked when the list opened, and keeps a setting that the app changed while the list was open.
 #[trial]
@@ -2668,11 +2741,7 @@ fn escape_in_a_list_that_replaced_the_presets_color_table_asks_for_it_again() {
         assert_eq!(table_events(&host).last(), Some(&picked), "{name}: the pick asks for the preset's table");
 
         let mut start = current(&host);
-        let list = fixture
-            .by_role(Role::COMBO_BOX)
-            .into_iter()
-            .find(|list| fixture.tree().name_of(list.node).is_some_and(|label| label.starts_with(name)))
-            .unwrap_or_else(|| panic!("the {name} list"));
+        let list = list_named(&fixture, name);
         fixture.click(&list).settle();
         fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
         assert_ne!(current(&host), start, "{name}: the arrow key applies another entry");

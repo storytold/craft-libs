@@ -22,7 +22,7 @@ use crate::runtime::words::CommonWords;
 use crate::sections::{HeaderStrength, Section};
 use crate::style::TypeRole;
 use crate::text::{NumberField, TextField};
-use craft_behavior::{ColumnWidth, IconId, NumberCodec, PixelSize};
+use craft_behavior::{ColumnWidth, IconId, NumberCodec, PixelSize, newer_or_start};
 use craft_theme::Srgba;
 use egui::Ui;
 
@@ -262,7 +262,17 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
     Grid::new(&MODE_AND_DEPTH).fill().show(ui, |ui, _| {
         Field::new(words.color_mode.clone()).layout(FieldLayout::Above).id_salt("mode").show(ui, |ui, _| {
             let shown = Select::new(words.color_mode.clone(), Bind::given(values.color_mode), &modes).sizing(Sizing::FillWidth).show(ui);
-            shown.apply_to(values, |values, mode| {
+            // Escape puts back what a mode sets, and keeps each value that the app changed in the meantime, as far as the mode
+            // from before takes it.
+            let merged = |start: &DocumentOptions, left: &DocumentOptions, now: &DocumentOptions| {
+                let mut next = now.clone();
+                next.color_mode = newer_or_start(&start.color_mode, &left.color_mode, &now.color_mode);
+                next.profile = newer_or_start(&start.profile, &left.profile, &now.profile);
+                next.depth = newer_or_start(&start.depth, &left.depth, &now.depth);
+                next.background = newer_or_start(&start.background, &left.background, &now.background);
+                next.fitted()
+            };
+            shown.apply_to_merged(values, merged, |values, mode| {
                 values.color_mode = *mode;
                 // A profile of the old mode's colour space does not suit the new one; Don't Color Manage suits every mode.
                 if values.profile.as_ref() != unmanaged {

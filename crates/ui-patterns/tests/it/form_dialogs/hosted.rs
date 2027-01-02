@@ -585,6 +585,33 @@ fn escape_in_a_guide_layout_length_puts_the_percentage_back() {
     }
 }
 
+/// A setting that the app changes while the Preset list of New Guide Layout is open stays after Escape, and the preset
+/// whose values it changed reads Custom.
+#[trial]
+fn a_setting_that_the_app_changes_under_the_guide_layout_preset_list_stays() {
+    let mut start = GuideLayoutValues::default();
+    GuideLayoutPreset::EightColumns.apply(&mut start.options);
+    start.options.preset = GuideLayoutPreset::EightColumns;
+    let held = Rc::new(RefCell::new(start));
+    let shown = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = &mut *shown.borrow_mut();
+        let _ =
+            GuideLayoutDialog::new(guide_units(), GuideRect::new(0.0, 0.0, 3000.0, 2000.0), Bind::bound(values)).opened(Bind::given(true)).show(ui);
+    });
+    fixture.settle();
+    let list = fixture.by_role(Role::COMBO_BOX)[0];
+    fixture.click(&list).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_ne!(held.borrow().options, start.options, "the arrow key applies the next preset");
+    held.borrow_mut().options.center_columns = true;
+    fixture.settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let mut left = start.options;
+    (left.center_columns, left.preset) = (true, GuideLayoutPreset::Custom);
+    assert_eq!(held.borrow().options, left);
+}
+
 /// New Guide Layout on `values`, settled.
 fn open_guide_layout(values: GuideLayoutValues) -> (Fixture, Rc<RefCell<DialogHost>>, DialogId) {
     let dialog =

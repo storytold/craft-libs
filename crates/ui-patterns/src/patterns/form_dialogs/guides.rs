@@ -43,7 +43,7 @@ use crate::runtime::env::{Env, Label, UnitKind, Units};
 use crate::runtime::overlay::CloseReason;
 use crate::sections::GroupBox;
 use crate::text::{NumberField, NumberOutput};
-use craft_behavior::{EditEvent, EditEvents, EditedPart, NumberCodec};
+use craft_behavior::{EditEvent, EditEvents, EditedPart, NumberCodec, newer_or_start};
 use craft_theme::variant::Tone;
 use craft_theme::{Rgba, Srgba};
 
@@ -501,9 +501,33 @@ fn preset_row(ui: &mut Ui, words: &GuideDialogWords, options: &mut GuideLayoutOp
         let picked = Select::new(words.preset.clone(), Bind::given(current), &entries).sizing(Sizing::Content).show(ui);
         // A preset leaves the target and Clear Existing Guides alone, so a change of these is no part of the edit.
         let mut layout = GuideLayoutOptions { target: GuideTarget::default(), clear_existing: false, ..*options };
-        picked.apply_to(&mut layout, |layout, preset| pick_preset(layout, *preset));
+        picked.apply_to_merged(&mut layout, merged_layout, |layout, preset| pick_preset(layout, *preset));
         *options = GuideLayoutOptions { target: options.target, clear_existing: options.clear_existing, ..layout };
     });
+}
+
+/// The layout that Escape in the Preset list puts back: `start` with each setting that the app changed since the list `left`
+/// the layout, where `now` is the current one. A setting of the app turns the preset to Custom.
+fn merged_layout(start: &GuideLayoutOptions, left: &GuideLayoutOptions, now: &GuideLayoutOptions) -> GuideLayoutOptions {
+    let group = |start: &GuideGroup, left: &GuideGroup, now: &GuideGroup| GuideGroup {
+        enabled: newer_or_start(&start.enabled, &left.enabled, &now.enabled),
+        number: newer_or_start(&start.number, &left.number, &now.number),
+        size: newer_or_start(&start.size, &left.size, &now.size),
+        gutter: newer_or_start(&start.gutter, &left.gutter, &now.gutter),
+    };
+    let mut next = GuideLayoutOptions {
+        preset: newer_or_start(&start.preset, &left.preset, &now.preset),
+        columns: group(&start.columns, &left.columns, &now.columns),
+        rows: group(&start.rows, &left.rows, &now.rows),
+        margin_enabled: newer_or_start(&start.margin_enabled, &left.margin_enabled, &now.margin_enabled),
+        margin: [0, 1, 2, 3].map(|side| newer_or_start(&start.margin[side], &left.margin[side], &now.margin[side])),
+        center_columns: newer_or_start(&start.center_columns, &left.center_columns, &now.center_columns),
+        ..*now
+    };
+    if next.preset == start.preset && !next.same_fields(start) {
+        next.preset = GuideLayoutPreset::Custom;
+    }
+    next
 }
 
 /// Applies `preset` to `options` as a pick in the Preset list does.

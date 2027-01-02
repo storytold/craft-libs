@@ -41,7 +41,7 @@ fn arrow_keys_back_to_the_preset_in_one_pass_keep_the_stored_color() {
     let held = Rc::new(RefCell::new(start));
     let shown = Rc::clone(&held);
     let mut fixture = Fixture::new(move |ui| {
-        let _ = PhotoFilterEditor::new("Photo Filter", Bind::bound(&mut *shown.borrow_mut())).context(AdjustContext::Properties).show(ui);
+        let _ = PhotoFilterEditor::new("Photo Filter", Bind::bound(&mut *shown.borrow_mut())).context(AdjustContext::properties(false)).show(ui);
     });
     fixture.room(vec2(320.0, 400.0)).settle();
     let list = fixture.by_role(Role::COMBO_BOX)[0];

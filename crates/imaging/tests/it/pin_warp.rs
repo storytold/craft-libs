@@ -60,17 +60,20 @@ fn session() -> PinWarpSession {
 }
 
 /// A canceled gesture leaves the pins only when the app changed them since. An Undo that ends the gesture, which gives no
-/// value from before either, puts back the pins that the gesture began on.
+/// value from before either, puts back the pins that the gesture began on. A cancel that gives pins puts those back: they
+/// hold what the app changed beside the edited number.
 #[trial]
 fn a_canceled_gesture_keeps_the_pins_only_after_a_change_by_the_app() {
     let (start, dragged) = (vec![pin(50.0, 50.0)], vec![pin(80.0, 60.0)]);
+    let newer = vec![pin(50.0, 50.0), pin(200.0, 100.0)];
     let cases = [
         (CancelReason::HostChanged, None, &dragged),
         (CancelReason::UndoDuringGesture, None, &start),
         (CancelReason::Escape, Some(Mixed::Same(start.clone())), &start),
+        (CancelReason::Escape, Some(Mixed::Same(newer.clone())), &newer),
     ];
     for (reason, before, left) in cases {
-        let case = format!("{reason:?}");
+        let case = format!("{reason:?} to {before:?}");
         let (mut solver, id) = (Fake::flat(), GestureId::new(1));
         let mut session = PinWarpSession::from_pins(start.clone(), &PinWarpSettings::default());
         let events = [

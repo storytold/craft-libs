@@ -190,9 +190,16 @@ fn a_setup_that_the_app_sets_during_a_typed_edit_stays() {
     }
 }
 
-/// Escape in the open Paper size list puts back a custom size, which no entry of the list sets.
+/// Escape in the open Paper size list puts back a custom size, which no entry of the list sets. What the app set meanwhile
+/// stays: mirrored margins, and a turn of the page, with which the custom size turns.
 #[trial]
 fn escape_in_the_paper_list_puts_a_custom_size_back() {
+    escape_in_the_paper_list(|setup| setup.mirrored = true);
+    escape_in_the_paper_list(|setup| setup.set_orientation(Orientation::Landscape));
+}
+
+/// Opens the Paper size list on a custom size, applies a named paper, lets the `app` change the setup and presses Escape.
+fn escape_in_the_paper_list(app: fn(&mut PageSetup)) {
     let mut start = PageSetup::default();
     start.set_size(500.0, 701.0);
     let state = Rc::new(RefCell::new(start.clone()));
@@ -206,11 +213,11 @@ fn escape_in_the_paper_list_puts_a_custom_size_back() {
     // Custom size is the last entry.
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     assert_ne!(*state.borrow(), start, "the arrow key applies a named paper");
-    state.borrow_mut().mirrored = true;
+    app(&mut state.borrow_mut());
     fixture.settle();
     fixture.key(Key::Escape, Modifiers::NONE).settle();
-    let left = PageSetup { mirrored: true, ..start };
-    assert_eq!(*state.borrow(), left, "Escape puts the custom size back and keeps the mirrored margins that the app set");
+    app(&mut start);
+    assert_eq!(*state.borrow(), start, "Escape puts the custom size back and keeps what the app set");
 }
 
 /// Mirror margins checked while a deleted width is open stays when the edit ends, and the width is the exact one from

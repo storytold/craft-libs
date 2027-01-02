@@ -1,6 +1,6 @@
 //! [`ConnectorBar`]: the connector part of an options bar.
 
-use craft_behavior::{Applied, IconId, Mixed};
+use craft_behavior::{Applied, IconId, Mixed, newer_or_start};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, Outcome, Show as _, ShowContainer as _};
 use craft_ui::display::Divider;
@@ -35,6 +35,17 @@ impl ConnectorLine {
     pub const WEIGHTS: [f64; 4] = [1.0, 2.0, 4.0, 6.0];
     /// A dashed connector's dash and gap (FigCraft's `DASHES`).
     pub const DASH: [f64; 2] = [8.0, 6.0];
+}
+
+/// [`newer_or_start`] for a line style, with the dash and the weight each on its own.
+fn merged_line(start: &Mixed<ConnectorLine>, left: &Mixed<ConnectorLine>, now: &Mixed<ConnectorLine>) -> Mixed<ConnectorLine> {
+    match (start, left, now) {
+        (Mixed::Same(start), Mixed::Same(left), Mixed::Same(now)) => Mixed::Same(ConnectorLine {
+            dashed: newer_or_start(&start.dashed, &left.dashed, &now.dashed),
+            weight: newer_or_start(&start.weight, &left.weight, &now.weight),
+        }),
+        _ => newer_or_start(start, left, now),
+    }
 }
 
 impl Default for ConnectorLine {
@@ -178,7 +189,8 @@ impl<'a> ConnectorBar<'a> {
                 .picture_only();
             let chosen = select.show(ui);
             let mut next = line;
-            let applied = chosen.apply_to(&mut next, |next, pick| {
+            let applied = chosen.apply_to_merged(&mut next, merged_line, |next, pick| {
+                let held = *next.or(&held);
                 *next = Mixed::Same(match *pick {
                     LinePick::Style(dashed) => ConnectorLine { dashed, ..held },
                     LinePick::Weight(index) => ConnectorLine { weight: ConnectorLine::WEIGHTS[index], ..held },

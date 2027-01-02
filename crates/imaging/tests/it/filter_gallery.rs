@@ -215,16 +215,17 @@ fn a_change_of_another_layer_during_the_filter_list_keeps_its_undo_step() {
     assert_eq!(rig.workspace.borrow().selected(), 1, "the new layer is selected");
     open_filter_list(&mut rig);
     rig.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
-    assert_ne!(filters(rig.workspace.borrow().session()), ["sponge", "sponge"], "the arrow key applies another filter");
+    let applied = filters(rig.workspace.borrow().session())[1].to_owned();
+    assert_ne!(applied, "sponge", "the arrow key applies another filter");
     let other = [("select", serde_json::json!(0)), ("filter", serde_json::json!("chalk")), ("select", serde_json::json!(1))];
     assert_eq!(set_fields(&rig, &other), Ok(()));
     rig.fixture.settle();
     rig.fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert_eq!(filters(rig.workspace.borrow().session()), ["chalk", "sponge"], "Escape puts back the filter of the list's layer alone");
-    for _ in 0..2 {
-        rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
-    }
-    assert_eq!(filters(rig.workspace.borrow().session())[0], "sponge", "Undo reaches the filter of the other layer");
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(filters(rig.workspace.borrow().session()), ["chalk", applied.as_str()], "the first Undo takes back what Escape put back");
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(filters(rig.workspace.borrow().session()), ["sponge", applied.as_str()], "the second one takes back the filter of the other layer");
 }
 
 /// Escape in the open Filter list puts back the filter with the settings of the user's own, and the undo steps of the

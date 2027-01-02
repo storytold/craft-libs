@@ -13,7 +13,7 @@ pub(crate) mod stories;
 
 use std::ops::RangeInclusive;
 
-use craft_behavior::{Applied, ColumnWidth, EditedPart, NumberCodec};
+use craft_behavior::{Applied, ColumnWidth, EditedPart, NumberCodec, newer_or_start};
 use craft_theme::variant::Tone;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{Bind, Entry, FieldLayout, Pattern, Props, Remember as _, Show as _, ShowContainer as _, SideLabel, Trigger};
@@ -422,23 +422,21 @@ impl Rows<'_> {
         entries.push(Entry::new(PaperChoice::Custom, words.custom_size.clone()));
         Field::new(words.paper_size.clone()).id_salt("paper").show(ui, |ui, _| {
             let picked = Select::new(words.paper_size.clone(), Bind::given(choice), &entries).show(ui);
-            // The size of the paper alone, so Escape keeps what another control set while the list was open.
-            let size = |setup: &PageSetup| (setup.width, setup.height, setup.orientation);
-            let mut next = (size(setup), custom);
-            let applied = picked.apply_to(&mut next, |(held, custom), choice| {
+            // Escape keeps what another control set while the list was open, and turns the paper when that control did.
+            type Held = (PageSetup, bool);
+            let merged = |start: &Held, left: &Held, now: &Held| (merged(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1));
+            let mut next = (setup.clone(), custom);
+            let applied = picked.apply_to_merged(&mut next, merged, |(setup, custom), choice| {
                 *custom = *choice == PaperChoice::Custom;
                 if let PaperChoice::Named(index) = choice
                     && let Some(paper) = papers.get(*index)
                 {
-                    let mut sized = setup.clone();
-                    (sized.width, sized.height, sized.orientation) = *held;
-                    let (width, height) = sized.orientation.turn((paper.width, paper.height));
-                    sized.set_size(width, height);
-                    *held = size(&sized);
+                    let (width, height) = setup.orientation.turn((paper.width, paper.height));
+                    setup.set_size(width, height);
                 }
             });
             if applied != Applied::Unchanged {
-                ((setup.width, setup.height, setup.orientation), form.memory::<CustomSize>().0) = next;
+                (*setup, form.memory::<CustomSize>().0) = next;
             }
         });
         let sides = MIN_PAGE_SIDE..=MAX_PAGE_SIDE;

@@ -1,7 +1,7 @@
 //! [`FileListPicker`]: a list of chosen files (or one folder) with Browse, Remove and the other list buttons, inside a
 //! dialog that loads several files.
 
-use craft_behavior::{DisplayOrder, EditEvent, EditedPart, ItemSource, Selection};
+use craft_behavior::{DisplayOrder, EditEvent, EditedPart, ItemSource, Selection, newer_or_start};
 use craft_host::{PickId, PickKind, PickRequest};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{
@@ -193,10 +193,7 @@ impl<'a> FileListPicker<'a> {
                     let mut next = (now.mode, now.selected.clone());
                     let edited = cx.memory::<EditedPart<(FileListMode, Option<PathBuf>)>>();
                     // Escape keeps a file that the app selected while the list was open.
-                    edited.take_in(&next, |start, left, now| {
-                        let mode = if left.0 == now.0 { start.0 } else { now.0 };
-                        (mode, if left.1 == now.1 { start.1.clone() } else { now.1.clone() })
-                    });
+                    edited.take_in(&next, |start, left, now| (newer_or_start(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1)));
                     if edited.land(&chosen.events.clone().map(Some), false, &mut next, |next, mode| *next = (mode, None)) {
                         (now.mode, now.selected) = next;
                     }

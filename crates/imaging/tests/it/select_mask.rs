@@ -11,8 +11,8 @@ use craft_host::{AppInfo, Host, InlineJobs};
 use craft_imaging::trace::MaskSource;
 use craft_imaging::ui::mask_view::{MaskViewMode, MaskViewState};
 use craft_imaging::ui::select_mask::{
-    EditMode, EditPhase, LimitRefused, RefineSettings, RefineStroke, SelectMaskEdit, SelectMaskEvent, SelectMaskLimits, SelectMaskOp, SelectMaskOpen,
-    SelectMaskPanel, SelectMaskPreviewRequest, SelectMaskSession, SelectMaskSettings, SelectMaskSource, SelectMaskWorkspace,
+    EditMode, EditPhase, LimitRefused, OutputTo, RefineSettings, RefineStroke, SelectMaskEdit, SelectMaskEvent, SelectMaskLimits, SelectMaskOp,
+    SelectMaskOpen, SelectMaskPanel, SelectMaskPreviewRequest, SelectMaskSession, SelectMaskSettings, SelectMaskSource, SelectMaskWorkspace,
 };
 use craft_imaging::ui::wide_angle::PreviewDone;
 use craft_ui::canvas::{PixelRect, RasterSource};
@@ -54,6 +54,8 @@ fn a_target_picked_as_decontaminate_turns_on_is_one_that_it_allows() {
         assert!(left.output.allowed(true), "{case}: {:?} is a target for it", left.output);
     };
     allowed("an arrow key in the closed list");
+    // The check box moves the output to New Layer, and the arrow key goes on from there.
+    assert_eq!(held.borrow().output, OutputTo::NewDocument, "the arrow key applies the next allowed target");
 
     // Escape in the open list as the check box turns on: the target from before, Selection, is none of its targets.
     *held.borrow_mut() = RefineSettings::default();
