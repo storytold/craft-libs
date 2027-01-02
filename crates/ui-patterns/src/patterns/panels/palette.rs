@@ -279,7 +279,8 @@ pub struct CommandPalette<'a> {
     /// Unset, the rows show the whole path and the chord.
     #[prop]
     compact_rows: Option<usize>,
-    /// The docked face's row that opens the results view, and where it stands. Unset, there is neither.
+    /// The docked face's row that opens the results view, and where it stands. A query that matches nothing has no such
+    /// row. Unset, there is neither.
     #[prop]
     see_all: Option<SeeAll>,
 }
@@ -1117,7 +1118,8 @@ fn layout(input: &RowsInput<'_>, query: &str, suggested: Option<&[CommandRef]>, 
     }
     let (keys, total) = listing(input, query, active);
     let mut keys: Vec<Line> = keys.into_iter().map(Line::Entry).collect();
-    match input.see_all {
+    // With no match the results view has nothing to show: the list says so itself.
+    match input.see_all.filter(|_| !keys.is_empty()) {
         Some(SeeAll::First) => keys.insert(0, Line::SeeAll),
         Some(SeeAll::Last) => keys.push(Line::SeeAll),
         None => {}

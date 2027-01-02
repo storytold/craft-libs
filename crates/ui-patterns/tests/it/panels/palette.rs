@@ -1248,6 +1248,23 @@ fn see_all_results_opens_a_view_that_back_leaves_step_by_step() {
     assert!(picked.borrow().is_some(), "the best match ran");
 }
 
+/// A query that matches nothing says so in the list, without a row for results there are none of, and Enter stays there
+/// (storytold/craft-libs#11539).
+#[trial]
+fn a_query_with_no_matches_lists_no_see_all_results_row() {
+    for place in [SeeAll::First, SeeAll::Last] {
+        let (mut fixture, state, picked) = see_all_rig(place);
+        fixture.settle();
+        let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+        fixture.click_at(field).settle();
+        fixture.type_text("xyz").settle();
+        assert_eq!(names(&fixture), Vec::<String>::new(), "{place:?}");
+        assert_eq!(painted(&fixture, "No matching commands"), 1, "{place:?}");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((state.borrow().view, picked.borrow().is_none()), (PaletteView::Suggestions, true), "{place:?}");
+    }
+}
+
 /// The palette names the command under the pointer, a disabled one too, for a host that shows where it lives
 /// (storytold/photocraft#26896).
 #[trial]
