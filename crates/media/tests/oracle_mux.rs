@@ -211,3 +211,75 @@ fn chapters_are_listed_by_ffprobe() {
         decode_clean(&path);
     }
 }
+
+/// Three testsrc2 frames as uncompressed QuickTime video, written by ffmpeg.
+fn uncompressed_mov(name: &str, codec: &[&str]) -> Option<PathBuf> {
+    let (ff, path) = (ffmpeg()?, fixture_dir().join(name));
+    let tmp = temp_path(&path);
+    let mut cmd = std::process::Command::new(ff);
+    cmd.args(["-v", "error", "-y", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=50x32:rate=25", "-frames:v", "3"]);
+    cmd.args(codec).arg(&tmp);
+    run_generator(&mut cmd, &tmp, &path, oracles_required())
+}
+
+/// The pixels ffmpeg decodes from `path`, in the pixel format it reads them as.
+fn decoded_pixels(path: &Path) -> Vec<u8> {
+    let ffmpeg = ffmpeg().expect("ffmpeg wrote the source");
+    let mut cmd = std::process::Command::new(ffmpeg);
+    let out = cmd.args(["-v", "error", "-nostdin", "-i"]).arg(path).args(["-f", "rawvideo", "-"]).output().expect("ffmpeg starts");
+    assert!(out.status.success() && out.stderr.is_empty(), "{}: {}", path.display(), String::from_utf8_lossy(&out.stderr));
+    out.stdout
+}
+
+/// The frames of ffmpeg's uncompressed files, under an entry of ours, probe as the same stream with the colour and
+/// field order set, and decode to the same pixels.
+#[test]
+fn uncompressed_quicktime_video_matches_ffmpeg() {
+    let layouts: [(&[u8; 4], &[&str], bool); 6] = [
+        (b"2vuy", &["-c:v", "rawvideo", "-pix_fmt", "uyvy422", "-tag:v", "2vuy"], false),
+        (b"yuvs", &["-c:v", "rawvideo", "-pix_fmt", "yuyv422", "-tag:v", "yuvs"], false),
+        (b"v210", &["-c:v", "v210"], false),
+        (b"raw ", &["-c:v", "rawvideo", "-pix_fmt", "rgb24"], true),
+        (b"r210", &["-c:v", "r210"], true),
+        (b"R10k", &["-c:v", "r10k"], true),
+    ];
+    for (fourcc, codec, rgb) in layouts {
+        let (color, transfer, matrix) = if rgb {
+            (ColorInfo::Nclx { primaries: 1, transfer: 13, matrix: 0, full_range: true }, "iec61966-2-1", "gbr")
+        } else {
+            (ColorInfo::Nclc { primaries: 1, transfer: 1, matrix: 1 }, "bt709", "bt709")
+        };
+        let name = String::from_utf8_lossy(fourcc).trim().to_string();
+        let Some(src) = uncompressed_mov(&format!("uncompressed_{name}.mov"), codec) else { return };
+        let data = std::fs::read(&src).unwrap();
+        let file = open(data.as_slice()).unwrap();
+        let track = &file.tracks[0];
+
+        for (field_info, field_order) in [((1, 0), "progressive"), ((2, 1), "tt"), ((2, 6), "bb")] {
+            let mut entry = SampleEntry::uncompressed(FourCc(*fourcc), 50, 32).unwrap();
+            let video = entry.video.as_mut().unwrap();
+            video.color = Some(color.clone());
+            video.field_info = Some(FieldInfo { fields: field_info.0, detail: field_info.1 });
+            video.pixel_aspect = Some((1, 1));
+            video.clean_aperture = Some(CleanAperture { width: (50, 1), height: (32, 1), horiz_offset: (0, 1), vert_offset: (0, 1) });
+            let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+            let t = w.add_track(TrackConfig::new(entry, track.timescale)).unwrap();
+            for (i, s) in track.samples.iter().enumerate() {
+                let frame = file.read_sample(data.as_slice(), 0, i).unwrap();
+                w.write_sample(t, WriteSample { data: &frame, duration: s.duration, composition_offset: 0, is_sync: true }).unwrap();
+            }
+            let out = out_dir().join(format!("uncompressed_{name}_{field_order}.mov"));
+            std::fs::write(&out, w.finish().unwrap().into_inner()).unwrap();
+
+            let (Some(a), Some(b)) = (streams(&src), streams(&out)) else { return };
+            for key in ["codec_name", "codec_tag_string", "width", "height", "pix_fmt", "nb_frames", "r_frame_rate"] {
+                assert_eq!(a[0][key], b[0][key], "{name}: {key}");
+            }
+            assert_eq!(b[0]["color_primaries"], "bt709", "{name}");
+            assert_eq!((&b[0]["color_transfer"], &b[0]["color_space"]), (&transfer.into(), &matrix.into()), "{name}");
+            assert_eq!(b[0]["field_order"], field_order, "{name}");
+            assert_eq!(b[0]["color_range"] == "pc", rgb, "{name}: full range");
+            assert_eq!(decoded_pixels(&src), decoded_pixels(&out), "{name}");
+        }
+    }
+}

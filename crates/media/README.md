@@ -361,6 +361,9 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
   PCM is written as `sowt`/`twos` (16-bit) or `raw ` (8-bit) or sound description v2 `lpcm` in MOV, and as
   `ipcm`/`fpcm` + `pcmC` in MP4. A PCM `write_sample` call can hold any whole number of frames, and the
   track timescale must equal the sample rate.
+- Uncompressed QuickTime video: `SampleEntry::uncompressed(fourcc, width, height)` for `2vuy`, `yuvs`, `v210`,
+  `raw `, `r210` and `R10k`. The sample description has version 2 for 4:2:2, as Apple's TN2162 asks, and 0 for RGB.
+  Set `color`, `field_info` and `clean_aperture` in its `video`, and `depth = 32` for `raw ` with alpha.
 - Edit lists: set `TrackConfig::edits` explicitly, or use `media_start` to get a single edit.
 - Audio pre-roll: `TrackConfig::roll_distance` puts every sample in a `roll` sample group (`sgpd` +
   `sbgp`). Set -1 for AAC with `media_start` at the priming: Apple's decoders apply that edit only
