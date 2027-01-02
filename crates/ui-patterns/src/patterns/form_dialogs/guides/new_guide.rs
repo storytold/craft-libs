@@ -176,6 +176,13 @@ pub struct NewGuideDialog<'a> {
     /// confirmed ones for the next open. Edit Selected Guides neither recalls nor stores.
     #[prop]
     remember: Option<SaveKey>,
+    /// Recall the last position as well as orientation and colour. When off, keep the caller's
+    /// opening position, including an entry returned for correction.
+    #[prop]
+    remember_position: bool,
+    /// Whether holding Alt offers Reset in place of Cancel, for both new and edited guides.
+    #[prop]
+    alt_resets: bool,
     /// Whether the values already start from the remembered ones, so the first pass recalls nothing: a hosted
     /// dialog recalls before any pass, and automation may have set a field since.
     recalled: bool,
@@ -205,6 +212,8 @@ impl<'a> NewGuideDialog<'a> {
             answers: Vec::new(),
             open: None,
             remember: None,
+            remember_position: true,
+            alt_resets: true,
             recalled: false,
             coloring: GuideColoring::default(),
             automation_key: None,
@@ -226,12 +235,27 @@ impl<'a> NewGuideDialog<'a> {
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> NewGuideOutput {
         let memory = self.memory_key().cloned();
-        let NewGuideDialog { units, values, edit, key, error, answers, open, recalled, coloring, automation_key, title, .. } = self;
+        let NewGuideDialog {
+            units,
+            values,
+            edit,
+            key,
+            error,
+            answers,
+            open,
+            recalled,
+            coloring,
+            automation_key,
+            title,
+            remember_position,
+            alt_resets,
+            ..
+        } = self;
         let env = Env::of(ui);
         let words = env.words::<GuideDialogWords>();
         let number_units = env.units();
         let title = if edit.is_some() { words.edit_title.clone() } else { title.unwrap_or_else(|| words.new_guide_title.clone()) };
-        let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).answers(answers);
+        let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).answers(answers).alt_resets(alt_resets);
         if let Some(key) = &automation_key {
             dialog = dialog.automation_key(key.clone());
         }
@@ -253,7 +277,9 @@ impl<'a> NewGuideDialog<'a> {
             if let (true, Some((guide, preference))) = (first, &edit) {
                 *values = NewGuideValues::of_guide(guide, *preference);
             }
-            if let (true, false, Some(remembered)) = (first, recalled, memory.as_ref().and_then(|key| recall(ui.ctx(), key))) {
+            if let (true, false, Some(remembered)) =
+                (first, recalled, memory.as_ref().and_then(|key| recall(ui.ctx(), key, (!remember_position).then_some(values.position_px))))
+            {
                 *values = remembered;
             }
             apply_color_answers(form.take_answers(), NEW_GUIDE_COLOR_KEY, &mut values.color);
@@ -305,9 +331,9 @@ struct Remembered {
 }
 
 /// The values remembered under `key`, once a new guide was confirmed with it.
-fn recall(ctx: &egui::Context, key: &SaveKey) -> Option<NewGuideValues> {
+fn recall(ctx: &egui::Context, key: &SaveKey, opening_position: Option<f64>) -> Option<NewGuideValues> {
     let remembered = saved_value::<Option<Remembered>>(ctx, key)?;
-    Some(NewGuideValues::new(remembered.along, remembered.position_px, GuideColor::from_rgba(Rgba(remembered.color))))
+    Some(NewGuideValues::new(remembered.along, opening_position.unwrap_or(remembered.position_px), GuideColor::from_rgba(Rgba(remembered.color))))
 }
 
 /// Stores `values` under `key` for the next open.
@@ -440,8 +466,9 @@ impl HostedNewGuideDialog {
         if std::mem::replace(&mut self.recalled, true) {
             return;
         }
-        let memory = (self.build)(Bind::bound(&mut self.values)).memory_key().cloned();
-        if let Some(remembered) = memory.and_then(|key| recall(ctx, &key)) {
+        let dialog = (self.build)(Bind::given(self.values));
+        let opening_position = (!dialog.remember_position).then_some(self.values.position_px);
+        if let Some(remembered) = dialog.memory_key().and_then(|key| recall(ctx, key, opening_position)) {
             self.values = remembered;
         }
     }
