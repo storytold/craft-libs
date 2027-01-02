@@ -297,6 +297,113 @@ pub fn merge_changes<T: Settings>(base: &DocumentMut, ours: &DocumentMut, theirs
     merge_changed_tables::<T>(base.as_table(), ours.as_table(), theirs.as_table_mut(), &mut Vec::new());
 }
 
+/// [`merge_changes`], then a repair of each value in the result that `T` cannot read. A list that merges entry by entry
+/// keeps its readable entries if the resulting list fits. For other repairs, this instance's changed value is written
+/// if there is one; elsewhere the default is, and a map's entry without one is left out. Every other value keeps its
+/// text and its unknown keys. Returns what `T` reads and the values that were repaired.
+pub(crate) fn merge_and_repair<T: Settings>(base: &DocumentMut, ours: &DocumentMut, theirs: &mut DocumentMut) -> (T, Vec<SectionError>) {
+    merge_changes::<T>(base, ours, theirs);
+    let (value, mut resets) = read::<T>(theirs);
+    if resets.is_empty() {
+        return (value, Vec::new());
+    }
+    let base = as_read::<T>(&migrated_base::<T>(base, theirs));
+    let mut defaults = toml_edit::ser::to_document(&T::default()).unwrap_or_default();
+    expand_inline_tables(defaults.as_table_mut());
+    let mut recovered = toml_edit::ser::to_document(&value).unwrap_or_default();
+    expand_inline_tables(recovered.as_table_mut());
+    for Reset { path, .. } in &resets {
+        if let Some(kept) = fitting_list::<T>(&defaults, &recovered, theirs, path) {
+            replace_at(theirs.as_table_mut(), path, &kept);
+            continue;
+        }
+        let was = item_at(base.as_table(), path);
+        let changed = item_at(ours.as_table(), path).filter(|now| !was.is_some_and(|was| same_item(was, now)));
+        match changed.or_else(|| item_at(defaults.as_table(), path)) {
+            Some(item) => replace_at(theirs.as_table_mut(), path, item),
+            None => remove_at(theirs.as_table_mut(), path),
+        }
+    }
+    // What is left does not fit without the values taken out, as a map's entry that lacks a required key.
+    let (value, left) = read::<T>(theirs);
+    for Reset { path, message } in left {
+        remove_at(theirs.as_table_mut(), &path);
+        if !resets.iter().any(|reset| reset.path.starts_with(&path)) {
+            resets.push(Reset { path, message });
+        }
+    }
+    (value, resets.into_iter().map(Reset::into_error).collect())
+}
+
+/// The readable entries of an entry-by-entry list, provided they still form a list that `T` can read.
+fn fitting_list<T: Settings>(defaults: &DocumentMut, recovered: &DocumentMut, doc: &DocumentMut, path: &[String]) -> Option<Item> {
+    let keys: Vec<&str> = path.iter().map(String::as_str).collect();
+    if !matches!(T::merge_rule(&keys), MergeRule::Recent { .. } | MergeRule::Entries { .. }) {
+        return None;
+    }
+    let item = item_at(doc.as_table(), path)?;
+    let entries = list(item)?;
+    // Probe against defaults, keeping the recovered fields of a containing table only when it is absent from defaults.
+    // In particular, a repaired list in a map entry can need that entry's required fields.
+    let mut context = defaults.clone();
+    if let Some(parent) = (1..path.len()).map(|end| &path[..end]).find(|parent| item_at(defaults.as_table(), parent).is_none())
+        && let Some(table) = item_at(recovered.as_table(), parent)
+    {
+        place(context.as_table_mut(), parent, table.clone());
+    }
+    remove_at(context.as_table_mut(), path);
+    let fits_item = |item: Item| {
+        let mut candidate = context.clone();
+        place(candidate.as_table_mut(), path, item);
+        toml_edit::de::from_document::<T>(candidate).is_ok()
+    };
+    let mut kept = Vec::new();
+    keep_fitting(&entries, &|entries| fits_item(list_item(item, entries.to_vec())), &mut kept);
+    let kept = list_item(item, kept);
+    fits_item(kept.clone()).then_some(kept)
+}
+
+/// Adds the entries that fit to `kept`, in order. A run that does not fit is tried again in halves, so a long list with
+/// few wrong entries takes few tries.
+fn keep_fitting(entries: &[Value], fits: &dyn Fn(&[Value]) -> bool, kept: &mut Vec<Value>) {
+    if fits(entries) {
+        kept.extend_from_slice(entries);
+    } else if entries.len() > 1 {
+        let (first, second) = entries.split_at(entries.len() / 2);
+        keep_fitting(first, fits, kept);
+        keep_fitting(second, fits, kept);
+    }
+}
+
+/// The item at the key path `path` in `table`.
+fn item_at<'a>(table: &'a dyn TableLike, path: &[String]) -> Option<&'a Item> {
+    let (key, rest) = path.split_first()?;
+    let item = table.get(key)?;
+    if rest.is_empty() { Some(item) } else { item_at(item.as_table_like()?, rest) }
+}
+
+/// Writes `item` over the item at `path` in `table`. A value keeps the comments of the line it replaces.
+fn replace_at(table: &mut dyn TableLike, path: &[String], item: &Item) {
+    match path {
+        [] => {}
+        [key] => {
+            if item.is_value()
+                && let Some(existing) = table.get_mut(key)
+            {
+                replace_item(existing, item);
+                return;
+            }
+            table.remove(key);
+            table.insert(key, item.clone());
+        }
+        [key, rest @ ..] => {
+            if let Some(sub) = table.get_mut(key).and_then(Item::as_table_like_mut) {
+                replace_at(sub, rest, item);
+            }
+        }
+    }
+}
+
 /// `doc` with each key `T` reads and `doc` lacks filled in as `T` reads it.
 fn as_read<T: Settings>(doc: &DocumentMut) -> DocumentMut {
     let Some(mut filled) = known::<T>(doc) else {
@@ -396,9 +503,10 @@ fn list(item: &Item) -> Option<Vec<Value>> {
     }
 }
 
-/// `values` as an item shaped like `shape`: an array of tables stays one while every entry is a table.
+/// `values` as an item shaped like `shape`. An empty list needs an explicit array because an empty array of tables
+/// renders no key.
 fn list_item(shape: &Item, values: Vec<Value>) -> Item {
-    if shape.is_array_of_tables() {
+    if shape.is_array_of_tables() && !values.is_empty() {
         let tables: Option<Vec<Table>> = values.iter().map(|v| v.as_inline_table().map(|t| t.clone().into_table())).collect();
         if let Some(tables) = tables {
             let mut array = ArrayOfTables::new();
