@@ -238,12 +238,14 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     #[inline(never)]
     fn measured_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, cx: &mut Cx<'_, C>) -> Vec2 {
         self.adjusted_pad = AdjustedPad::of(comp, at.scx, cx.style);
+        self.even_along = super::size::even_along::<C>(cx.style);
         self.measured_extent_in(&mut PassOf { comp, cx }, at)
     }
 
     #[inline(never)]
     fn pass_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, style: &C::Style, shown: Option<Arc<ValueOf<C>>>) -> Vec2 {
         self.adjusted_pad = AdjustedPad::of(comp, at.scx, style);
+        self.even_along = super::size::even_along::<C>(style);
         self.pass_extent_in(&mut MeasureOf { comp, style, shown }, at)
     }
 
@@ -270,8 +272,14 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
     /// The first line this pass's measuring run found: its header's first child's, else its body's
     /// (`layout::FirstLines`).
     #[inline(never)]
-    fn first_line(&self, _comp: &C, ctx: &Context, id: Id, _height: f32) -> Option<f32> {
-        layout_memory::measured(ctx, sub(id, "first")).map(|found| found.took.y)
+    fn first_line(&self, comp: &C, ctx: &Context, id: Id, height: f32) -> Option<f32> {
+        let measured = layout_memory::measured(ctx, sub(id, "first")).map(|found| found.took.y);
+        let props = comp.props(Internal::new());
+        // A row given both axes skips its measuring run (`fixed_extent`): its line is the middle of its height while its
+        // insets are even.
+        let even = self.even_along && self.footer_band <= 0.0;
+        let centred = even && self.centres_line(props) && props.header.is_none() && props.footer.is_none() && props.label.is_none();
+        measured.or_else(|| centred.then_some(height / 2.0))
     }
 
     /// A container with no header whose body is an unwrapped row reports that row's line as its first line, and one
