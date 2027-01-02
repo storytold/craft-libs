@@ -4,10 +4,20 @@ use std::io::Write;
 use craft_wordmodel::{InlineObject, Path, StoryRef};
 
 fn package(body: &str) -> Vec<u8> {
+    package_with_styles(body, "")
+}
+
+fn package_with_styles(body: &str, styles: &str) -> Vec<u8> {
     let xml = format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#);
+    let styles = format!(r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{styles}</w:styles>"#);
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, value) in [
         ("word/document.xml", xml.as_str()),
+        ("word/styles.xml", styles.as_str()),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#,
+        ),
         (
             "_rels/.rels",
             r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="main" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
@@ -243,4 +253,91 @@ fn hyperlink_field_targets_follow_the_field_code() {
             None => assert!(matches!(p.objects.as_slice(), [InlineObject::Field { result, .. }] if result == "Go"), "{para}"),
         }
     }
+}
+
+/// Each run's text in `word/document.xml` with its character style, in order.
+fn run_styles(bytes: &[u8]) -> Vec<(String, Option<String>)> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+    let between = |s: &str, a: &str, b: &str| s.split_once(a).and_then(|(_, t)| t.split_once(b)).map(|(t, _)| t.to_string());
+    xml.split("<w:r>")
+        .skip(1)
+        .filter_map(|r| r.split_once("</w:r>"))
+        .filter_map(|(r, _)| Some((between(r, "<w:t xml:space=\"preserve\">", "</w:t>")?, between(r, "<w:rStyle w:val=\"", "\""))))
+        .collect()
+}
+
+/// Entry links are read without the Hyperlink style, as Word draws them. Saving gives it back,
+/// under the id the document has for it, and only to them: the hidden page number, a link with
+/// another style, plain text in the TOC and links outside it are written as they were read.
+#[test]
+fn toc_entry_links_are_saved_with_the_hyperlink_style() {
+    let styled = |id: &str, t: &str| format!(r#"<w:r><w:rPr><w:rStyle w:val="{id}"/></w:rPr><w:t>{t}</w:t></w:r>"#);
+    let link = |runs: &str| format!(r#"<w:hyperlink w:anchor="Original">{runs}</w:hyperlink>"#);
+    let para = |style: &str, inner: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>{inner}</w:p>"#);
+    for id in ["Hyperlink", "Hipervnculo"] {
+        let entry = |t: &str| link(&format!("{}<w:r><w:rPr><w:webHidden/></w:rPr><w:t>7</w:t></w:r>", styled(id, t)));
+        // The engine's form (a heading, then the entries) and a range of any paragraphs.
+        for (heading, first, second) in [("TOCHeading", "TOC1", "TOC2"), ("Normal", "Normal", "Normal")] {
+            let body = [
+                para(heading, "<w:r><w:t>Contents</w:t></w:r>"),
+                para(first, &format!("{}{}", start(r#"TOC \o "1-2" \h"#), entry("Scope"))),
+                para(second, &format!("{}{}<w:r><w:t>typed</w:t></w:r>{END}", entry("Delivery"), link(&styled("Strong", "strong")))),
+                para("Normal", &format!("{}{}", link(&styled(id, "styled")), link("<w:r><w:t>unstyled</w:t></w:r>"))),
+            ]
+            .concat();
+            let styles = [("Hyperlink", id), ("Strong", "Strong")]
+                .map(|(name, id)| format!(r#"<w:style w:type="character" w:styleId="{id}"><w:name w:val="{name}"/></w:style>"#))
+                .concat();
+            let mut doc = craft_docx::read(&package_with_styles(&body, &styles)).unwrap();
+            for _ in 0..2 {
+                let plain = doc.body[1].as_para().unwrap();
+                assert_eq!(plain.props_of_char(plain.text.find("Scope").unwrap()).style, None, "shown plain, as in Word");
+                let bytes = craft_docx::write(&doc).unwrap();
+                let expected = [
+                    ("Contents", None),
+                    ("Scope", Some(id)),
+                    ("7", None),
+                    ("Delivery", Some(id)),
+                    ("7", None),
+                    ("strong", Some("Strong")),
+                    ("typed", None),
+                    ("styled", Some(id)),
+                    ("unstyled", None),
+                ];
+                assert_eq!(run_styles(&bytes), expected.map(|(t, s)| (t.to_string(), s.map(str::to_string))), "{id}, {first}");
+                doc = craft_docx::read(&bytes).unwrap();
+            }
+        }
+    }
+}
+
+/// Only the entries' text gets the style: a paragraph mark keeps the link formatting it has.
+#[test]
+fn styling_toc_entry_links_leaves_the_paragraph_marks_alone() {
+    // The TOC covers the middle entry whole, its paragraph mark included.
+    let entry = format!("{ENTRY}</w:hyperlink>");
+    let body = format!("<w:p>{}{entry}</w:p><w:p>{entry}</w:p><w:p>{entry}{END}</w:p>", start(r#"TOC \o "1-2" \h"#));
+    let styles = r#"<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/></w:style>"#;
+    let mut doc = craft_docx::read(&package_with_styles(&body, styles)).unwrap();
+    let para = doc.para_mut(craft_wordmodel::StoryRef::Body, &craft_wordmodel::Pos::body(1, 0).path).unwrap();
+    para.mark.link = para.props_of_char(para.text.find("Scope").unwrap()).link.clone();
+    para.mark.style = Some("Hyperlink".to_string());
+    assert!(para.mark.link.is_some());
+    let bytes = craft_docx::write(&doc).unwrap();
+    assert_eq!(run_styles(&bytes), vec![("Scope".to_string(), Some("Hyperlink".to_string())); 3]);
+    let mut xml = String::new();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+    let mark = xml.split_once("<w:pPr>").and_then(|(_, t)| t.split_once("</w:pPr>")).map(|(m, _)| m);
+    assert!(mark.is_some_and(|m| m.contains(r#"<w:rStyle w:val="Hyperlink"/>"#)), "{xml}");
+}
+
+/// A document without a Hyperlink style has none to give its entry links.
+#[test]
+fn toc_entry_links_stay_unstyled_without_a_hyperlink_style() {
+    let body = format!(r#"<w:p>{}{ENTRY}</w:hyperlink>{END}</w:p>"#, start(r#"TOC \o "1-2" \h"#));
+    let doc = craft_docx::read(&package(&body)).unwrap();
+    assert_eq!(run_styles(&craft_docx::write(&doc).unwrap()), [("Scope".to_string(), None)]);
 }
