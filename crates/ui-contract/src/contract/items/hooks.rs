@@ -1929,10 +1929,11 @@ fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scroll
             focus::note_body_scroll(&ctx, id);
         }
         let factor = share.zoom * share.touch_zoom;
+        let touch_about = share.touch_center.filter(|_| share.touch_zoom != 1.0 || share.touch_pan != Vec2::ZERO);
         if factor.is_finite()
             && factor > 0.0
             && (factor - 1.0).abs() > 1e-6
-            && let Some(about) = share.touch_center.or(share.at)
+            && let Some(about) = touch_about.or(share.at)
         {
             read.zoom = Some((factor, about));
         }

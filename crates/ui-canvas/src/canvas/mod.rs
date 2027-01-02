@@ -976,7 +976,9 @@ impl<'a> Canvas<'a> {
                     };
                     // The pointer the wheel came at: the canvas's own widget is not hovered where an app widget in
                     // its body covers it. A touch pinch anchors at the fingers' midpoint (`touch_center`).
-                    let at = wheel.touch_center.filter(|_| self.navigation.touch_gestures).or(wheel.at).unwrap_or_else(|| view.rect.center());
+                    let touch_anchor =
+                        wheel.touch_center.filter(|_| self.navigation.touch_gestures && (wheel.touch_zoom != 1.0 || wheel.touch_pan != Vec2::ZERO));
+                    let at = touch_anchor.or(wheel.at).unwrap_or_else(|| view.rect.center());
                     let (anchor, zoom) = (WheelNavigation::zoom_anchor_in(view, action, at, document, &self.navigation), view.zoom);
                     let scheme = cx.env.get::<ZoomScheme>();
                     read.jumped |= WheelNavigation::apply_in(view, action, at, document, pixels_per_point, &scheme, &self.navigation);
@@ -1895,6 +1897,9 @@ fn repaint_while_owed(ctx: &Context, motion: &ViewMotion) {
 fn eases_zoom(wheel: &Wheel, fine_gesture: bool) -> bool {
     /// The log of the factor of 8 points at egui's default wheel zoom speed (1/200 a point).
     const SMALLEST: f32 = 8.0 / 200.0;
+    if wheel.touch_zoom != 1.0 || wheel.touch_pan != Vec2::ZERO {
+        return false;
+    }
     let modifier_notch = (wheel.mods.cmd || wheel.mods.ctrl) && wheel.source != WheelSource::Trackpad && wheel.zoom.ln().abs() >= SMALLEST;
     let line_notch = wheel.unit == WheelUnit::Line
         && !wheel.scroll_fine

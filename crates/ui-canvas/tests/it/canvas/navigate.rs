@@ -3016,3 +3016,75 @@ fn a_stationary_thumb_pinch_on_the_canvas_keeps_both_fingers_on_their_document_p
     assert!(after.to_screen(thumb_doc).distance(thumb) < 1.0, "stationary thumb stayed on its document point: {:?}", after.to_screen(thumb_doc));
     assert!(after.to_screen(index_doc).distance(index_end) < 1.0, "moving index finger tracked its document point: {:?}", after.to_screen(index_doc));
 }
+
+#[trial]
+fn eased_wheel_zoom_still_applies_two_finger_touch_translation_immediately() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    options.overscroll = true;
+    let make = || {
+        let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+        let shown = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut given = shown.get();
+            given.rect = ui.available_rect_before_wrap();
+            let canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options).view(given).show(ui, |_, _| {});
+            shown.set(canvas.output.view.unwrap_or(given));
+        });
+        fixture.room(Vec2::new(800.0, 600.0)).settle();
+        (fixture, view)
+    };
+    let touch = |id: u64, phase: egui::TouchPhase, pos: Pos2| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(id),
+        phase,
+        pos,
+        force: None,
+    };
+    let ctrl_notch = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::COMMAND,
+    };
+    let run = |pan: Vec2| {
+        let (mut fixture, view) = make();
+        let center = view.get().rect.center();
+        let start = center - pan;
+        fixture.frame(vec![pointer::moved(center)]);
+        fixture.frame(vec![
+            touch(0, egui::TouchPhase::Start, start - Vec2::new(50.0, 0.0)),
+            touch(1, egui::TouchPhase::Start, start + Vec2::new(50.0, 0.0)),
+        ]);
+        fixture.frame(vec![
+            touch(0, egui::TouchPhase::Move, center - Vec2::new(50.0, 0.0)),
+            touch(1, egui::TouchPhase::Move, center + Vec2::new(50.0, 0.0)),
+            ctrl_notch.clone(),
+        ]);
+        let first = view.get();
+        for _ in 0..60 {
+            fixture.advance(1.0 / 60.0).frame(vec![]);
+        }
+        (first, view.get())
+    };
+
+    let (without_pan_first, without_pan_settled) = run(Vec2::ZERO);
+    let (with_pan_first, with_pan_settled) = run(Vec2::new(40.0, -30.0));
+    assert!(
+        without_pan_first.zoom > 1.0 && without_pan_first.zoom < with_pan_first.zoom,
+        "resting fingers leave the mouse-wheel zoom notch eased: {without_pan_first:?} vs {with_pan_first:?}"
+    );
+    assert!(
+        (without_pan_settled.zoom / with_pan_first.zoom - 1.0).abs() < 1e-3 && with_pan_first == with_pan_settled,
+        "touch-bearing share applies zoom and translation immediately: {without_pan_settled:?} vs {with_pan_first:?}"
+    );
+    assert!(
+        (without_pan_settled.center.x - with_pan_first.center.x - 40.0).abs() < 0.5,
+        "horizontal touch_pan applied on eased-wheel-zoom canvas: {without_pan_settled:?} vs {with_pan_first:?}"
+    );
+    assert!(
+        (without_pan_settled.center.y - with_pan_first.center.y + 30.0).abs() < 0.5,
+        "vertical touch_pan applied on eased-wheel-zoom canvas: {without_pan_settled:?} vs {with_pan_first:?}"
+    );
+}
