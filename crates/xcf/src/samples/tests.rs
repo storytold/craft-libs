@@ -80,6 +80,8 @@ struct Source {
     compression: Compression,
     data: Vec<u8>,
     floating: bool,
+    own_mask: bool,
+    duplicate_attachment: Option<bool>,
     mask: Option<Vec<u8>>,
     channel: Option<Vec<u8>>,
     channel_selection: bool,
@@ -98,6 +100,8 @@ impl Source {
             compression: Compression::None,
             data,
             floating: false,
+            own_mask: false,
+            duplicate_attachment: None,
             mask: None,
             channel: None,
             channel_selection: true,
@@ -119,6 +123,7 @@ impl Source {
         w.prop(17, &[compression]);
         w.end();
         let layer = w.slot();
+        let owner = (self.floating && self.mask.is_some() && !self.own_mask).then(|| w.slot());
         w.ptr(0);
         let channel = self.channel.as_ref().map(|_| w.slot());
         w.ptr(0);
@@ -131,19 +136,44 @@ impl Source {
             w.u32(word);
         }
         w.string("Source");
-        let floating_target = self.floating.then(|| {
-            w.u32(5);
-            w.u32(if w.wide { 8 } else { 4 });
-            w.slot()
+        let attachment = self.floating.then(|| {
+            let zero: &[u8] = if w.wide { &[0; 8] } else { &[0; 4] };
+            if self.duplicate_attachment == Some(true) {
+                w.prop(5, zero);
+            }
+            let slot = w.out.len() + 8;
+            w.prop(5, zero);
+            if self.duplicate_attachment == Some(false) {
+                w.prop(5, zero);
+            }
+            slot
         });
         w.end();
         let pixels = w.slot();
-        let mask = w.slot();
+        let mut mask = w.slot();
         if self.version >= 20 {
             w.ptr(0);
         }
         let at = hierarchy(&mut w, self.width, self.height, self.channels * self.bytes, &self.data, self.compression);
         w.patch(pixels, at);
+        if let Some(owner) = owner {
+            w.patch(owner, w.out.len());
+            let indexed = self.base == 2;
+            for word in [self.width, self.height, if indexed { 4 } else { 0 }] {
+                w.u32(word);
+            }
+            w.string("Mask owner");
+            w.end();
+            let pixels = w.slot();
+            mask = w.slot();
+            if self.version >= 20 {
+                w.ptr(0);
+            }
+            let bpp = self.bytes * if indexed { 1 } else { 3 };
+            let data = vec![0; self.width as usize * self.height as usize * bpp];
+            let at = hierarchy(&mut w, self.width, self.height, bpp, &data, self.compression);
+            w.patch(pixels, at);
+        }
         for (slot, name, data, selection) in self
             .mask
             .as_ref()
@@ -153,9 +183,7 @@ impl Source {
         {
             let at = w.out.len();
             w.patch(slot, at);
-            if Some(slot) == channel
-                && let Some(target) = floating_target
-            {
+            if let Some(target) = attachment {
                 w.patch(target, at);
             }
             w.u32(self.width);
@@ -628,7 +656,12 @@ fn indexed_floating_gray_alpha_samples_are_not_palette_indices() {
         source.kind = 3;
         source.channels = 2;
         source.floating = floating;
+        source.channel = Some(vec![128]);
         let bytes = source.write();
+        if !floating {
+            assert!(Xcf::parse(&bytes).is_err());
+            continue;
+        }
         let xcf = Xcf::parse(&bytes).unwrap();
         let mut visited = Vec::new();
         let mut budget = 2;
@@ -637,17 +670,11 @@ fn indexed_floating_gray_alpha_samples_are_not_palette_indices() {
             visited.extend_from_slice(tile.data);
             Ok(())
         });
-        if floating {
-            let drawable = result.unwrap().unwrap();
-            assert_eq!(drawable.channels, 2);
-            assert!(!drawable.indexed);
-            assert_eq!(visited, [64, 192]);
-            assert_eq!(budget, 0);
-        } else {
-            assert!(result.is_err());
-            assert!(visited.is_empty());
-            assert_eq!(budget, 2);
-        }
+        let drawable = result.unwrap().unwrap();
+        assert_eq!(drawable.channels, 2);
+        assert!(!drawable.indexed);
+        assert_eq!(visited, [64, 192]);
+        assert_eq!(budget, 0);
     }
 }
 
@@ -833,6 +860,45 @@ fn failed_channel_visits_release_only_their_name_reservation() {
     assert_eq!(reader.meta_budget.get(), "Mask".len(), "only the failed outer name is released");
 }
 
+struct FloatingSlots {
+    payload: usize,
+    length: usize,
+    owner: usize,
+    owner_mask_slot: usize,
+    mask: usize,
+    channel: usize,
+}
+
+// Locate the patch sites in a two-layer TestImage before the attachment is valid.
+fn floating_slots(file: &W) -> FloatingSlots {
+    // Signature/version, width, height, base type and precision (v10+).
+    let mut c = crate::Cursor { b: &file.out, pos: 14 + 4 * 4, wide: file.wide };
+    props(&mut c).unwrap();
+    let start = c.ptr().unwrap();
+    let mut first = c.at(start);
+    let owner = c.ptr().unwrap();
+    assert_eq!(c.ptr().unwrap(), 0);
+    let channel = c.ptr().unwrap();
+    let mut second = c.at(owner);
+    second.take(12).unwrap();
+    second.string_bytes().unwrap();
+    props(&mut second).unwrap();
+    second.ptr().unwrap();
+    let owner_mask_slot = second.pos;
+    let mask = second.ptr().unwrap();
+    first.take(12).unwrap();
+    first.string_bytes().unwrap();
+    loop {
+        let kind = first.u32().unwrap();
+        let length = first.u32().unwrap() as usize;
+        assert_ne!(kind, 0);
+        if kind == 5 {
+            return FloatingSlots { payload: first.pos, length, owner, owner_mask_slot, mask, channel };
+        }
+        first.take(length).unwrap();
+    }
+}
+
 #[test]
 fn legacy_pixels_use_the_same_stored_layout_as_source_tiles() {
     use crate::tests::{TestImage, TestLayer};
@@ -851,23 +917,9 @@ fn legacy_pixels_use_the_same_stored_layout_as_source_tiles() {
         }
         image.layers.push(layer);
         image.channels.push(("Target", vec![128], false));
-        let bytes = image.write();
-        let xcf = Xcf::parse(&bytes).unwrap();
-        let target = xcf.channels[0];
-        let mut cursor = xcf.c.at(xcf.layer_sources[0]);
-        cursor.take(12).unwrap();
-        cursor.string().unwrap();
-        let target_slot = loop {
-            let kind = cursor.u32().unwrap();
-            let size = cursor.u32().unwrap() as usize;
-            assert_ne!(kind, 0);
-            if kind == 5 {
-                break cursor.pos;
-            }
-            cursor.take(size).unwrap();
-        };
-        let mut file = W { out: bytes, wide: true };
-        file.patch(target_slot, target);
+        let mut file = W { out: image.write(), wide: true };
+        let slots = floating_slots(&file);
+        file.patch(slots.payload, slots.channel);
         let xcf = Xcf::parse(&file.out).unwrap();
         let mut budget = 24;
         let floating = xcf.layer_pixels(0, &mut budget, GO).unwrap().unwrap();
@@ -1383,27 +1435,19 @@ fn floating_gray_alpha_targets_never_override_header_transfer_or_stored_samples(
             image.layers.push(owner);
             image.channels.push(("Saved", encode(&[0.5]), false));
             let mut file = W { out: image.write(), wide: true };
-            let reader = Xcf::parse(&file.out).unwrap();
+            let slots = floating_slots(&file);
             let target = match role {
-                "mask" => reader.image.layers[1].mask as u64,
-                "layer" => reader.layer_sources[1] as u64,
-                "channel" => reader.channels[0] as u64,
+                "mask" => slots.mask as u64,
+                "layer" => slots.owner as u64,
+                "channel" => slots.channel as u64,
                 "unknown" => u64::MAX,
                 _ => 0,
             };
-            let mut cursor = reader.c.at(reader.layer_sources[0]);
-            cursor.take(12).unwrap();
-            cursor.string().unwrap();
-            let slot = loop {
-                let kind = cursor.u32().unwrap();
-                let length = cursor.u32().unwrap() as usize;
-                assert_ne!(kind, 0);
-                if kind == 5 {
-                    break cursor.pos;
-                }
-                cursor.take(length).unwrap();
-            };
-            file.out[slot..slot + 8].copy_from_slice(&target.to_be_bytes());
+            file.out[slots.payload..slots.payload + 8].copy_from_slice(&target.to_be_bytes());
+            if matches!(role, "unknown" | "absent") {
+                assert!(Xcf::parse(&file.out).is_err());
+                continue;
+            }
             let reader = Xcf::parse(&file.out).unwrap();
             let mut budget = samples.len();
             let info = reader
@@ -1700,9 +1744,9 @@ fn floating_mask_transfer_stays_unresolved_even_with_an_exact_target_and_matchin
             owner.mask = Some(0.5f32.to_be_bytes().to_vec());
             image.layers.push(owner);
             let mut file = W { out: image.write(), wide: version >= 11 };
-            let reader = Xcf::parse(&file.out).unwrap();
-            let mask = reader.image.layers[1].mask;
-            let mut mask_cursor = reader.c.at(mask);
+            let slots = floating_slots(&file);
+            let mask = slots.mask;
+            let mut mask_cursor = crate::Cursor { b: &file.out, pos: mask, wide: file.wide };
             mask_cursor.take(8).unwrap();
             mask_cursor.string_bytes().unwrap();
             let properties = mask_cursor.pos;
@@ -1710,18 +1754,7 @@ fn floating_mask_transfer_stays_unresolved_even_with_an_exact_target_and_matchin
             let hierarchy_slot = mask_cursor.pos;
             let mask_hierarchy = mask_cursor.ptr().unwrap();
             let tail = mask_cursor.pos;
-            let mut cursor = reader.c.at(reader.layer_sources[0]);
-            cursor.take(12).unwrap();
-            cursor.string().unwrap();
-            let (length, slot) = loop {
-                let kind = cursor.u32().unwrap();
-                let length = cursor.u32().unwrap() as usize;
-                assert_ne!(kind, 0);
-                if kind == 5 {
-                    break (length, cursor.pos);
-                }
-                cursor.take(length).unwrap();
-            };
+            let (length, slot) = (slots.length, slots.payload);
             let target = if file.wide { (mask as u64).to_be_bytes().to_vec() } else { (mask as u32).to_be_bytes().to_vec() };
             let copied = length.min(target.len());
             file.out[slot..slot + copied].copy_from_slice(&target[..copied]);
@@ -1742,6 +1775,10 @@ fn floating_mask_transfer_stays_unresolved_even_with_an_exact_target_and_matchin
                 "hierarchy-height" => file.out[mask_hierarchy + 4..mask_hierarchy + 8].copy_from_slice(&2u32.to_be_bytes()),
                 "hierarchy-bpp" => file.out[mask_hierarchy + 8..mask_hierarchy + 12].copy_from_slice(&8u32.to_be_bytes()),
                 _ => {}
+            }
+            if matches!(state, "short" | "oversized" | "dangling") {
+                assert!(Xcf::parse(&file.out).is_err());
+                continue;
             }
             let mut reader = Xcf::parse(&file.out).unwrap();
             if state == "valid" {
@@ -1907,27 +1944,9 @@ fn an_aliased_mask_pointer_cannot_confirm_floating_transfer() {
         }
         image.layers.push(target);
         let mut file = W { out: image.write(), wide: true };
-        let reader = Xcf::parse(&file.out).unwrap();
-        let target = reader.layer_sources[1];
-        let mut cursor = reader.c.at(reader.layer_sources[0]);
-        cursor.take(12).unwrap();
-        cursor.string_bytes().unwrap();
-        let floating_slot = loop {
-            let kind = cursor.u32().unwrap();
-            let len = cursor.u32().unwrap() as usize;
-            assert_ne!(kind, 0);
-            if kind == 5 {
-                let slot = cursor.pos;
-                cursor.take(len).unwrap();
-                break slot;
-            }
-            cursor.take(len).unwrap();
-        };
-        props(&mut cursor).unwrap();
-        cursor.ptr().unwrap();
-        let mask_slot = cursor.pos;
-        file.patch(floating_slot, target);
-        file.patch(mask_slot, target);
+        let slots = floating_slots(&file);
+        file.patch(slots.payload, slots.owner);
+        file.patch(slots.owner_mask_slot, slots.owner);
         let reader = Xcf::parse(&file.out).unwrap();
         let info = reader
             .visit_layer_tiles(0, SampleOptions::default(), &mut 8, GO, |tile| {
@@ -1966,7 +1985,6 @@ fn mask_pixels_require_a_disjoint_addressable_hierarchy_and_a_complete_tail() {
         let mut source = Source::gray(650, 4, [0.25f32, 0.75].into_iter().flat_map(f32::to_be_bytes).collect());
         source.kind = 3;
         source.channels = 2;
-        source.floating = true;
         let extent = if placement == "overlap" { 4 } else { 1 };
         source.width = extent;
         source.height = extent;
@@ -1977,17 +1995,6 @@ fn mask_pixels_require_a_disjoint_addressable_hierarchy_and_a_complete_tail() {
         let mut cursor = reader.c.at(layer);
         cursor.take(12).unwrap();
         cursor.string_bytes().unwrap();
-        let target_slot = loop {
-            let kind = cursor.u32().unwrap();
-            let len = cursor.u32().unwrap() as usize;
-            assert_ne!(kind, 0);
-            if kind == 5 {
-                let at = cursor.pos;
-                cursor.take(len).unwrap();
-                break at;
-            }
-            cursor.take(len).unwrap();
-        };
         props(&mut cursor).unwrap();
         cursor.ptr().unwrap();
         let mask_slot = cursor.pos;
@@ -1999,7 +2006,6 @@ fn mask_pixels_require_a_disjoint_addressable_hierarchy_and_a_complete_tail() {
             file.out.len() - 4
         };
         let mask = file.out.len();
-        file.patch(target_slot, mask);
         file.patch(mask_slot, mask);
         file.u32(extent);
         file.u32(extent);
@@ -2026,7 +2032,7 @@ fn mask_pixels_require_a_disjoint_addressable_hierarchy_and_a_complete_tail() {
             })
             .unwrap()
             .unwrap();
-        assert!(info.transfer_is_assumed, "{placement}");
+        assert!(!info.transfer_is_assumed, "{placement}");
         assert_eq!(info.precision.transfer, Transfer::Nonlinear);
         let visit = reader.visit_layer_mask_tiles(0, SampleOptions::default(), &mut ((extent * extent * 4) as usize), GO, |tile| {
             assert_eq!(tile.sample(0)?, SourceSample::F32(0.0));
@@ -2330,6 +2336,28 @@ fn tile_can_start_immediately_after_the_image_header() {
 }
 
 #[test]
+fn legacy_layer_rejects_mismatched_dimensions_before_charging_pixels() {
+    use crate::tests::{TestImage, TestLayer};
+    for version in [10, 26] {
+        let mut image = TestImage::rgb8(1, 1);
+        image.version = version;
+        image.layers.push(TestLayer::rgba("Wrong", 1, 1, vec![0; 4]));
+        image.layers.push(TestLayer::rgba("Valid", 1, 1, vec![255; 4]));
+        for offset in [0, 4] {
+            let mut bytes = image.write();
+            let field = Xcf::parse(&bytes).unwrap().layer_sources[0] + offset;
+            bytes[field..field + 4].copy_from_slice(&2u32.to_be_bytes());
+            let reader = Xcf::parse(&bytes).unwrap();
+            let mut budget = 16;
+            assert!(matches!(reader.layer_pixels(0, &mut budget, GO), Err(Error::Invalid(message)) if message.contains("were declared")));
+            assert_eq!(budget, 16);
+            assert_eq!(reader.layer_pixels(1, &mut budget, GO).unwrap().unwrap().data, [1.0; 4]);
+            assert_eq!(budget, 0);
+        }
+    }
+}
+
+#[test]
 fn legacy_mask_and_channel_reject_hierarchy_dimension_mismatches_without_charging_pixels() {
     for version in [10, 26] {
         let mut source = Source::gray(150, 1, vec![0; 4]);
@@ -2368,12 +2396,14 @@ fn legacy_mask_and_channel_reject_hierarchy_dimension_mismatches_without_chargin
             }
             let reader = Xcf::parse(&fixture.out).unwrap();
             for mask in [false, true] {
+                let before = reader.meta_budget.get();
                 let mut budget = 32;
                 let result = if mask { reader.layer_mask(0, &mut budget, GO) } else { reader.channel(0, &mut budget, GO).map(Some) };
                 assert!(
                     matches!(result, Err(Error::Invalid(ref message)) if message.contains("hierarchy dimensions do not match")),
                     "version {version}, mask={mask}, wrong dimensions {width}x{height}: {result:?}"
                 );
+                assert_eq!(reader.meta_budget.get(), before, "failed reads must refund the channel name");
                 assert_eq!(budget, 32, "mismatched pixels must be refused before the budget charge");
             }
         }
@@ -2657,4 +2687,391 @@ fn floating_layer_equality_ignores_a_relocated_saved_channel_record() {
     let properties = after.layer_properties(0, Limits::default(), &mut Budget::default(), GO).unwrap();
     assert_eq!(properties.records.iter().find(|p| p.kind == 5).unwrap().payload, (relocated as u64).to_be_bytes());
     assert_eq!(before.image(), after.image());
+}
+
+#[test]
+fn opt_in_parser_rejects_unverified_perceptual_headers() {
+    for (version, code, bytes) in [(13, 675, 4), (26, 675, 4), (12, 175, 1), (12, 275, 2), (12, 375, 4), (12, 575, 2), (12, 775, 8)] {
+        let mut source = Source::gray(code, bytes, vec![0; bytes]);
+        source.version = version;
+        let file = source.write();
+        let result = Xcf::parse_with_source_precision(&file, GO);
+        assert!(matches!(result, Err(Error::Invalid(message)) if message.contains("unknown precision")), "v{version} code {code}");
+    }
+}
+
+#[test]
+fn undocumented_perceptual_headers_are_not_inferred_from_the_suffix() {
+    for code in [175, 275, 375, 575, 775] {
+        assert!(Precision::from_header(12, code).is_err(), "unverified code {code}");
+    }
+    for version in [7, 11, 13, 26] {
+        assert!(Precision::from_header(version, 675).is_err(), "unverified XCF {version}");
+    }
+}
+
+#[test]
+fn visitor_rejects_a_tile_pointer_into_the_hierarchy_before_delivery() {
+    let mut bytes = Source::gray(150, 1, vec![7]).write();
+    let parsed = Xcf::parse(&bytes).unwrap();
+    let header = parsed.image.layers[0].hierarchy;
+    let mut hierarchy = parsed.c.at(header);
+    hierarchy.take(12).unwrap();
+    let first = hierarchy.ptr().unwrap() + 8;
+    bytes[first..first + 8].copy_from_slice(&(header as u64).to_be_bytes());
+    let reader = Xcf::parse(&bytes).unwrap();
+    let result = reader.visit_layer_tiles(0, SampleOptions::default(), &mut 1, GO, |_| panic!("metadata must never reach the visitor"));
+    assert!(result.is_err());
+}
+
+#[test]
+fn scalar_sample_respects_the_declared_component_count() {
+    let mut tile = f32_source_tile(&[7, 8], SampleOrder::BigEndian);
+    tile.width = 1;
+    tile.drawable.channels = 1;
+    tile.drawable.precision.storage = Precision::GAMMA8;
+    assert_eq!(tile.sample(0).unwrap(), SourceSample::U8(7));
+    assert!(tile.sample(1).is_err());
+    tile.height = 0;
+    assert!(tile.sample(0).is_err());
+    tile.height = 2;
+    tile.drawable.channels = usize::MAX;
+    assert!(tile.sample(0).is_err());
+}
+
+#[test]
+fn refused_order_does_not_charge_channel_or_mask_metadata() {
+    let mut src = Source::gray(250, 2, vec![0, 1]);
+    src.version = 11;
+    src.channel = Some(vec![0, 2]);
+    src.mask = Some(vec![0, 3]);
+    let bytes = src.write();
+    let retry = Xcf::parse(&bytes).unwrap();
+    let direct = Xcf::parse(&bytes).unwrap();
+    let start = retry.meta_budget.get();
+    let mut budget = 4;
+    let ask = SampleOptions { historical_order: HistoricalOrder::RequireExplicit };
+    assert!(retry.visit_channel_tiles(0, ask, &mut budget, GO, |_| panic!()).is_err());
+    assert!(retry.visit_layer_mask_tiles(0, ask, &mut budget, GO, |_| panic!()).is_err());
+    assert_eq!(retry.meta_budget.get(), start);
+    assert_eq!(budget, 4);
+    for reader in [&retry, &direct] {
+        let explicit = options(SampleOrder::BigEndian);
+        let mut remaining = budget;
+        reader.visit_channel_tiles(0, explicit, &mut remaining, GO, |_| Ok(())).unwrap();
+        reader.visit_layer_mask_tiles(0, explicit, &mut remaining, GO, |_| Ok(())).unwrap().unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(reader.meta_budget.get(), start - "SelectionMask".len());
+    }
+}
+
+#[test]
+fn hierarchy_terminator_cannot_be_a_tile() {
+    let mut bytes = Source::gray(150, 1, vec![7]).write();
+    let parsed = Xcf::parse(&bytes).unwrap();
+    let mut h = parsed.c.at(parsed.image.layers[0].hierarchy);
+    h.take(12).unwrap();
+    let first = h.ptr().unwrap() + 8;
+    let terminator = h.pos as u64;
+    bytes[first..first + 8].copy_from_slice(&terminator.to_be_bytes());
+    let reader = Xcf::parse(&bytes).unwrap();
+    assert!(reader.visit_layer_tiles(0, SampleOptions::default(), &mut 1, GO, |_| panic!("metadata delivered")).is_err());
+    assert!(reader.layer_pixels(0, &mut 4, GO).is_err());
+}
+
+#[test]
+fn empty_level_sentinel_cannot_overlap_the_hierarchy() {
+    let mut source = Source::gray(150, 1, vec![7]);
+    source.version = 0;
+    let mut file = W { out: source.write(), wide: false };
+    let level = file.out.len();
+    file.u32(1);
+    file.u32(1);
+    file.out.push(0);
+    let pointer = file.out.len();
+    for value in [1, 1, 1] {
+        file.u32(value);
+    }
+    file.ptr(level);
+    file.ptr(0);
+    let reader = Xcf::parse(&file.out).unwrap();
+    let target = VisitTarget {
+        pointer,
+        channels: 1,
+        indexed: false,
+        dimensions: Some((1, 1)),
+        coverage: false,
+        excluded_source: &[],
+        transfer_is_assumed: false,
+    };
+    assert!(reader.visit_hierarchy(target, options(SampleOrder::BigEndian), &mut 1, GO, |_| panic!("overlapping level")).is_err());
+}
+
+#[test]
+fn gray_alpha_requires_a_floating_attachment_in_rgb_and_indexed_images() {
+    for base in [0, 2] {
+        let mut src = Source::gray(150, 1, vec![64, 192]);
+        src.base = base;
+        src.kind = 3;
+        src.channels = 2;
+        assert!(Xcf::parse(&src.write()).is_err());
+        src.floating = true;
+        assert!(Xcf::parse(&src.write()).is_err());
+        for version in [10, 26] {
+            src.version = version;
+            for channel in [true, false] {
+                src.channel = channel.then(|| vec![42]);
+                src.mask = (!channel).then(|| vec![42]);
+                let bytes = src.write();
+                let reader = Xcf::parse(&bytes).unwrap();
+                let mut data = Vec::new();
+                let info = reader
+                    .visit_layer_tiles(0, SampleOptions::default(), &mut 2, GO, |tile| {
+                        data.extend_from_slice(tile.data);
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(data, [64, 192]);
+                assert_eq!(info.channels, 2);
+                assert!(!info.indexed);
+                let pixels = reader.layer_pixels(0, &mut 8, GO).unwrap().unwrap();
+                assert_eq!(pixels.channels, 2);
+                let mut invalid = bytes;
+                let property = invalid.windows(7).position(|w| w == b"Source\0").unwrap() + 7 + 8;
+                let width = if version >= 11 { 8 } else { 4 };
+                invalid[property..property + width].fill(0);
+                invalid[property + width - 1] = 1;
+                assert!(Xcf::parse(&invalid).is_err(), "unrelated nonzero attachment");
+            }
+        }
+    }
+}
+
+#[test]
+fn floating_selection_cannot_own_its_mask() {
+    let mut src = Source::gray(150, 1, vec![64, 192]);
+    src.base = 0;
+    src.kind = 3;
+    src.channels = 2;
+    src.floating = true;
+    src.own_mask = true;
+    src.mask = Some(vec![42]);
+    assert!(Xcf::parse(&src.write()).is_err());
+}
+
+#[test]
+fn conflicting_attachments_are_rejected_in_either_order() {
+    let mut src = Source::gray(150, 1, vec![64, 192]);
+    src.base = 0;
+    src.kind = 3;
+    src.channels = 2;
+    src.floating = true;
+    src.channel = Some(vec![42]);
+    for zero_first in [false, true] {
+        src.duplicate_attachment = Some(zero_first);
+        assert!(Xcf::parse(&src.write()).is_err());
+    }
+}
+
+#[test]
+fn indexed_floating_selection_cannot_have_a_null_target() {
+    let mut src = Source::gray(150, 1, vec![64, 192]);
+    src.base = 2;
+    src.kind = 3;
+    src.channels = 2;
+    src.floating = true;
+    assert!(Xcf::parse(&src.write()).is_err());
+}
+
+#[test]
+fn channel_must_match_canvas_but_mask_matches_layer() {
+    let mut src = Source::gray(150, 1, vec![7]);
+    src.channel = Some(vec![1]);
+    src.mask = Some(vec![2]);
+    let mut bytes = src.write();
+    bytes[14..18].copy_from_slice(&2u32.to_be_bytes());
+    bytes[18..22].copy_from_slice(&2u32.to_be_bytes());
+    let reader = Xcf::parse(&bytes).unwrap();
+    let mut budget = 1;
+    let error = reader.visit_channel_tiles(0, SampleOptions::default(), &mut budget, GO, |_| panic!("wrong canvas")).unwrap_err();
+    assert!(error.to_string().contains("canvas"));
+    assert_eq!(budget, 1);
+    reader.visit_layer_mask_tiles(0, SampleOptions::default(), &mut budget, GO, |_| Ok(())).unwrap().unwrap();
+    assert_eq!(budget, 0);
+}
+
+#[test]
+fn a_pixel_budget_refusal_leaves_enough_metadata_for_channel_and_mask_retries() {
+    let mut source = Source::gray(150, 1, vec![7]);
+    source.channel = Some(vec![11]);
+    source.mask = Some(vec![13]);
+    let bytes = source.write();
+    for (legacy, mask, expected) in [(false, false, "Selection"), (false, true, "Mask"), (true, false, "Selection"), (true, true, "Mask")] {
+        let reader = Xcf::parse(&bytes).unwrap();
+        reader.meta_budget.set(expected.len());
+        let read = |pixels: &mut usize| -> Result<String> {
+            let get_name = |(channel, _): (Channel, SourceDrawable)| channel.name;
+            match (legacy, mask) {
+                (false, false) => reader.visit_channel_tiles(0, SampleOptions::default(), pixels, GO, |_| Ok(())).map(get_name),
+                (false, true) => {
+                    reader.visit_layer_mask_tiles(0, SampleOptions::default(), pixels, GO, |_| Ok(())).map(|result| get_name(result.unwrap()))
+                }
+                (true, false) => reader.channel(0, pixels, GO).map(|(channel, _)| channel.name),
+                (true, true) => reader.layer_mask(0, pixels, GO).map(|result| result.unwrap().0.name),
+            }
+        };
+        let need = if legacy { 4 } else { 1 };
+        let mut too_small = need - 1;
+        let error = read(&mut too_small).unwrap_err();
+        assert!(error.to_string().contains("pixel limit"), "{legacy} {mask}: {error}");
+        assert_eq!(too_small, need - 1);
+        let mut enough = need;
+        assert_eq!(read(&mut enough).unwrap(), expected);
+        assert_eq!(enough, 0);
+        assert_eq!(reader.meta_budget.get(), 0);
+    }
+}
+
+#[test]
+fn a_failed_outer_visit_keeps_the_successful_nested_name_and_both_pixel_charges() {
+    let mut source = Source::gray(150, 1, vec![7]);
+    source.channel = Some(vec![11]);
+    source.mask = Some(vec![13]);
+    let bytes = source.write();
+    let reader = Xcf::parse(&bytes).unwrap();
+    reader.meta_budget.set("SelectionMask".len());
+    let mut outer_pixels = 1;
+    let mut nested_pixels = 1;
+    let error = reader
+        .visit_channel_tiles(0, SampleOptions::default(), &mut outer_pixels, GO, |_| {
+            let (mask, _) = reader.visit_layer_mask_tiles(0, SampleOptions::default(), &mut nested_pixels, GO, |_| Ok(())).unwrap().unwrap();
+            assert_eq!(mask.name, "Mask");
+            Err(invalid("caller stopped the visit"))
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("caller stopped"));
+    assert_eq!((outer_pixels, nested_pixels), (0, 0));
+    assert_eq!(reader.meta_budget.get(), "Selection".len(), "only the outer name was refunded");
+    let (channel, _) = reader.visit_channel_tiles(0, SampleOptions::default(), &mut 1, GO, |_| Ok(())).unwrap();
+    assert_eq!(channel.name, "Selection");
+    assert_eq!(reader.meta_budget.get(), 0);
+}
+
+fn salvage_fixture(version: u32, case: &str) -> (W, usize, usize) {
+    use crate::tests::{TestImage, TestLayer};
+    let width = if version >= 11 { 8 } else { 4 };
+    let mut image = TestImage::rgb8(1, 1);
+    image.version = version;
+    let mut first = TestLayer::rgba("Floating", 1, 1, vec![64, 192]);
+    first.kind = 3;
+    let len = match case {
+        "short" => width - 1,
+        "long" => width + 1,
+        _ => width,
+    };
+    first.props.push((5, vec![0; len]));
+    if matches!(case, "duplicate" | "conflict") {
+        first.props.push((5, vec![0; width]));
+    }
+    if case == "own-mask" {
+        first.mask = Some(vec![45]);
+    }
+    image.layers.push(first);
+    let mut healthy = TestLayer::rgba("Healthy", 1, 1, vec![255; 4]);
+    healthy.mask = Some(vec![73]);
+    image.layers.push(healthy);
+    image.channels.push(("Saved", vec![55], false));
+    let mut file = W { out: image.write(), wide: version >= 11 };
+    let slots = floating_slots(&file);
+    let slot = slots.payload;
+    match case {
+        "past-end" => file.out[slot..slot + width].fill(255),
+        "unknown" => file.patch(slot, 1),
+        "ordinary-layer" => file.patch(slot, slots.owner),
+        "valid" | "own-mask" => file.patch(slot, slots.mask),
+        "duplicate" | "conflict" => {
+            file.patch(slot, slots.mask);
+            file.patch(slot + width + 8, if case == "duplicate" { slots.mask } else { slots.channel });
+        }
+        _ => {}
+    }
+    (file, slot, len)
+}
+
+#[test]
+fn salvage_preserves_metadata_and_reserves_pixels_for_healthy_layers() {
+    use crate::records::{Budget, Limits};
+    for version in [10, 26] {
+        for case in ["null", "past-end", "unknown", "ordinary-layer", "short", "long", "duplicate", "conflict", "own-mask", "valid"] {
+            let (file, slot, len) = salvage_fixture(version, case);
+            let bytes = &file.out;
+            let reader = Xcf::parse_salvaging_attachments(bytes, GO).unwrap();
+            if case == "valid" {
+                let strict = Xcf::parse(bytes).unwrap();
+                assert_eq!(strict.image(), reader.image());
+                assert!(reader.unresolved_floating_layers().is_empty());
+                let info = reader.visit_layer_tiles(0, SampleOptions::default(), &mut 2, GO, |_| Ok(())).unwrap().unwrap();
+                assert!(info.transfer_is_assumed);
+                continue;
+            }
+            assert!(Xcf::parse(bytes).is_err(), "{case}");
+            assert_eq!(reader.unresolved_floating_layers(), &[0], "{case}");
+            assert!(reader.image().layers[0].floating_selection);
+            let limited = reader.layer_properties(0, Limits::default(), &mut Budget::new(0, 0), GO).unwrap();
+            assert!(limited.stopped.is_some() && limited.records.is_empty());
+            let props = reader.layer_properties(0, Limits::default(), &mut Budget::default(), GO).unwrap();
+            let raw: Vec<_> = props.records.iter().filter(|p| p.kind == 5).map(|p| p.payload).collect();
+            assert_eq!(raw[0], &bytes[slot..slot + len]);
+            assert_eq!(raw.len(), if matches!(case, "duplicate" | "conflict") { 2 } else { 1 });
+            let metadata = reader.meta_budget.get();
+            let mut budget = 25;
+            assert!(reader.layer_pixels(0, &mut budget, GO).is_err());
+            assert!(reader.layer_mask(0, &mut budget, GO).is_err());
+            assert!(reader.visit_layer_tiles(0, SampleOptions::default(), &mut budget, GO, |_| panic!("damaged layer")).is_err());
+            assert!(reader.visit_layer_mask_tiles(0, SampleOptions::default(), &mut budget, GO, |_| panic!("damaged mask")).is_err());
+            assert_eq!(budget, 25);
+            assert_eq!(reader.meta_budget.get(), metadata);
+            assert_eq!(reader.image().layers[1].name, "Healthy");
+            assert_eq!(reader.layer_pixels(1, &mut budget, GO).unwrap().unwrap().data, [1.0; 4]);
+            assert_eq!(reader.layer_mask(1, &mut budget, GO).unwrap().unwrap().1.data, [73.0 / 255.0]);
+            reader
+                .visit_layer_tiles(1, SampleOptions::default(), &mut budget, GO, |tile| {
+                    assert_eq!(tile.data, [255; 4]);
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+            reader
+                .visit_layer_mask_tiles(1, SampleOptions::default(), &mut budget, GO, |tile| {
+                    assert_eq!(tile.data, [73]);
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(budget, 0);
+            assert!(Xcf::parse_salvaging_attachments(&bytes[..slot + len - 1], GO).is_err());
+            assert!(matches!(Xcf::parse_salvaging_attachments(bytes, &|| false), Err(Error::Cancelled)));
+        }
+    }
+}
+
+#[test]
+fn salvage_reports_multiple_unresolved_layers_in_file_order() {
+    use crate::tests::{TestImage, TestLayer};
+    let mut image = TestImage::rgb8(1, 1);
+    image.version = 26;
+    for name in ["First", "Second"] {
+        let mut layer = TestLayer::rgba(name, 1, 1, vec![255; 4]);
+        layer.props.push((5, vec![0; 8]));
+        image.layers.push(layer);
+    }
+    let bytes = image.write();
+    let reader = Xcf::parse_salvaging_attachments(&bytes, GO).unwrap();
+    assert_eq!(reader.unresolved_floating_layers(), &[0, 1]);
+    let mut budget = 32;
+    for index in 0..2 {
+        assert!(reader.layer_pixels(index, &mut budget, GO).is_err());
+    }
+    assert_eq!(budget, 32);
 }

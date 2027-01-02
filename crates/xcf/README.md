@@ -44,6 +44,17 @@ is not decided here. There is no writer, layer-effect evaluator or native text l
 - `samples` visitors expose original tile-sized samples and byte-order choices
   without applying a colour profile or transfer curve. The precision describes
   the image header. Masks, channels and floating selections set `transfer_is_assumed`.
+  In RGB and indexed images, a gray-alpha layer must be the first layer and
+  point to a channel or another layer's mask as its floating attachment.
+  For partial recovery, call `Xcf::parse_salvaging_attachments` and check
+  `unresolved_floating_layers()` for zero-based indices. The recovery path
+  checks same-model floating targets too. Affected layers keep their floating
+  flag and bounded raw properties. Their pixel and mask reads fail before
+  spending pixel budget. Healthy layers remain readable. Truncated layer
+  records still fail during parsing. The parser reads channel pointers up
+  front, so a truncated channel record can go undetected until a caller
+  reads that channel. The default parser has no recovery mode.
+  Matching a pointer alone does not establish the transfer curve.
   Only `Xcf::parse_with_source_precision` accepts version 12 code 675
   (perceptual float). Use `source_precision().transfer` for colour interpretation.
   `Precision::from_header`, `Xcf::parse` and `Xcf::parse_with` reject this precision.
