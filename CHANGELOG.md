@@ -353,8 +353,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   piece of that length off its end.
 - A dash or a gap shorter than 0.0002 pt is still a piece of its own, also at the end of a run: only a rest shorter than
   half a dash and half a gap joins the piece before it.
-- `divide_dashes` divides a path when `max_pieces` is exactly the number of pieces. Before, it refused a path that ends
-  with a dash when the gap after that dash had no room in `max_pieces`.
+- `divide_dashes` divides a path when `room` is exactly the number of pieces. Before, it refused a path that ends with a
+  dash when `room` was too small for the gap after that dash.
 
 ### craft-pathops: segments that a cut leaves whole keep their points and handles
 
