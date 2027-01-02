@@ -15,6 +15,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   are unchanged. An app that shows a plain `TextOptions::steps_value` part gets the same rule for its wheel and its
   `step_parts`.
 
+### craft-docx, craft-opc, craft-zip: recipient data stored twice stops a save
+
+- craft-docx refuses to save a mail merge whose recipient data the file holds more than once, in a ZIP package or a
+  Flat OPC file, or whose text is damaged UTF-16. `WriteOptions::discard_unusable_mail_merge` saves without the merge.
+- craft-docx saves a mail merge whose settings part is UTF-16, and keeps the settings in it that the model does not hold.
+- `craft_opc::Package::has_ambiguous_spelling` reports a part that several entries stand for. The new
+  `Package::note_repeated` records one for a package made from parts.
+- New `craft_zip::Archive::repeated_virtual_names` lists the names that several entries share.
+  `SeekableArchive::duplicate_names` now reads Info-ZIP Unicode Path fields, as the index does.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

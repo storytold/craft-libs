@@ -67,6 +67,51 @@ pub fn sanitize_path(path: &str) -> Option<&str> {
     if trimmed.is_empty() || has_traversal_component(trimmed) { None } else { Some(trimmed) }
 }
 
+/// The name by which `zip` indexes a central directory record: the last Info-ZIP Unicode Path field
+/// (0x7075) in `extra` that is UTF-8 and holds the checksum of `header_name`, else `header_name`.
+pub(crate) fn indexed_name<'a>(header_name: &'a [u8], extra: &'a [u8]) -> &'a [u8] {
+    let mut name = header_name;
+    let mut header_crc = None;
+    let mut rest = extra;
+    while let [id0, id1, len0, len1, tail @ ..] = rest {
+        let Some((data, next)) = tail.split_at_checked(usize::from(u16::from_le_bytes([*len0, *len1]))) else { break };
+        if u16::from_le_bytes([*id0, *id1]) == 0x7075
+            && let [_version, c0, c1, c2, c3, content @ ..] = data
+            && std::str::from_utf8(content).is_ok()
+        {
+            let expected = *header_crc.get_or_insert_with(|| {
+                let mut crc = flate2::Crc::new();
+                crc.update(header_name);
+                crc.sum()
+            });
+            if u32::from_le_bytes([*c0, *c1, *c2, *c3]) == expected {
+                name = content;
+            }
+        }
+        rest = next;
+    }
+    name
+}
+
+/// A stored archive of empty entries, each with a header name and a Unicode Path field: the path
+/// it holds and whether its checksum is that of the header name.
+#[cfg(test)]
+pub(crate) fn entries_with_unicode_paths(entries: &[(&str, Option<(&str, bool)>)]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, unicode) in entries {
+        let mut options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).into_full_options();
+        if let Some((path, valid)) = unicode {
+            let mut crc = flate2::Crc::new();
+            crc.update(name.as_bytes());
+            let sum = if *valid { crc.sum() } else { !crc.sum() };
+            let data = [&[1u8][..], &sum.to_le_bytes(), path.as_bytes()].concat();
+            options.add_extra_field(0x7075, data, false).unwrap();
+        }
+        writer.start_file(*name, options).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
 /// Whether a central-directory record is a directory: its name ends in `/` or `\`, a Unix (3) or
 /// macOS (19) host stores a Unix mode of type directory, or an MS-DOS (0), NTFS (10) or VFAT (14)
 /// host sets the MS-DOS directory attribute (`0x10`). Other hosts' attribute bits are not read.

@@ -398,17 +398,42 @@ pub(crate) fn well_formed(bytes: &[u8]) -> bool {
 /// Whether `bytes`, when [`craft_xml::to_utf8`] takes them for UTF-16 (by a byte-order mark, or by
 /// the zero bytes of their first two characters), has none of the damage it repairs: an unpaired
 /// surrogate or a trailing odd byte. Other bytes pass, for the strict read to check.
-fn utf16_intact(bytes: &[u8]) -> bool {
+pub(crate) fn utf16_intact(bytes: &[u8]) -> bool {
+    utf16_units(bytes).is_none_or(|(units, odd)| !odd && char::decode_utf16(units).all(|c| c.is_ok()))
+}
+
+/// Whether the element at `index` among the root's child elements has none of the damage that
+/// [`craft_xml::to_utf8`] repairs in UTF-16 `bytes`. Comments and processing instructions in it
+/// don't count.
+///
+/// `to_utf8` puts U+FFFD for an unpaired surrogate. XML treats U+FFFC alike, so a text with that
+/// character there has the same elements, and only those that hold the damage differ. The names
+/// are compared as written, because a canonical name leaves out an undeclared prefix.
+pub(crate) fn utf16_child_intact(bytes: &[u8], index: usize) -> bool {
+    if utf16_intact(bytes) {
+        return true;
+    }
+    let Some((units, _)) = utf16_units(bytes) else { return true };
+    let marked: String = char::decode_utf16(units).map(|c| c.unwrap_or('\u{FFFC}')).collect();
+    let child = |text: &[u8]| {
+        let (root, _) = parse_as_written_counted(text, MAX_ELEMENTS).ok()?;
+        from_tree_counted(root).0.els().nth(index).cloned()
+    };
+    child(&craft_xml::to_utf8(bytes)).is_some_and(|read| child(marked.as_bytes()) == Some(read))
+}
+
+/// The code units of bytes that [`craft_xml::to_utf8`] takes for UTF-16, and whether an odd byte
+/// follows them.
+fn utf16_units(bytes: &[u8]) -> Option<(impl Iterator<Item = u16>, bool)> {
     let (little_endian, body) = match bytes {
         [0xFF, 0xFE, rest @ ..] => (true, rest),
         [0xFE, 0xFF, rest @ ..] => (false, rest),
         [a, 0, b, 0, ..] if *a != 0 && *b != 0 => (true, bytes),
         [0, a, 0, b, ..] if *a != 0 && *b != 0 => (false, bytes),
-        _ => return true,
+        _ => return None,
     };
     let (units, odd) = body.as_chunks::<2>();
-    let units = units.iter().map(|u| if little_endian { u16::from_le_bytes(*u) } else { u16::from_be_bytes(*u) });
-    odd.is_empty() && char::decode_utf16(units).all(|c| c.is_ok())
+    Some((units.iter().map(move |u| if little_endian { u16::from_le_bytes(*u) } else { u16::from_be_bytes(*u) }), !odd.is_empty()))
 }
 
 /// [`parse`] with `extra` namespaces (prefix, URI) mapped to canonical prefixes first, so a

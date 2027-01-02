@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 
-use crate::entry::{has_traversal_component, has_traversal_component_bytes, zip_file_has_no_data};
+use crate::entry::{has_traversal_component, has_traversal_component_bytes, indexed_name, zip_file_has_no_data};
 use crate::{Budget, Error, MetadataReader, check_entry_count_seekable};
 
 mod descriptor;
@@ -71,7 +71,8 @@ const CENTRAL_HEADER: [u8; 4] = *b"PK\x01\x02";
 const CENTRAL_HEADER_LEN: usize = 46;
 
 /// Scan central directory records from `cd_start` (bounded by `max_metadata_bytes`) and return
-/// each distinct name that appears more than once, lossily decoded as UTF-8.
+/// each distinct name that appears more than once, lossily decoded as UTF-8. The names are those
+/// that `zip` tells entries apart by ([`indexed_name`]).
 fn collect_duplicate_names<R: Read + Seek>(reader: &mut R, cd_start: u64, max_metadata_bytes: u64) -> Result<Vec<String>, Error> {
     reader.seek(SeekFrom::Start(cd_start)).map_err(|e| Error::NotZip(e.to_string()))?;
     let mut remaining = max_metadata_bytes;
@@ -96,17 +97,20 @@ fn collect_duplicate_names<R: Read + Seek>(reader: &mut R, cd_start: u64, max_me
         remaining = remaining.checked_sub(record_bytes).ok_or_else(|| Error::NotZip("ZIP metadata exceeds the indexing limit".into()))?;
         let mut name_buf = vec![0u8; name_len];
         reader.read_exact(&mut name_buf).map_err(|e| Error::NotZip(e.to_string()))?;
-        let skip = i64::try_from(extra_len + comment_len).map_err(|_| Error::NotZip("central directory record too large".into()))?;
+        let mut extra = vec![0u8; extra_len];
+        reader.read_exact(&mut extra).map_err(|e| Error::NotZip(e.to_string()))?;
+        let skip = i64::try_from(comment_len).map_err(|_| Error::NotZip("central directory record too large".into()))?;
         if skip > 0 {
             reader.seek(SeekFrom::Current(skip)).map_err(|e| Error::NotZip(e.to_string()))?;
         }
-        match seen.get_mut(&name_buf) {
+        let name = indexed_name(&name_buf, &extra);
+        match seen.get_mut(name) {
             None => {
-                seen.insert(name_buf, false);
+                seen.insert(name.to_vec(), false);
             }
             Some(recorded) if !*recorded => {
                 *recorded = true;
-                duplicates.push(String::from_utf8_lossy(&name_buf).into_owned());
+                duplicates.push(String::from_utf8_lossy(name).into_owned());
             }
             Some(_) => {}
         }
@@ -544,6 +548,11 @@ mod tests {
         assert!(!archive.has_duplicate_names_matching(|n| n.ends_with(".lrcat")));
         assert!(archive.has_duplicate_names_matching(|n| n == "notes.txt"));
         assert_eq!(archive.read("Cat.lrcat", 100).unwrap().as_deref(), Some(b"catalog".as_slice()));
+
+        // Header names that differ, and one name by the Unicode Path field of the first.
+        let bytes = crate::entry::entries_with_unicode_paths(&[("a.txt", Some(("ä.txt", true))), ("ä.txt", None), ("b.txt", None)]);
+        let archive = SeekableArchive::open(Cursor::new(bytes), limits).unwrap();
+        assert_eq!(archive.duplicate_names().collect::<Vec<_>>(), vec!["ä.txt"]);
     }
 
     #[test]

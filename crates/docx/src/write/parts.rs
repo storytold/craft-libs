@@ -308,7 +308,7 @@ fn write_settings(doc: &Document, wr: &mut Writer<'_>, options: WriteOptions) ->
     };
     let generated = settings_xml(doc, notes_part(doc, wr, true), notes_part(doc, wr, false), template_rel.as_deref(), mail_merge.as_deref());
     let settings = match doc.passthrough.get(crate::package::SETTINGS_ORIG) {
-        // The merge keeps the file's own markup byte for byte. Where that isn't XML (the reader
+        // The merge keeps the file's own markup, as UTF-8. Where that isn't XML (the reader
         // reads past some damage), the part is the model's alone.
         Some(orig) => settings_merge::merge(orig, &generated).filter(|merged| crate::xml::well_formed(merged)).unwrap_or(generated),
         None => generated,

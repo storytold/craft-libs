@@ -61,6 +61,8 @@ It does not validate the archive; `zip` does.
 
 - `Package::canonical(name)` is the stored spelling. When entries differ only in case, they are
   one part: the spelling a relationship names is kept, else the first in byte order.
+- `Package::has_ambiguous_spelling(name)` is true when several entries stand for the part and its
+  name doesn't tell which one is meant, as with `/word/a.xml` beside `word/a.xml`.
 - `Rels`: `by_id`, `target`, `first(type)`, `all(type)`. A type is matched by its full URI or
   by its last segment, so `first("image")` finds the transitional and the strict spelling
   (`type_is`). The first relationship of a repeated id wins.

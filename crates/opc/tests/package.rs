@@ -394,6 +394,94 @@ fn packed_media_are_stored() {
     }
 }
 
+#[test]
+fn a_part_that_several_entries_stand_for_is_ambiguous() {
+    const TARGET: &str = "word/media/a.png";
+    // The name of a second entry; whether the target is ambiguous beside it, and beside it when
+    // its bytes fail their checksum.
+    for (second, ambiguous, beside_damaged) in [
+        ("/word/media/a.png", true, true),
+        ("//word/media/a.png", true, true),
+        ("word\\media\\a.png", true, true),
+        ("word/media/a.png", true, true),
+        // The first spelling in byte order is the one kept, and the target has the other.
+        ("word/media/A.png", true, false),
+        ("word/media/b.png", false, false),
+    ] {
+        for damaged in [false, true] {
+            let placeholder = format!("{}.png", "x".repeat(second.len() - 4));
+            let mut z = zip_of(&[
+                ("word/document.xml", b"<d/>".to_vec()),
+                (TARGET, b"first payload".to_vec()),
+                (placeholder.as_str(), b"other payload".to_vec()),
+            ]);
+            rename_entries(&mut z, placeholder.as_bytes(), second.as_bytes());
+            if damaged {
+                let at = z.windows(13).position(|w| w == b"other payload").expect("media are stored");
+                z[at] ^= 0xFF;
+            }
+            let p = Package::open(&z, &LIMITS).unwrap();
+            let expected = if damaged { beside_damaged } else { ambiguous };
+            for target in [TARGET, "/word/media/a.png", "word\\media\\a.png"] {
+                assert_eq!(p.has_ambiguous_spelling(target), expected, "{target} beside {second}, damaged: {damaged}");
+            }
+            assert!(!p.has_ambiguous_spelling("word/document.xml"), "{second}: another part is not affected");
+            if damaged && second != TARGET {
+                assert_eq!(p.skipped().len(), 1, "{second}");
+                assert_eq!(p.get(TARGET), Some(&b"first payload"[..]), "{second}");
+            }
+            if second == "word/media/A.png" {
+                assert_eq!(p.has_ambiguous_spelling(second), damaged, "only the spelling of the kept entry is certain");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_entry_left_out_for_its_size_still_makes_its_part_ambiguous() {
+    let mut z = zip_of(&[("word/media/a.png", b"small".to_vec()), ("xword/media/a.png", vec![b'x'; 100]), ("word/media/b.png", b"b".to_vec())]);
+    rename_entries(&mut z, b"xword/media/a.png", b"/word/media/a.png");
+    for (max_part, max_total) in [(50, 1000), (1000, 50)] {
+        let p = Package::open(&z, &Limits { oversized: Oversized::Skip, ..limits(max_part, max_total) }).unwrap();
+        assert_eq!(p.get("word/media/a.png"), Some(&b"small"[..]));
+        assert!(p.has_ambiguous_spelling("word/media/a.png"));
+        assert!(!p.has_ambiguous_spelling("word/media/b.png"));
+    }
+}
+
+#[test]
+fn a_repeated_case_variant_leaves_the_named_spelling_certain() {
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="image" Target="media/a.png"/></Relationships>"#;
+    let mut z = zip_of(&[
+        ("word/_rels/document.xml.rels", rels.as_bytes().to_vec()),
+        ("word/media/a.png", b"named".to_vec()),
+        ("word/media/A.png", b"second".to_vec()),
+        ("word/media/x.png", b"third".to_vec()),
+    ]);
+    rename_entries(&mut z, b"word/media/x.png", b"word/media/A.png");
+    let p = Package::open(&z, &LIMITS).unwrap();
+    assert_eq!(p.get("word/media/a.png"), Some(&b"named"[..]));
+    assert!(!p.has_ambiguous_spelling("word/media/a.png"));
+    assert!(p.has_ambiguous_spelling("word/media/A.png"));
+}
+
+#[test]
+fn parts_in_memory_note_names_that_become_one() {
+    let names = ["/word/a.xml", "word/a.xml", "word/b.xml"];
+    let respelled = ["word/C.xml", "word/c.xml"];
+    for with_respelled in [false, true] {
+        let extra = if with_respelled { &respelled[..] } else { &[] };
+        let parts = names.iter().chain(extra).map(|n| (n.to_string(), n.as_bytes().to_vec())).collect();
+        let p = Package::from_parts(parts);
+        assert!(p.has_ambiguous_spelling("word/a.xml"));
+        assert!(p.has_ambiguous_spelling("/WORD/A.xml"));
+        assert!(!p.has_ambiguous_spelling("word/b.xml"));
+        assert!(!p.has_ambiguous_spelling("word/C.xml"), "the spelling that is kept");
+        assert_eq!(p.has_ambiguous_spelling("word/c.xml"), with_respelled);
+        assert_eq!(p.names().count(), if with_respelled { 3 } else { 2 });
+    }
+}
+
 /// Two entries of exactly one name: `zip` keeps one. This crate is lenient about part names
 /// (spellings that differ only in case are one part), so the package still opens.
 #[test]
