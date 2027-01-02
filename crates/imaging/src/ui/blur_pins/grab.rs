@@ -291,13 +291,27 @@ pub fn grab(pins: &BlurPins, view: &CanvasView, at: Pos2, reach: &PinReach) -> B
             }
         }
     }
-    pins.pins
+    if let Some((index, _)) = pins
+        .pins
         .iter()
         .enumerate()
         .map(|(index, pin)| (index, point_distance(at, screen(pins.to_document(pin)))))
         .filter(|(_, distance)| *distance <= reach.grab)
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map_or(BlurGrab::New, |(index, _)| BlurGrab::Pin { pin: index })
+    {
+        return BlurGrab::Pin { pin: index };
+    }
+    if pins.kind == BlurKind::Spin
+        && let Some(index) = pins.selected
+        && let Some(pin) = pins.pins.get(index)
+        && let Some(shape) = pin.iris
+    {
+        let (u, v) = iris_local(pins, pin, shape, view.to_doc(at));
+        if u * u + v * v < 1.0 {
+            return BlurGrab::Pin { pin: index };
+        }
+    }
+    BlurGrab::New
 }
 
 /// A drag's effect on `pins`: `start` is the pins at the press, `from` and `to` the press and
