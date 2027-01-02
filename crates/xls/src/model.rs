@@ -23,6 +23,17 @@ pub struct Cell {
     /// [`Workbook::formats`]) and for a format index the file does not have.
     pub format: Option<u16>,
     pub formula: Option<Formula>,
+    /// A shared string's formatting runs, in order. `None` for plain text and for a cell that is not text from the shared strings.
+    pub runs: Option<Arc<[TextRun]>>,
+}
+
+/// A formatting run of a shared string ([MS-XLS] 2.5.153, FormatRun): from `start` on, the text is in the font `font`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextRun {
+    /// The index of the run's first UTF-16 code unit in the text. Text before the first run is in the cell's own font.
+    pub start: u16,
+    /// A font as [`Workbook::font`] numbers them.
+    pub font: u16,
 }
 
 /// A column's ColInfo record ([MS-XLS] 2.4.53).
@@ -396,4 +407,15 @@ pub struct Workbook {
     pub formats: Vec<CellFormat>,
     /// User-defined cell styles (name, formatting). Built-in styles are left out.
     pub cell_styles: Vec<(String, CellFormat)>,
+    /// The font table in file order, with the colours resolved. A font index as the file writes it (4 is never used, 5 and
+    /// up count from 4) is read with [`Workbook::font`].
+    pub fonts: Vec<Font>,
+}
+
+impl Workbook {
+    /// The font a font index (`ifnt`, as in [`TextRun::font`] and an XF record) names: index 4 is never written, so 5 and
+    /// up count from one less. An index the file does not have gives the first font.
+    pub fn font(&self, ifnt: u16) -> Font {
+        crate::styles::xf_font(ifnt, &self.fonts)
+    }
 }
