@@ -141,3 +141,49 @@ fn a_refused_batch_of_fields_keeps_the_selection() {
     let kind = host.borrow_mut().get_mut::<Manager>().and_then(|manager| manager.take().kind);
     assert_eq!(kind, Some(1), "and the kind pick queued before the batch is still reported");
 }
+
+/// A row menu closes when new names put another preset at the index it was opened on: its commands would name that
+/// preset. The host's rows and the standard menu, with and without a preset selected before. Names that leave the
+/// preset where it was keep the menu open.
+#[trial]
+fn new_names_under_an_open_row_menu_close_it() {
+    let names = |list: &[&str]| list.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    for standard in [false, true] {
+        for select_first in [false, true] {
+            let case = format!("standard {standard}, selected before {select_first}");
+            let (host, mut fixture) = opened();
+            let manager = |act: &mut dyn FnMut(&mut Manager)| act(host.borrow_mut().get_mut::<Manager>().expect("the manager is open"));
+            if standard {
+                manager(&mut |manager| manager.row_items(Vec::new()));
+                fixture.idle(2);
+            }
+            if select_first {
+                let first = fixture.by_label("Soft Round").expect("the first preset");
+                fixture.click(&first).idle(4);
+            }
+            secondary_click(&mut fixture, "Chalk");
+            let shown = fixture.by_role(Role::MENU_ITEM).len();
+            assert!(shown > 0, "{case}: the row menu opens");
+
+            manager(&mut |manager| manager.names(names(&["Soft Round", "Chalk", "Hard Edge", "Spatter"])));
+            fixture.idle(4);
+            assert_eq!(fixture.by_role(Role::MENU_ITEM).len(), shown, "{case}: the menu stays open on the same preset");
+
+            manager(&mut |manager| manager.names(names(&["Soft Round", "Hard Edge", "Spatter"])));
+            fixture.idle(4);
+            assert_eq!(fixture.by_role(Role::MENU_ITEM).len(), 0, "{case}: the menu closes, since its index names another preset");
+
+            manager(&mut |manager| drop(manager.take()));
+            secondary_click(&mut fixture, "Hard Edge");
+            let delete = fixture.by_role(Role::MENU_ITEM).pop().expect("the menu opens again, with Delete last");
+            fixture.click(&delete).idle(4);
+            let mut events = Vec::new();
+            manager(&mut |manager| events = manager.take().events);
+            let named = |event: &PresetEvent<usize>| match event {
+                PresetEvent::Delete(key) | PresetEvent::Menu { target: key, .. } => Some(*key),
+                _ => None,
+            };
+            assert_eq!(events.iter().filter_map(named).collect::<Vec<_>>(), [1], "{case}: a menu opened again names the new preset");
+        }
+    }
+}

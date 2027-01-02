@@ -2081,6 +2081,13 @@ Each is off, or as before, unless the app sets it.
 - Page Down in such a table goes to the last shown row. Before, it could stay where it was.
 - `ItemLayout::item_count` is how many of the source's entries a layout keeps as items. By default it is all of them.
 
+### craft-ui-patterns: a preset's row menu closes when its row becomes another preset
+
+- The row menu of `PresetBrowser` closes when the host replaces the rows and the key it was opened on names a row with
+  another label. In `HostedPresetManager`, which keys presets by position, Rename, Delete or a host row could go to
+  another preset.
+- A secondary click on a row whose menu does not open leaves no target for a later click on the empty area.
+
 ### craft-pathops: a Shape Builder map of many areas that share edges takes less time
 
 - A Shape Builder map of 510 strips in two crossing stacks, 20,325 areas in all, takes about 8 s instead of about 18 s.

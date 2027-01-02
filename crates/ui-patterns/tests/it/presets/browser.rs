@@ -1507,6 +1507,45 @@ fn a_secondary_click_on_the_empty_area_opens_the_lead_menu_only_without_row_menu
     }
 }
 
+/// A secondary click on a row whose menu does not open, since the host gives no item for it, leaves no target behind:
+/// with `row_menu_needs_row`, a secondary click on the empty area opens no menu once the host has an item for that row.
+#[trial]
+fn a_row_whose_menu_did_not_open_is_no_target_for_the_empty_area() {
+    use craft_ui::contract::{Entry, Role};
+    use craft_ui::patterns::presets::PresetRowMenu;
+    let has_item = Rc::new(Cell::new(false));
+    let given = has_item.clone();
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0)]));
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+            let item = given.get();
+            let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                .view_lock(PresetView::List)
+                .row_menu(PresetRowMenu::Host)
+                .row_menu_needs_row(true)
+                .row_items(move |_: &u32| {
+                    let mut entries = vec![Entry::heading("Section")];
+                    entries.extend(item.then(|| Entry::new(String::from("options"), "Options…")));
+                    entries
+                })
+                .show(ui);
+        });
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let alpha = fixture.by_label("Alpha").expect("the preset").rect;
+    let below = pos2(alpha.center().x, alpha.bottom() + 60.0);
+    let mut secondary_click = |at: Pos2| {
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        fixture.frame(vec![Event::PointerMoved(at)]).frame(vec![button(true)]).frame(vec![button(false)]).idle(2);
+        fixture.by_role(Role::MENU_ITEM).len()
+    };
+    assert_eq!(secondary_click(alpha.center()), 0, "the host has no item for the row, so no menu opens");
+    has_item.set(true);
+    assert_eq!(secondary_click(below), 0, "the empty area opens no menu for the row clicked before");
+    assert_eq!(secondary_click(alpha.center()), 1, "the row itself opens its menu");
+}
+
 /// With `secondary_picks`, a secondary click picks the preset once, whether or not it is the selected one, in both
 /// views, and the context-menu key picks nothing. Without it a secondary click is no pick.
 #[trial]
