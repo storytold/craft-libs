@@ -1,6 +1,6 @@
 use super::lex::{Tok, text_symbol};
 use super::limits::MAX_NEST;
-use super::parser::Parser;
+use super::parser::{Parser, Theorems};
 use super::units::{parse_color, spec_widths};
 use super::{Cell, FTable};
 
@@ -59,7 +59,7 @@ pub(super) fn source_text(toks: &[Tok]) -> String {
 }
 
 /// A `tabular` body as a table.
-pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
+pub(super) fn table(toks: &[Tok], spec: &str, depth: usize, theorems: &Theorems) -> FTable {
     let (spec_cols, widths) = spec_widths(spec);
     let mut has_rules = spec.contains('|');
     // Split rows at `\\` and cells at `&`, outside braces and nested environments.
@@ -112,7 +112,7 @@ pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
             // `\multicolumn{n}{spec}{content}`, `\multirow{n}{width}{content}`. Each wrapper
             // rescans its content, so only MAX_NEST of them are unwrapped (a cell nests one or
             // two); further ones stay in the content.
-            let mut sub = Parser::new(content, depth + 1);
+            let mut sub = Parser::with_theorems(content, depth + 1, theorems);
             let mut wrappers = 0usize;
             loop {
                 sub.skip_spaces();
@@ -123,7 +123,7 @@ pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
                         cell.colspan = sub.arg_raw().trim().parse::<u32>().unwrap_or(1).clamp(1, 63);
                         let _ = sub.arg_raw();
                         content = sub.arg_tokens();
-                        sub = Parser::new(content, depth + 1);
+                        sub = Parser::with_theorems(content, depth + 1, theorems);
                     }
                     Some(Tok::Cmd(c)) if (c == "multirow" || c == "multirow*") && wrappers < MAX_NEST => {
                         wrappers += 1;
@@ -134,7 +134,7 @@ pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
                         let _ = sub.arg_raw();
                         let _ = sub.opt_arg();
                         content = sub.arg_tokens();
-                        sub = Parser::new(content, depth + 1);
+                        sub = Parser::with_theorems(content, depth + 1, theorems);
                     }
                     Some(Tok::Cmd(c)) if c == "cellcolor" => {
                         sub.pos += 1;
