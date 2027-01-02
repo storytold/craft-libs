@@ -215,6 +215,24 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Vec<(f64, f64)> {
     vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]
 }
 
+#[test]
+fn flatbed_limits_follow_the_bed_axes_and_the_second_tool_is_refused() {
+    let caps = reg().by_id("graphtec-fcx2000-180vc").unwrap();
+    let check = |w: f64, h: f64, holder: u8| {
+        let mut s = CutSettings::for_caps(caps, &Media::by_id(102).unwrap());
+        s.toolholder = holder;
+        validate(caps, &s.to_job(&[rect(0.0, 0.0, w, h)], &PlotOptions::default(), false))
+    };
+    // The long side of this bed runs along the design's height, not its width.
+    assert!(check(10.0, 1500.0, 1).is_ok());
+    assert!(check(1500.0, 10.0, 1).is_err());
+    assert!(check(10.0, 10.0, 2).unwrap_err().to_string().contains("panel"));
+    // A design that fits is still refused when the end feed would park the head past the bed.
+    let opts = PlotOptions { end_paper_offset_mm: 20.0, ..PlotOptions::default() };
+    let job = CutSettings::for_caps(caps, &Media::by_id(102).unwrap()).to_job(&[rect(0.0, 0.0, 10.0, 1790.0)], &opts, false);
+    assert!(validate(caps, &job).unwrap_err().to_string().contains("end feed"));
+}
+
 fn travel(paths: &[Vec<(f64, f64)>]) -> f64 {
     let mut head = (0.0, 0.0);
     let mut total = 0.0;
