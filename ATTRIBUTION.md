@@ -66,7 +66,7 @@ Apache-2.0 with this repository. The fixture SHA-256 is
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
 crates.io `bzip2-rs` 0.1.2, by Paolo Barbolini, licensed MIT OR Apache-2.0.
 The source hashes, scope and local borrowed-slice adapter are recorded in
-`vendor/bzip2-rs/upstream-source.json` and `vendor/bzip2-rs/README.craft.md`.
+`vendor/bzip2-rs/SOURCE.json` and `vendor/bzip2-rs/README.craft.md`.
 
 ## Vendored bzip2 test inputs
 

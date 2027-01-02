@@ -110,6 +110,8 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    /// Run once by this thread's next scan, before it notes whether the first of its files is there.
+    pub(crate) static DURING_RECALL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Run once by this thread's next scan, after it has noted which files are there and before it opens one.
     pub(crate) static AFTER_RECALL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Run once by this thread's next scan, after it has looked at the metadata of a file whose faces it may remember
@@ -118,6 +120,13 @@ thread_local! {
     /// Run once by this thread's next write of a list, after it has removed what can't stay in the list's place and
     /// before it writes.
     pub(crate) static BEFORE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn recalling() {
+    if let Some(step) = DURING_RECALL.take() {
+        step();
+    }
 }
 
 #[cfg(test)]
@@ -237,6 +246,11 @@ impl SavedList {
             records.insert(body.bytes()?.to_vec(), body.bytes()?.to_vec());
         }
         Some(Self { records, digest: end })
+    }
+
+    /// Whether the list has a record of the file at `path` that was not taken yet.
+    pub(crate) fn has(&self, path: &Path) -> bool {
+        path_bytes(path).is_some_and(|path| self.records.contains_key(&*path))
     }
 
     /// Takes the record of the file at `path` out of the list; `None` when there is none, or none that can be read.

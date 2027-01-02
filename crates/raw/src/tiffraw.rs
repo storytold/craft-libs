@@ -520,7 +520,10 @@ pub(crate) fn lossy_jpeg_with_tile(
     if w == 0 || h == 0 || out > max_samples as u64 {
         return Err(RawError::Corrupt(format!("a lossy JPEG of {w} × {h} × {c} would exceed the {max_samples} output samples allowed")));
     }
-    let px = d.decode().map_err(|e| RawError::Corrupt(format!("lossy JPEG tile: {e}")))?;
+    // The decoder can panic on a frame whose headers it reads. Where panics unwind, such a tile is an error.
+    let px = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.decode()))
+        .map_err(|_| RawError::Corrupt("lossy JPEG tile: the decoder failed on this frame".into()))?
+        .map_err(|e| RawError::Corrupt(format!("lossy JPEG tile: {e}")))?;
     if px.len() < w * h * c {
         return Err(RawError::Corrupt("lossy JPEG tile: short output".into()));
     }

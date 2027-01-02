@@ -42,7 +42,57 @@ fn samples() -> Vec<(Format, Vec<u8>)> {
         use crate::jp2_memory::{opacity_after_254_colors, palette_file, uneven_levels};
         v.extend([palette_file(1), uneven_levels(5), opacity_after_254_colors()].map(|file| (Format::Jp2, file)));
     }
+    // TIFF files with a JPEG strip. The JPEG decoder panics on the second one.
+    #[cfg(feature = "tiff")]
+    {
+        use crate::tiff_ycbcr::gray_jpeg_strip;
+        v.push((Format::Tiff, gray_jpeg_strip([0x22, 0x11, 0x11], &[&[1, 2, 3]])));
+        v.push((Format::Tiff, gray_jpeg_strip([0x11, 0x22, 0x11], &[&[1], &[2], &[3]])));
+    }
+    // The other read-only formats.
+    v.extend([crate::pcx::color_planes(), crate::pcx::palette_of_256()].map(|file| (Format::Pcx, file)));
+    #[cfg(feature = "xpm")]
+    v.push((Format::Xpm, crate::xpm::SAMPLE.to_vec()));
+    #[cfg(feature = "dicom")]
+    v.push((Format::Dicom, dicom()));
     v
+}
+
+/// A DICOM file of 2 x 2 gray pixels with 8 bits.
+#[cfg(feature = "dicom")]
+fn dicom() -> Vec<u8> {
+    let element = |group: u16, number: u16, kind: &[u8; 2], value: &[u8]| {
+        let length = (value.len() as u16).to_le_bytes();
+        [&group.to_le_bytes()[..], &number.to_le_bytes(), kind, &length, value].concat()
+    };
+    let short = |number: u16, value: u16| element(0x0028, number, b"US", &value.to_le_bytes());
+    [
+        vec![0; 128],
+        b"DICM".to_vec(),
+        element(0x0002, 0x0010, b"UI", b"1.2.840.10008.1.2.1\0"),
+        short(0x0002, 1),
+        element(0x0028, 0x0004, b"CS", b"MONOCHROME2\0"),
+        short(0x0010, 2),
+        short(0x0011, 2),
+        short(0x0100, 8),
+        short(0x0101, 8),
+        short(0x0102, 7),
+        short(0x0103, 0),
+        // Two zero bytes and the length in four bytes come before the pixels.
+        element(0x7FE0, 0x0010, b"OB", b""),
+        vec![4, 0, 0, 0, 0, 51, 102, 255],
+    ]
+    .concat()
+}
+
+/// The files of HEIF, AVIF and JPEG XL come from a corpus or from an encoder, which a build can lack. Tests of their own
+/// cut them short.
+#[test]
+fn feature_config_every_format_that_is_read_has_a_sample() {
+    let samples = samples();
+    for f in Format::ALL.into_iter().filter(|f| caps(*f).read && !matches!(f, Format::Heif | Format::Avif | Format::Jxl)) {
+        assert!(samples.iter().any(|(format, bytes)| *format == f && decode_as_with(f, bytes, &tight()).is_ok()), "{f:?}");
+    }
 }
 
 fn no_panic(f: Format, bytes: &[u8]) {

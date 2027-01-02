@@ -580,8 +580,62 @@ impl<V: NumberValue> Ruled<V> {
     }
 
     fn read_draft(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
-        let text = self.unwritten(text);
-        if self.check_unrounded_range() { self.inner.parse_unrounded(text, start) } else { self.inner.parse_tagged(text, &start) }
+        let own = self.unwritten(text);
+        if self.check_unrounded_range() {
+            return self.inner.parse_unrounded(own, start);
+        }
+        if !self.round_trip_f32 || !self.whole_only {
+            return self.inner.parse_tagged(own, &start);
+        }
+        let (number, note) = self.inner.parse_unrounded(own, start)?;
+        let Some(number) = number else { return Ok((None, note)) };
+        let rounded = number as f32;
+        if !rounded.is_finite() {
+            return Err(NotAValue);
+        }
+        let number = if self.types_exact_number(own, start, note) { whole_within_error(number) } else { f64::from(rounded) };
+        Ok((Some(number), note))
+    }
+
+    /// Whether `own` is a plain number in an f32 field that takes whole numbers only: its fraction counts as typed,
+    /// also where the nearest f32 is a whole number (50.0000001). An expression counts by its f32, since it can carry
+    /// the rounding error of its parts and of the value it starts from, and so does a share of that value (`50%`). So
+    /// does text that only a parser of the host's own reads, such as a word.
+    fn types_exact_number(&self, own: &str, start: Option<f64>, note: ParseNote) -> bool {
+        if self.inner.has_primary_reader() {
+            return false;
+        }
+        let number = own.trim_start().strip_prefix('+').filter(|_| start.is_none() || self.inner.reads_plus_as_sign()).unwrap_or(own);
+        if note.wrong_decimal {
+            // Only built-in recovery sets this note. It reads a single leading number, which can begin with a
+            // relative plus. The discarded suffix does not participate in the parse.
+            return !number.trim_start().starts_with('+');
+        }
+        let literal = is_plain(number) && !has_product_sign(number) && self.inner.reader().read(number, None).is_ok();
+        literal && !self.inner.reads_share_of_start(own)
+    }
+
+    /// `text` without a leading `+` that is the number's own sign: the one an explicit-plus field writes, as a negative
+    /// number's `-` is, and the one of an opted-in absolute-plus reader. Any other `+` stays, and is relative.
+    fn unsigned<'a>(&self, text: &'a str) -> &'a str {
+        match text.trim_start().strip_prefix('+') {
+            Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
+            _ => text,
+        }
+    }
+
+    /// The number `start` holds when `text` is the spelling the f32 field shows for it. A scaled f32's shortest shown
+    /// text need not divide back to the same stored f32, so keeping that spelling is not an edit; the range and
+    /// positive-only checks still apply to the stored number.
+    fn unchanged(&self, text: &str, start: &V) -> Option<f64> {
+        start.number().filter(|&number| {
+            self.round_trip_f32
+                && !self.mixed
+                && !text.trim().is_empty()
+                && text == self.format(start)
+                && (!self.positive_only || number > 0.0)
+                && in_f32_range(number, self.stored_range.as_ref()) == Some(number)
+        })
     }
 
     /// `text` without display-only affixes. Keep a suffix registered with the reader: removing it would turn an
@@ -672,22 +726,16 @@ impl<V: NumberValue> Codec for Ruled<V> {
         {
             return Ok((V::of_number(number), ParseNote::default()));
         }
-        // A scaled f32's shortest shown text need not divide back to the same stored f32. Keeping the current
-        // spelling is not an edit; range and positive-only checks still apply to the original stored value.
-        let unchanged = start.number().filter(|&number| {
-            self.round_trip_f32
-                && !self.mixed
-                && !text.trim().is_empty()
-                && text == self.format(start)
-                && (!self.positive_only || number > 0.0)
-                && in_f32_range(number, self.stored_range.as_ref()) == Some(number)
-        });
+        let unchanged = self.unchanged(text, start);
         let rejects_fraction = self.whole_only && self.reject_fractional_typing && !self.mixed;
         if !rejects_fraction && let Some(number) = unchanged {
             return Ok((V::of_number(number), ParseNote::default()));
         }
         let shown = self.in_shown_units(start);
-        let misread = self.inner.misreads(self.unwritten(text), &shown);
+        let refused = self.inner.misreads(self.unwritten(text), &shown);
+        // The fallback replaces text that is no number. The unchanged display spelling is the number it shows, also
+        // where the codec's own parser refuses it.
+        let misread = refused && unchanged.is_none();
         // Check a rejecting field's input before f32 conversion can round a fractional value to a whole number.
         // The fallback for text that is no number is in shown units: it is read unrounded, so the f32 check below
         // follows the scale.
@@ -698,10 +746,14 @@ impl<V: NumberValue> Codec for Ruled<V> {
         } else {
             self.read_draft(text, shown)
         };
-        // For the unchanged display spelling, the ordinary reader can supply the shown value
-        // when the custom parser refuses it. Put that value through the same fraction check.
+        // For the unchanged display spelling, the ordinary reader can supply the shown value when the custom parser
+        // refuses it: the number without its unit, in the unit the field shows. Put that value through the same
+        // fraction check.
         let (read, mut note) = match parsed {
-            Err(NotAValue) if unchanged.is_some() => (Some(self.inner.reader().read(self.unwritten(text), None)?), ParseNote::default()),
+            result if unchanged.is_some() && (refused || result.is_err()) => {
+                let in_shown = self.inner.reader().clone().bare(1.0);
+                (in_shown.read(&self.number_text(start), None).ok(), ParseNote::default())
+            }
             result => result?,
         };
         // The value that stands in for text that is no number is the field's own: it is neither held to the range,
@@ -731,6 +783,12 @@ impl<V: NumberValue> Codec for Ruled<V> {
                 if self.positive_only && number <= 0.0 {
                     return Err(NotAValue);
                 }
+                // The f32 of a plain number can be whole where the typed number is not.
+                let number = if number != typed && self.whole_only && self.types_exact_number(self.unwritten(text), shown, note) {
+                    whole_within_error(typed)
+                } else {
+                    number
+                };
                 // A length converted from another unit is not a typed fraction: it goes to the nearest whole number
                 // before the range and the whole-number rule read it, so neither reports its decimals.
                 // A number with no unit is in the unit the field reads bare numbers in, which need not be the shown one.
@@ -779,13 +837,8 @@ impl<V: NumberValue> Codec for Ruled<V> {
             return false;
         }
         let text = self.unwritten(text);
-        // The `+` an explicit-plus field writes is the number's own sign, so its own text is plain input there, as a
-        // negative number's `-` is. An opted-in absolute-plus reader follows the same rule; otherwise `+` stays relative.
         let trimmed = text.trim_start();
-        let plain = match trimmed.strip_prefix('+') {
-            Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
-            _ => text,
-        };
+        let plain = self.unsigned(text);
         let live = if !self.live_expressions {
             is_plain(plain)
         } else if trimmed.starts_with('+') {
@@ -814,7 +867,9 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn misreads(&self, text: &str, start: &V) -> bool {
-        self.name_of(text).is_none() && self.inner.misreads(self.unwritten(text), &self.in_shown_units(start))
+        self.name_of(text).is_none()
+            && self.inner.misreads(self.unwritten(text), &self.in_shown_units(start))
+            && self.unchanged(text, start).is_none()
     }
 
     /// A waiting entry stays as typed, so the commit after a Tab or a held press still clamps it and reports the range.

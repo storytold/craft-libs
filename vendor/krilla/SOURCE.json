@@ -112,7 +112,7 @@
     {
       "path": "src/configure/validate.rs",
       "upstream_sha256": "7e2a0ac6d7ecaac1ed2158cdc9e94411c2499c98e541ffb471f2bb06d5069c33",
-      "sha256": "3c281fc219faea71de989bdeb571c676596dd1050ec64113c10cf9a357ff0100"
+      "sha256": "b2c07363dfc04cda76ff213b5bad7387a559b4abb354ea2f548672f15328643d"
     },
     {
       "path": "src/configure/version.rs",
@@ -177,7 +177,7 @@
     {
       "path": "src/graphics/image.rs",
       "upstream_sha256": "61324d6426ac79aa5322d0d33a95532934cd1e41797a9dad6302210a2b799d5d",
-      "sha256": "2eecc37b94329c2aab5fd031dc06da21dd81f31588beb4bb41fdb6e0664535b8"
+      "sha256": "9df684d54d0de0b3c7e18aac2ea903aa0945a719a1076c2856b76a71a3688a84"
     },
     {
       "path": "src/graphics/mask.rs",

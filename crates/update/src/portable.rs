@@ -156,9 +156,11 @@ fn extract(file: std::fs::File, destination: &Path) -> Result<(Vec<PathBuf>, Vec
         let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&target).map_err(|e| e.to_string())?;
         use std::io::Read;
         let declared = entry.size();
-        let copied = std::io::copy(&mut (&mut entry).take(declared.saturating_add(1)), &mut output).map_err(|e| e.to_string())?;
-        if copied != declared {
-            return Err("The portable ZIP has an unexpected unpacked size.".into());
+        if !craft_zip::entry::zip_file_has_no_data(&entry) {
+            let copied = std::io::copy(&mut (&mut entry).take(declared.saturating_add(1)), &mut output).map_err(|e| e.to_string())?;
+            if copied != declared {
+                return Err("The portable ZIP has an unexpected unpacked size.".into());
+            }
         }
         files.push(relative);
     }

@@ -37,6 +37,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/28-png-palette-length.patch` | PNG palettes that end inside a color | `graphics/image.rs` |
 | `patches/29-separation-images.patch` | Images in the tints of one spot color | `graphics/image.rs` |
 | `patches/30-replacement-text.patch` | One replacement text for glyphs drawn in several calls | `content.rs`, `error.rs`, `graphics/optional_content.rs`, `surface.rs`, `text/group.rs` |
+| `patches/31-alpha-smoothing.patch` | Smoothing of an image and of its alpha channel | `configure/validate.rs`, `graphics/image.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -659,3 +660,19 @@ Tests: `crates/pdf/tests/unicode_writing.rs` (`a_cluster_drawn_in_turned_parts_h
 `a_replacement_text_left_open_is_an_error`).
 
 Dropping the patch: remove it once Krilla can write one replacement text around several draws.
+
+## 31: smoothing of an image and of its alpha channel
+
+Krilla has one `interpolate` setting for an image, and writes it as `/Interpolate` on the image and
+on its soft mask. It also takes two images made from the same file for one image when their settings
+differ, so the second one gets the settings of the first.
+
+- `CustomImage::interpolate_alpha` (default `None`) sets `/Interpolate` of the soft mask. `None`
+  uses the setting of the image.
+- A soft mask that asks for smoothing is a `ValidationError::ImageInterpolation`, as an image is.
+- PNG, JPEG, GIF and WebP images of the same data are written once for each color profile and
+  `interpolate` setting, and the images of `Image::from_rgba8` once for each size.
+
+Tests: `crates/pdf/tests/image_smoothing.rs`.
+
+Dropping the patch: remove it once Krilla has a setting for the soft mask and tells such images apart.

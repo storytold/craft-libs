@@ -304,6 +304,56 @@ fn a_deferred_primary_press_keeps_its_viewport_position_after_a_secondary_press(
     assert_eq!(second.double, [false; 2], "the disabled control blocks the grip's double press");
 }
 
+/// A second press that comes in one frame with the release before it is a double click also when the secondary button goes
+/// down far away in the next frame, which reports the `Down`. The far press starts a run of clicks of its own, and what
+/// lies under it takes nothing from the press on the grip. A primary press in a later run is no second press of the first.
+#[trial]
+fn a_deferred_double_press_outlasts_a_secondary_press_far_away() {
+    let grip = rect(20.0, 20.0, 80.0, 30.0);
+    let far = rect(240.0, 120.0, 40.0, 40.0);
+    for on_a_widget_that_drags in [false, true] {
+        let mut frames = Frames::new();
+        let reads = RefCell::new(Vec::new());
+        let mut show = |ui: &mut Ui| {
+            DoublePressGrip { common: craft_ui::contract::Common::new(), reads: &reads }.show_at(ui, grip);
+            if on_a_widget_that_drags {
+                ui.interact(far, ui.scope_id().with("far"), egui::Sense::drag());
+            }
+        };
+        frames.idle(2, &mut show);
+        frames.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        let at = grip.center();
+        frames.frame(vec![moved(at)], &mut show);
+        frames.frame(vec![press(at)], &mut show);
+        frames.frame(vec![release(at), press(at)], &mut show);
+        assert_eq!(reads.borrow().len(), 1, "the first release defers the second Down");
+        frames.frame(vec![secondary(far.center(), true)], &mut show);
+        {
+            let reads = reads.borrow();
+            let [_, second] = reads.as_slice() else { panic!("the grip receives both primary presses") };
+            assert_eq!(second.start.clicks, 2, "the primary presses are in the same click run");
+            assert_eq!(second.double, [true; 2], "the grip takes the double press, a widget far away: {on_a_widget_that_drags}");
+            assert!(second.own, "the press is the grip's alone, a widget far away: {on_a_widget_that_drags}");
+        }
+        frames.frame(vec![secondary(far.center(), false), release(at)], &mut show);
+
+        // One press of the grip, and a run that a secondary press on it starts after that.
+        frames.advance(1.0);
+        reads.borrow_mut().clear();
+        frames.frame(vec![press(at)], &mut show);
+        frames.frame(vec![release(at)], &mut show);
+        for pos in [far.center(), at] {
+            frames.frame(vec![secondary(pos, true)], &mut show);
+            frames.frame(vec![secondary(pos, false)], &mut show);
+        }
+        frames.frame(vec![press(at)], &mut show);
+        let reads = reads.borrow();
+        let last = reads.last().expect("the grip receives the press");
+        assert_eq!((reads.len(), last.start.clicks), (2, 2), "the press is the second one of the later run");
+        assert_eq!(last.double, [false; 2], "the press before it in that run was no press of the grip");
+    }
+}
+
 /// A tool on a canvas: press, drag, then release in a frame egui discards and repeats.
 #[trial]
 fn canvas_tool_release_in_a_discarded_pass_reaches_the_tool_once() {
