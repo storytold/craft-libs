@@ -177,11 +177,28 @@ fn corners(plane: &Plane, warp: bool) -> &[Point; 4] {
     if warp { &plane.target } else { &plane.source }
 }
 
-/// Moves `group` to `at`: the target, and in Layout the source too.
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "layout_edit_tests.rs"]
+pub(crate) mod layout_edit_tests;
+
+/// A layout correction moves the source and carries its existing warp offset along.
 fn place(planes: &mut [Plane], group: &[PlaneCorner], at: Point, layout: bool) {
+    // Keep the existing placement rule when joining or moving linked corners.
+    let offset = match group {
+        [c] if layout => planes.get(c.plane).and_then(|plane| {
+            let from = plane.source[c.corner];
+            let near = |p: Point, q: Point| (p.x - q.x).abs() <= super::session::LINK_DISTANCE && (p.y - q.y).abs() <= super::session::LINK_DISTANCE;
+            let linked = planes
+                .iter()
+                .enumerate()
+                .any(|(i, other)| other.source.iter().enumerate().any(|(j, &p)| PlaneCorner::new(i, j) != *c && (near(p, from) || near(p, at))));
+            (!linked).then_some(plane.target[c.corner] - from)
+        }),
+        _ => None,
+    };
     for c in group {
         if let Some(plane) = planes.get_mut(c.plane) {
-            plane.target[c.corner] = at;
+            plane.target[c.corner] = at + offset.unwrap_or_default();
             if layout {
                 plane.source[c.corner] = at;
             }
