@@ -68,7 +68,12 @@ impl Writer<'_> {
         w.close("a:stretch");
         w.close("pic:blipFill");
         w.open("pic:spPr", &[("bwMode", "auto")]);
-        xfrm(w, member.off, *iw, *ih, float.spin());
+        // A group's member is sized by its own `w` and `h`; its `float` is unused.
+        if let (Some([cx, cy]), None) = (float.picture_extent.and_then(|e| e.of(*iw, *ih)), member.id) {
+            xfrm_extent(w, member.off, &cx.to_string(), &cy.to_string(), float.spin());
+        } else {
+            xfrm(w, member.off, *iw, *ih, float.spin());
+        }
         w.open("a:prstGeom", &[("prst", "rect")]);
         w.empty("a:avLst", &[]);
         w.close("a:prstGeom");
@@ -601,9 +606,14 @@ fn effect_list(w: &mut W, effects: &ShapeEffects) {
 }
 
 fn xfrm(w: &mut W, (x, y): (f32, f32), cw: f32, ch: f32, spin: craft_wordmodel::geom::Spin) {
+    xfrm_extent(w, (x, y), &emu(cw.max(0.0)), &emu(ch.max(0.0)), spin);
+}
+
+/// An `a:xfrm` whose extent is already in EMUs.
+fn xfrm_extent(w: &mut W, (x, y): (f32, f32), cx: &str, cy: &str, spin: craft_wordmodel::geom::Spin) {
     w.open("a:xfrm", &spin_attrs(spin).iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>());
     w.empty("a:off", &[("x", &emu(x)), ("y", &emu(y))]);
-    w.empty("a:ext", &[("cx", &emu(cw.max(0.0))), ("cy", &emu(ch.max(0.0)))]);
+    w.empty("a:ext", &[("cx", cx), ("cy", cy)]);
     w.close("a:xfrm");
 }
 
