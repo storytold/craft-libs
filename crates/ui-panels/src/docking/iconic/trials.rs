@@ -81,6 +81,33 @@ fn an_icon_less_panel_shows_its_initial_and_a_wide_column_shows_names_that_open_
     assert_eq!(open.get(), Some(1), "a click on the name opens its panel's flyout");
 }
 
+/// A right click on an icon or its name asks for the icon's menu only: it opens no flyout, and leaves an open one as
+/// it was, on its own icon and on another.
+#[trial]
+fn a_right_click_on_an_icon_or_its_name_neither_opens_nor_switches_nor_closes_a_flyout() {
+    let right_click = |fixture: &mut Fixture, at: Pos2| {
+        fixture.frame(vec![moved(at)]);
+        fixture.frame(vec![secondary(at, true)]);
+        fixture.frame(vec![secondary(at, false)]);
+        fixture.idle(3);
+    };
+    for (label, opened) in [("Brushes", None), ("Swatches", None), ("Brushes", Some("Brushes")), ("Swatches", Some("Brushes"))] {
+        for on_name in [false, true] {
+            let (mut wide, open) = column(WIDE_COLUMN);
+            if let Some(first) = opened {
+                let at = wide.by_label(first).expect("the icon").rect.center();
+                wide.click_at(at).idle(3);
+                assert_eq!(open.get(), Some(0), "a left click opens the flyout");
+            }
+            let before = open.get();
+            let icon = wide.by_label(label).expect("the icon").rect;
+            let at = if on_name { icon.right_center() + Vec2::new(icon.width(), 0.0) } else { icon.center() };
+            right_click(&mut wide, at);
+            assert_eq!(open.get(), before, "right click on {label} (name: {on_name}) with {opened:?} open");
+        }
+    }
+}
+
 /// The room the flyout trials run in.
 const SCREEN: Vec2 = Vec2::new(800.0, 600.0);
 /// The width of the iconic column in the flyout trials.
