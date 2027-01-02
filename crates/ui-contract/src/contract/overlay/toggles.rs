@@ -1,6 +1,6 @@
 //! Parts that open and close a popup of their component: declaration, step 9's toggles and their sub-nodes.
 
-use super::popups::{OpenOp, PopupHandle, note_pointed, queue};
+use super::popups::{OpenOp, PopupHandle, note_pointed, popups_shown, queue};
 use crate::contract::PartBuilder;
 use crate::contract::cx::CxCore;
 use crate::runtime::focus::{self};
@@ -163,6 +163,12 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
         }
     }
     core.toggles = toggles;
+}
+
+/// Whether the component shows a popup open that none of its parts toggles.
+pub(crate) fn shows_untoggled_popup(core: &CxCore<'_>) -> bool {
+    let toggled = |popup: Id| core.toggles.iter().any(|toggle| toggle.handle(core.id).id == popup);
+    popups_shown(&core.ctx, core.id).iter().any(|popup| popup.open && !toggled(popup.id))
 }
 
 /// Whether a key (Enter or Space) activated `part`, the focused part of the component.
