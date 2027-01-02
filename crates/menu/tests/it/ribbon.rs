@@ -851,6 +851,7 @@ fn a_right_click_on_a_control_opens_the_ribbons_menu_with_its_command() {
         });
     });
     fixture.room(vec2(600.0, 300.0));
+    fixture.motion(MotionMode::Full);
     fixture.settle();
     let paste = fixture.by_label("Paste").expect("the control");
     // The control holds focus, so the menu has a stop to give it back to. A press on a button acts and moves no focus
@@ -902,6 +903,7 @@ fn a_ribbon_control_with_a_command_offers_its_context_menu() {
         });
     });
     fixture.room(vec2(600.0, 300.0));
+    fixture.motion(MotionMode::Full);
     fixture.settle();
     let [bound, unbound] = *ids.borrow();
     assert!(fixture.tree().declares(bound, Declared::ContextMenu), "the control with a command offers the ribbon's menu");
@@ -926,6 +928,7 @@ fn a_right_click_on_the_row_background_opens_the_menu_with_no_command() {
         });
     });
     fixture.room(vec2(600.0, 300.0));
+    fixture.motion(MotionMode::Full);
     fixture.settle();
     let paste = fixture.by_label("Paste").expect("the control");
     right_click(&mut fixture, Pos2::new(500.0, paste.rect.center().y));
@@ -1013,6 +1016,20 @@ fn group_titles_sit_at_the_foot_in_the_first_frame() {
     }
 }
 
+/// Hovering a group glows behind it without moving it: its rect is where it was before and after the pointer rests on
+/// it, with motion on.
+#[trial]
+fn hovering_a_group_glows_behind_it_without_moving_it() {
+    let shown = Rc::new(Cell::new(0));
+    let controls: Controls = Rc::new(RefCell::new(None));
+    let mut fixture = slide_rig(&shown, &controls, Direction::Ltr, MotionMode::Full);
+    let before = fixture.by_role(Role::GROUP)[0].rect;
+    fixture.frame(vec![Event::PointerMoved(before.center())]);
+    fixture.idle(60);
+    let after = fixture.by_role(Role::GROUP)[0].rect;
+    assert_eq!(before, after, "the glow paints behind the group and moves nothing");
+}
+
 /// Props for the memoized ribbon replay test.
 #[derive(MemoProps)]
 struct MemoRibbon;
@@ -1036,6 +1053,7 @@ fn settled_ribbon_replays_inside_a_memo_view() {
         let _ = MemoView::new("ribbon", MemoRibbon, show_memo_ribbon).show(ui);
     });
     fixture.room(vec2(600.0, 300.0));
+    fixture.motion(MotionMode::Full);
     fixture.settle();
     fixture.idle(2);
 
@@ -1043,6 +1061,17 @@ fn settled_ribbon_replays_inside_a_memo_view() {
     let runs: Vec<MemoRun> =
         last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbon")).map(|(_, _, run)| run).collect();
     assert_eq!(runs, vec![MemoRun::Replayed], "an idle settled ribbon should replay inside its MemoView: {runs:?}");
+
+    let group = fixture.by_role(Role::GROUP)[0].rect;
+    fixture.frame(vec![Event::PointerMoved(group.center())]);
+    let hover_runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbon")).map(|(_, _, run)| run).collect();
+    assert_eq!(hover_runs, vec![MemoRun::Ran], "hovering a group inside a settled memo view must rerun it: {hover_runs:?}");
+
+    fixture.idle(1);
+    let motion_runs: Vec<MemoRun> =
+        last_frame_memo_runs(&ctx).into_iter().filter(|(name, _, _)| name.contains("MemoRibbon")).map(|(_, _, run)| run).collect();
+    assert_eq!(motion_runs, vec![MemoRun::Ran], "the memo view must run again while the glow animates: {motion_runs:?}");
 }
 
 /// Props for the memoized ribbon context-menu replay test.
@@ -1171,6 +1200,7 @@ fn card_ribbon_context_menu_opens_from_margin_and_row_with_consistent_anchor() {
         });
     });
     fixture.room(vec2(600.0, 300.0));
+    fixture.motion(MotionMode::Full);
     fixture.settle();
 
     let paste = fixture.by_label("Paste").expect("the control");
@@ -1317,6 +1347,7 @@ fn row_height(look: RibbonLook) -> f32 {
         seen.set(out.row.map_or(f32::NAN, |row| row.height()));
     });
     fixture.room(vec2(600.0, 300.0));
+    fixture.motion(MotionMode::Full);
     fixture.settle();
     height.get()
 }
@@ -1350,6 +1381,7 @@ fn a_minimised_ribbon_reports_no_group_row() {
         seen.set(out.row);
     });
     fixture.room(vec2(600.0, 300.0));
+    fixture.motion(MotionMode::Full);
     fixture.settle();
     assert!(output_row.get().is_none(), "a minimised ribbon shows no group row: {:?}", output_row.get());
 }
