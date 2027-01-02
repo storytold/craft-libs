@@ -15,7 +15,7 @@ use crate::shading::Shading;
 use crate::util::{OptionLog, RectExt};
 use crate::x_object::{
     FormXObject, ImageXObject, XObject, collapsed_picture, draw_form_xobject, draw_image_xobject, draw_xobject, report_lost,
-    report_lost_appearance, report_unreadable_do, outside_view,
+    report_lost_appearance, report_unreadable_do, outside_view, inline_outside_view,
 };
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
@@ -1185,11 +1185,18 @@ fn interpret_window<'a>(
                 ) {
                     Ok(x_object) => draw_image_xobject(&x_object, context, device),
                     // Craft patch (omission reports): an inline image that can't be built, as an
-                    // image XObject that can't.
+                    // image XObject that can't, and likewise silent where a culling device never
+                    // shows it.
                     Err(lost) => {
-                        if let (true, false, Some(warning)) =
-                            (context.ocg_state.is_visible(), collapsed_picture(lost, context), lost.warning())
-                        {
+                        let culled = context.settings.ink_sink.is_none()
+                            && device.culls_outside_view()
+                            && inline_outside_view(context);
+                        if let (true, false, false, Some(warning)) = (
+                            context.ocg_state.is_visible(),
+                            collapsed_picture(lost, context),
+                            culled,
+                            lost.warning(),
+                        ) {
                             (context.settings.warning_sink)(warning);
                         }
                     }

@@ -47,6 +47,7 @@ mod hosted;
 mod model;
 
 pub use hosted::HostedSaveForWeb;
+use model::reduction_drops_edits;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
     SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMatte, WebMetadata, WebPixel,
@@ -77,6 +78,20 @@ const COLOR_TABLES: [ColorTable; 7] = [
     ColorTable::Grayscale,
 ];
 
+/// Whether `edit` changes the colours of the table, which makes it the Custom table. Locking, sorting, restoring and the
+/// file actions leave the colours as they are; a loaded table arrives from the host, which sets Custom itself.
+fn edits_colors(edit: &ColorTableEdit) -> bool {
+    matches!(
+        edit,
+        ColorTableEdit::Transparent
+            | ColorTableEdit::WebShift
+            | ColorTableEdit::Shift(_)
+            | ColorTableEdit::Unshift
+            | ColorTableEdit::UnshiftAll
+            | ColorTableEdit::Delete
+    )
+}
+
 /// The download speed the Download select opens at, in kilobits per second.
 const OPENING_SPEED: f64 = WEB_SPEEDS[1];
 
@@ -92,8 +107,15 @@ const DEFAULT_FPS: f32 = 30.0;
 /// The longest the next pass of a playing animation waits, in seconds.
 const LONGEST_WAIT: f64 = 1.0;
 
-/// The widest percent the Percent row and the Percent unit allow.
-const MAX_PERCENT: f64 = 1000.0;
+/// The widest percent the Percent row allows, as in the reference application.
+const MAX_PERCENT: f64 = 4096.0;
+
+/// The least percent the Percent row allows, as in the reference application (the least its two decimals show).
+const LEAST_PERCENT: f64 = 0.01;
+
+/// The greatest side Save for Web writes, in pixels, as in the reference application. Lower than the
+/// [`MAX_DOCUMENT_SIDE`](super::MAX_DOCUMENT_SIDE) the other size dialogs keep.
+const MAX_SIDE: f64 = 8192.0;
 
 /// The zoom range of the panes, as fractions of the picture's size.
 const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.0001..=32.0;
@@ -129,9 +151,9 @@ craft_ui::words! {
         perceptual: "saveForWeb.perceptual" = "Perceptual";
         selective: "saveForWeb.selective" = "Selective";
         adaptive: "saveForWeb.adaptive" = "Adaptive";
-        restrictive: "saveForWeb.restrictive" = "Restrictive (Web)";
+        restrictive: "saveForWeb.restrictive" = "Restrictive";
         exact: "saveForWeb.exact" = "Exact";
-        black_white: "saveForWeb.blackWhite" = "Black-White";
+        black_white: "saveForWeb.blackWhite" = "Black - White";
         grayscale: "saveForWeb.grayscale" = "Grayscale";
         colors: "saveForWeb.colors" = "Colors";
         dither: "saveForWeb.dither" = "Dither";
@@ -159,6 +181,7 @@ craft_ui::words! {
         metadata_none: "saveForWeb.metadataNone" = "None";
         metadata_copyright: "saveForWeb.metadataCopyright" = "Copyright";
         metadata_contact: "saveForWeb.metadataContact" = "Copyright and Contact Info";
+        metadata_all_except_camera: "saveForWeb.metadataAllExceptCameraInfo" = "All Except Camera Info";
         metadata_all: "saveForWeb.metadataAll" = "All";
         image_size: "saveForWeb.imageSize" = "Image Size";
         width: "saveForWeb.width" = "Width";
@@ -335,6 +358,8 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// A hosted setter moved the palette's reduction since the last pass, wherever the settings stand now.
+    ReductionMoved,
     /// Quality or a preset was set: the quality is the app's, even where it equals the one the quality name list shows.
     QualitySet,
     /// Picks a preset by name. `None` clears the pick when a settings change restores the generated table.
@@ -362,8 +387,8 @@ struct Live {
     table_actions: [Option<egui::Id>; 2],
     /// Restore focus on the next frame if a palette action disappeared while focused.
     recover_table_focus: bool,
-    /// The colour of the palette entry whose colour request is out.
-    editing: Option<[u8; 3]>,
+    /// The palette entry whose colour request is out.
+    editing: Option<Editing>,
     /// The Download speed of the captions in Kbps; not remembered.
     speed: f64,
     /// The Preset row's picker.
@@ -382,6 +407,26 @@ struct Live {
     save_settings: Option<options::SettingsDraft>,
     /// Repopulate Views was chosen: the shown panes are asked for again once no Four-Up choice is waiting.
     repopulate: bool,
+}
+
+/// A palette entry waiting for the colour the host was asked for.
+#[derive(Clone)]
+struct Editing {
+    /// The entry's colour when the request went out.
+    color: [u8; 3],
+    /// The reduction the request went out under.
+    asked_under: (WebFormat, ColorTable, u16, bool),
+    /// Whether the settings have left that reduction since, even if they came back to it.
+    superseded: bool,
+}
+
+impl Editing {
+    /// Records the settings as they are now. A pass reads them after each step that can move the reduction, since a
+    /// later step of the same pass can move it back. Any move counts, a switch to Custom too: the request's answer
+    /// must not take the list back from a later pick after a detour through Custom.
+    fn sees(&mut self, options: &SaveForWebOptions) {
+        self.superseded |= self.asked_under != options.reduction();
+    }
 }
 
 #[derive(Clone)]
@@ -430,14 +475,21 @@ impl Default for Live {
 }
 
 impl Live {
+    /// Records the settings as they are now for a colour request that is out; see [`Editing::sees`].
+    fn editing_sees(&mut self, options: &SaveForWebOptions) {
+        if let Some(editing) = self.editing.as_mut() {
+            editing.sees(options);
+        }
+    }
+
     /// The state of a dialog that opens now: the document `size` and, when saved, the last view.
     fn open(size: PixelSize, saved: Option<&Last>) -> Self {
-        Live { started: true, link: LinkedSize::new(size), view: saved.map_or_else(WebView::default, |last| last.view), ..Live::default() }
+        Live { started: true, link: web_link(size), view: saved.map_or_else(WebView::default, |last| last.view), ..Live::default() }
     }
 
     /// Puts back the size from when the dialog opened and asks for new encodes.
     fn reset(&mut self) {
-        self.link = LinkedSize::new(self.link.original());
+        self.link = web_link(self.link.original());
         self.revision += 1;
     }
 
@@ -479,9 +531,26 @@ impl Live {
                 WebInput::OptimizeStart(start) => self.optimize.start = *start,
                 WebInput::OptimizeUse(scope) => self.optimize.scope = *scope,
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
+                // Read where the pass looks at the colour request that is out.
+                WebInput::ReductionMoved => {}
                 WebInput::QualitySet => self.quality_before = None,
                 WebInput::Preset(name) => self.pick_preset(name.clone()),
             }
+        }
+    }
+
+    /// Reports a reduction change and a preset pick at the point where they replace the current table.
+    fn apply_table_pick(&mut self, asked: &mut options::Asked, restore: bool, mut at: usize) {
+        if restore {
+            asked.table.insert(at, ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
+            at += 1;
+        }
+        if asked.table.iter().any(|event| matches!(event.edit, ColorTableEdit::Restore)) {
+            self.picked_preset = None;
+        }
+        if let Some(name) = asked.picked_preset.take() {
+            self.pick_preset(Some(name.clone()));
+            asked.table.insert(at, ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
         }
     }
 
@@ -615,7 +684,9 @@ impl WebPictures {
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
 ///   `Shift` event. A change of format, colour count or palette method, or adoption of a variant, files a `Restore`
-///   event. A preset pick files a `Preset` event after any `Restore` from the pick's settings. A host answer
+///   event, except a switch to [`ColorTable::Custom`], which is the host's edits and files none. When the host lists
+///   `ColorTable::Custom`, a Transparent, Web Shift, Shift, Unshift, Unshift All or Delete edit of the table's colours
+///   switches the list to Custom; a host that loads a table sets Custom itself. A preset pick files a `Preset` event after any `Restore` from the pick's settings. A host answer
 ///   applies in the pass that takes it; a second pass of the same frame sees none.
 /// - Encoding is the app's: [`SaveForWebOutput::wanted_variants`] lists the panes to encode; the app answers with
 ///   [`WebVariant`]s in `pictures`, and the dialog drops none: the owner of the pictures drops stale ones
@@ -839,7 +910,7 @@ impl<'a> SaveForWebDialog<'a> {
                 let saved = remember.as_ref().and_then(|key| cx.saved::<Option<Last>>(key).clone());
                 live = Live::open(size, saved.as_ref());
                 if let Some(last) = &saved {
-                    *options = last.options.without_document_fields();
+                    *options = last.options.remembered();
                     restored = true;
                 }
             }
@@ -858,6 +929,13 @@ impl<'a> SaveForWebDialog<'a> {
                     live.view = bound;
                 }
             }
+            // A reduction the settings moved to while a colour request is out supersedes it, whatever they hold when
+            // the answer comes: the host's setters report a move between two passes, which may have come back since.
+            if let Some(editing) = live.editing.as_mut() {
+                editing.superseded |= inputs.contains(&WebInput::ReductionMoved);
+                editing.sees(options);
+            }
+            let mut answered_edit = false;
             for answer in cx.take_answers() {
                 match answer {
                     HostAnswer::Color { key, color } if key == MATTE_COLOR_KEY => {
@@ -866,9 +944,12 @@ impl<'a> SaveForWebDialog<'a> {
                         options.matte_kind = WebMatte::Other;
                     }
                     HostAnswer::Color { key, color } if key == PALETTE_COLOR_KEY => {
-                        if let Some(from) = live.editing.take() {
+                        if let Some(editing) = live.editing.take() {
+                            // An answer for a table the settings have since left shifts its entry, as it always did,
+                            // but does not take the list back from the newer pick; nor does the colour the entry had.
                             let Rgba([r, g, b, _]) = color.to_rgba();
-                            asked.table.push(ColorTableEvent { edit: ColorTableEdit::Shift([r, g, b]), colors: vec![from] });
+                            answered_edit |= !editing.superseded && [r, g, b] != editing.color;
+                            asked.table.push(ColorTableEvent { edit: ColorTableEdit::Shift([r, g, b]), colors: vec![editing.color] });
                         }
                     }
                     HostAnswer::Path { key, path } if key == SAVE_PATH_KEY => {
@@ -878,6 +959,8 @@ impl<'a> SaveForWebDialog<'a> {
                     _ => {}
                 }
             }
+            // The events from here on are this pass's own edits; the ones before are the answers'.
+            let answered = asked.table.len();
             options.apply_size(&mut live.link);
             // A frame the host set is a change from the one the last pass showed: the panes are encoded again.
             if let Some(bound) = frame_held.as_mut().and_then(|held| held.read(&mut **cx)) {
@@ -889,6 +972,8 @@ impl<'a> SaveForWebDialog<'a> {
 
             if let Some(answer) = &optimize_answer {
                 live.optimize.answered(answer, options, foreground, background);
+                // The settings the answer brings count for a colour request that is out, whatever the rows pick after.
+                live.editing_sees(options);
             }
             if let Some(bytes) = optimize_start {
                 live.optimize.started(bytes);
@@ -971,6 +1056,7 @@ impl<'a> SaveForWebDialog<'a> {
                     if selected != *options {
                         *options = selected;
                         adopted_variant = true;
+                        live.editing_sees(options);
                     }
                 }
                 Stack::new().sizing(settings_sizing).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
@@ -1008,19 +1094,39 @@ impl<'a> SaveForWebDialog<'a> {
                 options.slices.select(number, add);
             }
 
-            // Choosing another encode or changing the reduction drops the host's edits of the generated table.
-            let reduction = options.reduction();
-            let bound_reduction_changed =
-                restore_bound_reduction && live.preview_options.as_ref().is_some_and(|requested| requested.reduction() != reduction);
-            if adopted_variant || reduction != before.0.reduction() || bound_reduction_changed {
-                asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
-            }
-            if asked.table.iter().any(|event| matches!(event.edit, ColorTableEdit::Restore)) {
-                live.picked_preset = None;
-            }
-            if let Some(name) = asked.picked_preset.take() {
-                live.pick_preset(Some(name.clone()));
-                asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
+            // The reduction as this pass picked it, before a hand edit makes the table Custom. Whatever moved it (an
+            // Optimize answer, an adopted encode, a preset or the rows above the table) did so before the table's own
+            // edits of this pass and after the answers'.
+            let picked = options.reduction();
+            // A table picked in this pass supersedes a colour request that is out, as one picked between passes does.
+            live.editing_sees(options);
+            let picked_in_pass = reduction_drops_edits(before.0.reduction(), picked);
+            // Choosing another encode or changing the reduction drops the host's edits of the generated table; a switch
+            // to the Custom table, which is those edits, keeps them.
+            let bound_reduction_changed = restore_bound_reduction
+                && live.preview_options.as_ref().is_some_and(|requested| reduction_drops_edits(requested.reduction(), picked));
+            let dropped = adopted_variant || picked_in_pass || bound_reduction_changed;
+            // Changing the table's colours by hand makes it the Custom table, where the host lists one. An edit made in
+            // this pass is an edit of the table as picked. A reduction change or preset pick takes precedence over
+            // an earlier colour answer in this pass, and superseded answers leave the pick in place.
+            // Unshift All changes nothing in a table the host reports no web-shifted colour of; a host that does not
+            // report that state may have some.
+            let none_shifted = marks
+                .and_then(|marks| marks.web_shifted.as_deref())
+                .zip(palette)
+                .is_some_and(|(shifted, palette)| !palette.iter().any(|color| shifted.contains(color)));
+            let edited = asked
+                .table
+                .iter()
+                .skip(answered)
+                .any(|event| edits_colors(&event.edit) && !(none_shifted && event.edit == ColorTableEdit::UnshiftAll));
+            let answered_current = answered_edit && !picked_in_pass && asked.picked_preset.is_none();
+            let customized = color_tables.contains(&ColorTable::Custom) && (edited || answered_current);
+            // Install the picked table before applying a hand edit that makes it Custom.
+            let at = if customized && edited { answered } else { asked.table.len() };
+            live.apply_table_pick(&mut asked, dropped, at);
+            if customized {
+                options.color_table = ColorTable::Custom;
             }
             if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {
                 live.revision += 1;
@@ -1043,7 +1149,7 @@ impl<'a> SaveForWebDialog<'a> {
                 }
                 if let Some(key) = &remember {
                     let saved = cx.saved::<Option<Last>>(key);
-                    let kept = saved.as_ref().map_or_else(|| options.without_document_fields(), |last| last.options.clone());
+                    let kept = saved.as_ref().map_or_else(|| options.remembered(), |last| last.options.clone());
                     *saved = Some(Last { view: live.view, options: kept });
                 }
             }
@@ -1133,7 +1239,8 @@ impl<'a> SaveForWebDialog<'a> {
 }
 
 /// The answer of a confirmed dialog: the settings, the file (none for Done), the output size, and what the next open
-/// remembers (the settings without the slices and the artboard, which belong to one document).
+/// remembers (the settings without the slices and the artboard, which belong to one document, and with the default
+/// table in place of Custom, which is one document's edits).
 fn result_of(options: SaveForWebOptions, path: Option<PathBuf>, size: PixelSize, view: WebView, remember: Option<SaveKey>) -> SaveForWebResult {
     SaveForWebResult {
         options: options.clone(),
@@ -1141,7 +1248,7 @@ fn result_of(options: SaveForWebOptions, path: Option<PathBuf>, size: PixelSize,
         width: size.width,
         height: size.height,
         table_events: Vec::new(),
-        remember: remember.map(|key| (key, Last { view, options: options.without_document_fields() })),
+        remember: remember.map(|key| (key, Last { view, options: options.remembered() })),
     }
 }
 
@@ -1171,6 +1278,39 @@ fn parse_hex(text: &str) -> Option<[u8; 3]> {
     }
     let byte = |at: usize| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok();
     Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// The Width and Height of a document of `size`, which stop at [`MAX_SIDE`].
+fn web_link(size: PixelSize) -> LinkedSize {
+    LinkedSize::new(size).max_side(MAX_SIDE)
+}
+
+/// The percent a document of `original` is written at when `percent` is asked: the percent held to
+/// [`LEAST_PERCENT`] to [`MAX_PERCENT`] (100 for one that is not a number) and lowered until no side is over
+/// [`MAX_SIDE`]. A document larger than that opens at the largest percent that fits.
+fn web_percent(original: PixelSize, percent: f64) -> f64 {
+    let percent = if percent.is_finite() { percent.clamp(LEAST_PERCENT, MAX_PERCENT) } else { 100.0 };
+    let longer = f64::from(original.width.max(original.height).max(1));
+    percent.min(MAX_SIDE / longer * 100.0)
+}
+
+/// The output size at `percent` of `original`: both sides at [`web_percent`], each rounded and at least 1 pixel.
+fn web_size_at(original: PixelSize, percent: f64) -> PixelSize {
+    let percent = web_percent(original, percent);
+    // Multiply before dividing, as a percent replays elsewhere (`LinkedSize`): percent / 100 is not exact in binary.
+    let side = |pixels: u32| (f64::from(pixels.max(1)) * percent / 100.0).round().clamp(1.0, MAX_SIDE) as u32;
+    PixelSize::new(side(original.width), side(original.height))
+}
+
+/// The percent the Percent row shows for `size`. A size set by percent shows the percent it is written at
+/// ([`web_percent`]), not one measured back from the rounded pixels: Percent 0 reads 0.01 %, and a document over
+/// [`MAX_SIDE`] reads its fitted percent however narrow it is. A size set by its sides shows the width's percent of
+/// the opening width.
+fn shown_percent(options: &SaveForWebOptions, size: PixelSize, original: PixelSize) -> f64 {
+    if options.size.is_some() {
+        return percent_of(size, original);
+    }
+    (web_percent(original, options.percent) * 100.0).round() / 100.0
 }
 
 /// The percent `size` is of `original`, rounded to two decimals.

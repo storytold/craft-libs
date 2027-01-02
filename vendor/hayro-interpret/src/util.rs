@@ -172,12 +172,12 @@ impl BezPathExt for BezPath {
 /// Extension methods for converting a [`hayro_syntax::transform::Transform`] to a [`kurbo::Affine`].
 pub trait TransformExt {
     /// Convert to a `kurbo::Affine`.
-    fn to_kurbo(&self) -> kurbo::Affine;
+    fn to_kurbo(&self) -> Affine;
 }
 
 impl TransformExt for hayro_syntax::transform::Transform {
-    fn to_kurbo(&self) -> kurbo::Affine {
-        kurbo::Affine::new(self.as_coeffs())
+    fn to_kurbo(&self) -> Affine {
+        Affine::new(self.as_coeffs())
     }
 }
 

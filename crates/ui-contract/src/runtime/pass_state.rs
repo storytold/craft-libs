@@ -174,6 +174,7 @@ pass_state! {
         raw_input: crate::runtime::egui::input::RawState,
     }
     stamped {
+        kept_measures: crate::contract::KeptMeasures,
         reads: crate::runtime::reads::Reads,
         read_runs: crate::runtime::reads::Runs,
         ids: crate::contract::steps::id::IdPass,

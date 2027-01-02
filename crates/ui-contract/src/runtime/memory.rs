@@ -421,7 +421,10 @@ pub(crate) fn ended_generation(ctx: &Context) -> u64 {
 pub(crate) fn ended_since(ctx: &Context, owners: &[Id], since: u64) -> bool {
     !owners.is_empty()
         && pass_state::with::<Registry, _>(ctx, |reg| {
-            since < reg.ended_floor || !reg.ended.is_empty() && owners.iter().any(|owner| reg.ended.get(owner).is_some_and(|ended| *ended > since))
+            since < reg.ended_floor
+                || since < reg.ended_generation
+                    && !reg.ended.is_empty()
+                    && owners.iter().any(|owner| reg.ended.get(owner).is_some_and(|ended| *ended > since))
         })
 }
 
@@ -473,6 +476,30 @@ fn forget_owners(ctx: &Context, ended: &IdMap<ViewportId>) {
     for hook in hooks {
         hook(ctx, owners);
     }
+}
+
+/// End the owner and fill another window's history until the owner's individual record is gone.
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) fn end_and_prune_owner(frames: &mut crate::testing::Frames, owner: Id) {
+    let since = ended_generation(&frames.ctx);
+    assert!(end_shown(&frames.ctx, owner));
+    let child = ViewportId::from_hash_of("other window");
+    for batch in 0..4 {
+        frames.frame_in_viewport(child, vec![], |ui| {
+            for item in 0..ENDED {
+                let id = unique((batch, item));
+                register_owner(ui.ctx(), id);
+                end_shown(ui.ctx(), id);
+            }
+        });
+    }
+
+    pass_state::with::<Registry, _>(&frames.ctx, |reg| {
+        assert!(reg.ended.len() <= ENDED.max(2 * reg.owners.len()), "closed owners accumulated: {}", reg.ended.len());
+        assert!(!reg.ended.contains_key(&owner), "the old editor no longer has an individual record");
+        assert!(reg.ended_floor > since, "the discarded draft predates the kept history");
+    });
+    assert!(ended_since(&frames.ctx, &[owner], since), "the root window still holds the old draft");
 }
 
 /// Eviction, run by the end hook. An owner that `owner_due` finds due loses its shown and press entries (a press
@@ -901,30 +928,37 @@ impl MemoryStage {
         store::peek_copy::<Seen>(&self.ctx, base).is_none_or(|seen| seen.appears(frame))
     }
 
-    fn entry(&mut self, key: (u8, TypeId, Id), create: fn(&Context, bool, Id) -> Entry) -> &mut Entry {
+    fn entry(&mut self, key: (u8, TypeId, Id), create: fn(&Context, bool, Id) -> Option<Entry>) -> Option<&mut Entry> {
         let at = match self.entries.iter().position(|entry| entry.key == key) {
             Some(at) => at,
             None => {
-                self.entries.push(create(&self.ctx, self.peek_only, key.2));
+                self.entries.push(create(&self.ctx, self.peek_only, key.2)?);
                 self.entries.len() - 1
             }
         };
-        &mut self.entries[at]
+        Some(&mut self.entries[at])
     }
 
     fn slot<const TIER: u8, T: Slot>(&mut self, id: Id) -> &mut T {
+        self.slot_if::<TIER, T, true>(id).unwrap_or_else(|| mistyped())
+    }
+
+    /// A conditional read takes an existing slot into the stage just once, without first probing context data.
+    fn slot_if<const TIER: u8, T: Slot, const CREATE: bool>(&mut self, id: Id) -> Option<&mut T> {
         #[inline(never)]
-        fn create<const TIER: u8, T: Slot>(ctx: &Context, peek: bool, id: Id) -> Entry {
+        fn create<const TIER: u8, T: Slot, const CREATE: bool>(ctx: &Context, peek: bool, id: Id) -> Option<Entry> {
             let (value, recorded): (Box<dyn Any + Send + Sync>, bool) = if peek {
-                (Box::new(store::peek_clone::<Wrapped<TIER, T>>(ctx, id).unwrap_or_default()), false)
+                let value = store::peek_clone::<Wrapped<TIER, T>>(ctx, id).or_else(|| CREATE.then(Wrapped::default))?;
+                (Box::new(value), false)
             } else {
-                // The box the slot was stored in stays the entry's value.
+                // Reuse the stored box as the staged value
                 match store::take_boxed::<Wrapped<TIER, T>>(ctx, id) {
                     Some(boxed) if boxed.is::<Wrapped<TIER, T>>() => (boxed, true),
+                    _ if !CREATE => return None,
                     _ => (Box::new(Wrapped::<TIER, T>::default()), false),
                 }
             };
-            Entry {
+            Some(Entry {
                 key: (TIER, TypeId::of::<T>(), id),
                 value,
                 write_back: write_back::<TIER, T>,
@@ -932,11 +966,12 @@ impl MemoryStage {
                 ended: None,
                 recorded,
                 persist: None,
-            }
+            })
         }
-        let entry = self.entry((TIER, TypeId::of::<T>(), id), create::<TIER, T>);
+
+        let entry = self.entry((TIER, TypeId::of::<T>(), id), create::<TIER, T, CREATE>)?;
         match entry.value.downcast_mut::<Wrapped<TIER, T>>() {
-            Some(wrapped) => &mut wrapped.0,
+            Some(wrapped) => Some(&mut wrapped.0),
             None => mistyped(),
         }
     }
@@ -950,14 +985,25 @@ impl MemoryStage {
         self.slot::<SESSION, T>(id)
     }
 
+    /// Like `session`, but a missing slot leaves no entry to write back or retain for the session.
+    pub(crate) fn existing_session<T: Slot>(&mut self, id: Id) -> Option<&mut T> {
+        self.slot_if::<SESSION, T, false>(id)
+    }
+
     /// The session slot of `id`, which stays only while its value is not at rest: a component that did nothing leaves
     /// no slot when it is gone. A component that only reads it calls `recall_session`.
     pub(crate) fn resting_session<T: Slot + Resting>(&mut self, id: Id) -> &mut T {
         self.slot::<SESSION, T>(id);
+        self.drop_session_at_rest::<T>(id);
+        self.slot::<SESSION, T>(id)
+    }
+
+    /// Check an already staged value at write-back. An unshown layer can retire its opener this way
+    /// once its exit fade ends, without creating a slot for a layer that never opened.
+    pub(crate) fn drop_session_at_rest<T: Slot + Resting>(&mut self, id: Id) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == (SESSION, TypeId::of::<T>(), id)) {
             entry.ended = Some(session_at_rest::<T>);
         }
-        self.slot::<SESSION, T>(id)
     }
 
     /// Writes `value` to the session slot of `id` as `resting_session` keeps it: a value at rest makes no slot and
@@ -1054,17 +1100,24 @@ impl MemoryStage {
         if self.peek_only {
             return;
         }
+
+        // An unshown layer with no slot or Seen mark needs no data lock
+        let touched = self.touched.into_inner();
+        if self.entries.is_empty() && touched.is_empty() {
+            return;
+        }
+
         let frame = pass::frame_nr(&self.ctx, pass::current_viewport(&self.ctx));
         let (owner, retags) = (self.owner, self.retags);
-        let touched = self.touched.into_inner();
         let ctx = self.ctx.clone();
         persist_changed(&self.entries);
-        // A stage writes back a few slots: the lists stay inline.
+
+        // Most stages fit their write-back lists inline
         let mut ended: SmallVec<[SlotKey; 2]> = SmallVec::new();
         let mut records: SmallVec<[(SlotKey, Remover); 4]> = SmallVec::new();
         let mut dropped: SmallVec<[Box<dyn Any + Send + Sync>; 2]> = SmallVec::new();
-        // An ended press and a session value at rest leave no entry behind. They are found and dropped outside the data
-        // lock: comparing a value with its default may run an app's code, which may read the context.
+
+        // A resting check can call app code that reads the context
         let mut entries = self.entries;
         let mut at = 0;
         while let Some(entry) = entries.get(at) {
@@ -1077,7 +1130,8 @@ impl MemoryStage {
                 at += 1;
             }
         }
-        // One data lock for every slot; the values they replace drop outside it.
+
+        // Drop replaced values outside the data lock
         let mut replaced: SmallVec<[Removed; 2]> = SmallVec::new();
         store::locked(&ctx, |data| {
             for entry in entries {
@@ -1093,6 +1147,7 @@ impl MemoryStage {
                 }
             }
         });
+
         if !ended.is_empty() || !records.is_empty() {
             pass_state::with::<Registry, _>(&ctx, |reg| {
                 for key in &ended {
@@ -1103,6 +1158,7 @@ impl MemoryStage {
                 }
             });
         }
+
         drop(replaced);
         drop(dropped);
     }

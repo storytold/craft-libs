@@ -277,6 +277,12 @@ pub(crate) fn outside_view(stream: &Stream<'_>, context: &Context<'_>) -> bool {
     misses_view(local, placed, context)
 }
 
+/// Craft patch (omission reports): whether an inline image, placed by the current matrix over the
+/// unit square, misses the area in force.
+pub(crate) fn inline_outside_view(context: &Context<'_>) -> bool {
+    misses_view(Rect::new(0.0, 0.0, 1.0, 1.0), Affine::IDENTITY, context)
+}
+
 /// Whether `local`, placed by `placed` under the current matrix and widened by a pixel, misses
 /// the area in force. A position that is not finite counts as inside.
 fn misses_view(local: Rect, placed: Affine, context: &Context<'_>) -> bool {
