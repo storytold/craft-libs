@@ -13,6 +13,8 @@ mod store {
     pub struct Persisted {
         store: SettingsStore<GallerySettings>,
         notes: Vec<String>,
+        /// How many of `notes`, from the first, were shown or held a close.
+        told: usize,
         save_error: Option<String>,
     }
 
@@ -25,7 +27,7 @@ mod store {
 
         /// `store`, which `report` describes.
         pub fn new(store: SettingsStore<GallerySettings>, report: &LoadReport) -> Self {
-            Persisted { store, notes: load_notes(report), save_error: None }
+            Persisted { store, notes: load_notes(report), told: 0, save_error: None }
         }
 
         /// The settings now.
@@ -38,13 +40,16 @@ mod store {
             self.store.set(settings)
         }
 
-        /// Writes the settings now; whether the save reset a setting or moved a damaged file aside, which the notes then
-        /// tell.
-        pub fn save(&mut self) -> bool {
-            let told = self.notes.len();
+        /// Writes the settings now. The notes then tell whether the save reset a setting or moved a damaged file aside.
+        pub fn save(&mut self) {
             self.save_error = self.store.flush().err().map(|error| error.to_string());
             self.note_save();
-            self.notes.len() > told
+        }
+
+        /// Whether opening or saving the settings added a note since the last call. A failed save does not count.
+        pub(in crate::chrome) fn take_untold(&mut self) -> bool {
+            let told = std::mem::replace(&mut self.told, self.notes.len());
+            told < self.notes.len()
         }
 
         /// Notes what the last save did to the file besides writing it.
@@ -136,8 +141,11 @@ mod store {
             false
         }
 
-        /// Nothing is written on the web, so there is nothing to tell.
-        pub fn save(&mut self) -> bool {
+        /// Nothing is written on the web.
+        pub fn save(&mut self) {}
+
+        /// The web has no notes about the settings.
+        pub(in crate::chrome) fn take_untold(&mut self) -> bool {
             false
         }
 

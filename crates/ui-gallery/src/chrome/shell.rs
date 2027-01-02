@@ -59,6 +59,8 @@ impl Gallery {
                 toast::post(ctx, &WindowKey::main(), Toast::new(note));
             }
         }
+        // Every note is on screen now, so none of them holds a close.
+        self.persisted.take_untold();
     }
 }
 
@@ -168,8 +170,11 @@ impl ShellApp for Gallery {
     }
 
     fn close_requested(&mut self) -> CloseDecision {
-        // A window that closes cannot show a note: it stays open once, and the next close has nothing left to save.
-        if self.persisted.save() {
+        // A window that closes cannot show a note, so it stays open once for the notes that no pass has shown. They can
+        // come from this save, from a tick just before it or from opening the settings. A hidden window runs no pass, so
+        // the next close goes through even if the notes are still not shown.
+        self.persisted.save();
+        if self.persisted.take_untold() {
             if let Some(settings) = self.persisted.take_merged_change() {
                 self.viewer.restore(&settings);
             }

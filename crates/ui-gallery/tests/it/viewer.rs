@@ -113,23 +113,50 @@ fn reset_layout_survives_a_close_that_repairs_settings() {
     assert_eq!(load_layout(&reopened.get().dock, &catalog()), default_layout());
 }
 
-/// When the save on closing resets a setting, the gallery stays open to say so, and the next close closes it.
+/// The gallery stays open once for a reset setting that it has not shown yet, whichever load or save reset it. A reset
+/// that it has shown does not hold the close.
 #[trial]
 fn a_setting_reset_as_the_gallery_closes_is_shown_first() {
     use craft_settings::{Location, OpenOptions, SettingsStore, testing::MemoryFiles};
     use craft_ui::shell::{app::ShellApp as _, embed::CloseDecision};
+    use craft_ui::testing::Fixture;
     use craft_ui_gallery::chrome::{Gallery, Persisted};
     use craft_ui_gallery::viewer::GallerySettings;
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
-    let files = Arc::new(MemoryFiles::new());
-    let options = OpenOptions::new(Location::Dir("/m".into())).files(files.clone());
-    let (mut store, report) = SettingsStore::<GallerySettings>::open_with(options);
-    assert!(store.update(|settings| settings.filter = "button".to_owned()));
-    let mut gallery = Gallery::new(Catalog::listing(Vec::new()), Persisted::new(store, &report));
-    files.put_bytes("/m/config.toml", "schema_version = 2\ntheme = 7\n");
-    assert_eq!(gallery.close_requested(), CloseDecision::Hold);
-    assert_eq!(gallery.close_requested(), CloseDecision::Close);
+    const GOOD: &str = "schema_version = 2\n";
+    const WRONG: &str = "schema_version = 2\ntheme = 7\n";
+    // The file at the start, whether a tick saves before the close, whether a pass shows the note, and the first answer.
+    let cases = [
+        ("the save on closing", GOOD, false, false, CloseDecision::Hold),
+        ("a tick just before the close", GOOD, true, false, CloseDecision::Hold),
+        ("opening the settings", WRONG, false, false, CloseDecision::Hold),
+        ("a tick whose note was shown", GOOD, true, true, CloseDecision::Close),
+    ];
+    for (reset_by, start, ticked, shown, first) in cases {
+        let files = Arc::new(MemoryFiles::new());
+        let path = std::path::Path::new("/m/config.toml");
+        files.put_bytes(path, start);
+        let options = OpenOptions::new(Location::Dir("/m".into())).files(files.clone());
+        let (mut store, report) = SettingsStore::<GallerySettings>::open_with(options);
+        assert!(store.update(|settings| settings.filter = "button".to_owned()), "{reset_by}");
+        let gallery = Rc::new(RefCell::new(Gallery::new(Catalog::listing(Vec::new()), Persisted::new(store, &report))));
+        files.put_bytes(path, WRONG);
+        if ticked {
+            gallery.borrow_mut().tick(Instant::now() + Duration::from_secs(1));
+        }
+        assert_eq!(files.text(path).unwrap().contains("theme = 7"), !ticked, "{reset_by}");
+        if shown {
+            let shown = Rc::clone(&gallery);
+            let mut fixture = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+            fixture.room(egui::Vec2::new(1400.0, 900.0)).settle();
+        }
+        assert_eq!(gallery.borrow_mut().close_requested(), first, "{reset_by}");
+        assert_eq!(gallery.borrow_mut().close_requested(), CloseDecision::Close, "{reset_by}");
+    }
 }
 
 /// An input pass while the close is held must see the settings that the close just merged.

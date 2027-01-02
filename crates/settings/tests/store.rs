@@ -428,7 +428,8 @@ fn repairing_a_fixed_length_list_falls_back_when_the_filtered_list_does_not_fit(
     files.put_bytes(&config, "schema_version = 1\nthemes = [\"dark\", \"dark\"]\n");
     let open = || SettingsStore::<Fixed>::open_with(OpenOptions::new(Location::Dir("/m".into())).probe(empty_probe()).files(files.clone()));
     let (mut store, _) = open();
-    files.put_bytes(&config, "schema_version = 1\nthemes = [\"dark\", \"plaid\"]\n");
+    // The merged list is light, plaid, plaid. A fixed-length list reads its first two entries, so one of them has to be wrong.
+    files.put_bytes(&config, "schema_version = 1\nthemes = [\"plaid\", \"plaid\"]\n");
     let local = [Theme::Light, Theme::Dark];
     store.update(|p| p.themes = local);
     store.flush().unwrap();
