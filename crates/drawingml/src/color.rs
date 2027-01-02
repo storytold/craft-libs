@@ -375,6 +375,10 @@ pub enum ColorTransform {
     Comp,
     Inv,
     Gray,
+    /// Brackets, with [`Self::InvGamma`], a tint or shade that mixes the sRGB values themselves, as
+    /// PowerPoint 97–2003 did.
+    Gamma,
+    InvGamma,
     RedMod(i32),
     GreenMod(i32),
     BlueMod(i32),
@@ -397,6 +401,8 @@ impl ColorTransform {
             ColorTransform::Comp => "comp",
             ColorTransform::Inv => "inv",
             ColorTransform::Gray => "gray",
+            ColorTransform::Gamma => "gamma",
+            ColorTransform::InvGamma => "invGamma",
             ColorTransform::RedMod(_) => "redMod",
             ColorTransform::GreenMod(_) => "greenMod",
             ColorTransform::BlueMod(_) => "blueMod",
@@ -438,6 +444,8 @@ impl ColorTransform {
             "comp" => ColorTransform::Comp,
             "inv" => ColorTransform::Inv,
             "gray" => ColorTransform::Gray,
+            "gamma" => ColorTransform::Gamma,
+            "invGamma" => ColorTransform::InvGamma,
             "redMod" => ColorTransform::RedMod(v),
             "greenMod" => ColorTransform::GreenMod(v),
             "blueMod" => ColorTransform::BlueMod(v),
@@ -449,8 +457,22 @@ impl ColorTransform {
 /// Apply transforms to a base colour.
 pub fn apply(base: Rgba, transforms: &[ColorTransform]) -> Rgba {
     let mut color = base;
+    // Inside `gamma` … `invGamma` the linear values a tint or shade works on are the sRGB ones.
+    let mut gamma = false;
     for transform in transforms {
-        color = apply_one(color, *transform);
+        match *transform {
+            ColorTransform::Gamma => gamma = true,
+            ColorTransform::InvGamma => gamma = false,
+            ColorTransform::Tint(value) if gamma => {
+                let factor = pct(value).clamp(0.0, 1.0);
+                color = map_srgb(color, |channel| channel * factor + (1.0 - factor));
+            }
+            ColorTransform::Shade(value) if gamma => {
+                let factor = pct(value).clamp(0.0, 1.0);
+                color = map_srgb(color, |channel| channel * factor);
+            }
+            transform => color = apply_one(color, transform),
+        }
     }
     color
 }
@@ -507,6 +529,7 @@ fn apply_one(color: Rgba, transform: ColorTransform) -> Rgba {
             let intensity = channel_from_f64(0.299 * f64::from(color.r) + 0.587 * f64::from(color.g) + 0.114 * f64::from(color.b));
             Rgba { r: intensity, g: intensity, b: intensity, a: color.a }
         }
+        ColorTransform::Gamma | ColorTransform::InvGamma => color,
         ColorTransform::RedMod(value) => Rgba { r: channel_from_f64(f64::from(color.r) * pct(value)), ..color },
         ColorTransform::GreenMod(value) => Rgba { g: channel_from_f64(f64::from(color.g) * pct(value)), ..color },
         ColorTransform::BlueMod(value) => Rgba { b: channel_from_f64(f64::from(color.b) * pct(value)), ..color },
@@ -520,6 +543,10 @@ fn to_lin(value: u8) -> f64 {
 fn from_lin(value: f64) -> f64 {
     let value = value.clamp(0.0, 1.0);
     if value <= 0.003_130_8 { value * 12.92 } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 }
+}
+fn map_srgb(color: Rgba, map: impl Fn(f64) -> f64) -> Rgba {
+    let channel = |value: u8| map(f64::from(value) / 255.0);
+    Rgba::from_f64(channel(color.r), channel(color.g), channel(color.b), f64::from(color.a) / 255.0)
 }
 fn map_linear(color: Rgba, map: impl Fn(f64) -> f64) -> Rgba {
     Rgba::from_f64(from_lin(map(to_lin(color.r))), from_lin(map(to_lin(color.g))), from_lin(map(to_lin(color.b))), f64::from(color.a) / 255.0)
@@ -1004,6 +1031,23 @@ mod tests {
         assert_eq!(preset("ltGrey"), Some(Rgba::rgb(0xD3, 0xD3, 0xD3)));
         assert_eq!(preset("tomato"), Some(Rgba::rgb(0xFF, 0x63, 0x47)));
         assert_eq!(preset("unknownColor"), None);
+    }
+
+    /// The gradients of PowerPoint 97-2003 files: half as strong is half of each stored value, darker
+    /// than half of the light.
+    #[test]
+    fn a_shade_between_gamma_and_inv_gamma_mixes_the_stored_values() {
+        use ColorTransform::{Gamma, InvGamma, Shade, Tint};
+        let blue = Rgba::rgb(0, 100, 200);
+        assert_eq!(apply(blue, &[Gamma, Shade(50000), InvGamma]), Rgba::rgb(0, 50, 100));
+        assert_eq!(apply(Rgba::rgb(0, 55, 255), &[Gamma, Tint(80000), InvGamma]), Rgba::rgb(51, 95, 255));
+        // After them, and without them, as ever.
+        let shaded = apply(blue, &[Shade(50000)]);
+        assert_ne!(shaded, Rgba::rgb(0, 50, 100));
+        assert_eq!(apply(blue, &[Gamma, InvGamma, Shade(50000)]), shaded);
+        for t in [Gamma, InvGamma] {
+            assert_eq!(ColorTransform::from_xml(t.xml_name(), None), Some(t));
+        }
     }
 
     #[test]
