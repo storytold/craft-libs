@@ -286,7 +286,21 @@ pub(crate) mod tests {
 
     #[trial]
     fn the_built_in_scripts_and_files_have_unix_line_endings() {
-        for text in [SETUP_SCRIPT, SYSTEM_FLATPAK_SCRIPT, FLATPAKREPO, KEY_ASC] {
+        // Every file is named itself, not only reached through the composed scripts: dropping
+        // one from a script must not drop it from this guard. They are parsed and run on Linux,
+        // so a checkout that converts them to CRLF breaks them there.
+        for text in [
+            SETUP_SCRIPT,
+            SYSTEM_FLATPAK_SCRIPT,
+            FLATPAKREPO,
+            KEY_ASC,
+            include_str!("repo/artcraft.gpg.b64"),
+            include_str!("repo/artcraft.sources"),
+            include_str!("repo/artcraft.repo"),
+            include_str!("repo/artcraft.conf"),
+            include_str!("repo/setup.sh"),
+            include_str!("repo/flatpak-system.sh"),
+        ] {
             assert!(!text.contains('\r'), "a checkout converted the line endings (.gitattributes): {:?}", text.lines().next());
         }
     }
