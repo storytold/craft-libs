@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use craft_host::{FileError, FileFilter, Files, PickId, PickRequest, Picked, WriteIntent};
+use craft_platform::temp::TempDir;
 use craft_platform::watch::{FileStamp, FileWatch};
 
 use crate::save::{Compare, SaveDocument, SaveFlow, SaveStep, SaveTarget, WriteId, save_dialog_folder};
@@ -282,6 +283,113 @@ fn a_stamp_only_save_asks_about_any_change_without_reading() {
     std::fs::write(&late, b"changed").unwrap();
     assert!(watch.check_stamp(&7, &late).wait(), "the canceled Copy did not become the document's recorded file");
     std::fs::remove_dir_all(dir).ok();
+}
+
+// The save panel can name the document's own file by another path: through the parent of a subfolder, a linked folder or
+// a link to the file. An unchanged file is written at once, and one that another app changed asks first, whether the
+// save compares bytes or stamps. Each step carries the picked path, and the version written there is no later change.
+#[trial]
+fn the_own_file_picked_by_another_path_is_asked_about() {
+    let dir = TempDir::new("craft-save-other-path").unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join("sub")).unwrap();
+    let file = home.join("a.pdf");
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "the links are made on Unix"))]
+    let mut picks = vec![home.join("sub").join("..").join("a.pdf")];
+    #[cfg(unix)]
+    {
+        let (folder, link) = (dir.path().join("linked"), dir.path().join("link.pdf"));
+        std::os::unix::fs::symlink(&home, &folder).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        picks.extend([folder.join("a.pdf"), link]);
+    }
+    // macOS shows the folders of its data volume at two places, and each resolves to itself.
+    #[cfg(target_os = "macos")]
+    {
+        let resolved = std::fs::canonicalize(&home).unwrap();
+        let on_volume = Path::new("/System/Volumes/Data").join(resolved.strip_prefix("/").unwrap());
+        picks.extend(on_volume.exists().then(|| on_volume.join("a.pdf")));
+    }
+    for picked in picks {
+        for (target, compare) in [(SaveTarget::As, Compare::Bytes), (SaveTarget::As, Compare::StampOnly), (SaveTarget::Copy, Compare::Bytes)] {
+            let (files, mut watch, mut flow) = (ScriptedFiles::default(), watch(), SaveFlow::new());
+            std::fs::write(&file, b"one").unwrap();
+            watch.known_now(7, &file);
+            let case = format!("{} {target:?} {compare:?}", picked.display());
+            let write = SaveStep::Write { key: 7, path: picked.clone(), target, file_type: Some(1) };
+            let pick = |flow: &mut SaveFlow<u32>, watch: &FileWatch<u32>| {
+                assert_eq!(flow.start_comparing(&files, watch, document(Some(&file), "a.pdf"), target, compare), SaveStep::Picking, "{case}");
+                files.answer(files.last_ticket(), Picked::Saved { path: picked.clone(), file_type: Some(1) });
+                flow.take_pick(&files, watch)
+            };
+            let ask = SaveStep::AskChangedOnDisk { key: 7, path: picked.clone() };
+            assert_eq!(pick(&mut flow, &watch), Some(write.clone()), "unchanged: {case}");
+            flow.failed(&7);
+
+            // The same bytes as a new file are a change only to a save that compares stamps.
+            #[cfg(unix)]
+            {
+                assert!(watch.wait_for_digest(&7), "{case}");
+                replace(&file, b"one");
+                let mut step = pick(&mut flow, &watch);
+                if compare == Compare::StampOnly {
+                    assert_eq!(step, Some(ask.clone()), "the same bytes: {case}");
+                    assert_eq!(flow.cancel(&files), Some(SaveStep::Cancelled { key: 7 }));
+                } else {
+                    // The comparison runs on a thread and may have finished within the pick.
+                    if step == Some(SaveStep::Picking) {
+                        step = flow.wait_check();
+                    }
+                    assert_eq!(step, Some(write.clone()), "the same bytes: {case}");
+                    flow.failed(&7);
+                }
+            }
+
+            std::fs::write(&file, b"another app wrote more").unwrap();
+            assert_eq!(pick(&mut flow, &watch), Some(ask), "changed: {case}");
+            assert_eq!(flow.replace(), write, "{case}");
+            flow.written(&mut watch, 7, &picked);
+            if target == SaveTarget::As {
+                let saved = flow.start_comparing(&files, &watch, document(Some(&picked), "a.pdf"), SaveTarget::InPlace, compare);
+                assert!(matches!(saved, SaveStep::Write { .. }), "the version written is the one recorded: {case}");
+            }
+        }
+    }
+}
+
+// A picked file that only looks like the document's own is written without the question, also after another app changed
+// the own file: the same name in another folder, a hard link of the file, and a new name after the own file was deleted.
+#[trial]
+fn another_file_than_the_own_one_is_written_at_once() {
+    let dir = TempDir::new("craft-save-other-file").unwrap();
+    let (home, elsewhere) = (dir.path().join("home"), dir.path().join("elsewhere"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let file = home.join("a.pdf");
+    std::fs::write(&file, b"one").unwrap();
+    std::fs::write(elsewhere.join("a.pdf"), b"another document").unwrap();
+    let (files, mut watch, mut flow) = (ScriptedFiles::default(), watch(), SaveFlow::new());
+    watch.known_now(7, &file);
+    std::fs::write(&file, b"another app wrote more").unwrap();
+    let mut written_at_once = |picked: PathBuf| {
+        assert_eq!(flow.start(&files, &watch, document(Some(&file), "a.pdf"), SaveTarget::As), SaveStep::Picking);
+        files.answer(files.last_ticket(), Picked::Saved { path: picked.clone(), file_type: None });
+        let write = SaveStep::Write { key: 7, path: picked, target: SaveTarget::As, file_type: None };
+        assert_eq!(flow.take_pick(&files, &watch), Some(write));
+        flow.failed(&7);
+    };
+    written_at_once(elsewhere.join("a.pdf"));
+    #[cfg(unix)]
+    {
+        let links = dir.path().join("links");
+        std::fs::create_dir(&links).unwrap();
+        for hard in [home.join("hard.pdf"), links.join("a.pdf")] {
+            std::fs::hard_link(&file, &hard).unwrap();
+            written_at_once(hard);
+        }
+    }
+    std::fs::remove_file(&file).unwrap();
+    written_at_once(elsewhere.join("new.pdf"));
 }
 
 // Tc-9 (4): Save As onto the document's own file writes the file type the panel picked, straight away or after the
