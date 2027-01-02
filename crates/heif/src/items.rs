@@ -38,7 +38,8 @@ const OTHER_BRANDS: [&[u8; 4]; 2] = [b"crx ", b"jxl "];
 
 /// How far into the `ftyp` box brands are looked for.
 pub const MAX_FTYP: usize = 4096;
-/// Boxes read in one file. An iPhone photo has about a hundred items, a large grid a few hundred.
+/// Boxes read at the top level of one file, and as many again inside its `meta` box. An iPhone
+/// photo has about a hundred items, a large grid a few hundred.
 pub const MAX_BOXES: usize = 1 << 16;
 /// Metadata items [`read`] considers for the photo's own EXIF and XMP (a real file has one or two).
 pub const MAX_CANDIDATES: usize = 64;
@@ -133,7 +134,9 @@ pub fn meta_extent(head: &[u8]) -> Option<(u64, u64)> {
 }
 
 /// The byte ranges of the file that hold the photo's EXIF items, in the order [`read`] tries them,
-/// once `bytes` holds the file's `ftyp` and `meta` boxes (the rest may be absent: zeros). An item
+/// once `bytes` holds the file from its first byte to the end of its `meta` box (the rest may be
+/// absent: zeros). The boxes before `meta` are what lead to it, so a buffer that holds `ftyp` and
+/// `meta` but not a box between them has no `meta` to find, and gives no ranges. An item
 /// stored in the `meta` box's own `idat`, built from other items or kept in another file adds no
 /// range ([`read`] needs none for it), and neither does one [`read`] can't take from the whole file
 /// either: a protected item, one of more than [`MAX_ITEM`] bytes, and one with an extent that runs
@@ -142,8 +145,8 @@ pub fn meta_extent(head: &[u8]) -> Option<(u64, u64)> {
 ///
 /// `None` when the items in this file take more than [`MAX_EXIF_RANGES`] extents in all: the
 /// ranges would leave out an item [`read`] may pick, so the whole file is what to read then.
-/// Otherwise [`read`] of a buffer of the file's length in which `ftyp`, `meta` and these ranges
-/// hold the file's bytes gives the same EXIF as [`read`] of the whole file.
+/// Otherwise [`read`] of a buffer of the file's length in which that start of the file and these
+/// ranges hold the file's bytes gives the same EXIF as [`read`] of the whole file.
 pub fn exif_ranges(bytes: &[u8]) -> Option<Vec<(u64, u64)>> {
     let Some(c) = Container::read(bytes, MAX_CANDIDATES) else { return Some(Vec::new()) };
     let Some(iloc) = &c.iloc else { return Some(Vec::new()) };
