@@ -486,6 +486,37 @@ fn a_pen_pointer_puts_the_nib_of_every_icon_set_on_the_hotspot() {
     }
 }
 
+/// The eyedropper pointer puts the end of every icon set's own pipette on the hotspot: the sets end the drawing at
+/// different points, and the colour is read under the hotspot.
+#[trial]
+fn an_eyedropper_pointer_puts_the_tip_of_every_icon_sets_pipette_on_the_hotspot() {
+    // The corner the eyedropper tool names.
+    let corner = Vec2::new(2.0, 22.0);
+    for pack in ["lucide", "phosphor", "carbon", "tabler"] {
+        for scale in [1.0, 2.0] {
+            let mut frames = frames(linux(), scale);
+            frames.root(RootEnv::new().library_theme(pack_theme(pack)).mode(ModeChoice::Dark));
+            let image = painted(&mut frames, PaintedCursor::tool(IconId::new("eyedropper"), corner, None)).image.unwrap();
+            let [hx, hy] = image.hotspot.map(i32::from);
+            let drawn: Vec<(i32, i32)> = (0..i32::from(image.size[1]))
+                .flat_map(|y| (0..i32::from(image.size[0])).map(move |x| (x, y)))
+                .filter(|&(x, y)| pixel(&image, x, y)[3] > 0)
+                .map(|(x, y)| (x - hx, y - hy))
+                .collect();
+            // How far the pointer reaches from the hotspot toward the lower left, where the pipette points.
+            let past = drawn.iter().map(|(x, y)| y - x).max().unwrap();
+            // Past the tip lie only its own stroke and halo: at least a point of them, and no more than a few.
+            let point = scale as i32;
+            assert!((point..=4 * point).contains(&past), "{pack} at {scale}: the drawing reaches {past} pixels past the hotspot");
+            // Across that direction the end lies on both sides of the hotspot alike: a tip moved right and down by the same
+            // amount reaches just as far, but beside the pixel read.
+            let across: Vec<i32> = drawn.iter().filter(|(x, y)| y - x >= past - 2 * point).map(|(x, y)| x + y).collect();
+            let middle = f64::from(across.iter().sum::<i32>()) / across.len() as f64;
+            assert!(middle.abs() <= 1.5 * f64::from(scale), "{pack} at {scale}: the pipette's end is {middle:.1} pixels beside the hotspot");
+        }
+    }
+}
+
 /// A sampler pointer puts the centre of every icon set's target on the hotspot, whatever corner the tool names: the
 /// colour comes from under the target's centre, not from a pipette's tip (photocraft#22807).
 #[trial]

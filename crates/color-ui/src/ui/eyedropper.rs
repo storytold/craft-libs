@@ -272,7 +272,8 @@ pub struct EyedropperRing {
     pub color: Srgba,
 }
 
-/// The pipette icon's tip, in the icon's own 24-unit box.
+/// The pipette's tip in the icon's 24-unit box, for an icon that names no tip of its own: the built-in sets that end
+/// the pipette elsewhere name theirs in the icon catalog.
 pub(super) const HOTSPOT: [f32; 2] = [2.0, 22.0];
 
 /// The one eyedropper tool cursor, with its hotspot: the eyedropper tool, the dropper and the armed screen picker show

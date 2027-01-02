@@ -6105,6 +6105,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - An open layer that names `Anchor::Panel` or fills its panel runs its memoized view again when the panel moves or gets
   another size. Before, a view whose own room stayed the same showed the layer at the place of the earlier panel.
 
+### craft-ui-contract: the eyedropper pointer's tip is on the pixel it samples
+
+- With the Phosphor or Tabler icons the pipette's drawn tip stood up and to the right of the pixel read. The
+  `eyedropper` icon now names its tip in those sets.
+
 ### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
 
 - In a list, a table or a tile grid that renames in place, typing the new name used to count as keyboard use of the

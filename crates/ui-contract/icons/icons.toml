@@ -742,6 +742,8 @@ lucide = "pipette"
 phosphor = "eyedropper"
 carbon = "eyedropper"
 tabler = "color-picker"
+# The end of each pipette, where the colour is read. Lucide and Carbon reach the corner the tool names.
+tip = { phosphor = [3.0, 20.6], tabler = [4.0, 20.0] }
 
 [[icon]]
 name = "info"
