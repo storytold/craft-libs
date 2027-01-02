@@ -265,6 +265,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The outline of a hatch of 393 lines (2,093 contours with 25,491 segments) is united in 0.29 s instead of 0.81 s, and
   that of a denser hatch of 776 lines (1,895 contours with 19,590 segments) in 0.25 s instead of 1.12 s.
 
+### craft-ui-contract: fonts with an empty glyph record or a backward weight axis are drawn
+
+- A font can give its space, or another glyph without an outline, a record that holds more bytes than its header and its
+  instructions, such as padding. Text in such a font is laid out and drawn. Before, drawing that glyph panicked, and the
+  pass that showed the text stopped there. The change is in `vendor/skrifa`, which an app takes with its own `skrifa`
+  entry in `[patch.crates-io]`.
+- The automatic hinter of `vendor/skrifa` takes a font whose `maxp` table counts no glyphs. Before, it panicked when the
+  font had substitutions.
+- `fonts::set_weight`, and with it the fonts that the system provides, leaves a face at its default weight when its weight
+  axis has a minimum above its maximum. Before, it panicked.
+
 ### craft-ui: an app can underline its links only under the pointer
 
 - `LinkLook::Hovered` underlines a `Link` that stands alone only while the pointer is over it or it shows the focus
