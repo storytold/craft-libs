@@ -65,6 +65,7 @@ lists at most 20 characters per stream.
 | SubViewer 2 `.sbv` (also `.sub`) | yes | yes | `start,end` in hundredths of a second after the `[INFORMATION]` header; `[br]` breaks a line. Text only; no styles. |
 | VPlayer `.vpl` (also `.txt`) | yes | yes | `HH:MM:SS[.cc]=text` (`:` or a space also separate); only start times, a caption lasts to the next line (empty text clears), four seconds for the last. Text only. |
 | SAMI `.smi` | yes | yes | `<SYNC Start=ms>` blocks, `&nbsp;` clears; `<br>`, `<i>`, `<b>`, `<u>`, `<font color>` kept; first language class only. |
+| LRC lyrics `.lrc` | yes | yes | `[mm:ss.xx]text` lines (one to three fraction digits, `.` or `:` before them); only start times, a caption lasts to the next time (empty text clears), to `[length:]` or four seconds for the last. A line with several time tags repeats; lines at one time become one caption of several lines. `[offset:±ms]` is applied; other `[key:value]` tags are skipped; enhanced `<mm:ss.xx>` word times are dropped with a warning. Writing puts each caption line on its own line at the caption's start. Text only. |
 
 All cue times are exact `Tick`s. Milliseconds convert exactly (1 ms = 254 016 000 ticks); SCC
 frames map through `FrameRate::FPS_29_97`. `Document::snap_to_frames` snaps cues to a frame grid and
