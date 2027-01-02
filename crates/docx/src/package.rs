@@ -273,6 +273,11 @@ impl Package {
         Package { opc: craft_opc::Package::from_parts(files), budget: Cell::new(xml::MAX_ELEMENTS_TOTAL), budget_cap: xml::MAX_ELEMENTS_TOTAL }
     }
 
+    /// Records that the file had several parts named `name`, of which [`Package::from_parts`] got one.
+    pub(crate) fn note_repeated(&mut self, name: &str) {
+        self.opc.note_repeated(name);
+    }
+
     /// Start a read's element budget over: the budget is per read, not per package's lifetime.
     pub(crate) fn reset_budget(&self) {
         self.budget.set(self.budget_cap);

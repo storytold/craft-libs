@@ -37,7 +37,7 @@ assert_eq!(zip.budget().used(), 4);
   reserved before bytes arrive, whatever the entry declares. Only a read that succeeds is
   charged.
 - `has_duplicate_names`: `zip` keeps one entry per name, so a central directory with more
-  headers than `zip` has entries repeats a name.
+  headers than `zip` has entries repeats a name. `repeated_virtual_names` lists such names.
 - `read_head(name, n)` reads the first `n` bytes only (a signature), charged to the total.
 - `compressed_size` with `declared_size` gives the compression ratio an entry claims, for a
   format that limits it.
