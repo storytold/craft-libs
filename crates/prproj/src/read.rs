@@ -129,6 +129,10 @@ pub struct Sequence {
     pub object_uid: String,
     /// Its name (`Name`).
     pub name: String,
+    /// Whether the project lists it among the sequences open in a timeline when it was saved
+    /// (`MZ.PrefixKey.OpenSequenceGuidList.<n>`). The list does not say which one was in front.
+    #[serde(default)]
+    pub open: bool,
     /// Frame width: the video track group's `FrameRect`, else the preview width, else 1920.
     pub width: u32,
     /// Frame height: the video track group's `FrameRect`, else the preview height, else 1080.
@@ -689,9 +693,11 @@ pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result
     // subtree nodes and bytes, so a small document cannot request unbounded repeated decoding.
     let mut work_left = doc.descendants().len().saturating_mul(64).max(5_000_000);
     let links = link_groups(root, &mut work_left)?;
+    let open_sequences = open_sequences(root, &mut work_left)?;
     let mut reader = Reader {
         objects: &objects,
         links,
+        open_sequences,
         base_dir,
         work: &mut work_left,
         report,
@@ -882,6 +888,21 @@ fn link_groups<'a>(root: Node<'a, '_>, work_left: &mut usize) -> Result<BTreeMap
     Ok(links)
 }
 
+/// The ObjectUIDs of the sequences that were open in a timeline when the project was saved. In
+/// user-owned projects the `Project` object's `Node/Properties` holds one element per open
+/// sequence, named `MZ.PrefixKey.OpenSequenceGuidList.<n>`, whose text is the sequence's
+/// ObjectUID. The elements are not stored in the order of `<n>`, and no property seen in those
+/// projects names the frontmost one, so this is a set.
+fn open_sequences<'a>(root: Node<'a, '_>, work_left: &mut usize) -> Result<BTreeSet<Cow<'a, str>>> {
+    let mut open = BTreeSet::new();
+    let properties = root.children().filter(|n| n.has_tag_name("Project")).filter_map(|p| child(p, "Node")).filter_map(|n| child(n, "Properties"));
+    for properties in properties {
+        spend(work_left, properties)?;
+        open.extend(properties.children().filter(|n| n.tag_name().name().starts_with("MZ.PrefixKey.OpenSequenceGuidList.")).map(xml::text));
+    }
+    Ok(open)
+}
+
 /// A sequence's frame size and rates, as its track groups state them.
 #[derive(Default)]
 struct SequenceFormat {
@@ -957,6 +978,8 @@ struct ItemSource {
 struct Reader<'a, 'i, 'r> {
     objects: &'r Objects<'a, 'i>,
     links: BTreeMap<&'a str, &'a str>,
+    /// The ObjectUIDs [`open_sequences`] found.
+    open_sequences: BTreeSet<Cow<'a, str>>,
     base_dir: Option<&'r str>,
     work: &'r mut usize,
     report: &'r mut Report,
@@ -1063,6 +1086,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         let object_uid = n.attribute("ObjectUID").ok_or_else(|| error("sequence without ObjectUID"))?.to_string();
         let markers = markers::read(n, &self.objects.ids, self.work, self.report, &name)?;
         Ok(Sequence {
+            open: self.open_sequences.contains(object_uid.as_str()),
             object_uid,
             name,
             width,

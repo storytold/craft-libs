@@ -68,6 +68,7 @@ pub fn sequence(uid: &str, tracks: Vec<Track>) -> Sequence {
         frame_rate: Some(FrameRate::FPS_24),
         sample_rate: Some(48_000),
         work_out: Tick::ZERO,
+        open: false,
         markers: Vec::new(),
         tracks,
     }
