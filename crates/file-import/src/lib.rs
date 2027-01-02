@@ -252,7 +252,8 @@ pub fn format_for(name: &str, bytes: &[u8]) -> Option<ImportFormat> {
     let postscript_header = || bytes.starts_with(b"%!PS-Adobe") || bytes.starts_with(b"%PDF-") || bytes.starts_with(&[0xC5, 0xD0, 0xD3, 0xC6]);
     let short_signature = |format: F| match format {
         F::Bmp => !bmp_header(),
-        F::Eps | F::PostScript | F::Illustrator => !postscript_header(),
+        // A PDF header after other bytes is short too: stitch data can spell it.
+        F::Pdf | F::Eps | F::PostScript | F::Illustrator => !postscript_header(),
         F::Jpeg | F::JpegLs => !jpeg_segments(bytes),
         F::Psd | F::Ase | F::Pdn | F::Tiff | F::OpenExr | F::Affinity => true,
         _ => false,
@@ -276,7 +277,8 @@ fn route(detected: craft_file_formats::Format, bytes: &[u8]) -> Option<ImportFor
         F::Svgz => Some(ImportFormat::Svgz),
         F::Dxf => Some(ImportFormat::Dxf),
         F::Pdf => Some(ImportFormat::Pdf),
-        F::Illustrator if bytes.starts_with(b"%PDF-") => Some(ImportFormat::Pdf),
+        // PDF-based, also when a byte-order mark or a line comes before its header.
+        F::Illustrator if craft_file_formats::pdf_offset(bytes).is_some() => Some(ImportFormat::Pdf),
         F::Eps | F::PostScript | F::Illustrator => Some(ImportFormat::Eps),
         F::Png | F::Jpeg | F::JpegLs | F::Bmp | F::Gif | F::Tiff | F::WebP => Some(ImportFormat::Raster),
         #[cfg(feature = "heif")]
@@ -695,9 +697,49 @@ mod format_tests {
     use super::*;
 
     #[test]
+    fn a_pdf_with_a_line_before_its_header_imports_as_the_same_drawing() {
+        let mut square = kurbo::BezPath::new();
+        square.move_to((10.0, 10.0));
+        square.line_to((30.0, 10.0));
+        square.line_to((30.0, 30.0));
+        square.close_path();
+        let page = crate::write::PdfPage {
+            width_mm: 50.0,
+            height_mm: 50.0,
+            view_box: [0.0, 0.0, 50.0, 50.0],
+            paths: vec![crate::write::PdfPath { path: square, color_rgb: [255, 0, 0], stroke_width_mm: None }],
+            images: vec![],
+        };
+        let pdf = crate::write::write_pdf_pages(&[page]).unwrap();
+        let shapes = |bytes: &[u8]| match import("", bytes, Limits::default()) {
+            Ok(Imported::Vector(scene)) => scene.shapes.iter().map(|shape| kurbo::Shape::bounding_box(&shape.path)).collect::<Vec<_>>(),
+            other => panic!("not a drawing: {:?}", other.map(|_| ())),
+        };
+        let late = [&b"\xef\xbb\xbfX-Mailer: example\n"[..], &pdf].concat();
+        assert!(!shapes(&pdf).is_empty());
+        assert_eq!(shapes(&late), shapes(&pdf));
+    }
+
+    #[test]
     fn pdf_based_illustrator_is_routed_to_pdf_reader() {
         let bytes = b"%PDF-1.7\n/AIPrivateData";
         assert_eq!(format_for("illustration.ai", bytes), Some(ImportFormat::Pdf));
+        // Bytes before the header change neither what the file is nor which reader takes it.
+        let late = [&b"\xef\xbb\xbfjunk\n"[..], bytes].concat();
+        assert_eq!(format_for("illustration.ai", &late), Some(ImportFormat::Pdf));
+        assert_eq!(format_for("", &late), Some(ImportFormat::Pdf));
+        // A PostScript-based file with a comment line that reads as a PDF header is still PostScript.
+        let postscript = b"%!PS-Adobe-3.0 EPSF-3.0\n%%Creator: Adobe Illustrator(R) 8.0\n%PDF-1.4 is made from this\n%%BoundingBox: 0 0 1 1\n";
+        assert_eq!(format_for("illustration.ai", postscript), Some(ImportFormat::Eps));
+    }
+
+    #[test]
+    fn a_stitch_extension_outweighs_a_pdf_header_after_other_bytes() {
+        // Stitch data can spell a header line too.
+        let late = b"\x01\x02\n%PDF-1.7\n";
+        assert_eq!(format_for("flower.exp", late), Some(ImportFormat::Embroidery));
+        assert_eq!(format_for("flower", late), Some(ImportFormat::Pdf));
+        assert_eq!(format_for("flower.exp", &late[3..]), Some(ImportFormat::Pdf), "a header at byte 0 is a signature");
     }
 
     #[test]
