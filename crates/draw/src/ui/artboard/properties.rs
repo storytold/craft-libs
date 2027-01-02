@@ -95,17 +95,14 @@ impl<'a> ArtboardProperties<'a> {
                     rect_events.extend(picked.size.map(|size| Rect::new(rect.x0, rect.y0, rect.x0 + size.width, rect.y0 + size.height)));
                 });
                 // A glyph-labelled number field; the pairs share a row, as W and H in the shape panel.
-                let field = |ui: &mut Ui, glyph: &Label, name: &Label, value: f64, range: &RangeInclusive<f64>| {
+                let field = |ui: &mut Ui, glyph: &Label, name: &Label, value: f64, range: &RangeInclusive<f64>, scrub_label: bool| {
                     let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::caption(glyph.clone()))).scrub(true);
                     Field::new(name.clone())
                         .side(side)
                         .show(ui, |ui, _| {
-                            NumberField::new(name.clone(), Bind::given(Some(value)))
-                                .range(range.clone())
-                                .unit_kind(UnitKind::Pixels)
-                                .show(ui)
-                                .edit
-                                .events
+                            let number = NumberField::new(name.clone(), Bind::given(Some(value))).range(range.clone()).unit_kind(UnitKind::Pixels);
+                            let number = if scrub_label { number.scrub_by_label() } else { number };
+                            number.show(ui).edit.events
                         })
                         .inner
                         .unwrap_or_default()
@@ -113,12 +110,13 @@ impl<'a> ArtboardProperties<'a> {
                 let resized = |size: (f64, f64)| Rect::new(rect.x0, rect.y0, rect.x0 + size.0, rect.y0 + size.1);
                 let moved = |at: (f64, f64)| Rect::new(at.0, at.1, at.0 + width, at.1 + height);
                 Row::new().fill_width().show(ui, |ui, _| {
-                    rect_events.extend(field(ui, &words.width, &words.width_name, width, &SIDE).map(|v| resized((v.unwrap_or(width), height))));
-                    rect_events.extend(field(ui, &words.height, &words.height_name, height, &SIDE).map(|v| resized((width, v.unwrap_or(height)))));
+                    rect_events.extend(field(ui, &words.width, &words.width_name, width, &SIDE, true).map(|v| resized((v.unwrap_or(width), height))));
+                    rect_events
+                        .extend(field(ui, &words.height, &words.height_name, height, &SIDE, false).map(|v| resized((width, v.unwrap_or(height)))));
                 });
                 Row::new().fill_width().show(ui, |ui, _| {
-                    rect_events.extend(field(ui, &words.x, &words.x, rect.x0, &OFFSET).map(|v| moved((v.unwrap_or(rect.x0), rect.y0))));
-                    rect_events.extend(field(ui, &words.y, &words.y, rect.y0, &OFFSET).map(|v| moved((rect.x0, v.unwrap_or(rect.y0)))));
+                    rect_events.extend(field(ui, &words.x, &words.x, rect.x0, &OFFSET, false).map(|v| moved((v.unwrap_or(rect.x0), rect.y0))));
+                    rect_events.extend(field(ui, &words.y, &words.y, rect.y0, &OFFSET, false).map(|v| moved((rect.x0, v.unwrap_or(rect.y0)))));
                 });
                 Field::new(words.background.clone()).show(ui, |ui, _| {
                     let cells = background_cells(ui, &words, background);
