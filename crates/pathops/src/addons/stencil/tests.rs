@@ -60,13 +60,13 @@ fn the_bridge_is_as_wide_as_asked() {
 #[test]
 fn a_bridge_keeps_art_between_its_check_lines() {
     // A 4 pt bridge at x = 50 is checked along x = 48, 49, 50, 51 and 52, and ends up to 1 pt past the bar.
-    let specks = [(-0.8, -0.3), (20.3, 20.8), (79.2, 79.7), (100.3, 100.8)].map(|(y0, y1)| rect(50.2, y0, 50.8, y1));
-    let apart = PathData::new(letter_o().subpaths.into_iter().chain(specks).collect());
+    let specks = [(-0.8, -0.3), (20.3, 20.8), (79.2, 79.7), (100.3, 100.8)];
+    let apart = PathData::new(letter_o().subpaths.into_iter().chain(specks.map(|(y0, y1)| rect(50.2, y0, 50.8, y1))).collect());
     let both = run(&apart, spec(4.0, 2, BridgeDirection::Vertical));
     assert_eq!((both.bridges, both.unbridged), (2, 0));
     assert!(!inside(&both.path, 50.0, 10.0) && !inside(&both.path, 50.0, 90.0));
-    for y in [-0.7, 20.7, 79.3, 100.7] {
-        assert!(inside(&both.path, 50.5, y), "the speck at y = {y} is whole");
+    for (y0, y1) in specks {
+        assert!(inside(&both.path, 50.5, y0 + 0.01) && inside(&both.path, 50.5, y1 - 0.01), "the speck from y = {y0} to {y1} is whole");
     }
 
     // A tongue of the thicker lower bar that ends just below the upper one.
@@ -74,7 +74,7 @@ fn a_bridge_keeps_art_between_its_check_lines() {
     let hole = SubPath::polyline(&hole.map(|(x, y)| Point::new(x, y)), true);
     let tongue = run(&PathData::new(vec![rect(0.0, 0.0, 100.0, 100.0), hole]), spec(4.0, 1, BridgeDirection::Vertical));
     assert_eq!((tongue.bridges, tongue.unbridged), (1, 0));
-    assert!(!inside(&tongue.path, 50.0, 10.0) && inside(&tongue.path, 50.5, 20.4));
+    assert!(!inside(&tongue.path, 50.0, 10.0) && inside(&tongue.path, 50.5, 20.31));
 }
 
 /// Where the far side of a bar slants or has a notch, art can lie nearer than the strip across the bar would reach: no
@@ -92,7 +92,8 @@ fn a_bridge_goes_elsewhere_when_art_lies_in_its_way() {
         outline(&[(20.0, 20.0), (50.1, 20.0), (50.1, 17.0), (50.9, 17.0), (50.9, 20.0), (80.0, 20.0), (80.0, 75.0), (20.0, 75.0)]),
         rect(50.2, 18.5, 50.8, 19.5),
     ];
-    for (shapes, y) in [(slanted, 45.7), (notched, 19.0)] {
+    // Each speck is looked at close to its edge that faces the bar.
+    for (shapes, y) in [(slanted, 45.51), (notched, 18.51)] {
         let b = run(&PathData::new(shapes.to_vec()), spec(4.0, 1, BridgeDirection::Vertical));
         assert_eq!((b.bridges, b.unbridged), (1, 0));
         assert!(inside(&b.path, 50.5, y), "the speck at y = {y} stays");
