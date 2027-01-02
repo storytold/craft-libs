@@ -341,7 +341,7 @@ fn a_walk_passes_hidden_lines_as_a_whole() {
 #[test]
 fn a_walk_visits_the_shown_cells_in_order() {
     let rows = Positions::new(5);
-    let hidden = |line| line == 1;
+    let hidden = |line: u32| line == 1;
     let selectable = |cell: CellAt<u32>| cell.row != 2 && cell.column != 2;
     let space = CellSpace::new(&rows, 5).hidden_rows(&hidden).hidden_columns(&hidden).selectable(&selectable);
     let by_rows = [c(0, 0), c(0, 3), c(0, 4), c(3, 0), c(3, 3), c(3, 4), c(4, 0), c(4, 3), c(4, 4)];

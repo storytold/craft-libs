@@ -1446,8 +1446,8 @@ fn an_arrow_shows_a_cell_clear_of_a_docked_bar() {
     assert!(docked > floating + 1.0 && docked < CELL_W, "scrolled {docked} beside the docked bar and {floating} without it");
 }
 
-/// 17.7: the last column of a sheet scrolls until it is clear of a docked scroll bar and stays there: by an arrow and by
-/// the wheel, and by an arrow in both reading directions and also when the columns fit the view and only the gutter cuts
+/// 17.7: the wheel and an arrow scroll the last column of a sheet until it is clear of a docked scroll bar, and it stays
+/// there. An arrow does so in both reading directions, and also when the columns fit the view and only the gutter cuts
 /// them.
 #[trial]
 fn the_last_column_scrolls_clear_of_a_docked_bar() {
@@ -1460,7 +1460,7 @@ fn the_last_column_scrolls_clear_of_a_docked_bar() {
         if wheel {
             rig.pass(vec![pointer::moved(Rect::from_min_size(ORIGIN, rig.view).center())]);
             rig.pass(vec![sideways(-1000.0)]);
-            rig.idle(20);
+            rig.idle(60);
         } else {
             rig.press(if rtl { Key::ArrowLeft } else { Key::ArrowRight }, Modifiers::NONE);
             rig.idle(3);
