@@ -375,25 +375,22 @@ impl<S: Sample> PicState<S> {
             draft: false,
             stage_deblock: crate::hevc::decode::filter::StageDeblock::Full,
         };
-        pic.reset_window(r0, r1, true);
+        pic.reset_window(r0, r1);
         pic
     }
 
     /// Set this state up for CTB rows `r0..r1` (see [`PicState::window`]): no CTB of rows
-    /// `r0 - 1 .. r1` decoded, no stored contexts. `fresh`: grey samples and no decoded blocks;
-    /// otherwise a re-used window keeps what it held (only reads of decoded CTBs follow: every
-    /// neighbour read is gated by [`PicState::zavail`] or the CTB slice index, and only decoded
-    /// CTBs leave a window).
-    pub fn reset_window(&mut self, r0: usize, r1: usize, fresh: bool) {
+    /// `r0 - 1 .. r1` decoded, no stored contexts, grey samples and no decoded blocks. A re-used
+    /// window must not keep what it held: a CTB that fails partway is still copied whole into the
+    /// picture, and the deblocking filter reads the blocks of a CTB that counts as decoded.
+    pub fn reset_window(&mut self, r0: usize, r1: usize) {
         let (y_base, y_end) = self.window_lines(r0, r1);
         self.y_base = y_base;
         let lines = y_end - self.y_base;
         let gy = S::from_u16(1u16 << (self.bd_y - 1));
         let gc = S::from_u16(1u16 << (self.bd_c - 1));
         let fill = |v: &mut Vec<S>, n: usize, g: S| {
-            if fresh {
-                v.clear();
-            }
+            v.clear();
             v.resize(n, g);
         };
         fill(&mut self.planes[0], self.width * lines, gy);
@@ -401,10 +398,8 @@ impl<S: Sample> PicState<S> {
         fill(&mut self.planes[1], self.cwidth * clines, gc);
         fill(&mut self.planes[2], self.cwidth * clines, gc);
         let rows4 = y_end.div_ceil(4) - self.y_base / 4;
-        if fresh {
-            self.blk.clear();
-            self.mvf.clear();
-        }
+        self.blk.clear();
+        self.mvf.clear();
         self.blk.resize(self.w4 * rows4, Blk::default());
         self.mvf.resize(self.w4 * rows4, MvField::default());
         let rows = r0.saturating_sub(1).min(self.hctb)..r1.min(self.hctb);
