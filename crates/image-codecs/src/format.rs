@@ -525,6 +525,14 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
         }
     }
     if b.len() >= 14 && b.starts_with(b"BM") {
+        // Commodore VBM v2 stores nonzero dimensions here. In a Windows BMP
+        // the size can also start with CB 02, but the reserved word at 6 is zero.
+        if let [_, _, 0xcb, 2, a, b, c, d, ..] = b
+            && (*a != 0 || *b != 0)
+            && (*c != 0 || *d != 0)
+        {
+            return None;
+        }
         return Some(Format::Bmp);
     }
     if b.len() >= 6 && b[0..4] == [0, 0, 1, 0] && (b[4] != 0 || b[5] != 0) {
@@ -714,6 +722,15 @@ pub fn from_extension(ext: &str) -> Option<Format> {
 #[cfg(test)]
 mod web_lean_tests {
     use super::*;
+
+    #[test]
+    fn vbm_dimensions_are_not_a_bmp_file_header() {
+        let vbm = b"BM\xcb\x02\0\x10\0\x03\x80\0\0\0\0\x01";
+        assert_eq!(detect(vbm), None);
+        assert_eq!(detect_prefix(vbm), Detection::Unknown);
+        let bmp = b"BM\xcb\x02\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0";
+        assert_eq!(detect(bmp), Some(Format::Bmp));
+    }
 
     /// A `web-lean` build reads and writes the common web formats and nothing else, and says so in
     /// `caps` so a caller can tell before it decodes.

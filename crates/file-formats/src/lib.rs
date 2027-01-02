@@ -490,6 +490,15 @@ pub fn detect(name: &str, bytes: &[u8]) -> Option<Format> {
     if extension(name).is_some_and(|ext| ext.eq_ignore_ascii_case("af")) {
         return Some(Format::Affinity);
     }
+    // A VBM v2 screen carries two nonzero dimensions. A Windows BMP whose
+    // size starts with CB 02 has a zero reserved word at 6. Stop before
+    // extension fallback, even if a screen was renamed with a .bmp suffix.
+    if let [b'B', b'M', 0xcb, 2, a, b, c, d, ..] = bytes
+        && (*a != 0 || *b != 0)
+        && (*c != 0 || *d != 0)
+    {
+        return None;
+    }
     if let Some(raster) = raster_signature(name, bytes) {
         return Some(raster);
     }
