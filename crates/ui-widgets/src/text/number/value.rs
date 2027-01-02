@@ -210,6 +210,14 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// canceled and `invalid` clears. Hosts can use this flag to drop their own preview of typed numbers.
     /// False while no draft is open.
     pub invalid: bool,
+    /// The user deleted the field's text and has not typed a number in its place. A unit that is left in the text does
+    /// not count as a number. The flag stays true in every pass until the user types again, the edit ends, or another
+    /// edit such as a step gives the field a value.
+    ///
+    /// The field then holds the value from before the typing, and its edit reports that value in an `Update`, the same
+    /// event that a typed number has. A host that writes each `Update` to several targets reads this flag to tell them
+    /// apart: a typed number goes to every target, and an empty field gives each target its own number back.
+    pub empty_draft: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
     pub link: bool,
 }

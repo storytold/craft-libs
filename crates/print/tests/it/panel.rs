@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use craft_print::ui::{Destination, PrintPanel, Printer, Settings};
 use craft_ui::contract::{Bind, Role};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
-use egui::Vec2;
+use egui::{Key, Modifiers, Vec2};
 
 /// The note of the printer whose own dialog decides the job.
 const NOTE: &str = "The browser's print dialog sets copies, collate, two-sided and colour.";
@@ -52,6 +53,29 @@ fn a_printer_with_its_own_dialog_disables_the_job_controls() {
 
     pick(&mut fixture, "Browser", "Office");
     assert_eq!(disabled(&fixture), [false; 4], "a printer without its own dialog enables them again");
+}
+
+/// A number typed into Copies goes back to the one from before the typing when Escape ends the edit, and when the text
+/// is deleted in the same frame in which Tab leaves the field.
+#[trial]
+fn a_copies_field_left_without_a_number_keeps_its_number() {
+    for keys in [vec![Key::Escape], vec![Key::Backspace, Key::Tab]] {
+        let settings = Rc::new(RefCell::new(Settings::default()));
+        settings.borrow_mut().copies = 3;
+        settings.borrow_mut().destination = Destination::Printer("Office".into());
+        let shown = Rc::clone(&settings);
+        let printers = vec![Printer::new("Office")];
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = PrintPanel::new(Bind::bound(&mut *shown.borrow_mut()), &printers).show(ui);
+        });
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let copies = fixture.by_label("Copies").expect("the Copies field");
+        fixture.click(&copies).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+        assert_eq!(settings.borrow().copies, 7, "{keys:?}: the typed number applies");
+        fixture.frame(keys.iter().map(|key| key_press(*key, Modifiers::NONE)).collect()).settle();
+        assert_eq!(settings.borrow().copies, 3, "{keys:?}: the number from before the typing is back");
+    }
 }
 
 /// The long last queue of the trial fleet.

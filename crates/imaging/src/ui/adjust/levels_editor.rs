@@ -16,7 +16,7 @@ use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::style::{ComponentStyle, DataChannel, DataColor, StyleCx, TypeRole, grown};
-use craft_ui::text::{FieldStyle, NumberField};
+use craft_ui::text::{FieldStyle, NumberField, NumberOutput};
 use craft_ui::value_drag::{Follow, Order, RowOp, RowRules, Thumb, ThumbOp, ThumbRow, TrackFace};
 use egui::{Color32, Rect, Response, Vec2, pos2};
 
@@ -910,19 +910,13 @@ impl Component for LevelsEditor<'_> {
 
         cx.adopt(&input.edit, &base, |value, mine| *mine = mine.with_input(value));
         cx.adopt(&output.edit, &base, |value, mine| *mine = mine.with_output(value));
-        for (i, edit) in typed.iter().enumerate() {
-            cx.adopt(edit, &base, |value, mine| {
-                if let Some(value) = value {
-                    *mine = set_input(&in_rules, mine, i, *value);
-                }
-            });
+        // A field left empty keeps its value.
+        let numbers = |out: NumberOutput| EditResponse::lifted(out.edit.response, out.edit.events.filter_map_or_cancel(|number| number), None);
+        for (i, out) in typed.into_iter().enumerate() {
+            cx.adopt(&numbers(out), &base, |value, mine| *mine = set_input(&in_rules, mine, i, *value));
         }
-        for (i, edit) in typed_out.iter().enumerate() {
-            cx.adopt(edit, &base, |value, mine| {
-                if let Some(value) = value {
-                    *mine = set_output(&out_rules, mine, i, *value);
-                }
-            });
+        for (i, out) in typed_out.into_iter().enumerate() {
+            cx.adopt(&numbers(out), &base, |value, mine| *mine = set_output(&out_rules, mine, i, *value));
         }
         self.clip = input.held.and_then(|held| match held.thumb {
             0 if held.mods.alt => Some(LevelsClip::Shadows),

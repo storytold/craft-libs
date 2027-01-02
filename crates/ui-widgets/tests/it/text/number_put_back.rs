@@ -1,12 +1,16 @@
-//! What puts a live number field's value back: Escape during a wheel run, and emptying the typed text.
+//! What puts a live number field's value back: Escape during a wheel run, and emptying the typed text. A host that edits
+//! two numbers with one field gives each its own number back while the text is empty. A step, a picked preset and a
+//! number that an assistive tool sets end the text.
 
 use craft_behavior::{CancelReason, EditEvent, GESTURE_GAP, Mixed};
-use craft_ui::contract::{Bind, Props as _, Show as _};
-use craft_ui::runtime::env::RootEnv;
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Validity};
+use craft_ui::runtime::env::{Message, RootEnv};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, wheel_lines};
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::{NumberField, NumberLook};
-use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, Vec2};
+use craft_ui::text::{NumberField, NumberLook, NumberOutput, NumberPick, StepArrows};
+use egui::{Event, Id, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -144,4 +148,482 @@ fn emptying_an_untouched_value_previews_nothing() {
     fixture.key(Key::Backspace, Modifiers::NONE).settle();
     assert_eq!(value.get(), Some(START), "the value stays until the commit");
     assert!(seen.borrow().is_empty(), "no gesture begins: {:?}", seen.borrow());
+}
+
+/// The numbers of a [`Pair`] before any edit.
+const PAIR: [f64; 2] = [START, 80.0];
+
+/// Two numbers that one field edits: a number from the field goes to both, and each has its own again while the
+/// field is empty and after a cancel.
+struct Pair {
+    numbers: [f64; 2],
+    /// The numbers from before the running gesture.
+    starts: [f64; 2],
+    /// What the field last said of its text ([`NumberOutput::empty_draft`]).
+    is_empty: bool,
+    /// The field, which has the step halves as its parts.
+    id: Id,
+}
+
+impl Pair {
+    fn seen(&self) -> ([f64; 2], bool) {
+        (self.numbers, self.is_empty)
+    }
+}
+
+/// Shows the field "Opacity" over a value.
+type ShowField = fn(&mut Ui, Bind<'_, Option<f64>>) -> NumberOutput;
+
+/// A field over a [`Pair`], whose value is what `shown` makes of the two numbers, with the focus in it and the pointer
+/// over it. Another field stands below it.
+fn pair_field(look: NumberLook, shown: fn([f64; 2]) -> Mixed<Option<f64>>) -> (Fixture, Rc<RefCell<Pair>>) {
+    pair_of(look, shown, |ui, value| NumberField::new("Opacity", value).id_salt("opacity").range(0.0..=100.0).unit("pt").show(ui))
+}
+
+/// [`pair_field`] with the field that `field` shows.
+fn pair_of(look: NumberLook, shown: fn([f64; 2]) -> Mixed<Option<f64>>, field: ShowField) -> (Fixture, Rc<RefCell<Pair>>) {
+    let pair = Rc::new(RefCell::new(Pair { numbers: PAIR, starts: PAIR, is_empty: false, id: Id::NULL }));
+    let held = pair.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut pair = held.borrow_mut();
+        let out = field(ui, Bind::given(shown(pair.numbers)));
+        NumberField::new("Angle", Bind::<Option<f64>>::given(Some(0.0))).id_salt("angle").show(ui);
+        pair.is_empty = out.empty_draft;
+        pair.id = out.edit.response.id;
+        for event in out.edit.events.filter_map_or_cancel(|number| number) {
+            match event {
+                EditEvent::Begin { .. } => pair.starts = pair.numbers,
+                EditEvent::Update { .. } if pair.is_empty => pair.numbers = pair.starts,
+                EditEvent::Cancel { .. } => pair.numbers = pair.starts,
+                EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. } => {
+                    pair.numbers = [value; 2];
+                }
+                _ => {}
+            }
+        }
+    });
+    fixture.root_value(look);
+    fixture.settle();
+    let at = focus(&mut fixture);
+    fixture.frame(vec![moved(at)]);
+    (fixture, pair)
+}
+
+/// The first number, for a field that shows it for both.
+fn first(numbers: [f64; 2]) -> Mixed<Option<f64>> {
+    Mixed::Same(Some(numbers[0]))
+}
+
+/// The number that both have, or mixed while they differ.
+fn shared(numbers: [f64; 2]) -> Mixed<Option<f64>> {
+    if numbers[0] == numbers[1] { first(numbers) } else { Mixed::Mixed }
+}
+
+/// Selects the first `digits` characters of the text: an inline unit after them stays out of the selection.
+fn select_digits(fixture: &mut Fixture, digits: usize) {
+    fixture.key(Key::Home, Modifiers::NONE).settle();
+    for _ in 0..digits {
+        fixture.key(Key::ArrowRight, Modifiers::SHIFT).settle();
+    }
+}
+
+/// Each number has its own value again in every pass in which the text is empty, also where the deleted number is the
+/// one from before the typing, and a number typed next goes to both again.
+#[trial]
+fn an_empty_field_gives_each_number_of_a_pair_its_own_value_back() {
+    for look in [NumberLook::default(), NumberLook::Inline] {
+        let (mut fixture, pair) = pair_field(look, first);
+        select_digits(&mut fixture, 2);
+        for (typed, number) in [("5", 5.0), ("50", START), ("7", 7.0)] {
+            fixture.type_text(typed).settle();
+            assert_eq!(pair.borrow().seen(), ([number; 2], false), "{look:?}: {typed} goes to both");
+            select_digits(&mut fixture, typed.len());
+            fixture.key(Key::Backspace, Modifiers::NONE);
+            assert_eq!(pair.borrow().seen(), (PAIR, true), "{look:?}: {typed} is deleted");
+            fixture.idle(3);
+            assert_eq!(pair.borrow().seen(), (PAIR, true), "{look:?}: the text stays empty");
+        }
+    }
+}
+
+/// Enter, Escape and a focus loss end the edit of an empty field, and each number keeps its own value, whether a number
+/// was typed before the text was deleted or not.
+#[trial]
+fn a_field_left_empty_keeps_each_number_of_a_pair() {
+    for typed in ["", "5"] {
+        for end in [Key::Enter, Key::Escape, Key::Tab] {
+            let (mut fixture, pair) = pair_field(NumberLook::default(), first);
+            select_digits(&mut fixture, 2);
+            if !typed.is_empty() {
+                fixture.type_text(typed).settle();
+            }
+            fixture.key(Key::Backspace, Modifiers::NONE).settle();
+            assert_eq!(pair.borrow().seen(), (PAIR, true), "{typed:?}, {end:?}: the empty field");
+            fixture.key(end, Modifiers::NONE).settle();
+            assert_eq!(pair.borrow().seen(), (PAIR, false), "{typed:?}, {end:?}: the edit has ended");
+        }
+    }
+}
+
+/// A step over an empty field gives both numbers its value. That holds for a wheel turn that goes back to the number
+/// from before the typing too.
+#[trial]
+fn a_step_over_an_empty_field_goes_to_both_numbers_of_a_pair() {
+    let emptied = || {
+        let (mut fixture, pair) = pair_field(NumberLook::default(), first);
+        select_digits(&mut fixture, 2);
+        fixture.key(Key::Backspace, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, true), "the empty field");
+        (fixture, pair)
+    };
+
+    let (mut fixture, pair) = emptied();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let (stepped, is_empty) = pair.borrow().seen();
+    assert_eq!(stepped[0], stepped[1], "the arrow key's number goes to both");
+    assert_ne!(stepped[1], PAIR[1], "the second number took it");
+    assert!(!is_empty, "the field shows the stepped number");
+
+    let (mut fixture, pair) = emptied();
+    fixture.frame(vec![wheel_lines(1.0)]);
+    let (stepped, is_empty) = pair.borrow().seen();
+    assert!(stepped[0] > START && !is_empty, "the wheel steps the value: {stepped:?}");
+    assert_eq!(stepped[0], stepped[1], "the wheel's number goes to both");
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    assert_eq!(pair.borrow().numbers, [START; 2], "the notch back goes to both");
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(pair.borrow().numbers, [START; 2], "the end of the wheel turn keeps it");
+}
+
+/// A field over two different numbers applies a typed number on Enter. Its empty text changes no number, and Enter
+/// leaves it open.
+#[trial]
+fn an_empty_field_over_different_numbers_changes_none() {
+    for end in [Key::Escape, Key::Tab] {
+        let (mut fixture, pair) = pair_field(NumberLook::default(), shared);
+        fixture.type_text("5").settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, false), "a typed number waits for Enter");
+        fixture.key(Key::Backspace, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, true), "the empty field");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, true), "Enter leaves the empty field open");
+        fixture.key(end, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, false), "{end:?} ends the edit");
+    }
+
+    let (mut fixture, pair) = pair_field(NumberLook::default(), shared);
+    fixture.type_text("5").settle();
+    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+    fixture.type_text("6").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(pair.borrow().seen(), ([6.0; 2], false), "a number typed after the empty text goes to both");
+}
+
+/// A binding whose check corrects the number from before the typing corrects it also where the empty field reports it.
+/// The field says that its text is empty all the same, so each number has its own value again.
+#[trial]
+fn an_empty_field_gives_back_a_number_that_its_binding_corrects() {
+    let (mut fixture, pair) = pair_of(NumberLook::default(), first, |ui, value| {
+        let value = value.check(|number| if *number == Some(START) { Validity::Fix(Some(60.0)) } else { Validity::Ok });
+        NumberField::new("Opacity", value).id_salt("opacity").range(0.0..=100.0).show(ui)
+    });
+    select_digits(&mut fixture, 2);
+    fixture.type_text("7").settle();
+    assert_eq!(pair.borrow().seen(), ([7.0; 2], false), "the typed number goes to both");
+    fixture.key(Key::Backspace, Modifiers::NONE);
+    assert_eq!(pair.borrow().numbers, PAIR, "each number has its own value again");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(pair.borrow().seen(), (PAIR, false), "Enter keeps both");
+}
+
+/// Sends `action` to the field as an assistive tool does.
+fn act(fixture: &mut Fixture, action: AccessActionKind) {
+    let field = fixture.by_label("Opacity").expect("the field");
+    fixture.access(action, &field);
+}
+
+/// A field from 0 to [`START`] with step halves and the preset [`START`]: at [`START`], a step up and the preset give it
+/// the number that it has.
+fn field_at_its_end(ui: &mut Ui, value: Bind<'_, Option<f64>>) -> NumberOutput {
+    let presets = [Entry::new(NumberPick::Number(START), "Initial")];
+    NumberField::new("Opacity", value).id_salt("opacity").range(0.0..=START).step_arrows(StepArrows::Leading).presets(&presets).show(ui)
+}
+
+/// An edit of the field that has the given id.
+type FieldEdit = fn(&mut Fixture, Id);
+
+/// A set number, a step and a picked preset go to both numbers of a pair, also where the field has that number already.
+/// The deleted text ends with them, so the Enter that follows changes nothing.
+#[trial]
+fn an_edit_to_the_same_number_ends_an_empty_field() {
+    let edits: [(&str, FieldEdit); _] = [
+        ("a set number", |fixture, _| act(fixture, AccessActionKind::SetValue(START))),
+        ("an assistive step", |fixture, _| act(fixture, AccessActionKind::Increment)),
+        ("a step half", |fixture, id| {
+            let up = fixture.part_rect(id, NumberField::STEP_UP).expect("the up half");
+            fixture.click_at(up.center());
+        }),
+        ("a step key", |fixture, _| {
+            fixture.key(Key::ArrowUp, Modifiers::NONE);
+        }),
+        ("a preset", |fixture, _| {
+            fixture.key(Key::ArrowDown, Modifiers::ALT).settle().key(Key::Enter, Modifiers::NONE);
+        }),
+    ];
+    for typed in ["", "5"] {
+        for (name, edit) in edits {
+            let (mut fixture, pair) = pair_of(NumberLook::default(), first, field_at_its_end);
+            select_digits(&mut fixture, 2);
+            if !typed.is_empty() {
+                fixture.type_text(typed).settle();
+            }
+            fixture.key(Key::Backspace, Modifiers::NONE).settle();
+            assert_eq!(pair.borrow().seen(), (PAIR, true), "{name} after {typed:?}: the empty field");
+            let id = pair.borrow().id;
+            edit(&mut fixture, id);
+            fixture.settle();
+            assert_eq!(pair.borrow().seen(), ([START; 2], false), "{name} after {typed:?}: the number goes to both");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(pair.borrow().seen(), ([START; 2], false), "{name} after {typed:?}: Enter changes nothing");
+        }
+    }
+}
+
+/// A number that an assistive tool sets over two different numbers goes to both, and ends typed text that waits for
+/// Enter as it ends deleted text.
+#[trial]
+fn a_set_number_ends_the_text_over_different_numbers() {
+    for deletes in [false, true] {
+        let (mut fixture, pair) = pair_field(NumberLook::default(), shared);
+        fixture.type_text("5").settle();
+        if deletes {
+            fixture.key(Key::Backspace, Modifiers::NONE).settle();
+        }
+        assert_eq!(pair.borrow().seen(), (PAIR, deletes), "the text changes no number");
+        act(&mut fixture, AccessActionKind::SetValue(60.0));
+        fixture.settle();
+        assert_eq!(pair.borrow().seen(), ([60.0; 2], false), "deleted {deletes}: the set number goes to both");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), ([60.0; 2], false), "deleted {deletes}: Enter changes nothing");
+    }
+}
+
+/// A digit typed in the frame after an assistive tool sets a number over deleted text goes into the set number, as a digit
+/// typed later does, also where the field has that number already.
+#[trial]
+fn a_digit_typed_right_after_a_set_number_goes_into_it() {
+    let wide: ShowField = |ui, value| NumberField::new("Opacity", value).id_salt("opacity").range(0.0..=1000.0).show(ui);
+    for set in [START, 60.0] {
+        for idle in [0, 3] {
+            let (mut fixture, pair) = pair_of(NumberLook::default(), first, wide);
+            select_digits(&mut fixture, 2);
+            fixture.key(Key::Backspace, Modifiers::NONE).settle();
+            assert_eq!(pair.borrow().seen(), (PAIR, true), "{set} set, {idle} idle frames: the empty field");
+            act(&mut fixture, AccessActionKind::SetValue(set));
+            fixture.idle(idle).type_text("1").settle();
+            assert_eq!(pair.borrow().seen(), ([100.0 + set; 2], false), "{set} set, {idle} idle frames: the digit is in front");
+        }
+    }
+}
+
+/// In a field that applies typed text on Enter, a number that an assistive tool sets ends the text that waits, also
+/// where it is the number that the field has. A number that the binding refuses leaves the text open.
+#[trial]
+fn a_set_number_ends_text_that_waits_for_enter_unless_it_is_refused() {
+    let waiting: ShowField = |ui, value| {
+        let value = value.check(|number| if *number == Some(90.0) { Validity::Refuse(Message::new("Too high")) } else { Validity::Ok });
+        NumberField::new("Opacity", value).id_salt("opacity").range(0.0..=100.0).commit_typed(true).show(ui)
+    };
+    for (set, after) in [(START, START), (90.0, 7.0)] {
+        let (mut fixture, pair) = pair_of(NumberLook::default(), first, waiting);
+        select_digits(&mut fixture, 2);
+        fixture.type_text("7").settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, false), "the typed number waits for Enter");
+        act(&mut fixture, AccessActionKind::SetValue(set));
+        fixture.settle().key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), ([after; 2], false), "Enter after the tool sets {set}");
+    }
+}
+
+/// A picked preset ends text that waits for Enter also where the binding refuses the preset. Enter then applies neither
+/// the text nor the preset.
+#[trial]
+fn a_refused_preset_ends_text_that_waits_for_enter() {
+    let waiting: ShowField = |ui, value| {
+        let presets = [Entry::new(NumberPick::Number(90.0), "Highest")];
+        let value = value.check(|number| if *number == Some(90.0) { Validity::Refuse(Message::new("Too high")) } else { Validity::Ok });
+        NumberField::new("Opacity", value).id_salt("opacity").range(0.0..=100.0).commit_typed(true).presets(&presets).show(ui)
+    };
+    for deletes in [false, true] {
+        let (mut fixture, pair) = pair_of(NumberLook::default(), first, waiting);
+        select_digits(&mut fixture, 2);
+        fixture.type_text("7").settle();
+        if deletes {
+            fixture.key(Key::Backspace, Modifiers::NONE).settle();
+        }
+        assert_eq!(pair.borrow().seen(), (PAIR, deletes), "deleted {deletes}: the text waits for Enter");
+        fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+        assert!(fixture.by_label("Highest").is_some(), "deleted {deletes}: the presets open over the text");
+        for pressed in ["the pick", "Enter in the field"] {
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert!(fixture.by_label("Highest").is_none(), "deleted {deletes}: {pressed} leaves the presets closed");
+            assert_eq!(pair.borrow().seen(), (PAIR, false), "deleted {deletes}: {pressed} changes no number");
+        }
+    }
+}
+
+/// A field whose binding refuses a number over [`START`].
+fn field_refusing_more(ui: &mut Ui, value: Bind<'_, Option<f64>>) -> NumberOutput {
+    let value = value.check(|number| match number {
+        Some(number) if *number > START => Validity::Refuse(Message::new("Too high")),
+        _ => Validity::Ok,
+    });
+    NumberField::new("Opacity", value).id_salt("opacity").range(0.0..=100.0).show(ui)
+}
+
+/// A number that the binding refuses is no edit. Where a set number or a step that it refuses comes in the pass in which
+/// the text is deleted, the field says that its text is empty, so each number has its own value again.
+#[trial]
+fn a_refused_edit_in_the_pass_of_the_deletion_leaves_the_field_empty() {
+    for action in [AccessActionKind::SetValue(90.0), AccessActionKind::Increment] {
+        let (mut fixture, pair) = pair_of(NumberLook::default(), first, field_refusing_more);
+        select_digits(&mut fixture, 2);
+        fixture.type_text("7").settle();
+        assert_eq!(pair.borrow().seen(), ([7.0; 2], false), "the typed number goes to both");
+        let field = fixture.by_label("Opacity").expect("the field");
+        fixture.frame(vec![key_press(Key::Backspace, Modifiers::NONE), access_request_on(action, &field)]);
+        assert_eq!(pair.borrow().seen(), (PAIR, true), "{action:?}: each number has its own value again");
+    }
+}
+
+/// A wheel turn over an empty field shows its number in both until it ends, also a number that the binding refuses. The
+/// refusal at its end gives each number its own value back, and the deleted text has ended.
+#[trial]
+fn a_wheel_turn_that_the_binding_refuses_gives_each_number_its_own_value_back() {
+    for typed in ["", "7"] {
+        let (mut fixture, pair) = pair_of(NumberLook::default(), first, field_refusing_more);
+        select_digits(&mut fixture, 2);
+        if !typed.is_empty() {
+            fixture.type_text(typed).settle();
+        }
+        fixture.key(Key::Backspace, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, true), "{typed:?}: the empty field");
+        fixture.frame(vec![wheel_lines(1.0)]);
+        let (stepped, is_empty) = pair.borrow().seen();
+        assert!(stepped[0] > START && !is_empty, "{typed:?}: the wheel steps the value: {stepped:?}");
+        assert_eq!(stepped[0], stepped[1], "{typed:?}: the wheel's number goes to both");
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(pair.borrow().seen(), (PAIR, false), "{typed:?}: the turn has ended");
+    }
+}
+
+/// The notches that Escape left in a canceled wheel turn change nothing, also over text that is deleted after the
+/// Escape: the field still says that its text is empty.
+#[trial]
+fn the_rest_of_a_canceled_wheel_turn_leaves_the_field_empty() {
+    let (mut fixture, pair) = pair_field(NumberLook::default(), first);
+    fixture.frame(vec![wheel_lines(1.0)]);
+    assert_ne!(pair.borrow().numbers, PAIR, "the wheel steps the value");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(pair.borrow().seen(), (PAIR, false), "Escape gives each number its own value back");
+    fixture.frame(vec![key_press(Key::A, Modifiers::COMMAND), key_press(Key::Backspace, Modifiers::NONE)]);
+    assert_eq!(pair.borrow().seen(), (PAIR, true), "the empty field");
+    fixture.frame(vec![wheel_lines(1.0)]);
+    assert_eq!(pair.borrow().seen(), (PAIR, true), "the next notch of the turn changes nothing");
+}
+
+/// The edit of a deleted text ends as a cancel in the pass in which an assistive tool sets a number, before the set
+/// number: a host of several numbers gives each its own back and then sets all of them.
+#[trial]
+fn a_set_number_over_an_empty_field_cancels_the_typing_first() {
+    let (mut fixture, value, seen) = focused_field(RootEnv::new(), NumberLook::default());
+    select_digits(&mut fixture, 2);
+    fixture.type_text("5").settle();
+    fixture.key(Key::Backspace, Modifiers::NONE).settle();
+    seen.borrow_mut().clear();
+    act(&mut fixture, AccessActionKind::SetValue(60.0));
+    fixture.settle();
+    assert_eq!(value.get(), Some(60.0), "the set number applies");
+    assert!(
+        matches!(
+            seen.borrow().as_slice(),
+            [
+                EditEvent::Cancel { reason: CancelReason::Unchanged, before: Some(Mixed::Same(Some(before))), .. },
+                EditEvent::Set { after: Some(after), .. },
+            ] if *before == START && *after == 60.0
+        ),
+        "a cancel, then the set number: {:?}",
+        seen.borrow()
+    );
+}
+
+/// An Up key over the empty text of a field whose value cannot be blank cancels the typing and then sets the stepped
+/// number: one edit, and no commit of the number from before the typing. In the inline look the unit stays in the text,
+/// and the unit alone counts as empty.
+#[trial]
+fn a_key_step_over_an_empty_field_that_cannot_be_blank_is_one_edit() {
+    for look in [NumberLook::default(), NumberLook::Inline] {
+        let value = Rc::new(Cell::new(START));
+        let seen: Rc<RefCell<Vec<EditEvent<f64>>>> = Rc::default();
+        let (held, events) = (value.clone(), seen.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::named("Opacity", Bind::bound(&mut now)).id_salt("opacity").range(0.0..=100.0).unit("pt");
+            let out = field.popup_slider(0.0..=100.0).step_from_typed().show(ui);
+            events.borrow_mut().extend(out.edit.events.iter().cloned());
+            held.set(now);
+        });
+        fixture.root_value(look);
+        fixture.settle();
+        focus(&mut fixture);
+        select_digits(&mut fixture, 2);
+        fixture.type_text("7").settle();
+        fixture.key(Key::Backspace, Modifiers::NONE).settle();
+        assert_eq!(value.get(), START, "{look:?}: the empty field puts the value back");
+        seen.borrow_mut().clear();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert!(value.get() > 0.0 && value.get() < START, "{look:?}: the step goes up from blank: {}", value.get());
+        assert!(
+            matches!(seen.borrow().as_slice(), [EditEvent::Cancel { reason: CancelReason::Unchanged, .. }, EditEvent::Set { .. }]),
+            "{look:?}: a cancel, then the stepped number: {:?}",
+            seen.borrow()
+        );
+    }
+}
+
+/// An Up key whose number the binding refuses changes nothing in a field that steps from typed text, over deleted text
+/// and over text that is no number. The text stays open, and Escape puts back the number from before the typing.
+#[trial]
+fn a_key_step_that_the_binding_refuses_leaves_the_text_open() {
+    for (typed, over, held) in [("20", "", START), ("60", "abc", 60.0)] {
+        let (value, is_empty) = (Rc::new(Cell::new(START)), Rc::new(Cell::new(false)));
+        let seen: Rc<RefCell<Vec<EditEvent<f64>>>> = Rc::default();
+        let (shown, empty, events) = (value.clone(), is_empty.clone(), seen.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.get();
+            let bound = Bind::bound(&mut now)
+                .check(|number| if (10.0..=60.0).contains(number) { Validity::Ok } else { Validity::Refuse(Message::new("Out of reach")) });
+            let field = NumberField::named("Opacity", bound).id_salt("opacity").range(0.0..=100.0);
+            let out = field.popup_slider(0.0..=100.0).step_from_typed().show(ui);
+            empty.set(out.empty_draft);
+            events.borrow_mut().extend(out.edit.events.iter().cloned());
+            shown.set(now);
+        });
+        fixture.settle();
+        focus(&mut fixture);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        if over.is_empty() {
+            fixture.key(Key::Backspace, Modifiers::NONE).settle();
+        } else {
+            fixture.type_text(over).settle();
+        }
+        let open = (held, over.is_empty());
+        assert_eq!((value.get(), is_empty.get()), open, "{over:?} after {typed}: the open text");
+        seen.borrow_mut().clear();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!((value.get(), is_empty.get()), open, "{over:?} after {typed}: the refused step leaves it");
+        assert!(seen.borrow().is_empty(), "{over:?} after {typed}: and reports no edit: {:?}", seen.borrow());
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!((value.get(), is_empty.get()), (START, false), "{over:?} after {typed}: Escape");
+    }
 }

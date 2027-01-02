@@ -85,8 +85,8 @@ impl<'a> SelectMaskBar<'a> {
                 let field = Field::new(words.size.clone()).show(ui, |ui, _| {
                     NumberField::new(words.size.clone(), Bind::given(Some(size))).range(BrushSizes::RANGE).unit_kind(UnitKind::Pixels).show(ui)
                 });
-                for event in field.inner.into_iter().flat_map(|number| number.edit.events) {
-                    if let Some(Some(value)) = event.value()
+                for event in field.inner.into_iter().flat_map(|number| number.edit.events.filter_map_or_cancel(|size| size)) {
+                    if let Some(value) = event.landed()
                         && *value != size
                     {
                         options.sizes.set(tool, *value);
@@ -101,8 +101,8 @@ impl<'a> SelectMaskBar<'a> {
                         .unit_kind(UnitKind::Percent)
                         .show(ui)
                 });
-                for event in field.inner.into_iter().flat_map(|number| number.edit.events) {
-                    if let Some(Some(value)) = event.value() {
+                for event in field.inner.into_iter().flat_map(|number| number.edit.events.filter_map_or_cancel(|hardness| hardness)) {
+                    if let Some(value) = event.landed() {
                         options.hardness = value.clamp(0.0, HARDNESS_MAX);
                     }
                     edit.push(event.map(|_| *options));

@@ -11,7 +11,8 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::{Declared, NodeKey};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
 use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
@@ -93,6 +94,96 @@ fn image_size_can_unlink_and_preserves_exact_pixels() {
     web.answer_path(SAVE_PATH_KEY, PathBuf::from("wide.png"));
     let result = web.confirm(fixture.ctx()).expect("Save returns the exact unlinked size");
     assert_eq!((result.width, result.height), (3_601, 37));
+}
+
+/// A number typed into Blur goes back to the one from before the typing when the text is deleted in the same frame in
+/// which Tab leaves the field.
+#[trial]
+fn a_blur_left_empty_keeps_its_number() {
+    let mut options = SaveForWebOptions::default();
+    options.blur = 0.5;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).blur());
+    let field = fixture.by_label("Blur").expect("the Blur field");
+    fixture.click(&field).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("1").idle(4);
+    assert_eq!(current(&host).blur, 1.0, "the typed number applies");
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(4);
+    assert_eq!(current(&host).blur, 0.5, "the number from before the typing is back");
+}
+
+/// A Percent, Width or Height field whose text is deleted puts back the exact size and the percent from before the
+/// typing, when the sides of the size are not in the document's proportions.
+#[trial]
+fn a_web_size_field_left_empty_keeps_the_exact_size() {
+    let exact = Some(PixelSize::new(150, 50));
+    for (label, typed, changed) in
+        [("Percent", "50", None), ("Width", "60", Some(PixelSize::new(60, 50))), ("Height", "60", Some(PixelSize::new(150, 60)))]
+    {
+        let mut options = SaveForWebOptions::default();
+        options.constrain_proportions = false;
+        options.size = exact;
+        options.percent = 75.0;
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+        let field = fixture.by_label(label).expect("the size field");
+        fixture.click(&field).idle(2);
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).idle(4);
+        assert_eq!(current(&host).size, changed, "{label}: the typed number applies");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(4);
+        assert_eq!((current(&host).size, current(&host).percent), (exact, 75.0), "{label}: the size and the percent are back");
+    }
+}
+
+/// A linked width that is set in the frame in which Height is left empty keeps its height, also where that height is the
+/// typed one.
+#[trial]
+fn a_linked_web_width_set_while_the_height_ends_empty_keeps_its_height() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", PixelSize::new(300, 100), texture()));
+    let [width, height] = ["Width", "Height"].map(|label| fixture.by_label(label).expect("the size field"));
+    fixture.click(&height).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").idle(4);
+    assert_eq!(current(&host).size, Some(PixelSize::new(153, 51)), "the width follows the typed height");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    let mut events = vec![access_request_on(AccessActionKind::SetValue(152.0), &width), access_request_on(AccessActionKind::Focus, &height)];
+    events.extend([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)));
+    fixture.frame(events).idle(4);
+    assert_eq!(current(&host).size, Some(PixelSize::new(152, 51)));
+}
+
+/// Constrain proportions checked while a typed width is open still holds when the width is left empty: the height follows
+/// the restored width.
+#[trial]
+fn a_web_size_linked_during_a_width_edit_keeps_its_proportions() {
+    let mut options = SaveForWebOptions::default();
+    options.constrain_proportions = false;
+    options.size = Some(PixelSize::new(150, 50));
+    options.percent = 75.0;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options));
+    let [constrain, width] = ["Constrain proportions", "Width"].map(|label| fixture.by_label(label).expect("the control"));
+    fixture.click(&width).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("60").idle(4);
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &constrain), access_request_on(AccessActionKind::Focus, &width)]).idle(4);
+    assert_eq!(current(&host).size, Some(PixelSize::new(60, 30)), "the height follows the typed width");
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(4);
+    let now = current(&host);
+    assert_eq!((now.size, now.percent, now.constrain_proportions), (Some(PixelSize::new(150, 75)), 75.0, true));
+}
+
+/// A percent that is left empty is the one from before the typing, also where the typed percent makes the same pixels and
+/// Constrain proportions is unchecked during the typing.
+#[trial]
+fn a_web_percent_unlinked_during_its_edit_comes_back_exactly() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let [constrain, percent] = ["Constrain proportions", "Percent"].map(|label| fixture.by_label(label).expect("the control"));
+    fixture.click(&percent).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("100.1").idle(4);
+    assert_eq!((current(&host).size, current(&host).percent), (None, 100.1), "the typed percent applies");
+    fixture.frame(vec![access_request_on(AccessActionKind::Click, &constrain), access_request_on(AccessActionKind::Focus, &percent)]).idle(4);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).idle(4);
+    let now = current(&host);
+    assert_eq!((now.size, now.percent, now.constrain_proportions), (None, 100.0, false));
 }
 
 #[trial]

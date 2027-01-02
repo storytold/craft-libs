@@ -3,11 +3,12 @@
 
 use craft_pages::ui::reading::MAX_COLUMNS;
 use craft_pages::ui::{ColumnBar, PageSetupDialog};
-use craft_pages::{DocumentGrid, GridKind, MAX_GRID_COUNT, PageSetup};
+use craft_pages::{DocumentGrid, GridKind, MAX_GRID_COUNT, Margins, Orientation, PageSetup};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::dialog::HeldAnswer;
 use craft_ui::runtime::env::Label;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
@@ -159,6 +160,91 @@ fn the_grid_counts_follow_the_grid_kind_and_a_refused_ok_shows_its_reason() {
     assert!(fixture.by_label(reason).is_some(), "the refusal shows in the dialog");
     pick(&mut fixture, "No grid");
     assert!(fixture.by_label(reason).is_none(), "changing a value clears the refusal");
+}
+
+/// Mirror margins checked while a deleted width is open stays when the edit ends, and the width is the exact one from
+/// before the typing.
+#[trial]
+fn mirror_margins_checked_during_a_width_edit_stays_when_the_field_is_left_empty() {
+    let start = PageSetup { width: 600.123_456, height: 800.0, ..PageSetup::default() };
+    let state = Rc::new(RefCell::new(start.clone()));
+    let seen = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut setup = seen.borrow_mut();
+        PageSetupDialog::new(Bind::bound(&mut *setup)).opened(Bind::given(true)).show(ui);
+    });
+    fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+    let width = fixture.by_label("Width").expect("the Width field");
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+    assert_ne!(*state.borrow(), start, "the typed width applies");
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(*state.borrow(), start, "the deleted width is back exactly");
+
+    let mirror = fixture.by_label("Mirror margins").expect("the Mirror margins check box");
+    fixture.access(AccessActionKind::Click, &mirror).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*state.borrow(), PageSetup { mirrored: true, ..start }, "the width stays and the margins are mirrored");
+}
+
+/// A change by another control during an edit stays when the edited field is left empty: a bottom margin set while Top is
+/// typed, and a page turned while Width is typed. The number of the edited field is the one from before the typing, and
+/// the whole page is turned.
+#[trial]
+fn a_margin_or_a_turn_during_an_edit_stays_when_the_field_is_left_empty() {
+    let margins = Margins { top: 50.0, bottom: 60.0, left: 70.0, right: 80.0 };
+    let start = PageSetup { width: 600.123_456, height: 800.0, margins, ..PageSetup::default() };
+    let mut turned = start.clone();
+    turned.set_orientation(Orientation::Landscape);
+    // The bottom margin is set to 2 inches.
+    let set = PageSetup { margins: Margins { bottom: 144.0, ..margins }, ..start.clone() };
+    for (label, other, action, want) in
+        [("Top", "Bottom", AccessActionKind::SetValue(2.0), set), ("Width", "Landscape", AccessActionKind::Click, turned)]
+    {
+        let state = Rc::new(RefCell::new(start.clone()));
+        let seen = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut setup = seen.borrow_mut();
+            PageSetupDialog::new(Bind::bound(&mut *setup)).opened(Bind::given(true)).show(ui);
+        });
+        fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+        let [field, other] = [label, other].map(|name| fixture.by_label(name).expect("the control"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+        assert_ne!(*state.borrow(), start, "{label}: the typed number applies");
+        // The other control takes the focus. It returns in the same frame, so the typing stays open.
+        fixture.frame(vec![access_request_on(action, &other), access_request_on(AccessActionKind::Focus, &field)]).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
+        assert_eq!(*state.borrow(), want, "{label}");
+    }
+}
+
+/// Assistive technology sets a field in the frame in which its typed number is deleted. The number is compared with the
+/// one from before the typing: a new page count applies, also when it is the one that was typed, and the width that the
+/// field showed before leaves the exact width.
+#[trial]
+fn a_number_set_in_the_frame_of_a_deletion_is_compared_with_the_number_from_before() {
+    let start = PageSetup { width: 600.123_456, height: 800.0, pages: Some(3), ..PageSetup::default() };
+    let five_pages = PageSetup { pages: Some(5), ..start.clone() };
+    // The Width field shows inches.
+    for (label, typed, set, want) in [("Number of Pages", "5", 5.0, five_pages), ("Width", "7", 600.123_456 / 72.0, start.clone())] {
+        let state = Rc::new(RefCell::new(start.clone()));
+        let seen = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut setup = seen.borrow_mut();
+            PageSetupDialog::new(Bind::bound(&mut *setup)).document_setup().opened(Bind::given(true)).show(ui);
+        });
+        fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+        let field = fixture.by_label(label).expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        assert_ne!(*state.borrow(), start, "{label}: the typed number applies");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        let set = access_request_on(AccessActionKind::SetValue(set), &field);
+        fixture.frame(vec![key_press(Key::Backspace, Modifiers::NONE), set]).settle();
+        assert_eq!(*state.borrow(), want, "{label}");
+    }
 }
 
 /// Page Setup lays its rows out two to a line, as WordCraft's dialog did: Top beside Bottom, Left beside Right, Width

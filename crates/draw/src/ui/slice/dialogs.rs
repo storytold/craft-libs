@@ -707,13 +707,13 @@ fn axis_rows(ui: &mut Ui, axis: &mut AxisState, caption: &Label, words: &SliceWo
     Field::new(unit).side(describes()).enabled(axis.on).show(ui, |ui, _| {
         if axis.by_size {
             let field = NumberField::length(value_name.clone(), Bind::given(Some(axis.size)), lengths).range(1.0..=AxisState::MAX_SIZE).show(ui);
-            if let Some(Some(size)) = field.value().copied() {
+            if let Some(&size) = field.events.landed_number() {
                 axis.size = AxisState::size_of(size, axis.size);
             }
         } else {
             let max = f64::from(AxisState::MAX_COUNT);
             let field = NumberField::new(value_name.clone(), Bind::given(Some(f64::from(axis.count)))).range(1.0..=max).commit_decimals(0).show(ui);
-            if let Some(Some(count)) = field.value().copied() {
+            if let Some(count) = field.events.landed_number() {
                 axis.count = count.round().clamp(1.0, max) as u32;
             }
         }

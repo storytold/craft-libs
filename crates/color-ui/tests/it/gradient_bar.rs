@@ -1,7 +1,7 @@
 //! The gradient stop bar: the stop rules and the default sampler, then the editor by pointer, keys, fields and
 //! AccessKit.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::EditEvent;
@@ -9,9 +9,10 @@ use craft_color_ui::ui::gradient::stops::{AltDrop, StopRules, nudge_midpoint, sa
 use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientRamp, GradientStops, OpacityStop};
 use craft_color_ui::ui::gradient::{StopDrop, StopFields, StopRef, StopRow, StopRows};
 use craft_theme::{Contrast, Mode, Srgba};
-use craft_ui::contract::Bind;
-use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::contract::{Bind, Role};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
+use craft_ui::testing::{Fixture, access, trial};
 use egui::{Color32, Event, Key, Modifiers, Rect, Shape, TextureId, Vec2, pos2, vec2};
 
 const RED: Srgba = Srgba::rgb(1.0, 0.0, 0.0);
@@ -190,8 +191,6 @@ fn rig_below(start: GradientStops, rules: StopRules, fields: bool, above: f32) -
 
 #[trial]
 fn a_held_payload_that_stops_matching_loses_the_gradient_drop_mark() {
-    use std::cell::Cell;
-
     use craft_behavior::IconId;
     use craft_ui::buttons::IconButton;
     use craft_ui::contract::{DragPreview, DropMark, Props as _, Show as _};
@@ -522,6 +521,217 @@ fn transparency_stop_fields_edit_the_opacity_turned_round_and_remove_the_stop() 
     let remove = fixture.by_label("Remove stop").expect("the Remove stop button");
     fixture.click(&remove).settle();
     assert_eq!(stops.borrow().color.iter().map(|s| s.tag).collect::<Vec<_>>(), vec![2, 3], "Remove stop takes the selected stop off");
+}
+
+/// Escape in a number field, a deleted number and Enter in the empty field leave the stops exactly as they were. That
+/// holds for a number that the field shows rounded, for a midpoint outside the range of its field and for a gradient
+/// without opacity stops.
+#[trial]
+fn a_number_field_left_without_an_edit_gives_the_stops_back_exactly() {
+    const THIRD: f32 = 1.0 / 3.0;
+    // The typed location takes the first stop past the second.
+    let at_third = GradientStops::new(vec![ColorStop::new(THIRD, RED), ColorStop::new(0.5, Srgba::BLACK), ColorStop::new(1.0, BLUE)]);
+    let third_opaque = GradientStops::new(vec![ColorStop::new(0.0, Srgba { a: THIRD, ..RED }), ColorStop::new(1.0, BLUE)]);
+    // The midpoint is outside the range that the field sets it in.
+    let early = GradientStops::new(vec![ColorStop::new(0.0, RED).with_midpoint(0.25), ColorStop::new(1.0, BLUE)]);
+    let (split, combined) = (StopRules::default(), StopRules::new(StopRows::Combined));
+    let narrow = StopRules::default().midpoint_range(0.4..=0.6);
+    let cases = [
+        ("Location", "Color stop 1 of 3", at_third, split.clone(), StopFields::Opacity),
+        ("Opacity", "Color stop 1 of 2", third_opaque.clone(), combined.clone(), StopFields::Opacity),
+        ("Transparency", "Color stop 1 of 2", third_opaque, combined, StopFields::Transparency),
+        // The gradient has no opacity stops of its own, and the bar shows two.
+        ("Opacity", "Opacity stop 1 of 2", red_to_blue(), split, StopFields::Opacity),
+        ("Midpoint", "Midpoint 1", early, narrow, StopFields::Opacity),
+    ];
+    for (name, marker, start, rules, fields) in cases {
+        let stops = Rc::new(RefCell::new(start.clone()));
+        let shared = stops.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut stops = shared.borrow_mut();
+            let _ = GradientEditor::new("Gradient", Bind::bound(&mut stops)).rules(rules.clone()).stop_fields(fields).show(ui);
+        });
+        fixture.settle();
+        let target = fixture.by_label(marker).unwrap_or_else(|| panic!("the bar shows {marker}"));
+        fixture.click(&target).settle();
+        for end in [Key::Escape, Key::Enter] {
+            // The slider beside the Transparency field has its name too.
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| access::name(fixture.tree(), field.node) == Some(name));
+            let field = field.unwrap_or_else(|| panic!("{marker} has the number field {name}"));
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("60").settle();
+            assert_ne!(*stops.borrow(), start, "{name} of {marker}: the typed number applies");
+            if end == Key::Enter {
+                fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+                assert_eq!(*stops.borrow(), start, "{name} of {marker}: the number is deleted");
+            }
+            fixture.key(end, Modifiers::NONE).settle();
+            assert_eq!(*stops.borrow(), start, "{name} of {marker}: {end:?} ends the edit");
+        }
+    }
+}
+
+/// Escape or deleting a number restores the field's exact value and preserves the other field's change. Restoring a
+/// location also restores the order of stops at that location.
+#[trial]
+fn a_number_that_is_given_back_keeps_what_another_field_changed() {
+    const THIRD: f32 = 1.0 / 3.0;
+    let mut start = three();
+    start.color[0].location = THIRD;
+    start.color[1].location = THIRD;
+    start.color[0].color.a = THIRD;
+
+    for (name, typed, other) in [("Opacity", "40", "Location"), ("Location", "60", "Opacity")] {
+        for end in [Key::Escape, Key::Enter] {
+            let mut rig = rig(start.clone(), StopRules::new(StopRows::Combined), true);
+            let (field, other) = (rig.marker(name), rig.marker(other));
+            rig.fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+            if name == "Location" {
+                assert_eq!(rig.tags(), vec![2, 1, 3], "the typed location moves the stop past its neighbor");
+            } else {
+                assert_eq!(rig.stops.borrow().color[0].color.a, 0.4, "the typed opacity applies");
+            }
+            // The step moves the focus to the other field. The focus returns in the same frame, so the typing stays open.
+            let back = rig.marker(name);
+            let step = access_request_on(AccessActionKind::Increment, &other);
+            rig.fixture.frame(vec![step, access_request_on(AccessActionKind::Focus, &back)]).settle();
+
+            let changed = rig.stops.borrow().clone();
+            let index = changed.color.iter().position(|stop| stop.tag == 1).expect("the edited stop");
+            let expected = if name == "Opacity" {
+                assert_ne!(changed.color[index].location, THIRD, "the location increment applies");
+                let mut expected = changed;
+                expected.color[index].color.a = THIRD;
+                expected
+            } else {
+                assert_ne!(changed.color[index].color.a, THIRD, "the opacity increment applies");
+                let mut expected = start.clone();
+                expected.color[0].color.a = changed.color[index].color.a;
+                expected
+            };
+            if end == Key::Enter {
+                rig.fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+                assert_eq!(*rig.stops.borrow(), expected, "deleting {name} restores its value");
+            }
+            rig.fixture.key(end, Modifiers::NONE).settle();
+            assert_eq!(*rig.stops.borrow(), expected, "{end:?} ends the {name} edit");
+        }
+    }
+}
+
+/// Two number fields of a stop that report in the same pass both change the stop, also when a typed location takes it
+/// past its neighbor. Escape then restores only the location.
+#[trial]
+fn two_number_fields_that_report_in_the_same_pass_both_change_the_stop() {
+    let start = GradientStops::new(vec![
+        ColorStop::new(0.25, Srgba { a: 0.8, ..RED }).with_tag(1),
+        ColorStop::new(0.5, Srgba::BLACK).with_tag(2),
+        ColorStop::new(1.0, BLUE).with_tag(3),
+    ]);
+    // A transparency of 40 % is an opacity of 60 %.
+    let layouts = [(StopFields::Opacity, "Location", "Opacity", 0.4), (StopFields::Transparency, "Position", "Transparency", 0.6)];
+    for (fields, location, opacity, alpha) in layouts {
+        let edits = [(key_press(Key::Backspace, Modifiers::NONE), 0.25), (Event::Text("60".to_owned()), 0.6)];
+        for (edit, moved) in edits {
+            let case = format!("{location} becomes {moved} while {opacity} is set");
+            let stops = Rc::new(RefCell::new(start.clone()));
+            let landed = Rc::new(Cell::new(0_usize));
+            let (shared, in_pass) = (stops.clone(), landed.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let mut stops = shared.borrow_mut();
+                let shown =
+                    GradientEditor::new("Gradient", Bind::bound(&mut stops)).rules(StopRules::new(StopRows::Combined)).stop_fields(fields).show(ui);
+                let count = shown.edit.events.iter().filter(|event| event.landed().is_some()).count();
+                in_pass.set(in_pass.get().max(count));
+            });
+            fixture.settle();
+            // The slider and the number field share the Transparency label.
+            let field = |fixture: &Fixture, name: &str| {
+                let found = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| access::name(fixture.tree(), field.node) == Some(name));
+                found.unwrap_or_else(|| panic!("the number field {name}"))
+            };
+
+            let (typed, other) = (field(&fixture, location), field(&fixture, opacity));
+            fixture.click(&typed).key(Key::A, Modifiers::COMMAND).type_text("25").settle();
+            assert_eq!(*stops.borrow(), start, "{case}: the typed number is the one from before the typing");
+            fixture.key(Key::A, Modifiers::COMMAND);
+            let focused = fixture.focused();
+            assert!(focused.is_some(), "{case}: the location field has focus");
+            let set = access_request_on(AccessActionKind::SetValue(40.0), &other);
+            // Setting the other field can move focus. Restore focus to the location field in the same pass.
+            let focus = access_request_on(AccessActionKind::Focus, &field(&fixture, location));
+            landed.set(0);
+            fixture.frame(vec![set, focus, edit]);
+            assert!(landed.get() >= 2, "{case}: both fields report in one pass");
+            fixture.settle();
+            assert_eq!(fixture.focused(), focused, "{case}: the location field keeps focus for Escape");
+
+            let mut expected = start.clone();
+            expected.color[0].color.a = alpha;
+            let restored = expected.clone();
+            expected.color[0].location = moved;
+            expected.color.sort_by(|a, b| a.location.total_cmp(&b.location));
+            assert_eq!(*stops.borrow(), expected, "{case}: both edits apply");
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert_eq!(*stops.borrow(), restored, "{case}: Escape restores the location");
+        }
+    }
+}
+
+/// A number that is being typed stays on its stop when the host selects another stop or removes the first stop.
+/// Escape changes no stop, including when both stops show the same number. The next number applies to the selected stop.
+#[trial]
+fn a_number_being_typed_stays_on_its_stop_when_the_fields_turn_to_another() {
+    let start = GradientStops::new(vec![
+        ColorStop::new(0.25, Srgba { a: 0.25, ..RED }).with_tag(1),
+        ColorStop::new(0.5, Srgba { a: 0.5, ..BLUE }).with_tag(2),
+        ColorStop::new(1.0, Srgba::BLACK).with_tag(3),
+    ]);
+    for (name, fields) in [("Location", StopFields::Opacity), ("Opacity", StopFields::Opacity), ("Transparency", StopFields::Transparency)] {
+        for removed in [false, true] {
+            let case = format!("{name}, the first stop is removed: {removed}");
+            let stops = Rc::new(RefCell::new(start.clone()));
+            let selected = Rc::new(RefCell::new(Some(StopRef::Color(0))));
+            let (shown, selection) = (stops.clone(), selected.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let (mut stops, mut selected) = (shown.borrow_mut(), selection.borrow_mut());
+                let _ = GradientEditor::new("Gradient", Bind::bound(&mut *stops))
+                    .rules(StopRules::new(StopRows::Combined))
+                    .stop_fields(fields)
+                    .shared_selection(Bind::bound(&mut *selected))
+                    .show(ui);
+            });
+            fixture.settle();
+            let stop = |tag: u64| stops.borrow().color.iter().find(|stop| stop.tag == tag).copied();
+            // The slider and the number field share the Transparency label.
+            let field = |fixture: &Fixture| {
+                let found = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| access::name(fixture.tree(), field.node) == Some(name));
+                found.unwrap_or_else(|| panic!("the number field {name}"))
+            };
+
+            // The second stop has the typed number already.
+            let target = field(&fixture);
+            fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("50").settle();
+            assert_ne!(stop(1), Some(start.color[0]), "{case}: the typed number applies");
+            if removed {
+                // The selection keeps its index, which is the second stop's now.
+                let gone = stops.borrow_mut().color.remove(0);
+                assert_eq!(gone.tag, 1, "{case}: the host removes the first stop");
+            } else {
+                *selected.borrow_mut() = Some(StopRef::Color(1));
+            }
+            fixture.settle();
+
+            let turned = stops.borrow().clone();
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert_eq!(*stops.borrow(), turned, "{case}: Escape changes no stop");
+
+            let (first, second) = (stop(1), stop(2));
+            let target = field(&fixture);
+            fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text("75").settle();
+            assert_eq!(stop(1), first, "{case}: the first stop stays as it is");
+            assert_ne!(stop(2), second, "{case}: the second stop gets the next number");
+        }
+    }
 }
 
 /// A disabled editor paints its ramp, data painted with its content painter, dimmer than an enabled one, and the

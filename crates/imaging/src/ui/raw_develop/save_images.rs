@@ -344,7 +344,7 @@ fn whole(ui: &mut Ui, name: &Label, value: &mut u32, range: std::ops::RangeInclu
             .commit_decimals(0)
             .id_salt("field")
             .show(ui);
-        if let Some(Some(next)) = typed.edit.value() {
+        if let Some(next) = typed.edit.events.landed_number() {
             *value = next.round().clamp(*range.start(), *range.end()) as u32;
         }
     });
@@ -354,7 +354,7 @@ fn whole(ui: &mut Ui, name: &Label, value: &mut u32, range: std::ops::RangeInclu
 fn decimal(ui: &mut Ui, name: &Label, value: &mut f64, range: std::ops::RangeInclusive<f64>, enabled: bool, salt: &str) {
     Field::new(name.clone()).id_salt(salt).enabled(enabled).show(ui, |ui, _| {
         let typed = NumberField::new(name.clone(), Bind::given(Some(*value))).range(range.clone()).step(1.0).id_salt("field").show(ui);
-        if let Some(Some(next)) = typed.edit.value() {
+        if let Some(next) = typed.edit.events.landed_number() {
             *value = next.clamp(*range.start(), *range.end());
         }
     });
