@@ -255,7 +255,9 @@ impl TabStopsDialog {
         let stop = self.stops.remove(at);
         self.cleared.push(stop.position);
         self.selected = None;
-        self.edited.clear();
+        // The rows from `at` on hold other stops now.
+        self.edited = self.edited.iter().filter(|row| **row != at).map(|row| if *row > at { *row - 1 } else { *row }).collect();
+        self.draft = self.draft.filter(|(row, _)| *row < at);
     }
 
     /// Clear All.
@@ -263,6 +265,7 @@ impl TabStopsDialog {
         self.cleared.extend(self.stops.drain(..).map(|stop| stop.position));
         self.selected = None;
         self.edited.clear();
+        self.draft = None;
     }
 
     /// What OK returns: the stops normalized, the cleared positions and the default interval.
@@ -612,7 +615,8 @@ impl TabStopsDialog {
             self.to_edit = !focus::request(ui.ctx(), FocusTarget::Id(*id));
         }
         // The edits and the selection name rows in the order that the table shows, so the rows are sorted and merged after
-        // all of them.
+        // all of them. They keep their places while the position of another row is still being typed: a typed number can
+        // pass a stop, and a cancel takes it back.
         let mut is_position_done = false;
         for (at, edit) in edits.into_inner() {
             match edit {
@@ -633,16 +637,17 @@ impl TabStopsDialog {
                 }
             }
         }
-        if is_position_done {
+        if is_position_done && self.draft.is_none() {
             self.normalize();
         }
     }
 
     /// An in-place position edit: rows keep their order until the edit ends. Escape restores the position the edit
     /// began from, and so does the end of an edit that leaves the field empty. An edit that ends because something else
-    /// changed the position leaves the position as it is.
+    /// changed the position leaves the position as it is. While the position of another row is being edited, the rows keep
+    /// their order until that edit ends too.
     pub fn apply_position(&mut self, at: usize, event: EditEvent<Option<f32>>) {
-        if self.stage_position(at, event) {
+        if self.stage_position(at, event) && self.draft.is_none() {
             self.normalize();
         }
     }
@@ -663,14 +668,14 @@ impl TabStopsDialog {
                 false
             }
             EditEvent::Commit { after: position, .. } | EditEvent::Set { after: position, .. } => {
-                self.draft = None;
+                self.draft = self.draft.filter(|(row, _)| *row != at);
                 self.edit_position(at, position);
                 true
             }
             EditEvent::Cancel { reason, before, .. } => {
                 // The stops changed under the edit, and a revert would take that change back too.
                 let moved = before.is_none() || reason.document_moved();
-                if let Some((row, start)) = self.draft.take().filter(|_| !moved) {
+                if let Some((row, start)) = self.draft.take_if(|(row, _)| *row == at).filter(|_| !moved) {
                     self.edit_position(row, start);
                 }
                 true

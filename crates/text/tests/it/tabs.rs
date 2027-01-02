@@ -130,6 +130,57 @@ fn changes_of_two_rows_in_one_frame_reach_their_own_rows_when_stops_merge() {
     }
 }
 
+/// Assistive technology sets the first position while the third is typed and stands on the second stop. No stop merges
+/// before the typing ends, and Escape puts the third one back.
+#[trial]
+fn a_position_set_while_another_is_typed_merges_no_stop() {
+    let at = |position: f32| stop(position, TabAlign::Left, TabLeader::None);
+    let (mut fixture, dialog, _) = shown(TabStopsDialog::new(vec![at(72.0), at(144.0), at(216.0)], 36.0));
+    let positions = fixture.by_role(Role::SPIN_BUTTON).into_iter();
+    let mut positions = positions.filter(|field| fixture.tree().name_of(field.node) == Some("Tab stop position:"));
+    let first = positions.next().expect("the position of the first row");
+    let third = positions.nth(1).expect("the position of the third row");
+    drop(positions);
+    fixture.click(&third).key(Key::A, Modifiers::COMMAND).type_text("144").idle(4);
+    // The focus returns to the third row in the same frame, so the typing stays open.
+    let set = access_request_on(AccessActionKind::SetValue(73.0), &first);
+    fixture.frame(vec![set, access_request_on(AccessActionKind::Focus, &third)]).idle(4);
+    let fields = dialog.borrow().json_fields().expect("the dialog lists its fields");
+    assert_eq!(fields["stops"], json!([at(73.0), at(144.0), at(144.0)]), "the typed number stands on the second stop");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert_eq!(dialog.borrow_mut().result().stops, [at(73.0), at(144.0), at(216.0)]);
+}
+
+/// Clear takes away a row above the one whose position is being edited, or that row itself. Another edit then sorts and
+/// merges the stops at once.
+#[trial]
+fn a_cleared_row_ends_the_position_edit_of_the_rows_from_it_on() {
+    let at = |position: f32| stop(position, TabAlign::Left, TabLeader::None);
+    let (gesture, held) = (GestureId::new(1), Mixed::Same(Some(144.0)));
+    for cleared in [0, 1] {
+        let mut dialog = TabStopsDialog::new(vec![at(72.0), at(144.0), at(216.0), at(288.0)], 36.0);
+        dialog.apply_position(1, EditEvent::begin(gesture, held, "Tab stop position:".into(), None));
+        dialog.select(Some(cleared));
+        dialog.clear();
+        dialog.apply_position(0, EditEvent::set(Mixed::Mixed, Some(288.0), "Tab stop position:".into(), None));
+        let fields = dialog.json_fields().expect("the dialog lists its fields");
+        assert_eq!(fields["stops"], json!([at(216.0), at(288.0)]), "row {cleared} is cleared");
+    }
+}
+
+/// A row is cleared after a stop above or below it moved past the last one. The result is still in order.
+#[trial]
+fn a_cleared_row_leaves_the_moved_stops_to_be_sorted() {
+    let at = |position: f32| stop(position, TabAlign::Left, TabLeader::None);
+    for (moved, cleared, positions) in [(0, 1, [216.0, 360.0]), (1, 0, [216.0, 360.0]), (1, 1, [72.0, 216.0])] {
+        let mut dialog = TabStopsDialog::new(vec![at(72.0), at(144.0), at(216.0)], 36.0);
+        dialog.edit_position(moved, 360.0);
+        dialog.select(Some(cleared));
+        dialog.clear();
+        assert_eq!(dialog.result().stops, positions.map(at), "row {moved} moved, row {cleared} cleared");
+    }
+}
+
 /// Three stops move onto a fourth, each within the distance that merges two stops of the one moved last. That one stays
 /// alone.
 #[trial]
