@@ -7313,6 +7313,12 @@ default, and without them everything is drawn as before.
 - A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
   bridge, nor does a channel that an open path already runs across.
 
+### craft-psd: Hue/Saturation presets (`.ahu`)
+
+- New module `ahu`: `read` and `write` a Hue/Saturation preset file as plain values (`HueSaturationPreset`): the
+  Colorize flag, the Colorize and master values, and the six colour ranges. A file of another length or version, or
+  with a value out of range, is an error.
+
 ### craft-behavior: a slow click on a part that also drags is a click
 
 - A press held within slop for longer than `press::MAX_CLICK_TIME` (0.8 s) used to start a drag on every part that
