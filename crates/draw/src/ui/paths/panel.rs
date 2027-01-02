@@ -213,6 +213,14 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                     })
                     .show_items(ui, &order, &mut |_key, item| path_row(&rows[item.at], document, &words).cells(item.cells()).state(item.row.clone()));
 
+                for event in &out.events {
+                    if let CollectionEvent::Item(key, RowEvent::ThumbClicked { mods, clicks: 2, .. }) = event
+                        && mods.is_none()
+                        && kind_of(key) == Some(PathKind::Saved)
+                    {
+                        request_rename(&ctx, list, key);
+                    }
+                }
                 let mut found = Vec::new();
                 map_events(rows, out.events, before, &mut found, stack.memory::<Session<K>>());
                 events.borrow_mut().extend(found);
