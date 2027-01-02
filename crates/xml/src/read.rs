@@ -260,6 +260,13 @@ impl<'a> Options<'a> {
         self.parse_streaming(bytes, &[], |_| Ok::<(), Error>(()))
     }
 
+    /// Reads a complete document in strict mode. Require every prefix on an element or
+    /// attribute to be bound in scope before rewriting names. Ordinary [`Self::parse`]
+    /// also accepts fragments that rely on declarations outside the fragment.
+    pub fn parse_with_bound_prefixes(&self, bytes: &[u8]) -> Result<El, Error> {
+        complete(self.strict().parse_tree(bytes, &[], |_| Ok(()), true))
+    }
+
     /// Reads a document, handing each complete element whose name is in `split` to `each`
     /// instead of keeping it in the tree: worksheet rows, shared strings. Only elements at
     /// most [`Options::split_depth`] levels below the root are handed out; a deeper element of
@@ -269,10 +276,7 @@ impl<'a> Options<'a> {
     ///
     /// An error from `each` stops the read and is returned.
     pub fn parse_streaming<E: From<Error>>(&self, bytes: &[u8], split: &[&str], each: impl FnMut(El) -> Result<(), E>) -> Result<El, E> {
-        match self.parse_streaming_partial(bytes, split, each) {
-            (_, Some(e)) => Err(e),
-            (root, None) => root.ok_or_else(|| Error::NoRoot.into()),
-        }
+        complete(self.parse_streaming_partial(bytes, split, each))
     }
 
     /// [`Options::parse_streaming`] that also returns what it had read when it failed: the
@@ -287,7 +291,17 @@ impl<'a> Options<'a> {
         &self,
         bytes: &[u8],
         split: &[&str],
+        each: impl FnMut(El) -> Result<(), E>,
+    ) -> (Option<El>, Option<E>) {
+        self.parse_tree(bytes, split, each, false)
+    }
+
+    fn parse_tree<E: From<Error>>(
+        &self,
+        bytes: &[u8],
+        split: &[&str],
         mut each: impl FnMut(El) -> Result<(), E>,
+        require_bound_prefixes: bool,
     ) -> (Option<El>, Option<E>) {
         if bytes.len() > self.limits.max_input {
             return (None, Some(Error::TooLarge(self.limits.max_input).into()));
@@ -297,6 +311,7 @@ impl<'a> Options<'a> {
         }
         let text = to_utf8(bytes);
         let mut events = Events::new(*self, &text, false);
+        events.require_bound_prefixes = require_bound_prefixes;
         let mut tree = Builder { opts: self, split, stack: Vec::new(), marks: Vec::new(), kept: 0, elements: 0, attrs: 0, root: None, at: 0 };
         let mut err = tree.run(&mut events, &mut each).err();
         // What was open when the read stopped goes into its parent as it is.
@@ -336,6 +351,13 @@ impl<'a> Options<'a> {
     /// apply; depth and attribute limits do.
     pub fn events<'i>(&self, utf8: &'i [u8]) -> Events<'a, 'i> {
         Events::new(*self, utf8, true)
+    }
+}
+
+fn complete<E: From<Error>>((root, error): (Option<El>, Option<E>)) -> Result<El, E> {
+    match error {
+        Some(e) => Err(e),
+        None => root.ok_or_else(|| Error::NoRoot.into()),
     }
 }
 
@@ -506,6 +528,7 @@ struct Open {
 pub struct Events<'o, 'i> {
     reader: Reader<&'i [u8]>,
     opts: Options<'o>,
+    require_bound_prefixes: bool,
     /// Whether [`Event::End`] carries the name.
     end_names: bool,
     open: Vec<Open>,
@@ -545,7 +568,18 @@ impl<'o, 'i> Events<'o, 'i> {
         cfg.trim_text_start = false;
         cfg.trim_text_end = false;
         cfg.expand_empty_elements = false;
-        Events { reader, opts, end_names, open: Vec::new(), scope: Vec::new(), scope_ids: Vec::new(), pending: false, rooted: false, span: 0..0 }
+        Events {
+            reader,
+            opts,
+            require_bound_prefixes: false,
+            end_names,
+            open: Vec::new(),
+            scope: Vec::new(),
+            scope_ids: Vec::new(),
+            pending: false,
+            rooted: false,
+            span: 0..0,
+        }
     }
 
     /// The bytes of the input the last event was read from. Both events of an empty element
@@ -671,6 +705,20 @@ impl<'o, 'i> Events<'o, 'i> {
         Scope { bindings: &self.scope }.uri(prefix)
     }
 
+    fn check_prefix(&self, name: &str) -> Result<(), Error> {
+        if self.require_bound_prefixes
+            && let Some((prefix, local)) = name.split_once(':')
+        {
+            if prefix.is_empty() || local.is_empty() || local.contains(':') {
+                return self.syntax(format!("invalid qualified name `{name}`"));
+            }
+            if self.uri(prefix).is_none() {
+                return self.syntax(format!("undeclared namespace prefix `{prefix}`"));
+            }
+        }
+        Ok(())
+    }
+
     fn element_name(&self, raw: &str) -> String {
         match self.opts.names {
             Names::AsWritten => raw.to_string(),
@@ -773,7 +821,9 @@ impl<'o, 'i> Events<'o, 'i> {
             self.declare(e)?;
         }
         let raw = e.name();
-        let name = self.element_name(&self.decode(raw.as_ref())?);
+        let raw_name = self.decode(raw.as_ref())?;
+        self.check_prefix(&raw_name)?;
+        let name = self.element_name(&raw_name);
         let mut out = Vec::new();
         let mut attrs = e.attributes();
         attrs.with_checks(false);
@@ -796,6 +846,7 @@ impl<'o, 'i> Events<'o, 'i> {
                     return self.syntax(format!("duplicate attribute `{raw_key}`"));
                 }
                 if !decl {
+                    self.check_prefix(&raw_key)?;
                     // Default namespaces do not apply to attributes. Keep undeclared prefixes
                     // distinct so standalone fragments retain the reader's existing behaviour.
                     let expanded = match raw_key.split_once(':') {

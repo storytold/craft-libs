@@ -270,6 +270,16 @@ The XML reader in `crates/plist/src/xml.rs` and its base64 compatibility helper 
 
 `crates/audio-dsp/src/effects/voice.rs` adapts the two crossfaded read taps of SoundCraft `crates/dsp/src/plugins/pitch.rs` and the YIN pitch tracker of `crates/dsp/src/pitch_detect.rs` at `915481be1b49d7e0502e07b059d0c0198c61911a` (MIT OR Apache-2.0). The taps are centered on a fixed 10 ms latency and spaced by whole periods of the tracked pitch, and the tracker runs on a decimated copy of the input in buffers sized at creation.
 
+## Orchard Studio style-guide fixtures
+
+Original fixtures for craft-libs #8211 by peterstev, schema version 1, licensed
+MIT OR Apache-2.0 under the repository licences.
+
+| Path | Title and origin | Creation method |
+| --- | --- | --- |
+| `crates/style-guide/fixtures/style-guide.json` | Orchard Studio companion manifest, `2b43f76f7b` | Authored as JSON using original named roles, sizes, font references and color slots. |
+| `crates/style-guide/fixtures/example.rs` | Orchard Studio theme, `2b43f76f7b`, updated in `867d979c1c` | Authored the DrawingML in `HOUSE_THEME_XML` with an original palette and format scheme. The example and tests use `house_theme()` and `theme_package()` to generate `house.thmx` in memory with craft-opc. Font names are metadata. No font files or third-party theme assets are included. |
+
 ## GIMP palette reader
 
 `crates/palette` extracts the GPL text parser from AniCraft `crates/doc/src/swatch.rs` at `d875a7feb250e6ab06aa28a37fb78a0699e88330` (MIT OR Apache-2.0), introduced by Tanish Manku in `a64130a9da9bdde545463b852d95d6a6774b1dfd` (AniCraft #270). The import preserves Tanish as primary author. Neutral RGB/name adaptation separates application display-name sanitization and the `Untitled` policy; validation tests and integration are subsequent Dylan M. Taylor changes.

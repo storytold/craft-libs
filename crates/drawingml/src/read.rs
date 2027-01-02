@@ -48,6 +48,9 @@ fn lin_to_srgb(v: f64) -> f64 {
     if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
 
+/// Maximum number of transform children read from a colour element.
+pub const MAX_COLOR_TRANSFORMS: usize = 32;
+
 /// A colour element (`srgbClr`, `schemeClr`, …) with its transforms.
 pub fn color_el(c: &El) -> Option<ColorRef> {
     let base = match c.local() {
@@ -63,19 +66,70 @@ pub fn color_el(c: &El) -> Option<ColorRef> {
         },
         "prstClr" => ColorBase::Preset { name: c.attr_local("val").unwrap_or("black").to_string() },
         "scrgbClr" => {
-            let f = |n: &str| lin_to_srgb(c.attr_local(n).and_then(value::to_f64).unwrap_or(0.0) / 100_000.0);
+            let f = |n: &str| lin_to_srgb(pct(c, n).unwrap_or(0.0));
             ColorBase::Rgb { rgb: Rgba::from_f64(f("r"), f("g"), f("b"), 1.0) }
         }
         "hslClr" => {
-            let h = c.attr_local("hue").and_then(value::to_f64).unwrap_or(0.0) / 60_000.0;
-            let s = c.attr_local("sat").and_then(value::to_f64).unwrap_or(0.0) / 100_000.0;
-            let l = c.attr_local("lum").and_then(value::to_f64).unwrap_or(0.0) / 100_000.0;
+            let h = ang(c, "hue").unwrap_or(0.0);
+            let s = pct(c, "sat").unwrap_or(0.0);
+            let l = pct(c, "lum").unwrap_or(0.0);
             ColorBase::Rgb { rgb: Rgba::from_hsl(h, s, l, 255) }
         }
         _ => return None,
     };
-    let mods = c.elements().take(32).filter_map(|m| ColorTransform::from_xml(m.local(), m.attr_local("val").and_then(value::to_i32_lossy))).collect();
+    let mods = c.elements().take(MAX_COLOR_TRANSFORMS).filter_map(|m| ColorTransform::from_xml(m.local(), color_transform_amount(m))).collect();
     Some(ColorRef { base, mods })
+}
+
+// Keep the units as a float until a strict caller has had a chance to check
+// the range. A float-to-integer cast alone would saturate on overflow.
+fn transform_percentage_units(modifier: &El) -> Option<f64> {
+    if modifier.local() == "hueOff" {
+        return None;
+    }
+    pct(modifier, "val").map(|fraction| (fraction * 100_000.0).round())
+}
+
+/// The tolerant document reader accepts lossy integer conversions.
+pub fn color_transform_amount(modifier: &El) -> Option<i32> {
+    let val = modifier.attr_local("val")?.trim();
+    if val.ends_with('%') { transform_percentage_units(modifier).map(|units| units as i32) } else { value::to_i32_lossy(val) }
+}
+
+/// Validate the amount before the shared reader rounds it or clamps the result.
+/// ECMA-376-1 (5th ed.), DrawingML EG_ColorTransform and the percentage types
+/// distinguish fixed percentages, nonnegative modifiers, signed percentages and angles.
+pub fn checked_color_transform_amount(modifier: &El) -> Option<i32> {
+    use ColorTransform::*;
+    let val = modifier.attr_local("val")?.trim();
+    let (amount, negative, over_full) = if let Some(percent) = val.strip_suffix('%') {
+        // Check the original decimal digits. Even parsing as f64 can round a
+        // value just outside a fixed range back to its endpoint.
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let magnitude = percent.strip_prefix('-').unwrap_or(percent);
+        let (whole, fraction) = magnitude.split_once('.').map_or((magnitude, None), |(w, f)| (w, Some(f)));
+        if !digits(whole) || fraction.is_some_and(|f| !digits(f)) {
+            return None;
+        }
+        let whole = whole.parse::<u32>().ok()?;
+        let over_full = whole > 100 || (whole == 100 && fraction.is_some_and(|f| f.bytes().any(|b| b != b'0')));
+        let rounded = transform_percentage_units(modifier)?;
+        if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&rounded) {
+            return None;
+        }
+        (rounded as i32, percent.starts_with('-'), over_full)
+    } else {
+        let amount = value::to_i32(val)?;
+        (amount, amount < 0, amount.unsigned_abs() > 100_000)
+    };
+    let valid = match ColorTransform::from_xml(modifier.local(), None)? {
+        Tint(_) | Shade(_) | Alpha(_) => !negative && !over_full,
+        AlphaOff(_) => !over_full,
+        AlphaMod(_) | HueMod(_) => !negative,
+        LumMod(_) | LumOff(_) | SatMod(_) | SatOff(_) | RedMod(_) | GreenMod(_) | BlueMod(_) | HueOff(_) => true,
+        Comp | Inv | Gray => false,
+    };
+    valid.then_some(amount)
 }
 
 /// The first colour child of a container (`solidFill`, `fgClr`, `lnRef`…).
@@ -759,6 +813,15 @@ mod tests {
         let mut para = Paragraph::default();
         push_math_run(&mut para, &crate::part::NoSource, &d);
         assert_eq!(para.runs[0].text, "word");
+    }
+
+    #[test]
+    fn color_transforms_read_percentage_and_integer_units_equally() {
+        let sample = |amount| {
+            let xml = format!(r#"<a:schemeClr xmlns:a="x" val="accent2"><a:lumMod val="{amount}"/></a:schemeClr>"#);
+            color_el(&parse(xml.as_bytes()).unwrap()).unwrap()
+        };
+        assert_eq!(sample("62.5%").mods, sample("62500").mods);
     }
 
     #[test]
