@@ -3305,6 +3305,10 @@ Each is off, or as before, unless the app sets it.
 - `Cx::drop_edit` does this for a component of an app's own: it cancels the running edit, blocks the rest of the wheel
   gesture and reads the binding again.
 
+### craft-docx: a freeform with an open path is filled
+
+- A path without `a:close` is filled when its shape has no outline. It was read as a line, so the shape was not seen.
+
 ### craft-ui: a mixed slider shows no thumb
 
 - A mixed `Slider`, `SliderField`, or `ThumbnailSlider` shows the track without a thumb. The track follows its
