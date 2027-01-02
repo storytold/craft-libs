@@ -188,14 +188,17 @@ fn anim_effect(w: &mut Writer, ids: &mut Ids, e: &Eff, dur: u32, filter: &str, o
     w.close();
 }
 
+/// `attr` going from one value to another. A size of nothing is a number, and those don't add up to
+/// what the shape has.
 fn anim_prop(w: &mut Writer, ids: &mut Ids, e: &Eff, dur: u32, attr: &str, from: &str, to: &str) {
+    let sized = from == "0" || to == "0";
     w.tag("p:anim").attr("calcmode", "lin").attr("valueType", "num").open();
-    cbhvr(w, ids, e, dur, None, &[attr], Some("base"));
+    cbhvr(w, ids, e, dur, None, &[attr], (!sized).then_some("base"));
     w.open("p:tavLst", &[]);
     for (tm, v) in [(0, from), (100_000, to)] {
         w.tag("p:tav").attr("tm", tm).open();
         w.open("p:val", &[]);
-        w.tag("p:strVal").attr("val", v).empty();
+        w.tag(if v == "0" { "p:fltVal" } else { "p:strVal" }).attr("val", v).empty();
         w.close();
         w.close();
     }
@@ -206,10 +209,10 @@ fn anim_prop(w: &mut Writer, ids: &mut Ids, e: &Eff, dur: u32, attr: &str, from:
 fn filter_for(effect: &str, option: &str) -> &'static str {
     match effect {
         "wipe" | "wipeOut" => match option {
-            "t" => "wipe(down)",
-            "l" => "wipe(right)",
-            "r" => "wipe(left)",
-            _ => "wipe(up)",
+            "t" => "wipe(up)",
+            "l" => "wipe(left)",
+            "r" => "wipe(right)",
+            _ => "wipe(down)",
         },
         "split" | "splitOut" => match option {
             "horzOut" => "barn(outHorizontal)",
@@ -340,18 +343,20 @@ fn behaviors(w: &mut Writer, x: &mut Exp, ids: &mut Ids, e: &Eff) {
             match a.effect.as_str() {
                 "disappear" => {}
                 "flyOut" => {
+                    // Leaving starts from what the shape has now, without the `#` of its place on the slide.
                     let (fx, fy) = fly_from(&a.option);
-                    anim_prop(w, ids, e, dur, "ppt_x", "#ppt_x", fx);
-                    anim_prop(w, ids, e, dur, "ppt_y", "#ppt_y", fy);
+                    let (fx, fy) = (fx.replace('#', ""), fy.replace('#', ""));
+                    anim_prop(w, ids, e, dur, "ppt_x", "ppt_x", &fx);
+                    anim_prop(w, ids, e, dur, "ppt_y", "ppt_y", &fy);
                 }
                 "floatOut" | "sinkDown" => {
-                    let to = if a.effect == "sinkDown" || a.option == "d" { "#ppt_y+.1" } else { "#ppt_y-.1" };
-                    anim_prop(w, ids, e, dur, "ppt_y", "#ppt_y", to);
+                    let to = if a.effect == "sinkDown" || a.option == "d" { "ppt_y+.1" } else { "ppt_y-.1" };
+                    anim_prop(w, ids, e, dur, "ppt_y", "ppt_y", to);
                     anim_effect(w, ids, e, dur, "fade", true);
                 }
                 "zoomOut" | "shrinkTurn" | "spinnerOut" | "contract" => {
-                    anim_prop(w, ids, e, dur, "ppt_w", "#ppt_w", "0");
-                    anim_prop(w, ids, e, dur, "ppt_h", "#ppt_h", "0");
+                    anim_prop(w, ids, e, dur, "ppt_w", "ppt_w", "0");
+                    anim_prop(w, ids, e, dur, "ppt_h", "ppt_h", "0");
                     anim_effect(w, ids, e, dur, "fade", true);
                 }
                 other => anim_effect(w, ids, e, dur, filter_for(other, &a.option), true),
@@ -418,6 +423,24 @@ fn behaviors(w: &mut Writer, x: &mut Exp, ids: &mut Ids, e: &Eff) {
                 w.open("p:to", &[]);
                 dml::color(w, &c);
                 w.close();
+                w.close();
+            }
+            // As PowerPoint writes it: the shape half fades and grows a little, and comes back.
+            "pulse" => {
+                let dur = dur.max(MIN_PULSE);
+                w.tag("p:animEffect").attr("transition", "out").attr("filter", "fade").open();
+                w.open("p:cBhvr", &[]);
+                w.tag("p:cTn").attr("id", ids.next()).attr("dur", dur).attr("tmFilter", "0, 0; .2, .5; .8, .5; 1, 0").empty();
+                tgt(w, e.spid, e.paragraph);
+                w.close();
+                w.close();
+                let by = (a.amount.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.05).clamp(0.01, 100.0) * 100_000.0).round() as i64;
+                w.open("p:animScale", &[]);
+                w.open("p:cBhvr", &[]);
+                w.tag("p:cTn").attr("id", ids.next()).attr("dur", dur / 2).attr("autoRev", 1).attr("fill", "hold").empty();
+                tgt(w, e.spid, e.paragraph);
+                w.close();
+                w.tag("p:by").attr("x", by).attr("y", by).empty();
                 w.close();
             }
             _ => {
@@ -517,13 +540,17 @@ fn effect_par(w: &mut Writer, x: &mut Exp, ids: &mut Ids, e: &Eff, first_in_clic
     w.close();
 }
 
+/// A pulse goes and comes back, a millisecond each way at least.
+const MIN_PULSE: u32 = 2;
+
 fn end_time(e: &Eff) -> u32 {
+    let once = if e.a.effect == "pulse" { e.a.duration_ms.max(MIN_PULSE) } else { e.a.duration_ms };
     let rep = match e.a.repeat {
         0 | 1 => 1,
         u32::MAX => 1,
         n => n.min(100),
     };
-    e.a.delay_ms.saturating_add(e.a.duration_ms.saturating_mul(rep)).min(3_600_000)
+    e.a.delay_ms.saturating_add(once.saturating_mul(rep)).min(3_600_000)
 }
 
 /// click groups → after-groups → effects
