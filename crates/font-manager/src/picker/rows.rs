@@ -32,7 +32,8 @@ use craft_ui::runtime::pointer;
 
 use super::banner::FontPreviewBanner;
 use super::rank::{
-    FamilyInfos, Language, Listing, RankedRows, active, closed_list, emoji_family, host_rows, sample_choice, shown_name, style_faces, ui_list,
+    FamilyInfos, Language, Listing, NameLanguage, RankedRows, active, closed_list, emoji_family, host_rows, sample_choice, shown_name, style_faces,
+    ui_list,
 };
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
@@ -1232,7 +1233,7 @@ fn banner_shown_name(slots: &[Slot], infos: &FamilyInfos, family: &str, language
     });
     row.or_else(|| {
         let english = settings.is_some_and(|s| s.names_in_english);
-        infos.families.get(family).map(|info| shown_name(info, family, language, english))
+        infos.families.get(family).map(|info| shown_name(info, family, &NameLanguage::new(language), english))
     })
     .unwrap_or_else(|| family.to_owned())
 }
