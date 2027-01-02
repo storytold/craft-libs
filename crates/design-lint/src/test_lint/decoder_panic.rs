@@ -7,7 +7,7 @@ use std::rc::Rc;
 use syn::visit::{self, Visit};
 use syn::{
     Block, Expr, ExprAssign, ExprCall, ExprClosure, ExprForLoop, ExprIf, ExprLet, ExprMatch, ExprMethodCall, ExprPath, ExprWhile, FnArg, Ident, Item,
-    Local, Macro, Pat, Stmt,
+    Local, Macro, Pat, Stmt, Type,
 };
 
 use super::shipped::{Imports, bare, bodies, bound_names, full_path, imported_in};
@@ -193,12 +193,26 @@ impl<'ast> Visit<'ast> for Calls {
     }
 
     fn visit_expr_assign(&mut self, e: &'ast ExprAssign) {
-        visit::visit_expr_assign(self, e);
-        if let Expr::Path(target) = bare(&e.left)
-            && let Some(local) = self.local(&target.path)
-            && self.names_decoder(|names| names.visit_expr(&e.right))
-        {
-            self.locals[local].decoder = true;
+        let target = match bare(&e.left) {
+            Expr::Path(target) if target.qself.is_none() => self.local(&target.path),
+            _ => None,
+        };
+        let Some(target) = target else {
+            visit::visit_expr_assign(self, e);
+            return;
+        };
+        let outer = std::mem::take(&mut self.findings);
+        self.before_guard(|calls| calls.visit_expr(&e.right));
+        let mut found = std::mem::replace(&mut self.findings, outer);
+        let decoder = self.names_decoder(|names| names.visit_expr(&e.right));
+        let closure = self.is_closure(&e.right);
+        let held = &mut self.locals[target];
+        held.decoder |= decoder;
+        // As in a `let`, how the code uses a closure tells whether a panic in it is caught.
+        if closure {
+            held.closure.append(&mut found);
+        } else {
+            self.findings.append(&mut found);
         }
     }
 
@@ -239,7 +253,9 @@ impl<'ast> Visit<'ast> for Calls {
 
     // Code also passes a function on as a value.
     fn visit_expr_path(&mut self, e: &'ast ExprPath) {
-        if let Some(local) = self.local(&e.path) {
+        if e.qself.is_none()
+            && let Some(local) = self.local(&e.path)
+        {
             let held = &mut self.locals[local];
             if self.place == Place::Open {
                 held.open = true;
@@ -248,10 +264,18 @@ impl<'ast> Visit<'ast> for Calls {
             }
             return;
         }
-        let path = full_path(&e.path, &self.imports);
-        if let (Some((owner, function)), Some(name)) = (path.rsplit_once("::"), e.path.segments.last())
-            && is_decoder(owner)
-            && (reads_samples(function) || ["hayro_jpeg2000::Image::new", "hayro_jpeg2000::Image::from_codestream"].contains(&path.as_str()))
+        let owner = match e.qself.as_ref().map(|qualified| &*qualified.ty) {
+            // The type in `<JpegDecoder<_>>::decode`.
+            Some(Type::Path(owner)) => full_path(&owner.path, &self.imports),
+            Some(_) => return,
+            None => match full_path(&e.path, &self.imports).rsplit_once("::") {
+                Some((owner, _)) => owner.to_owned(),
+                None => return,
+            },
+        };
+        if let Some(name) = e.path.segments.last()
+            && is_decoder(&owner)
+            && (reads_samples(&name.ident.to_string()) || (owner == JPEG_2000 && (name.ident == "new" || name.ident == "from_codestream")))
         {
             self.report(&name.ident);
         }
@@ -324,9 +348,12 @@ impl<'ast> Visit<'ast> for Names<'_> {
     }
 }
 
+/// The type of a JPEG 2000 image, which can panic when it is made too.
+const JPEG_2000: &str = "hayro_jpeg2000::Image";
+
 /// Whether `path` is the type of a decoder that panics on some files.
 fn is_decoder(path: &str) -> bool {
-    path == "hayro_jpeg2000::Image" || (path.starts_with("zune_jpeg::") && path.ends_with("::JpegDecoder"))
+    path == JPEG_2000 || (path.starts_with("zune_jpeg::") && path.ends_with("::JpegDecoder"))
 }
 
 /// Whether the function of a decoder with this name reads more than the headers.
