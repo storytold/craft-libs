@@ -1910,6 +1910,11 @@ Each is off, or as before, unless the app sets it.
 - For a subpath with anchors, `usize::MAX` no longer panics with overflow checks. `smooth_anchor` returns `false`,
   and `segment` and `segment_is_line` wrap the index around the anchor count.
 
+### craft-ui-contract: a tooltip with more than one line has space above and below its text
+
+- The card of a plain text tooltip keeps the space of a one-line card above and below its text, however many lines it
+  has. A second line used to take that space up. A one-line card is as high as before.
+
 ### craft-keymap, craft-menu: an open Keyboard Shortcuts dialog follows a replaced keymap
 
 - When an app replaces the keymap while the dialog is open, the table shows the new names, menu paths and icons of
