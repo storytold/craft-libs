@@ -1,9 +1,11 @@
 //! The find bar: Acrobat's Cmd+F bar over a document.
 
-use craft_behavior::IconId;
+use craft_behavior::{IconId, Proposal};
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{Bind, BodyCx, Commands as _, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
-use craft_ui::display::Text;
+use craft_ui::contract::{
+    Bind, BodyCx, Commands as _, Entry, LeastWidth, Outcome as _, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, clicked,
+};
+use craft_ui::display::{Elide, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::Menu;
 use craft_ui::runtime::access::PopupKind;
@@ -200,10 +202,18 @@ impl<'a> FindBar<'a> {
                 if edit.submitted {
                     step = Some(edit.submit_mods.shift);
                 }
-                let text = count_text(&words, &units, query.trim().is_empty(), matches, progress);
-                if !text.is_empty() {
-                    Text::new(text).show(ui);
-                }
+                // The count can change after the pointer reaches an arrow and before the press.
+                // Reserve one line for two grouped four-digit numbers in the user's language,
+                // even before the first keystroke. Only the actual count belongs in the accessibility tree.
+                let digits = units.number(8_888.0, 0..=0);
+                let sample = words.count.fill(&[("c", &digits), ("n", &digits), ("more", "+")]);
+                let width = Text::new(sample).measure_in(ui, Proposal::Ideal).x.ceil() as u16;
+                Row::new().sizing(Sizing::RoleWidth(LeastWidth::Points(width))).show(ui, |ui, _| {
+                    let text = count_text(&words, &units, query.trim().is_empty(), matches, progress);
+                    if !text.is_empty() {
+                        Text::new(text).elide(Elide::End).show(ui);
+                    }
+                });
                 // A press fires the command, which the take below the row turns into a step.
                 IconButton::command(IconId::new("chevron_up"), FindStep::Previous).show(ui);
                 IconButton::command(IconId::new("chevron_down"), FindStep::Next).show(ui);
