@@ -2,7 +2,7 @@
 
 use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
-use craft_theme::{AppSizes, SizeValue};
+use craft_theme::{AppSizes, ColorToken, ModeChoice, Rgba, SizeValue};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, BodyCx, MemoView, Props as _, Role, Show as _, ShowContainer as _, Tracked};
 use craft_ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, DragUnit, GroupAt, GroupDrag, GroupGrip, PanelKey, PanelSpec, PanelSpecs};
@@ -234,6 +234,25 @@ fn a_rail_docked_above_or_below_the_canvas_is_a_row_as_tall_as_its_tools() {
             assert_eq!(unit, Some(DragUnit::Group(RAIL)), "{direction:?}, above {above}: the start of the row drags the rail");
         }
     }
+}
+
+/// The whole row of a flat rail, its grip too, has the tool bar's colour when a theme gives that one of its own.
+#[trial]
+fn a_flat_rails_row_has_the_tool_bars_colour_under_its_grip() {
+    let (chrome, tool_bar) = (egui::Color32::from_rgb(0x30, 0x34, 0x3c), egui::Color32::from_rgb(0x16, 0x2a, 0x66));
+    let base = craft_theme::builtins().iter().find(|theme| theme.id.as_str() == craft_theme::SUITE_DEFAULT);
+    let mut theme = base.expect("the suite's default theme").clone();
+    let set = [(ColorToken::SurfaceChrome, chrome), (ColorToken::SurfaceToolBar, tool_bar)];
+    theme.pins.dark.colors.extend(set.map(|(token, color)| (token, Rgba(color.to_array()))));
+    let (mut fixture, _, canvas) = area(rail_over_canvas(), (5, Hosted::InTree), Direction::Ltr, None);
+    fixture.root(RootEnv::new().library_theme(Arc::new(theme)).mode(ModeChoice::Dark)).settle();
+    let sizes = DockSizes::of(fixture.ctx());
+    let grip = Rect::from_min_max(Pos2::ZERO, Pos2::new(sizes.grip, canvas.get().top() - sizes.gap)).shrink(1.0);
+    let fill = fixture.frame_shapes().into_iter().rev().find_map(|shape| match shape {
+        egui::Shape::Rect(part) if part.fill.a() == u8::MAX && part.rect.contains_rect(grip) => Some(part.fill),
+        _ => None,
+    });
+    assert_eq!(fill, Some(tool_bar), "the grip at {grip:?}");
 }
 
 /// A docked row too narrow for its tools gets as tall as the rows they take, so all of them show.
