@@ -85,7 +85,7 @@ struct Held {
     lead: Option<usize>,
     /// The palette asks for the clipboard in the next frame.
     paste_asked: bool,
-    /// The palette no longer shows its control.
+    /// The palette is empty, without its control.
     gone: bool,
 }
 

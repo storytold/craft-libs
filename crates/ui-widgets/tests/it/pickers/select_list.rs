@@ -651,14 +651,14 @@ fn letters_typed_as_a_searchable_list_opens_are_in_its_search_field() {
     }
 }
 
-/// A paste in the frame of the key that opens a searchable list is in its search field, once, also where the platform sends
-/// the press of the chord before the clipboard event, as the web does.
+/// A paste in the frame of the key that opens a searchable list, or in the next frame, is in its search field, once, also
+/// where the platform sends the press of the chord before the clipboard event, as the web does.
 #[trial]
 fn a_paste_as_a_searchable_list_opens_is_in_its_search_field() {
     use std::cell::RefCell;
     for (opener, mods) in [(Key::Enter, Modifiers::NONE), (Key::F4, Modifiers::NONE), (Key::ArrowDown, Modifiers::ALT)] {
-        for pressed in [false, true] {
-            let case = format!("{opener:?}, with the press of the chord: {pressed}");
+        for (together, pressed) in [(true, false), (true, true), (false, false), (false, true)] {
+            let case = format!("{opener:?}, together: {together}, with the press of the chord: {pressed}");
             let value = Rc::new(RefCell::new(1u8));
             let held = value.clone();
             let mut fixture = Fixture::new(move |ui| {
@@ -667,7 +667,16 @@ fn a_paste_as_a_searchable_list_opens_is_in_its_search_field() {
             });
             fixture.os(Os::Windows).settle();
             fixture.key(Key::Tab, Modifiers::NONE).settle();
-            let mut events = vec![key_press(opener, mods), key_release(opener, mods), Event::ModifiersChanged(Modifiers::COMMAND)];
+            let mut events = vec![key_press(opener, mods), key_release(opener, mods)];
+            if !together {
+                // One pass in this frame: the focus request of the search field is still pending as the next frame begins.
+                let max_passes = fixture.ctx().options(|options| options.max_passes);
+                fixture.ctx().options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+                events.push(Event::ModifiersChanged(Modifiers::NONE));
+                fixture.frame(std::mem::take(&mut events));
+                fixture.ctx().options_mut(|options| options.max_passes = max_passes);
+            }
+            events.push(Event::ModifiersChanged(Modifiers::COMMAND));
             events.extend(pressed.then(|| key_press(Key::V, Modifiers::COMMAND)));
             events.push(Event::Paste("cat".into()));
             events.extend(pressed.then(|| key_release(Key::V, Modifiers::COMMAND)));

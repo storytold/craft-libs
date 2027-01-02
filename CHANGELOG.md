@@ -26,9 +26,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-contract: a paste right behind the key that opens a list is in its search field
 
-- A paste, copy or cut that arrives in the same frame as the key that opens a searchable list acts in the search field of
-  that list, also where the list opens in a window of its own. Before, a paste ran the Paste command of the app. A chord
-  with Shift, such as Ctrl+Shift+V, still runs the command the app binds to it, once.
+- A paste, copy or cut that arrives in the same frame as the key that opens a searchable list, or before the search field
+  has the focus, acts in the search field of that list, also where the list opens in a window of its own. Before, a paste
+  ran the Paste command of the app. A chord with Shift, such as Ctrl+Shift+V, still runs the command the app binds to it,
+  once.
 - The answer to `request_paste_at` goes to the command that asked for it, also when it arrives behind such a key.
 
 ### craft-ui-contract, craft-ui-canvas, craft-ui-widgets: every key and letter of a slow frame counts

@@ -796,11 +796,14 @@ impl Strip<'_> {
         self.opens_with(batch, |chord| !types_text(chord))
     }
 
-    /// Whether `batch` has a key behind which a clipboard event, and the press of its chord that the web sends before it,
-    /// waits: one that can open a list (`opens_list`). A clipboard chord that the control claims is none, so the event
-    /// behind its press stays in the pass of the press.
-    fn clip_follows_opening(&self, batch: &Batch) -> bool {
+    /// Whether a clipboard event, or the press of its chord that the web sends before it, waits for the next pass: behind a
+    /// key that can open a list (`opens_list`), or while a request still has to move the focus (`request_moves_in`). A
+    /// clipboard chord that the control claims is no opening key, so the event behind its press stays in the pass of the
+    /// press. An edit that the focused component takes (`listed`) is routed by the focus after the begin hook, so it does
+    /// not wait for the request.
+    fn clip_waits(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, listed: bool) -> bool {
         self.opens_with(batch, |chord| !types_text(chord) && !is_clip_press(chord.key, chord.mods))
+            || (!listed && focus::request_moves_in(ctx, viewport))
     }
 
     /// Whether `batch` has a press that can open a list from the focused control, or a chord the control claims for which
@@ -853,9 +856,10 @@ impl Strip<'_> {
     /// in that order.
     /// Text and a key that types text wait for a key before them that can open a list (`opens_list`,
     /// `text_follows_opening`), and for an edit before them that ends a composition (`edited_beside_marked`). A clipboard
-    /// event and the press of a clipboard chord wait for an opening key too (`clip_follows_opening`). Nudges with the same
-    /// modifiers do not wait for one another. The auto-repeats of a held key do not wait for one another either: they
-    /// run in one pass, so the key does not go on after its release when frames are slow.
+    /// event and the press of a clipboard chord wait for an opening key and for a focus request too (`clip_waits`), except
+    /// for the answer to a paste that the app asked for. Nudges with the same modifiers do not wait for one another. The
+    /// auto-repeats of a held key do not wait for one another either: they run in one pass, so the key does not go on after
+    /// its release when frames are slow.
     /// `down` are the keys held before `event`.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, (event, alt_gr): (&KeyEvent, bool), down: &[Key]) -> bool {
         let typed = !batch.texts.is_empty()
@@ -890,7 +894,8 @@ impl Strip<'_> {
                 // before it moves, as does a request made between passes, which the next pass's begin hook applies. The
                 // press as reported decides, not its reading by the focus before the move.
                 let after_move = alt_gr && !(batch.tabs.is_empty() && batch.nav.panes.is_empty() && !focus::request_pending_in(ctx, viewport));
-                let held = match self.use_of(*key, input) {
+                let press_use = self.use_of(*key, input);
+                let held = match press_use {
                     PressUse::Tab | PressUse::Pane(_) => typed || edited || selected,
                     PressUse::Press if self.is_nudge(*key, input.mods) => self.nudge_waits(batch, input.mods),
                     PressUse::Press => {
@@ -908,7 +913,7 @@ impl Strip<'_> {
                     PressUse::Claimed { .. } | PressUse::CanvasSpace | PressUse::Edit(..) | PressUse::Escape => nudged(),
                     _ => false,
                 };
-                let clip = is_clip_press(*key, input.mods) && self.clip_follows_opening(batch);
+                let clip = is_clip_press(*key, input.mods) && self.clip_waits(ctx, viewport, batch, matches!(press_use, PressUse::Edit(..)));
                 after_move || held || clip || waits_for_access() || waits_for_leave()
             }
             KeyEvent::Text(text) => {
@@ -920,9 +925,10 @@ impl Strip<'_> {
                     || waits_for_leave()
             }
             KeyEvent::Clip { command, pasted, .. } => {
-                // The answer to a paste the app asked for goes to the command that asked, also behind an opening key.
+                // The answer to a paste the app asked for goes to the command that asked, also behind an opening key and
+                // while a request still has to move the focus.
                 let answers = self.paste_requested && *command == EditCommand::Paste && pasted.is_some();
-                nudged() || (!answers && self.clip_follows_opening(batch)) || waits_for_access() || waits_for_leave()
+                nudged() || (!answers && self.clip_waits(ctx, viewport, batch, (self.edits)(*command))) || waits_for_access() || waits_for_leave()
             }
             KeyEvent::Access(request) => {
                 (typed && (request.edits_text() || request.selects_text() || matches!(request.kind(), raw_input::ActionKind::Focus)))
