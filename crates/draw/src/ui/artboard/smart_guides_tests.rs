@@ -338,3 +338,36 @@ fn a_shift_locked_vertical_move_is_not_pulled_by_a_guide_only_the_locked_axis_wo
     let by = lock.moved(false, rect, Vec2::new(0.0, 10.0), true, &snap);
     assert_eq!(by, Vec2::new(0.0, 10.0), "the box never reaches the guide, so it does not snap");
 }
+
+/// A Shift corner resize of an artboard snaps x where the proportionally scaled corner lands, and lets a guide go that
+/// does not reach it.
+#[trial]
+fn a_shift_corner_resize_of_an_artboard_judges_a_guide_where_the_corner_lands() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let room = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0));
+    let view = CanvasView::new(room, Point::ORIGIN, 1.0);
+    let dragged = Point::new(112.1, 52.4);
+    let pos = view.to_screen(dragged);
+    let resized_with = |extent: (f64, f64)| {
+        let mut targets = SnapTargets::new();
+        targets.add(SnapTarget::new(Axis::Y, 110.0, SnapKind::Guide).pulls_within(extent));
+        super::overlay::resize_to(&view, rect, [1, 1], pos, craft_keymap::Mods::SHIFT, &over(&targets))
+    };
+    // Without snapping the corner lands at (112, 56); snapped to x 110 it lands at (110, 55).
+    assert_eq!(resized_with((52.2, 60.0)).width(), 110.0, "the guide reaches the snapped corner");
+    assert_eq!(resized_with((51.0, 54.0)).width(), 112.0, "the guide stops short of the snapped corner");
+}
+
+/// A corner resize that flips past the opposite edge still judges a limited guide where the dragged corner lands.
+#[trial]
+fn a_flipped_corner_resize_tracks_the_dragged_corner() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+    let room = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0));
+    let view = CanvasView::new(room, Point::ORIGIN, 1.0);
+    let pos = view.to_screen(Point::new(-12.0, -12.0));
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, -10.0, SnapKind::Guide).pulls_within((-20.0, -5.0)));
+    let rect = super::overlay::resize_to(&view, rect, [1, 1], pos, craft_keymap::Mods::NONE, &over(&targets));
+    assert_eq!(rect.x0, -10.0, "the dragged left edge meets the guide");
+    assert_eq!(rect.x1, 0.0);
+}

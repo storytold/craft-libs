@@ -162,6 +162,47 @@ fn of_two_limited_guides_that_exclude_each_other_the_nearer_holds() {
     assert!(lines.iter().all(|l| l.along == Axis::Y) && !lines.is_empty(), "{lines:?}");
 }
 
+/// A box whose chosen guide lets go after the other axis's snap tries its next guide in reach.
+#[test]
+fn a_box_whose_guide_lets_go_snaps_to_the_next_guide_in_reach() {
+    let mut targets = SnapTargets::new();
+    targets.add(guide(Axis::Y, 100.0).pulls_within((0.0, 10.0)));
+    targets.add(guide(Axis::Y, 101.0));
+    targets.add(guide(Axis::X, 11.0));
+    // The left edge is 0.5 from the limited guide and 1.5 from the unlimited one. The top snaps from 8 to 11,
+    // moving the box past the end of the limited guide's extent.
+    let (offset, lines) = targets.snap_rect(Rect::new(99.5, 8.0, 139.5, 40.0), 4.0);
+    assert_eq!(offset, Vec2::new(1.5, 3.0));
+    assert!(lines.iter().any(|l| l.along == Axis::Y && l.position == 101.0), "{lines:?}");
+    assert!(lines.iter().any(|l| l.along == Axis::X && l.position == 11.0), "{lines:?}");
+}
+
+/// A point settles through the same rule as [`snap_both`], including the issue's crossing of limited guides.
+#[test]
+fn a_point_and_snap_both_settle_through_the_same_rule() {
+    let mut targets = SnapTargets::new();
+    targets.add(guide(Axis::Y, 100.0).pulls_within((0.0, 100.0)));
+    targets.add(guide(Axis::X, 102.0).pulls_within((0.0, 100.0)));
+    targets.add(guide(Axis::X, 98.0).pulls_within((101.0, 200.0)));
+    let from = Point::new(102.0, 99.0);
+    let (at, lines) = targets.snap_point(from, 4.0);
+    assert_eq!(at, Point::new(100.0, 99.0));
+    assert!(lines.iter().all(|l| l.along == Axis::Y) && !lines.is_empty(), "{lines:?}");
+    let nearest =
+        |along: Axis, value: f64, across: f64| targets.nearest_at(along, value, (across, across), 4.0, SnapKinds::ALL).map_or(value, |t| t.position);
+    let settled = snap_both(
+        from.y,
+        |y| nearest(Axis::Y, from.x, y),
+        |x| nearest(Axis::X, from.y, x),
+        |y| {
+            targets
+                .nearest_at(Axis::Y, 100.0, (from.y, from.y), 4.0, SnapKinds::ALL)
+                .is_some_and(|_| targets.nearest_at(Axis::Y, 100.0, (y, y), 0.0, SnapKinds::ALL).is_some())
+        },
+    );
+    assert_eq!(at, settled, "point snapping and snap_both agree");
+}
+
 /// The same for a point: x snaps first, and a y that lands beside the x guide's extent holds alone, unless it is only
 /// reached from the snapped x.
 #[test]

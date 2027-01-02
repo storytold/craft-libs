@@ -353,8 +353,9 @@ fn pulls_at(target: &SnapTarget, (lo, hi): (f64, f64)) -> bool {
 /// `raw_y`, then y from the snapped x, so a point near where two limited targets cross lands on the crossing.
 ///
 /// Both hold where the point lands: where the x target does not pull at the snapped y
-/// ([`pull_extent`](SnapTarget::pull_extent)), x is looked up again at that y. The two hold where y is still the same
-/// from there; else x alone snaps.
+/// ([`pull_extent`](SnapTarget::pull_extent)), x is looked up again at that y. The two hold there where y is still the
+/// same from that x; else only x snaps, at `raw_y`, and y stays raw. [`SnapTargets::snap_point_of`] settles points by
+/// this same rule.
 ///
 /// Public: craft-ui-canvas's `Snap::apply_point` and craft-draw's slice and artboard drags settle through it.
 pub fn snap_both(raw_y: f64, x_at: impl Fn(f64) -> f64, y_at: impl Fn(f64) -> f64, x_holds: impl Fn(f64) -> bool) -> Point {
@@ -682,25 +683,30 @@ impl SnapTargets {
 
     /// [`snap_point`](Self::snap_point) to the targets of a kind in `kinds` only (a Distort corner snaps to guides
     /// only); a target with a [`pull_extent`](SnapTarget::pull_extent) holds only where the point lands within it.
+    /// A point settles on both axes by the rule of [`snap_both`]: x from the raw y, then y from that x; if the x target
+    /// does not pull at the snapped y, x is looked up again at that y, and both hold there where y is still the same,
+    /// else only x snaps and y stays raw.
     ///
     /// Public: craft-ui-canvas's `Snap::point` filters through it.
     pub fn snap_point_of(&self, point: Point, tolerance: f64, kinds: SnapKinds) -> (Point, Vec<SnapLine>) {
-        let y_from = |x: f64| self.nearest_within(Axis::X, point.y, Some((x, x)), tolerance, kinds);
-        let mut x = self.nearest_within(Axis::Y, point.x, Some((point.y, point.y)), tolerance, kinds);
-        let mut y = y_from(x.map_or(point.x, |t| t.position));
-        if let (Some(across), Some(down)) = (x, y)
-            && !pulls_at(&across, (down.position, down.position))
-        {
-            // The snapped y lies beside the x target's extent, so only one of the two holds: y, unless it is only
-            // reached from the snapped x.
-            y = y_from(point.x);
-            if y.is_some() {
-                x = None;
-            }
-        }
+        let x_at = |y: f64| self.nearest_within(Axis::Y, point.x, Some((y, y)), tolerance, kinds);
+        let y_at = |x: f64| self.nearest_within(Axis::X, point.y, Some((x, x)), tolerance, kinds);
+        let x0 = x_at(point.y);
+        let x = x0.map_or(point.x, |t| t.position);
+        let y0 = y_at(x);
+        let y = y0.map_or(point.y, |t| t.position);
+        let x_holds = x0.is_none_or(|t| self.nearest_at(Axis::Y, t.position, (y, y), 0.0, kinds).is_some());
+        let (x, y) = if x_holds {
+            (x0, y0)
+        } else {
+            let next_x = x_at(y);
+            let settled = next_x.map_or(point.x, |t| t.position);
+            let next_y = y_at(settled);
+            if next_y.map_or(point.y, |t| t.position) == y { (next_x, next_y) } else { (x0, None) }
+        };
         let out = Point::new(x.map_or(point.x, |t| t.position), y.map_or(point.y, |t| t.position));
         let mut lines = Vec::new();
-        lines.extend(x.map(|t| line(&t, point.y, point.y)));
+        lines.extend(x.map(|t| line(&t, out.y, out.y)));
         lines.extend(y.map(|t| line(&t, out.x, out.x)));
         (out, lines)
     }
@@ -765,33 +771,52 @@ impl SnapTargets {
             let all = [(SnapAnchor::LowEdge, lo), (SnapAnchor::HighEdge, hi), (SnapAnchor::Center, (lo + hi) / 2.0)];
             if centres { all.to_vec() } else { all[..2].to_vec() }
         };
-        // Per axis: the nearest edge or centre target's offset.
-        let mut picks: Vec<(Axis, Option<f64>, Option<f64>)> = Vec::new();
+        // Per axis: every edge or centre target in reach, nearest first, and the one picked.
+        #[derive(Clone)]
+        struct Pick {
+            along: Axis,
+            candidates: Vec<f64>,
+            choice: Option<usize>,
+            gap: Option<f64>,
+        }
+        impl Pick {
+            fn offset(&self) -> Option<f64> {
+                self.gap.or_else(|| self.choice.map(|i| self.candidates[i]))
+            }
+        }
+        let mut picks: Vec<Pick> = Vec::new();
         for &along in alongs {
             let (_, _, other) = across(along);
-            let mut best: Option<f64> = None;
-            for (anchor, at) in anchors_of(along) {
-                let catches = |t: &SnapTarget| t.takes(anchor) && reaches(t, Some(other), self.past_spans);
-                if let Some(t) = self.nearest_where(along, at, tolerance, kinds, catches) {
-                    let d = t.position - at;
-                    if best.is_none_or(|b| d.abs() < b.abs() - TIE) {
-                        best = Some(d);
+            let mut found: Vec<(f64, usize, bool, usize)> = Vec::new();
+            for (anchor_index, &(anchor, at)) in anchors_of(along).iter().enumerate() {
+                for (target_index, t) in self.targets.iter().enumerate() {
+                    if t.along != along || !kinds.contains(t.kind) || !t.takes(anchor) || !reaches(t, Some(other), self.past_spans) {
+                        continue;
                     }
+                    let d = t.position - at;
+                    if d.abs() > tolerance {
+                        continue;
+                    }
+                    found.push((d, anchor_index, t.kind != SnapKind::Guide, target_index));
                 }
             }
-            picks.push((along, best, None));
+            found.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)).then_with(|| a.3.cmp(&b.3)));
+            found.dedup_by(|a, b| (a.0 - b.0).abs() <= TIE);
+            let candidates: Vec<f64> = found.into_iter().map(|(d, ..)| d).collect();
+            let choice = (!candidates.is_empty()).then_some(0);
+            picks.push(Pick { along, candidates, choice, gap: None });
         }
         // Then an equal-gap offset where that pulls nearer: equal spacing pulls a little further than an edge, and an
         // edge or centre as near or nearer wins. Its neighbours are looked up where the box is and where the other
         // axis's snap moves it, which can bring the box level with a run.
         if self.equal_gap_pull && kinds.contains(SnapKind::LayerEdge) {
             let reach = tolerance * EQUAL_GAP_PX / SNAP_PX;
-            let plain: Vec<(Axis, Option<f64>)> = picks.iter().map(|&(along, best, _)| (along, best)).collect();
+            let plain: Vec<(Axis, Option<f64>)> = picks.iter().map(|pick| (pick.along, pick.offset())).collect();
             for pick in &mut picks {
-                let gap_axis = across_axis(pick.0);
+                let gap_axis = across_axis(pick.along);
                 let mut shift = Vec2::ZERO;
                 for &(along, best) in &plain {
-                    if along != pick.0
+                    if along != pick.along
                         && let Some(d) = best
                     {
                         match along {
@@ -805,19 +830,20 @@ impl SnapTargets {
                 if shift != Vec2::ZERO {
                     offsets.extend(self.equal_gap_offsets(&(rect + shift), gap_axis));
                 }
+                let best = pick.offset();
                 for d in offsets {
-                    if d.abs() <= reach && gap.or(pick.1).is_none_or(|b| d.abs() < b.abs() - TIE) {
+                    if d.abs() <= reach && gap.or(best).is_none_or(|b| d.abs() < b.abs() - TIE) {
                         gap = Some(d);
                     }
                 }
-                pick.2 = gap;
+                pick.gap = gap;
             }
         }
-        let delta_of = |picks: &[(Axis, Option<f64>, Option<f64>)]| {
+        let delta_of = |picks: &[Pick]| {
             let mut delta = Vec2::ZERO;
-            for &(along, best, gap) in picks {
-                let d = gap.or(best).unwrap_or(0.0);
-                match along {
+            for pick in picks {
+                let Some(d) = pick.offset() else { continue };
+                match pick.along {
                     Axis::Y => delta.x = d,
                     Axis::X => delta.y = d,
                 }
@@ -841,44 +867,53 @@ impl SnapTargets {
         // A snap counts only where the box lands with both axes snapped: the other axis's snap can move it off an equal
         // gap's run or past the extent a target pulls in. A gap that no longer holds falls back to the edge or centre
         // snap, and those dropped so far are judged again without it. Of edge and centre snaps that no longer hold, the
-        // farther goes first, as its going can bring the other back. Every pass but the last drops a gap, at most one
-        // per axis, or a snap, so this ends.
+        // farther goes first, as its going can bring the other back; the axis then tries its next target in reach, and
+        // only if none holds is it left unsnapped. Every pass but the last advances a snap or drops a gap, so this ends.
         let first = picks.clone();
         loop {
             let landed = rect + delta_of(&picks);
             let mut changed = false;
             for pick in &mut picks {
-                if pick.2.is_some() && !self.makes_equal_gaps(landed, across_axis(pick.0)) {
-                    pick.2 = None;
+                if pick.gap.is_some() && !self.makes_equal_gaps(landed, across_axis(pick.along)) {
+                    pick.gap = None;
                     changed = true;
                 }
             }
             if changed {
                 for (pick, was) in picks.iter_mut().zip(&first) {
-                    pick.1 = was.1;
+                    pick.choice = was.choice;
                 }
             } else {
                 let lost = picks
-                    .iter_mut()
-                    .filter(|p| p.2.is_none() && p.1.is_some_and(|d| !holds(p.0, d, landed)))
-                    .max_by(|a, b| a.1.map(f64::abs).partial_cmp(&b.1.map(f64::abs)).unwrap_or(std::cmp::Ordering::Equal));
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, pick)| pick.gap.is_none() && pick.choice.is_some_and(|i| !holds(pick.along, pick.candidates[i], landed)))
+                    .max_by(|(_, a), (_, b)| {
+                        let abs = |pick: &Pick| pick.choice.map_or(0.0, |i| pick.candidates[i].abs());
+                        abs(a).total_cmp(&abs(b))
+                    })
+                    .map(|(index, _)| index);
                 match lost {
-                    Some(pick) => pick.1 = None,
+                    Some(index) => {
+                        let pick = &mut picks[index];
+                        let next = pick.choice.unwrap() + 1;
+                        pick.choice = (next < pick.candidates.len()).then_some(next);
+                    }
                     None => break,
                 }
             }
         }
         // The other way round: a gap that the other axis's snap moved the box off comes back where that snap was then
         // dropped, if everything holds with it.
-        if picks.iter().zip(&first).any(|(pick, was)| pick.1.is_none() && was.1.is_some()) {
+        if picks.iter().zip(&first).any(|(pick, was)| pick.choice.is_none() && was.choice.is_some()) {
             for (i, was) in first.iter().enumerate() {
                 let mut again = picks.clone();
-                let Some(pick) = again.get_mut(i).filter(|pick| pick.2.is_none() && was.2.is_some()) else { continue };
-                pick.2 = was.2;
+                let Some(pick) = again.get_mut(i).filter(|pick| pick.gap.is_none() && was.gap.is_some()) else { continue };
+                pick.gap = was.gap;
                 let landed = rect + delta_of(&again);
-                let stands = again.iter().all(|&(along, best, gap)| match gap {
-                    Some(_) => self.makes_equal_gaps(landed, across_axis(along)),
-                    None => best.is_none_or(|d| holds(along, d, landed)),
+                let stands = again.iter().all(|pick| match pick.gap {
+                    Some(_) => self.makes_equal_gaps(landed, across_axis(pick.along)),
+                    None => pick.offset().is_none_or(|d| holds(pick.along, d, landed)),
                 });
                 if stands {
                     picks = again;
@@ -890,8 +925,9 @@ impl SnapTargets {
         let mut lines = Vec::new();
         // The centre guides, drawn once both axes have snapped: their end is the box's centre where it lands.
         let mut centre_hits = Vec::new();
-        for &(along, best, gap) in &picks {
-            let Some(d) = gap.or(best) else { continue };
+        for pick in &picks {
+            let Some(d) = pick.offset() else { continue };
+            let along = pick.along;
             let (_, _, other) = across(along);
             for (anchor, at) in anchors_of(along) {
                 let moved = at + d;
