@@ -370,7 +370,8 @@ pub(super) fn raster_preset_card(preset: &DocumentPreset, cx: &CardCx<'_, Docume
     let preset = cx.orientation.map_or_else(|| preset.clone(), |orientation| preset.turned(orientation));
     let mut settings = preset.options(cx.setup.print_ppi, cx.setup.screen_ppi);
     settings.resolution_unit = if preset.is_print() { cx.setup.print_resolution_unit } else { cx.setup.screen_resolution_unit };
-    if preset.in_inches() && !matches!(cx.values.unit, UnitKind::Pixels | UnitKind::Percent) {
+    let paper_default = cx.values.unit == UnitKind::Millimetres && cx.values.paper.is_some();
+    if preset.in_inches() && !paper_default && !matches!(cx.values.unit, UnitKind::Pixels | UnitKind::Percent | UnitKind::Inches) {
         settings.unit = cx.values.unit;
     }
     DocumentCard::new(
