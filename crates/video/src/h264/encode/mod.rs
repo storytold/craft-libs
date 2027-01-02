@@ -171,6 +171,9 @@ pub struct EncoderConfig {
     pub aq_strength: f32,
     /// Sample aspect ratio (1:1 by default).
     pub sar: (u16, u16),
+    /// The VUI `video_format` (ITU-T H.264 Table E-2): 0 component, 1 PAL, 2 NTSC, 3 SECAM,
+    /// 4 MAC, 5 unspecified. `None` (the default) writes 5.
+    pub video_format: Option<u8>,
     /// Insert IDR frames at detected scene cuts.
     pub scenecut: bool,
     /// Number of slices per picture (0 = derived from `threads`).
@@ -214,6 +217,7 @@ impl EncoderConfig {
             format: PacketFormat::AnnexB,
             aq_strength: 0.6,
             sar: (1, 1),
+            video_format: None,
             scenecut: true,
             slices: 0,
             mastering_display: None,
@@ -251,6 +255,9 @@ impl EncoderConfig {
         }
         if self.bframes > 3 {
             return Err(Error::InvalidConfig("bframes must be 0..=3".into()));
+        }
+        if self.video_format.is_some_and(|f| f > 5) {
+            return Err(Error::InvalidConfig("video_format must be 0..=5".into()));
         }
         if !(8..=10).contains(&self.bit_depth) {
             return Err(Error::InvalidConfig(format!("bit depth {} is not supported (8 to 10)", self.bit_depth)));
@@ -655,6 +662,7 @@ impl<P: Pixel> Core<P> {
             bit_depth: cfg.bit_depth,
             vui: Vui {
                 sar: cfg.sar,
+                video_format: cfg.video_format.unwrap_or(5),
                 video_full_range: cfg.color.full_range,
                 colour_primaries: cfg.color.primaries,
                 transfer: cfg.color.transfer,
@@ -1447,10 +1455,59 @@ mod tests {
         let odd = EncoderConfig::new(321, 240, 30, 1);
         let no_rate = EncoderConfig::new(320, 240, 0, 1);
         let past_level = EncoderConfig::new(7680, 4320, 300, 1);
-        for cfg in [odd, no_rate, past_level, deep] {
+        // 6 and 7 are reserved in Table E-2
+        let mut reserved_format = EncoderConfig::new(320, 240, 30, 1);
+        reserved_format.video_format = Some(6);
+        for cfg in [odd, no_rate, past_level, deep, reserved_format] {
             let check = cfg.level_idc().unwrap_err().to_string();
             assert_eq!(check, Encoder::new(cfg).err().unwrap().to_string());
         }
+    }
+
+    /// The VUI of the encoder's SPS, as the decoder reads it.
+    #[cfg(feature = "h264-decode")]
+    fn vui_of(cfg: EncoderConfig) -> crate::h264::decode::params::Vui {
+        let (sps, _) = Encoder::new(cfg).unwrap().sps_pps();
+        crate::h264::decode::params::Sps::parse(&craft_media::bitstream::unescape_rbsp(&sps[1..])).unwrap().vui.unwrap()
+    }
+
+    #[cfg(feature = "h264-decode")]
+    #[test]
+    fn the_sps_carries_the_configured_video_format() {
+        // NTSC and PAL standard definition, each with its BT.601 colour description
+        for (lines, format, primaries, matrix) in [(480, 2, 6, 6), (576, 1, 5, 5)] {
+            let mut cfg = EncoderConfig::new(720, lines, 25, 1);
+            cfg.color = ColorConfig { primaries, transfer: 6, matrix, full_range: false };
+            cfg.video_format = Some(format);
+            let vui = vui_of(cfg);
+            assert_eq!(vui.video_format, format, "{lines} lines");
+            assert_eq!((vui.colour_primaries, vui.transfer_characteristics, vui.matrix_coefficients), (primaries, 6, matrix));
+            assert!(!vui.full_range);
+        }
+        assert_eq!(vui_of(EncoderConfig::new(720, 480, 25, 1)).video_format, 5, "unspecified when not set");
+    }
+
+    #[test]
+    fn the_video_format_changes_the_sps_and_nothing_else() {
+        let (w, h) = (48, 32);
+        let mut cfg = EncoderConfig::new(w as u32, h as u32, 30, 1);
+        // parameter sets out of band, so the packets hold only the pictures
+        cfg.format = PacketFormat::LengthPrefixed;
+        let run = |video_format| {
+            let cfg = EncoderConfig { video_format, ..cfg.clone() };
+            let (sps, pps) = Encoder::new(cfg.clone()).unwrap().sps_pps();
+            let packets = streams(&cfg, |enc, t| {
+                let (y, u, v) = ramp(w, h, t);
+                enc.encode(&YuvFrame { y: &y, u: &u, v: &v, y_stride: w, uv_stride: w / 2 }, t as i64).unwrap()
+            });
+            (sps, pps, packets)
+        };
+        let (unset, unspecified, ntsc) = (run(None), run(Some(5)), run(Some(2)));
+        // not set writes what "unspecified" writes
+        assert_eq!(unset, unspecified);
+        assert_ne!(ntsc.0, unset.0);
+        assert_eq!(ntsc.0.len(), unset.0.len());
+        assert_eq!((ntsc.1, ntsc.2), (unset.1, unset.2));
     }
 
     fn grey(w: usize, h: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
