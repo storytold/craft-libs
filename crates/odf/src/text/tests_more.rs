@@ -10,6 +10,7 @@ mod connectors;
 mod custom_geometry;
 mod drop_caps;
 mod encryption;
+mod equation_align;
 mod equations;
 mod fields;
 mod flat;
