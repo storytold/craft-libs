@@ -502,19 +502,28 @@ fn a_run_without_a_number_inside_does_not_hide_a_narrower_one() {
 }
 
 /// Far from 0, rounding puts the middle of each run of the slanted bars on the wrong side of an edge. The point
-/// is then in the narrower upright bar.
+/// is then in the narrower upright bar, also when the slanted bars have more runs than the search can test.
 #[test]
 fn runs_that_rounding_puts_outside_do_not_hide_a_narrower_one() {
     let (y, height) = (2f64.powi(40), 2f64.powi(-8));
     let (wide, narrow) = (2f64.powi(-10), 2f64.powi(-11));
-    let mut bars = rect(-1.0, y, -1.0 + narrow, y + height, 0).path.subpaths;
-    for i in 0..8 {
-        let offset = 2.0 * f64::from(i);
-        let slanted = [(0.0, y), (1.0, y + height), (1.0 + wide, y + height), (wide, y)].map(|(x, y)| Point::new(x + offset, y));
-        bars.push(SubPath::polyline(&slanted, true));
+    for slanted_bars in [8, 300] {
+        let mut bars = rect(-1.0, y, -1.0 + narrow, y + height, 0).path.subpaths;
+        for i in 0..slanted_bars {
+            let offset = 2.0 * f64::from(i);
+            let slanted = [(0.0, y), (1.0, y + height), (1.0 + wide, y + height), (wide, y)].map(|(x, y)| Point::new(x + offset, y));
+            bars.push(SubPath::polyline(&slanted, true));
+        }
+        let path = PathData::new(bars);
+        map::POINTS_TESTED.with(|n| n.set(0));
+        let p = interior_point(&path).unwrap_or_else(|| panic!("{slanted_bars} slanted bars: no point"));
+        assert!(-1.0 < p.x && p.x < -1.0 + narrow && y < p.y && p.y < y + height, "{slanted_bars} slanted bars: {p:?}");
+        // Each of the nine lines crosses every slanted bar once, and those runs are wider than the upright bar's.
+        let tested = map::POINTS_TESTED.with(std::cell::Cell::get);
+        let wider = 9 * slanted_bars as usize;
+        assert_eq!(tested > wider, slanted_bars == 8, "{slanted_bars} slanted bars: {tested} points tested");
+        assert!(tested * path.to_bezpath().elements().len() <= 4_000_000, "{slanted_bars} slanted bars: {tested} points tested");
     }
-    let p = interior_point(&PathData::new(bars)).unwrap();
-    assert!(-1.0 < p.x && p.x < -1.0 + narrow && y < p.y && p.y < y + height, "{p:?}");
 }
 
 /// A path that encloses nothing has no interior point.

@@ -863,16 +863,31 @@ fn a_nearly_level_endpoint_keeps_a_nearby_horizontal_tangent_stop() {
     assert!(stops.iter().any(|&t| near(t, 5e-7, 1e-9)), "{stops:?}");
 }
 
-/// The tangent is level half way along the curve and again 1/128 after that.
+/// Each curve has level tangents at the parameters beside it and no other tangent at a multiple of 45° between its
+/// ends. They are the same places when the path runs the other way.
 #[test]
-fn two_stops_close_together_half_way_along_are_both_found() {
-    let mut sp = line(&[(-100.0, 0.0), (0.0, 0.0), (300.0, 64.0)], false);
-    sp.anchors[1].h_out = pt(100.0, 65.0);
-    sp.anchors[2].h_in = pt(200.0, 1.0);
-    for base in [-45.0, 0.0, 45.0] {
-        let stops = slide_stops(&sp, 1, base);
-        assert_eq!(stops.len(), 2, "{base}°: {stops:?}");
-        assert!(near(stops[0], 0.5, 1e-9) && near(stops[1], 0.5078125, 1e-9), "{base}°: {stops:?}");
+fn stops_are_the_same_places_in_both_directions_of_a_path() {
+    let curves: [(&str, [(f64, f64); 4], &[f64]); 5] = [
+        ("two close together half way along", [(0.0, 0.0), (100.0, 65.0), (200.0, 1.0), (300.0, 64.0)], &[0.5, 0.5078125]),
+        ("level without a change of slope", [(0.0, 0.0), (100.0, 25.0), (200.0, 0.0), (300.0, 25.0)], &[0.5]),
+        ("close to an anchor without a handle", [(0.0, 0.0), (0.0, 0.0), (1000.0, -1.0), (2000.0, 197.0)], &[0.01]),
+        ("a cusp half way along", [(0.0, 0.0), (100.0, 100.0), (0.0, 100.0), (100.0, 0.0)], &[]),
+        ("back and forth on a level line", [(0.0, 0.0), (300.0, 0.0), (-200.0, 0.0), (100.0, 0.0)], &[]),
+    ];
+    for (name, [from, h_out, h_in, to], expected) in curves {
+        let mut after = line(&[(-100.0, 0.0), from, to], false);
+        after.anchors[1].h_out = pt(h_out.0, h_out.1);
+        after.anchors[2].h_in = pt(h_in.0, h_in.1);
+        let mut before = after.clone();
+        before.reverse();
+        let back: Vec<f64> = expected.iter().rev().map(|t| -t).collect();
+        for (sp, expected) in [(after, expected), (before, back.as_slice())] {
+            for base in [-45.0, 0.0, 45.0] {
+                let stops = slide_stops(&sp, 1, base);
+                assert_eq!(stops.len(), expected.len(), "{name}, {base}°: {stops:?}");
+                assert!(stops.iter().zip(expected).all(|(&s, &t)| near(s, t, 1e-9)), "{name}, {base}°: {stops:?}");
+            }
+        }
     }
 }
 

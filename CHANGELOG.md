@@ -16,7 +16,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `interior_point` takes the winding of each run of a line from the directions in which the path passes the line. It
   tests the widest run against the whole path, and narrower ones only when rounding makes that fail. Before, a path whose gaps widen from left to right was
   gone through once for each gap. The point is the same, except that a run so far from 0 that no number lies between
-  its ends gives none.
+  its ends gives none, and that the number of runs it tests has a limit. When rounding makes the widest runs of a path
+  with more runs than that fail, it tests some of the others, spread down to the narrowest. It can then give a
+  different point, or `None` when all of these fail too.
 
 ### craft-pathops: path tools find crossings close to an anchor of a segment with long handles
 
@@ -25,7 +27,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   long these can be 0.1 pt apart. They now count as one only when the segment also stays within 0.001 pt between them.
   `spans` still joins places that the path runs between without moving 0.001 pt away, whatever their parameters are.
 - `slide_anchor` now makes such a small move on a long segment too, and `slide_stops` gives the stops there.
-  `slide_stops` also finds two stops close together when the first is at a round fraction of the segment.
+  `slide_stops` also finds stops that are close together, in both directions of the path, a stop close to an anchor
+  without a handle, and one where the tangent only touches a multiple of 45°.
 
 ### craft-pdf: `optional-content` reads and edits layers
 

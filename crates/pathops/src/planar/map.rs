@@ -753,7 +753,8 @@ fn chains_by(edges: &[Edge], around: &[Vec<usize>], keys: impl Fn(&Edge) -> Vec<
 
 /// A point strictly inside a filled path (non-zero rule, open subpaths closed with a straight line),
 /// well away from its edges where it can be (for re-finding a Live Paint face after a rebuild).
-/// `None` when no such point is found, as in a path that encloses nothing.
+/// `None` when no such point is found, as in a path that encloses nothing. In a path of many pieces far from 0,
+/// where rounding moves edges, only some of the places that could be inside are tried.
 pub fn interior_point(path: &PathData) -> Option<Point> {
     let bp = close_all(&path.to_bezpath());
     widest_inside(&bp, path.bounds()?).or_else(|| {
@@ -800,7 +801,8 @@ fn is_filled(bp: &BezPath, p: Point) -> bool {
 
 /// The middle of the widest run inside `bp`, whose subpaths are closed, on lines at nine heights of `bb`.
 /// The directions in which `bp` passes a line tell which runs are inside. They are tested against the whole
-/// path, the widest first, until one passes or the search reaches its budget.
+/// path, the widest first, until one passes. When there are more runs than the budget of the search allows, half
+/// of it goes to the widest runs and the other half to runs spread evenly over the rest, down to the narrowest.
 fn widest_inside(bp: &BezPath, bb: kurbo::Rect) -> Option<Point> {
     // A little off the round fractions, which on art drawn to a grid fall on the height of some
     // corner, where testing the point against other paths is unreliable.
@@ -821,5 +823,8 @@ fn widest_inside(bp: &BezPath, bb: kurbo::Rect) -> Option<Point> {
     // Of runs as wide as each other, the first one on the first line stays first.
     runs.sort_by(|a, b| b.0.total_cmp(&a.0));
     let limit = MIN_RUN_BUDGET.max(RUN_ELEMENT_BUDGET / bp.elements().len().max(1));
-    runs.into_iter().take(limit).map(|(_, p)| p).find(|&p| is_filled(bp, p))
+    let widest = if runs.len() <= limit { runs.len() } else { limit / 2 };
+    let (rest, picks) = (runs.len() - widest, limit - widest);
+    let spread = (1..=picks.min(rest)).map(|k| widest + k * rest / picks - 1);
+    (0..widest).chain(spread).filter_map(|i| runs.get(i)).map(|&(_, p)| p).find(|&p| is_filled(bp, p))
 }

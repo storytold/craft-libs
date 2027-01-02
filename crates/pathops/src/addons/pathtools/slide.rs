@@ -3,7 +3,8 @@
 //! that point (an exact split) with the old one removed by the shared keep-shape refit.
 
 use craft_geom::SubPath;
-use kurbo::{CubicBez, ParamCurve, ParamCurveDeriv, ParamCurveNearest, Point};
+use kurbo::common::solve_quadratic;
+use kurbo::{CubicBez, ParamCurveNearest, Point, Vec2};
 
 use super::crossings::at_end;
 use super::{ACCURACY, TINY, insert_at, neighbours};
@@ -14,10 +15,9 @@ use crate::fit::is_straight;
 /// keeps a segment between them.
 pub const MAX_SLIDE: f64 = 0.98;
 
-/// Steps of the search for the places on a curve where the tangent is at a snapping angle.
-const STOP_SAMPLES: usize = 64;
-/// Bisection steps that pin one of those places down.
-const STOP_STEPS: usize = 40;
+/// What rounding leaves of a tangent vector that is 0, as a part of the longest one of the three that give the
+/// curve's tangents.
+const TANGENT_ROUNDING: f64 = 1e-13;
 /// The tangent at an end of a segment is at a snapping angle when the sine of four times its angle from the base
 /// is within this of 0, which is what rounding leaves.
 const END_TURN: f64 = 1e-13;
@@ -83,47 +83,44 @@ pub fn slide_stops(sp: &SubPath, index: usize, base: f64) -> Vec<f64> {
 
 /// The parameters of `c` inside 0..1 where its tangent is at a multiple of 45° from `base`
 /// degrees, in order. A straight segment has none: its tangent never reaches one or never leaves.
+/// A place where the curve has no tangent, as at the tip of a cusp, is none either.
 fn tangent_stops(c: &CubicBez, base: f64) -> Vec<f64> {
     if is_straight(c, TINY) {
         return vec![];
     }
-    let d = c.deriv();
-    let base = (base % 45.0).to_radians();
-    // Zero at each multiple, and it doesn't jump where the angle wraps round or the curve reverses.
-    let f = |t: f64| {
-        let v = d.eval(t).to_vec2();
-        (v.hypot() > TINY).then(|| ((v.y.atan2(v.x) - base) * 4.0).sin())
+    // The tangent vectors are a quadratic curve with these control points, here turned so that `base` is level.
+    let (sin, cos) = (base % 45.0).to_radians().sin_cos();
+    let hull = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].map(|v| Vec2::new(v.x * cos + v.y * sin, v.y * cos - v.x * sin));
+    let [first, middle, last] = hull;
+    let slack = hull.iter().fold(0.0, |longest: f64, v| longest.max(v.hypot())) * TANGENT_ROUNDING;
+    let has_tangent = |t: f64| {
+        let s = 1.0 - t;
+        (first * (s * s) + middle * (2.0 * s * t) + last * (t * t)).hypot() > slack
     };
-    // The samples between the ends lie a little off the round fractions, where a stop is often exactly. Two
-    // stops in an interval that starts at one of them have the same sign around them.
-    let sample = |k: usize| match k {
-        0 => 0.0,
-        STOP_SAMPLES => 1.0,
-        _ => (k as f64 + 0.0061803) / STOP_SAMPLES as f64,
-    };
-    let mut out = vec![];
-    let mut previous = f(0.0);
-    for k in 0..STOP_SAMPLES {
-        let (mut a, mut b) = (sample(k), sample(k + 1));
-        // The next interval starts at this interval's right sample, even if its tangent is undefined.
-        let right = f(b);
-        let left = std::mem::replace(&mut previous, right);
-        let (Some(fa), Some(fb)) = (left, right) else { continue };
-        if (fa < 0.0) == (fb < 0.0) {
-            continue;
-        }
-        for _ in 0..STOP_STEPS {
-            let m = (a + b) / 2.0;
-            match f(m) {
-                Some(fm) if (fm < 0.0) == (fa < 0.0) => a = m,
-                _ => b = m,
-            }
-        }
-        out.push(b);
-    }
-    // The search can end beside an end of `c` whose own tangent is at a multiple.
-    let at_multiple = |t: f64| f(t).is_some_and(|turn| turn.abs() <= END_TURN);
-    let (start, end) = (at_multiple(0.0), at_multiple(1.0));
+    // Each is 0 for a vector at two opposite multiples of 45°.
+    let off_multiple: [fn(Vec2) -> f64; 4] = [|v| v.y, |v| v.x, |v| v.x - v.y, |v| v.x + v.y];
+    let mut out: Vec<f64> =
+        off_multiple.into_iter().flat_map(|off| quadratic_zeros(hull.map(off), slack)).filter(|&t| t > 0.0 && t < 1.0 && has_tangent(t)).collect();
+    out.sort_by(f64::total_cmp);
+    // Rounding can put a place beside an end of `c` whose own tangent is at a multiple.
+    let at_multiple = |v: Vec2| v.hypot() > slack && (v.y.atan2(v.x) * 4.0).sin().abs() <= END_TURN;
+    let (start, end) = (at_multiple(first), at_multiple(last));
     out.retain(|&t| !(start && t <= END_REACH) && !(end && t >= 1.0 - END_REACH));
     out
+}
+
+/// The parameters at which the quadratic Bézier function with the control values `a`, `b` and `c` is 0. They are
+/// one where it stays within `slack` of 0 between them or only comes that close to 0. A function whose control
+/// values are all within `slack` of 0 has none.
+fn quadratic_zeros([a, b, c]: [f64; 3], slack: f64) -> Vec<f64> {
+    if [a, b, c].iter().all(|v| v.abs() <= slack) {
+        return vec![];
+    }
+    let bend = a - 2.0 * b + c;
+    // Where the function turns round, which is no number when it is a straight line.
+    let turn = (a - b) / bend;
+    if turn > 0.0 && turn < 1.0 && (a + (b - a) * turn).abs() <= slack {
+        return vec![turn];
+    }
+    solve_quadratic(a, 2.0 * (b - a), bend).into_iter().collect()
 }
