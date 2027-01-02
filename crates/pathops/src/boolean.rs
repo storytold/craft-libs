@@ -692,7 +692,9 @@ pub(crate) fn segs_to_subpath(segs: &[Seg], closed: bool) -> Option<SubPath> {
 /// curve too. `closed` segments form a loop.
 pub(crate) fn tidy_segments(segs: Vec<Seg>, closed: bool, tidy: &Tidy) -> Vec<Seg> {
     let scale = segs.iter().map(|s| s.c.p0.distance(s.c.p3)).fold(0.0, f64::max);
-    let tiny = (scale * 1e-9).max(1e-9);
+    // A long edge must not make the short sides of a thin contour look like debris.
+    // Keep the cutoff well below the precision used to tidy the contour.
+    let tiny = (scale * 1e-9).min(tidy.precision * 1e-3).max(1e-9);
     let mut segs: Vec<Seg> = segs
         .into_iter()
         .filter(|s| {
@@ -2024,6 +2026,19 @@ mod tests {
             .unwrap();
             let a = try_area(&u, FillRule::NonZero).unwrap();
             assert!((a - 150.0).abs() < 1.0, "at {at}: area {a}");
+        }
+    }
+
+    #[test]
+    fn normalizing_a_long_bar_keeps_its_short_edges() {
+        let width = 1e8;
+        for height in [0.05, 0.1, 0.2] {
+            let points = [Point::ORIGIN, Point::new(width, 0.0), Point::new(width, height), Point::new(0.0, height)];
+            let bar = rectangle_for_area(points, true);
+            let rule = FillRule::NonZero;
+            let normalized = try_normalize(&bar, rule).unwrap();
+            let area = try_area(&normalized, rule).unwrap();
+            assert!((area - width * height).abs() < 1.0, "height {height}: area {area}");
         }
     }
 
