@@ -50,7 +50,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub use baseline::{Baseline, BaselineCheck, Increase};
+pub use baseline::{Baseline, BaselineCheck, Hold, Increase, NotLowered, Rise};
 pub use clippy::{ClippyDrift, ClippyShadow, DriftKind, check_clippy, clippy_drift, clippy_shadows, merge_clippy, write_clippy};
 pub use config::{Config, Exemption};
 pub use contract::{RuleScope, StaticScope, Types, analyze_contract};

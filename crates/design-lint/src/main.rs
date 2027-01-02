@@ -3,13 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use craft_design_lint::{Baseline, CLIPPY_TEMPLATE, Config, Error, check, check_clippy, write_clippy};
+use craft_design_lint::{Baseline, CLIPPY_TEMPLATE, Config, Error, Hold, check, check_clippy, write_clippy};
 
 const USAGE: &str = "usage:
-  craft-design-lint check [--config <path>] [--summary] [--deny-unused] [--baseline <path> | --write-baseline <path>]
+  craft-design-lint check [--config <path>] [--summary] [--deny-unused]
+                          [--baseline <path> | --write-baseline <path> | --lower-baseline <path>]
                                                               report literal sizes, named colours, style mutation and crate-wide clippy
                                                               allows (default config: design-lint.toml); --write-baseline records the
-                                                              finding counts, --baseline fails only when a count rises
+                                                              finding counts, --baseline fails only when a count rises,
+                                                              --lower-baseline records the counts unless one rose
   craft-design-lint structure [--root <dir>] [--config <path>]  layer map, imports, exceptions, crate graph, features and clones
   craft-design-lint clippy [--write] [--clippy-toml <path>]   print the template, or merge it into clippy.toml
   craft-design-lint check-clippy [--clippy-toml <path>]       fail unless clippy.toml carries the template and no other
@@ -107,6 +109,7 @@ fn run_check(args: &[String]) -> Result<ExitCode, Error> {
     let mut deny_unused = false;
     let mut baseline: Option<PathBuf> = None;
     let mut write_baseline: Option<PathBuf> = None;
+    let mut lower_baseline: Option<PathBuf> = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let value = |args: &mut std::slice::Iter<String>| args.next().map(PathBuf::from);
@@ -125,10 +128,14 @@ fn run_check(args: &[String]) -> Result<ExitCode, Error> {
                 Some(path) => write_baseline = Some(path),
                 None => return Ok(usage()),
             },
+            "--lower-baseline" => match value(&mut args) {
+                Some(path) => lower_baseline = Some(path),
+                None => return Ok(usage()),
+            },
             _ => return Ok(usage()),
         }
     }
-    if baseline.is_some() && write_baseline.is_some() {
+    if [&baseline, &write_baseline, &lower_baseline].into_iter().flatten().count() > 1 {
         return Ok(usage());
     }
     let mut config = Config::load(&config_path)?;
@@ -145,6 +152,21 @@ fn run_check(args: &[String]) -> Result<ExitCode, Error> {
         std::fs::write(&path, baseline.to_toml()).map_err(|source| Error::Io { path: path.clone(), source })?;
         println!("design-lint: wrote {} with {} findings", path.display(), baseline.total());
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(path) = lower_baseline {
+        let recorded = Baseline::load_or_empty(&path)?;
+        return Ok(match recorded.lowered(&report, Hold::FileAndRule) {
+            Ok(lowered) => {
+                std::fs::write(&path, lowered.to_toml()).map_err(|source| Error::Io { path: path.clone(), source })?;
+                println!("design-lint: wrote {} with {} findings, {} before", path.display(), lowered.total(), recorded.total());
+                ExitCode::SUCCESS
+            }
+            Err(refused) => {
+                println!("{refused}");
+                eprintln!("design-lint: not writing {}", path.display());
+                ExitCode::from(1)
+            }
+        });
     }
     if let Some(path) = baseline {
         let result = Baseline::load(&path)?.check(&report);
