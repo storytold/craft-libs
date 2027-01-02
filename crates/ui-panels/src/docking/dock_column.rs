@@ -46,7 +46,7 @@ pub use sizing::{
     GroupSize, column_cells, column_height_limits, column_scrolls, fit_widths, group_heights, scale_widths, stacked, stacked_height,
     stacked_saved_height, width_bounds,
 };
-use sizing::{group_sizes, scrolled_heights};
+use sizing::{ROUNDING, group_sizes, scrolled_heights};
 
 /// The host's script name for a source's access node.
 type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>>;
@@ -172,11 +172,12 @@ pub struct DockColumnOutput<P> {
     /// the column back the sizes the drag began with. `None` when the host ended the press, which keeps the sizes.
     pub canceled: Option<CancelReason>,
     /// Set while the pointer drags the divider between two of the column's groups, and in the pass a key moves it: the
-    /// shown height of each open group but the last that was never resized or is taller than the height saved for it,
-    /// named by the group's first panel. A host that scrolls the column makes it no shorter until the drag ends, so the
-    /// scroll does not move the divider away from the pointer. When the groups fit without a scroll after the drag or the
-    /// key, the host saves the heights that would change, so neither the end of the scroll nor a new share of the room
-    /// moves the divider.
+    /// shown height of each open group but the last that was never resized, is taller than the height saved for it, or is
+    /// shorter than that height within its most height, named by the group's first panel. A host that scrolls the column
+    /// makes it no shorter until the drag ends, so the scroll does not move the divider away from the pointer. When the
+    /// groups fit without a scroll after the drag or the key, the host saves the heights that would change, so neither the
+    /// end of the scroll nor a new share of the room moves the divider. To tell whether they fit, a group that shows
+    /// shorter than its saved height counts at the height it shows.
     pub dividing: Option<Vec<(P, f32)>>,
 }
 
@@ -761,8 +762,8 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         self.dividing = dividing.get().then(|| {
             let above_last = plan.open.split_last().map_or(&[][..], |(_, above)| above);
             let shown = above_last.iter().filter_map(|at| {
-                let (group, height) = (self.column.groups.get(*at)?, *plan.heights.get(*at)?);
-                let unsaved = group.height.is_none_or(|saved| saved < height);
+                let (group, height, most) = (self.column.groups.get(*at)?, *plan.heights.get(*at)?, *plan.mosts.get(*at)?);
+                let unsaved = group.height.is_none_or(|saved| saved < height || saved.min(most) > height + ROUNDING);
                 unsaved.then(|| Some((self.anchor(*at)?.clone(), height))).flatten()
             });
             shown.collect()

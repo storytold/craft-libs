@@ -2234,6 +2234,75 @@ fn a_drag_and_back_leaves_the_saved_height_of_a_taller_group() {
     assert!(after.iter().zip(&before).all(|(after, before)| (after - before).abs() < 1.0), "the groups are as before: {before:?} to {after:?}");
 }
 
+/// The room of [`compressed_group_area`].
+const COMPRESSED_ROOM: Vec2 = Vec2::new(900.0, 500.0);
+
+/// A column with the group of `panel` and its height `saved` on top, and under it the group of panel 11, whose panel asks
+/// for more height than the window has, and the last group at its minimum. The top group gives way, so it shows shorter
+/// than it does in a tall window.
+fn compressed_group_area(panel: u32, saved: f32) -> (Fixture, ShownViews, HostedWorkspace) {
+    let (mut fixture, shown, hosted) = hosted_column_area(column_workspace([(panel, Some(saved)), (11, None), (12, None)]));
+    fixture.room(Vec2::new(COMPRESSED_ROOM.x, 1000.0)).settle();
+    let full = shown_heights(&shown)[0];
+    fixture.room(COMPRESSED_ROOM).settle();
+    let heights = shown_heights(&shown);
+    assert!(heights[0] < full - 12.0, "the group of panel {panel} gives way from {full}: {heights:?}");
+    (fixture, shown, hosted)
+}
+
+/// A divider moves only the groups beside it where another group shows shorter than its saved height, or than its most
+/// height where the saved one is taller: that group does not take its height back during the drag nor at its end. That
+/// holds for a short move too, after which the saved height would make the column scroll.
+#[trial]
+fn a_divider_moves_no_group_that_is_shorter_than_its_saved_height() {
+    // The top group's panel and saved height, and how far a drag moves the divider up; `None` moves it by a key.
+    for (panel, saved) in [(10, 140.0), (CAPPED, 300.0)] {
+        for drag in [Some(10.0), Some(60.0), None] {
+            let (mut fixture, shown, hosted) = compressed_group_area(panel, saved);
+            let (before, grip) = (shown_heights(&shown), last_grip(&shown));
+            if let Some(up) = drag {
+                let up = Vec2::new(0.0, -up);
+                fixture.drag_hold_at(grip, up).idle(4);
+                let held = shown_heights(&shown);
+                assert!((held[0] - before[0]).abs() < 1.0, "panel {panel}, {drag:?}: the drag moves the top group: {before:?} to {held:?}");
+                assert_eq!(saved_height(&hosted, 0), Some(saved), "panel {panel}, {drag:?}: the drag has not ended");
+                fixture.release_at(grip + up);
+            } else {
+                focus_last_divider(&mut fixture, &shown);
+                fixture.key(egui::Key::PageUp, Modifiers::NONE);
+            }
+            fixture.settle();
+            let after = shown_heights(&shown);
+            let moved = before[1] - after[1];
+            assert!(moved > 1.0 && drag.is_none_or(|up| (moved - up).abs() < 1.0), "panel {panel}, {drag:?}: {before:?} to {after:?}");
+            assert!((after[0] - before[0]).abs() < 1.0, "panel {panel}, {drag:?}: the top group stays: {before:?} to {after:?}");
+            assert!((after[2] - before[2] - moved).abs() < 1.0, "panel {panel}, {drag:?}: the last group takes the height: {before:?} to {after:?}");
+        }
+    }
+}
+
+/// A window made so short during such a drag that the column scrolls, and tall again before the release, leaves the
+/// shorter group at the height it showed.
+#[trial]
+fn a_scroll_during_a_drag_keeps_the_height_of_a_shorter_group() {
+    let (mut fixture, shown, _) = compressed_group_area(10, 140.0);
+    let (before, grip, up) = (shown_heights(&shown), last_grip(&shown), Vec2::new(0.0, -60.0));
+    let fits = || shown.borrow().iter().all(|(_, rect, clip)| clip.contains_rect(*rect));
+    let stays = |step: &str| {
+        let heights = shown_heights(&shown);
+        assert!((heights[0] - before[0]).abs() < 1.0, "{step}: the top group stays: {before:?} to {heights:?}");
+    };
+    fixture.drag_hold_at(grip, up).idle(2);
+    fixture.room(COMPRESSED_ROOM - Vec2::new(0.0, 90.0)).idle(3);
+    assert!(!fits(), "the column scrolls: {:?}", shown.borrow());
+    stays("in the short window");
+    fixture.room(COMPRESSED_ROOM).idle(3);
+    assert!(fits(), "the column no longer scrolls: {:?}", shown.borrow());
+    stays("in the tall window");
+    fixture.release_at(grip + up).settle();
+    stays("after the release");
+}
+
 /// In a scrolling column a drag makes the last group taller than its most height only by what the end of the scroll takes
 /// back, so the release leaves the divider where the drag showed it.
 #[trial]

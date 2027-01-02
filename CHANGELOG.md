@@ -543,8 +543,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `GroupSize::most` is new: the most height of a group in `group_heights`, or `None` for no limit.
 - `DockColumn::view_height` is new: the height of the view a column with `saved_height_floors` scrolls in. A divider then
   stops where it stays at the release.
-- `DockColumnOutput::dividing` also lists the groups that are taller than the height saved for them. A host that shows a
-  `DockColumn` itself saves those heights at the end of a drag as it does for groups that were never resized.
+- `DockColumnOutput::dividing` also lists the groups that are taller than the height saved for them, and those that are
+  shorter than it while their most height allows more. A host that shows a `DockColumn` itself saves those heights at the
+  end of a drag as it does for groups that were never resized.
 
 ### craft-ui: windows stay within the monitor they are on, also at an interface zoom
 

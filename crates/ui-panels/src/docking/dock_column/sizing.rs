@@ -369,11 +369,13 @@ fn strip_over<P>(group: &Group<P>, sizes: &DockSizes) -> f32 {
     if group.tabs_hidden && !group.minimized { 0.0 } else { sizes.open_strip() }
 }
 
+/// The difference in points that counts as none between two heights: above the rounding of sums of heights, below what
+/// shows on a screen.
+pub(super) const ROUNDING: f32 = 0.1;
+
 /// Whether groups that need the height `least` scroll in a column `room` high. A drag of a divider to its limit makes
 /// the two equal, so a rounding error between them does not start a scroll.
 pub fn column_scrolls(least: f32, room: f32) -> bool {
-    /// Points: above the rounding of sums of heights, below what shows on a screen.
-    const ROUNDING: f32 = 0.1;
     least > room + ROUNDING
 }
 
