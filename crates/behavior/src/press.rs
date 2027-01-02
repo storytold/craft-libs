@@ -846,6 +846,45 @@ impl<T: Copy> PressMachine<T> {
         }
     }
 
+    /// The pointer is at `at` in a pass at `now`, for the open press and for a secondary press beside it.
+    fn follow(&mut self, at: Pos2, slop: f32, now: Option<f64>) {
+        if let Some(open) = &mut self.open {
+            open.follow(at, slop, now);
+        }
+        if let Some(aside) = &mut self.aside {
+            aside.follow(at, slop);
+        }
+    }
+
+    /// The pointer left the window: neither press is a click any more.
+    fn leave(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.left = true;
+        }
+        if let Some(aside) = &mut self.aside {
+            aside.click = false;
+        }
+    }
+
+    /// Takes the secondary press `start` beside an open primary press, for the context target `pick` gives it: the
+    /// primary press goes on (a right-click during a drag asks for the menu there). A secondary press already held there
+    /// keeps its target until its button comes up. `false` leaves the press to open on its own.
+    fn press_aside(&mut self, start: PressStart, mut pick: impl FnMut(Pos2, PointerButton) -> Option<PressPick<T>>) -> bool {
+        if self.aside.is_some() {
+            return true;
+        }
+        if self.open.is_none_or(|open| open.start.button != PointerButton::Primary) {
+            return false;
+        }
+        self.aside = pick(start.origin, start.button).filter(|pick| pick.sense.contains(Sense::CONTEXT_CLICK)).map(|pick| Aside {
+            target: pick.target,
+            sense: pick.sense,
+            start,
+            click: true,
+        });
+        true
+    }
+
     /// Ends the secondary press that went down during an open primary press: its release asks for no menu. The open press
     /// goes on.
     pub fn end_aside(&mut self) {
@@ -974,21 +1013,9 @@ impl<T: Copy> PressMachine<T> {
             match *event {
                 PointerEvent::Moved { at, .. } => {
                     pos = at;
-                    if let Some(open) = &mut self.open {
-                        open.follow(at, input.slop, input.time);
-                    }
-                    if let Some(aside) = &mut self.aside {
-                        aside.follow(at, input.slop);
-                    }
+                    self.follow(at, input.slop, input.time);
                 }
-                PointerEvent::Gone => {
-                    if let Some(open) = &mut self.open {
-                        open.left = true;
-                    }
-                    if let Some(aside) = &mut self.aside {
-                        aside.click = false;
-                    }
-                }
+                PointerEvent::Gone => self.leave(),
                 PointerEvent::Pressed { button, pos: at, time, clicks } => {
                     pos = at;
                     // A release held for the next pass gives way to a new press; it ends in this pass. A drag whose
@@ -1002,20 +1029,7 @@ impl<T: Copy> PressMachine<T> {
                         final_move = open.moves_to(up);
                         self.open = None;
                     }
-                    // A secondary press already held beside another keeps its target until its button comes up.
-                    if button == PointerButton::Secondary && self.aside.is_some() {
-                        continue;
-                    }
-                    // A secondary press during an open primary press goes beside it, to the context target `pick` gives
-                    // it, and the primary press goes on (a right-click during a drag asks for the menu there).
-                    if button == PointerButton::Secondary && self.open.is_some_and(|open| open.start.button == PointerButton::Primary) {
-                        let start = PressStart::new(at, button, time, clicks);
-                        self.aside = pick(at, button).filter(|pick| pick.sense.contains(Sense::CONTEXT_CLICK)).map(|pick| Aside {
-                            target: pick.target,
-                            sense: pick.sense,
-                            start,
-                            click: true,
-                        });
+                    if button == PointerButton::Secondary && self.press_aside(PressStart::new(at, button, time, clicks), &mut pick) {
                         continue;
                     }
                     // An open press keeps the pointer until its button comes up: no press starts over it, of its own
