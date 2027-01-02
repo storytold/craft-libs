@@ -184,22 +184,27 @@ impl<'a> SelectMaskPanel<'a> {
                 });
             });
 
-            Section::new(words.output_settings.clone()).remember(SaveKey::new("craft_imaging.select_mask.output")).show(ui, |ui, _| {
-                rows.check(ui, &words.decontaminate, base.decontaminate, |s, v| {
-                    s.decontaminate = v;
-                    s.follow_decontaminate();
-                });
-                rows.slider(ui, Track::new(&words.amount, base.amount, 0.0..=100.0).unit(UnitKind::Percent).enabled(base.decontaminate), |s, v| {
-                    s.amount = v
-                });
-                let decontaminate = rows.base.decontaminate;
-                let targets: Vec<(OutputTo, &Label)> = OutputTo::ALL
-                    .into_iter()
-                    .filter(|target| target.allowed(decontaminate))
-                    .map(|target| (target, output_label(&words, target)))
-                    .collect();
-                rows.choose(ui, &words.output_to, base.output, &targets, |s, v| s.output = v);
-            });
+            Section::new(words.output_settings.clone()).initially_open(false).remember(SaveKey::new("craft_imaging.select_mask.output")).show(
+                ui,
+                |ui, _| {
+                    rows.check(ui, &words.decontaminate, base.decontaminate, |s, v| {
+                        s.decontaminate = v;
+                        s.follow_decontaminate();
+                    });
+                    rows.slider(
+                        ui,
+                        Track::new(&words.amount, base.amount, 0.0..=100.0).unit(UnitKind::Percent).enabled(base.decontaminate),
+                        |s, v| s.amount = v,
+                    );
+                    let decontaminate = rows.base.decontaminate;
+                    let targets: Vec<(OutputTo, &Label)> = OutputTo::ALL
+                        .into_iter()
+                        .filter(|target| target.allowed(decontaminate))
+                        .map(|target| (target, output_label(&words, target)))
+                        .collect();
+                    rows.choose(ui, &words.output_to, base.output, &targets, |s, v| s.output = v);
+                },
+            );
 
             if let Some(error) = error {
                 Text::new(error.to_owned()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
