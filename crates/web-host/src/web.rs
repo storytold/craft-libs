@@ -10,6 +10,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::queue::CommandQueue;
+
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::js_sys;
@@ -235,11 +237,16 @@ struct Inner {
     app: &'static str,
     transport: Transport,
     dirty: Cell<Option<bool>>,
-    /// Whether the host advertised export support. Shared by the connections made to the same host (same app id and
-    /// the same canvas or parent window and origin), so it does not matter which one listened, and never by another
-    /// host or another canvas: only a `host` message on this connection's own target sets it, and only through the
-    /// first connection whose `host` listener registered (see [`ExportState`]).
-    export: Rc<ExportState>,
+    /// Export capability and command intake, shared by the connections made to the same host
+    /// (same app id and the same canvas or parent window and origin).
+    state: Rc<HostState>,
+}
+
+/// What the connections to one host share.
+#[derive(Default)]
+struct HostState {
+    export: ExportState,
+    commands: CommandQueue,
 }
 
 /// What the connections to one host share about export support.
@@ -262,33 +269,33 @@ thread_local! {
     /// The connection [`Host::connect`] made, for the services that deliver through the page
     /// ([`crate::files::BrowserFiles`]).
     static CONNECTED: RefCell<Option<Host>> = const { RefCell::new(None) };
-    /// The export flag of every host this page connected to, by app id and target, so a reconnect to an earlier host
-    /// finds the flag its messages still update. An entry holds its canvas or windows. It is pruned on the next
-    /// connect once no `Host` and no listener holds its flag, and by `forget_connection` in the tests. Any connection
-    /// that listened, page or parent, stays for the life of the page, because its leaked listener holds the flag. The
-    /// registry therefore grows by one entry per listening canvas, and `connect` scans it linearly; that is accepted
-    /// because a page mounts few canvases.
-    static EXPORT_FLAGS: RefCell<Vec<KnownHost>> = const { RefCell::new(Vec::new()) };
+    /// The shared state of every host this page connected to, by app id and target, so a reconnect to an earlier host
+    /// finds the export flag and command queue its messages still use. An entry holds its canvas or windows. It is
+    /// pruned on the next connect once no `Host` and no listener holds its state, and by `forget_connection` in the
+    /// tests. Any connection that listened, page or parent, stays for the life of the page, because its leaked
+    /// listener holds the state. The registry therefore grows by one entry per listening canvas, and `connect` scans
+    /// it linearly; that is accepted because a page mounts few canvases.
+    static HOST_STATES: RefCell<Vec<KnownHost>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A host this page connected to: app id, target, and its export flag.
-type KnownHost = (&'static str, Transport, Rc<ExportState>);
+/// A host this page connected to: app id, target, and its shared state.
+type KnownHost = (&'static str, Transport, Rc<HostState>);
 
-/// The export flag for a connection to `app` at `transport`: the one a connection to the same host already has, or a
-/// new one (no export support until the host advertises it).
-fn export_flag(app: &'static str, transport: &Transport) -> Rc<ExportState> {
-    EXPORT_FLAGS.with(|flags| {
-        let mut flags = flags.borrow_mut();
-        // Drop the entries only the registry holds: no connection and no listener can update them, so a fresh flag
+/// The shared state for a connection to `app` at `transport`: the one a connection to the same host already has, or
+/// a new one (no export support until the host advertises it, no command-intake owner until a listener registers).
+fn host_state(app: &'static str, transport: &Transport) -> Rc<HostState> {
+    HOST_STATES.with(|states| {
+        let mut states = states.borrow_mut();
+        // Drop the entries only the registry holds: no connection and no listener can update them, so a fresh state
         // loses nothing, and the canvas they hold can go. Every other entry has a connection or a leaked listener
-        // that still updates its flag, so it stays: a reconnect to that host must find the same flag.
-        flags.retain(|(.., flag)| Rc::strong_count(flag) > 1);
-        if let Some((.., flag)) = flags.iter().find(|(known, target, _)| *known == app && target.same_target(transport)) {
-            return flag.clone();
+        // that still updates it, so it stays: a reconnect to that host must find the same state.
+        states.retain(|(.., state)| Rc::strong_count(state) > 1);
+        if let Some((.., state)) = states.iter().find(|(known, target, _)| *known == app && target.same_target(transport)) {
+            return state.clone();
         }
-        let flag = Rc::new(ExportState::default());
-        flags.push((app, transport.clone(), flag.clone()));
-        flag
+        let state = Rc::new(HostState::default());
+        states.push((app, transport.clone(), state.clone()));
+        state
     })
 }
 
@@ -337,10 +344,9 @@ impl Host {
             }
             Mode::Page => Transport::Page { canvas: canvas.clone().into() },
         };
-        // Connections to the same host (same app id and target) share one export flag; another host starts without
-        // export support until it advertises it.
-        let export = export_flag(app, &transport);
-        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None), export }));
+        // Connections to the same host (same app id and target) share export capability and command intake.
+        let state = host_state(app, &transport);
+        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None), state }));
         CONNECTED.with(|connected| *connected.borrow_mut() = Some(host.clone()));
         Some(host)
     }
@@ -361,7 +367,10 @@ impl Host {
         let inbox = Rc::new(Inbox::new(handler));
         // Only the first listener of a host applies its `host` messages to the shared export flag. The role is taken
         // once a listener for `host` messages is registered, so a failed registration leaves it to a later listener.
-        let applies_export = !self.0.export.listening.get();
+        let applies_export = !self.0.state.export.listening.get();
+        // Only one listener per target reads `<app>:cmd` messages: repeated `listen` calls stay ordinary
+        // subscriptions, so one command is admitted once across this Host and any other connection to it.
+        let owns_cmd_intake = !self.0.state.commands.intake.get();
         match &self.0.transport {
             Transport::Parent { window, parent, origin } => {
                 let (parent, origin, inbox) = (parent.clone(), origin.clone(), inbox.clone());
@@ -372,23 +381,43 @@ impl Host {
                     }
                     let data = event.data();
                     let Some(kind) = string(&data, "type").and_then(|t| Incoming::parse(app, &t)) else { return };
+                    if kind == Incoming::Cmd {
+                        if owns_cmd_intake {
+                            receive_cmd(&host, &data);
+                        }
+                        return;
+                    }
                     if let Some(message) = host.receive(kind, &data, applies_export) {
                         inbox.deliver(message);
                     }
                 });
                 if window.add_event_listener_with_callback("message", on_message.as_ref().unchecked_ref()).is_ok() {
                     on_message.forget();
-                    self.0.export.listening.set(true);
+                    if applies_export {
+                        self.0.state.export.listening.set(true);
+                    }
+                    if owns_cmd_intake {
+                        self.0.state.commands.intake.set(true);
+                    }
                 }
             }
             Transport::Page { canvas } => {
                 for kind in Incoming::ALL {
+                    // No second `Cmd` listener on this target: one intake owner for the shared queue.
+                    if kind == Incoming::Cmd && !owns_cmd_intake {
+                        continue;
+                    }
                     let inbox = inbox.clone();
                     let host = self.clone();
                     // Only `host` messages touch the flag, so the applier is the listener of that kind.
                     let applies_export = applies_export && matches!(kind, Incoming::Host);
                     let on_event = Closure::<dyn Fn(web_sys::CustomEvent)>::new(move |event: web_sys::CustomEvent| {
-                        if let Some(message) = host.receive(kind, &event.detail(), applies_export) {
+                        let data = event.detail();
+                        if kind == Incoming::Cmd {
+                            receive_cmd(&host, &data);
+                            return;
+                        }
+                        if let Some(message) = host.receive(kind, &data, applies_export) {
                             inbox.deliver(message);
                         }
                     });
@@ -396,7 +425,10 @@ impl Host {
                     if canvas.add_event_listener_with_callback(&name, on_event.as_ref().unchecked_ref()).is_ok() {
                         on_event.forget();
                         if applies_export {
-                            self.0.export.listening.set(true);
+                            self.0.state.export.listening.set(true);
+                        }
+                        if kind == Incoming::Cmd {
+                            self.0.state.commands.intake.set(true);
                         }
                     }
                 }
@@ -407,7 +439,7 @@ impl Host {
     fn receive(&self, kind: Incoming, data: &JsValue, applies_export: bool) -> Option<Message> {
         let message = read(kind, data)?;
         if applies_export && matches!(message, Message::Host { .. }) {
-            self.0.export.advertised.set(get(data, "export").as_bool() == Some(true));
+            self.0.state.export.advertised.set(get(data, "export").as_bool() == Some(true));
         }
         Some(message)
     }
@@ -419,7 +451,7 @@ impl Host {
     /// a `host` message dispatched from one of their handlers while another is being delivered still wins; a page
     /// listener registered earlier on the same target can still reorder them.
     pub fn supports_export(&self) -> bool {
-        self.0.export.advertised.get()
+        self.0.state.export.advertised.get()
     }
 
     /// The app is listening: send a document now. `app_version` is the app's own release;
@@ -471,6 +503,54 @@ impl Host {
             fields.push(("id", id.into()));
         }
         self.post(Outgoing::Failed, &fields, None)
+    }
+
+    /// Tell the host how a command (`<app>:cmd`) ended. Returns an error if the browser refused
+    /// the send, so an app can reconcile an unacknowledged result instead of replaying the command.
+    pub fn post_response(&self, id: &str, request_id: Option<&str>, ok: bool, text: Option<&str>) -> Result<(), String> {
+        let mut fields: Vec<(&str, JsValue)> = vec![("id", JsValue::from(id))];
+        if let Some(request_id) = request_id {
+            fields.push(("requestId", JsValue::from(request_id)));
+        }
+        fields.push(("ok", JsValue::from(ok)));
+        if ok {
+            if let Some(value) = text {
+                fields.push(("value", JsValue::from(value)));
+            }
+        } else {
+            fields.push(("error", JsValue::from(text.unwrap_or("unknown failure"))));
+        }
+        self.post(Outgoing::Response, &fields, None)
+    }
+
+    /// Tell the host the document it opened has closed.
+    pub fn post_doc_closed(&self) -> Result<(), String> {
+        self.post(Outgoing::DocClosed, &[], None)
+    }
+
+    /// Let the host wake the frame loop when a command is queued.
+    pub fn set_repaint(&self, f: Rc<dyn Fn()>) {
+        *self.0.state.commands.repaint.borrow_mut() = Some(f);
+    }
+
+    /// Ready commands since the last frame, oldest first: (id, params JSON, request id).
+    /// Provisional reservations stay in the queue until their `params` are validated.
+    ///
+    /// The queue belongs to the host target, not to a document: an integration that switches
+    /// documents on the same target must drain and answer every command it accepted (via
+    /// [`Self::post_response`]) before activating the successor, and call
+    /// [`Self::reject_pending_commands`] for anything still waiting.
+    pub fn take_commands(&self) -> Vec<(String, String, Option<String>)> {
+        self.0.state.commands.drain()
+    }
+
+    /// Refuse every command still waiting for this host target, with `reason` as the error, so a
+    /// document switch cannot execute an earlier document's command against its successor.
+    /// Commands already returned by [`Self::take_commands`] are the caller's responsibility.
+    pub fn reject_pending_commands(&self, reason: &str) {
+        for (id, request_id) in self.0.state.commands.clear() {
+            let _ = self.post_response(&id, request_id.as_deref(), false, Some(reason));
+        }
     }
 
     /// Pass the host a file another app edits; it answers [`Message::HandoffDone`] or, when no
@@ -551,6 +631,8 @@ fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
         Incoming::HandoffDone => {
             Message::HandoffDone { name: string(data, "name").unwrap_or_default(), app: string(data, "app").unwrap_or_default() }
         }
+        // Commands have their own intake (`receive_cmd`); they never become an Inbox message.
+        Incoming::Cmd => return None,
     })
 }
 
@@ -659,6 +741,89 @@ pub(crate) fn string(data: &JsValue, key: &str) -> Option<String> {
     get(data, key).as_string()
 }
 
+/// The identifier under `key`, with its length checked on the JavaScript side before the text is
+/// copied into WebAssembly memory. `Err(len)` means it is longer than [`crate::MAX_ID_BYTES`];
+/// `Ok(None)` means it is missing, empty, or not a string.
+fn bounded_string(data: &JsValue, key: &str) -> Result<Option<String>, usize> {
+    let value = get(data, key);
+    let Some(js) = value.dyn_ref::<js_sys::JsString>() else { return Ok(None) };
+    let js_len = js.length() as usize;
+    if js_len > crate::MAX_ID_BYTES {
+        return Err(js_len);
+    }
+    let text = value.as_string().unwrap_or_default();
+    if text.len() > crate::MAX_ID_BYTES {
+        return Err(text.len());
+    }
+    Ok((!text.is_empty()).then_some(text))
+}
+
+/// Handles one `<app>:cmd` message, then wakes the frame loop.
+fn receive_cmd(host: &Host, data: &JsValue) {
+    let queue = &host.0.state.commands;
+    // Reserve arrival order before any getter on `data` can dispatch another command.
+    let Some(token) = queue.reserve() else {
+        // No slot was reserved, so reading these getters cannot reorder the queue. Echo a valid
+        // command id (and requestId) for correlation, never an oversized one.
+        let request_id = bounded_string(data, "requestId").ok().flatten();
+        let id = bounded_string(data, "id").ok().flatten().unwrap_or_default();
+        let _ = host.post_response(&id, request_id.as_deref(), false, Some("too many commands are waiting; try again"));
+        return;
+    };
+    let refuse = |host: &Host, token: u64, id: &str, request_id: Option<&str>, msg: &str| {
+        queue.abort(token);
+        let _ = host.post_response(id, request_id, false, Some(msg));
+    };
+
+    // Read requestId first so an oversized `id` refusal can still echo a valid requestId.
+    let request_id = match bounded_string(data, "requestId") {
+        Ok(id) => id,
+        Err(_) => return refuse(host, token, "", None, &format!("requestId is larger than {} bytes", crate::MAX_ID_BYTES)),
+    };
+    let id_raw = match bounded_string(data, "id") {
+        Ok(id) => id,
+        Err(_) => return refuse(host, token, "", request_id.as_deref(), &format!("id is larger than {} bytes", crate::MAX_ID_BYTES)),
+    };
+    let Some(id) = id_raw.filter(|i| !i.trim().is_empty()) else {
+        return refuse(host, token, "", request_id.as_deref(), "a command needs an id");
+    };
+    if !queue.set_ids(token, id.clone(), request_id.clone()) {
+        return refuse(host, token, "", request_id.as_deref(), "too many commands are waiting; try again");
+    }
+
+    let params_value = match js_sys::Reflect::get(data, &JsValue::from_str("params")) {
+        Err(_) => return refuse(host, token, &id, request_id.as_deref(), "params could not be read"),
+        Ok(v) => v,
+    };
+    let params = if params_value.is_undefined() || params_value.is_null() {
+        "{}".to_string()
+    } else {
+        let Some(js) = params_value.dyn_ref::<js_sys::JsString>() else {
+            return refuse(host, token, &id, request_id.as_deref(), "params must be a string of valid JSON");
+        };
+        let js_len = js.length() as usize;
+        if js_len > crate::MAX_PARAMS_BYTES {
+            return refuse(host, token, &id, request_id.as_deref(), &format!("params are larger than {} bytes", crate::MAX_PARAMS_BYTES));
+        }
+        match params_value.as_string() {
+            Some(text) if text.len() <= crate::MAX_PARAMS_BYTES => text,
+            Some(_) => return refuse(host, token, &id, request_id.as_deref(), &format!("params are larger than {} bytes", crate::MAX_PARAMS_BYTES)),
+            None => return refuse(host, token, &id, request_id.as_deref(), "params must be a string of valid JSON"),
+        }
+    };
+    if js_sys::JSON::parse(&params).is_err() {
+        return refuse(host, token, &id, request_id.as_deref(), "params must be valid JSON");
+    }
+    if !queue.complete(token, params) {
+        return refuse(host, token, &id, request_id.as_deref(), "too many commands are waiting; try again");
+    }
+    // Clone before the call so the borrow is released before app code (which may call set_repaint).
+    let wake = queue.repaint.borrow().clone();
+    if let Some(f) = wake {
+        f();
+    }
+}
+
 /// Browser tests for parsing and delivery of a host's objects, including origin/source checks.
 #[cfg(test)]
 mod tests {
@@ -675,7 +840,7 @@ mod tests {
             app: "pdf-attach-test",
             transport: Transport::Parent { window: window.clone(), parent: window.clone(), origin: origin.clone() },
             dirty: Cell::new(None),
-            export: Rc::new(ExportState::default()),
+            state: Rc::new(HostState::default()),
         }));
         let received = Rc::new(Cell::new(0));
         let counter = received.clone();
@@ -755,7 +920,7 @@ mod tests {
 
     fn forget_connection() {
         CONNECTED.with(|connected| connected.borrow_mut().take());
-        EXPORT_FLAGS.with(|flags| flags.borrow_mut().clear());
+        HOST_STATES.with(|states| states.borrow_mut().clear());
     }
 
     fn page_canvas() -> web_sys::Element {
