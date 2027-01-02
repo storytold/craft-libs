@@ -278,7 +278,7 @@ mod tests {
         for (name, flags) in [("a.txt", [0, 0]), ("é/한글.txt", [0, 8])] {
             let sample = deflated_entry_without_data_sample(name, 0);
             let archive = zip::ZipArchive::new(std::io::Cursor::new(&sample)).unwrap();
-            assert_eq!(archive.file_names().collect::<Vec<_>>(), [name]);
+            assert_eq!(archive.file_names().collect::<Result<Vec<_>, _>>().unwrap(), [name]);
             // The flags are 6 bytes into the local header and 8 into the central one, which follows the name.
             let central = 30 + name.len();
             assert_eq!([&sample[6..8], &sample[central + 8..central + 10]], [&flags, &flags], "{name}");
