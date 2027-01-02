@@ -8,9 +8,9 @@ use super::model::{
 };
 use super::options::{apply_preset, held_blur, switch_format};
 use super::{
-    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, FinishAction, LEAST_PERCENT, Last, MAX_PERCENT, OPENING_SPEED, PALETTE_COLOR_KEY,
-    SaveForWebDialog, WEB_SPEEDS, WebInput, WebPictures, WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request, shown_percent,
-    web_link,
+    BrowserPreview, COLOR_TABLES, DEFAULT_OPTIMIZE_K, EYEDROPPER_KEY, FinishAction, LEAST_PERCENT, Last, MAX_PERCENT, OPENING_SPEED,
+    PALETTE_COLOR_KEY, SaveForWebDialog, WEB_SPEEDS, WebInput, WebPane, WebPictures, WebSlice, WebView, ZOOM_RANGE, hex, parse_hex, result_of,
+    save_request, shown_percent, web_link,
 };
 use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field, whole_number};
@@ -21,8 +21,8 @@ use crate::runtime::memory::SaveKey;
 use crate::runtime::requests::{ColorRequest, PathRequest};
 use craft_behavior::PixelSize;
 use craft_theme::Srgba;
-use egui::Ui;
 use egui::load::SizedTexture;
+use egui::{Pos2, Ui};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -83,6 +83,7 @@ pub struct HostedSaveForWeb {
     browser: BrowserPreview,
     optimize: bool,
     table_files: bool,
+    preview_color: bool,
     profile_unavailable: bool,
     output_settings: bool,
     blur: bool,
@@ -110,6 +111,14 @@ pub struct HostedSaveForWeb {
     zoom: Option<f32>,
     selection: Vec<[u8; 3]>,
     optimize_state: Option<(f64, OptimizeStart, OptimizeScope)>,
+    /// The pane and picture point of the last Eyedropper click, until the host takes it.
+    sample: Option<(WebPane, Pos2)>,
+    /// The colour the eyedropper last took.
+    eyedropper_color: [u8; 3],
+    /// The tool strip's active tool, as the dialog last reported it.
+    tool: super::panes::WebTool,
+    /// Whether Toggle Slices Visibility hid the slices, as the dialog last reported it.
+    slices_hidden: bool,
     /// The settings the last Remember stored, until the host takes them.
     remembered: Option<SaveForWebResult>,
     remember_button: bool,
@@ -182,6 +191,17 @@ impl HostedSaveForWeb {
         self
     }
 
+    /// Shows the preview colour list below Convert to sRGB. Opt in only when the app applies
+    /// [`SaveForWebOptions::preview_color`] to the panes, or says which entry it does not simulate. A pick asks for
+    /// new encoded previews through [`wanted_variants`](Self::wanted_variants); the Original pane is the app's own
+    /// picture and gets no request, so the app reads [`current`](Self::current) each pass and gives the simulated
+    /// picture with [`set_original`](Self::set_original).
+    #[must_use]
+    pub fn preview_color(mut self) -> Self {
+        self.preview_color = true;
+        self
+    }
+
     /// Greys Embed Color Profile in every format that shows it: the document has no profile the host writes into a
     /// web file (a CMYK document, say). The box shows unticked meanwhile; the setting stays as it is, and the host writes
     /// no profile.
@@ -213,6 +233,24 @@ impl HostedSaveForWeb {
     pub fn ok_label(mut self, label: impl Into<Label>) -> Self {
         self.ok_label = Some(label.into());
         self
+    }
+
+    /// The pane and the point of its picture, in the picture's pixels, of the last Eyedropper click, once. The host
+    /// reads that pixel of the picture it gave the pane and answers its colour with
+    /// [`answer_eyedropper`](Self::answer_eyedropper).
+    pub fn take_eyedropper_sample(&mut self) -> Option<(WebPane, Pos2)> {
+        self.sample.take()
+    }
+
+    /// The colour of the pixel the last Eyedropper click landed on: the tool strip's eyedropper colour from the next
+    /// pass on.
+    pub fn answer_eyedropper(&mut self, color: Srgba) {
+        self.requests.answer_eyedropper(EYEDROPPER_KEY, color);
+    }
+
+    /// The colour the eyedropper last took; black until it takes one.
+    pub fn eyedropper_color(&self) -> [u8; 3] {
+        self.eyedropper_color
     }
 
     /// The host's foreground and background colours: the Matte list's Foreground Color and Background Color stand for
@@ -339,6 +377,7 @@ impl HostedSaveForWeb {
             browser: BrowserPreview::default(),
             optimize: false,
             table_files: false,
+            preview_color: false,
             profile_unavailable: false,
             output_settings: false,
             blur: false,
@@ -360,6 +399,10 @@ impl HostedSaveForWeb {
             zoom: None,
             selection: Vec::new(),
             optimize_state: None,
+            sample: None,
+            eyedropper_color: [0, 0, 0],
+            tool: super::panes::WebTool::default(),
+            slices_hidden: false,
             remembered: None,
             remember_button: false,
         }
@@ -592,6 +635,9 @@ impl StackDialog for HostedSaveForWeb {
         map.insert("zoom".to_owned(), self.zoom.map_or_else(|| Value::from("fit"), Value::from));
         map.insert("choice".to_owned(), Value::from(if self.done { "done" } else { "save" }));
         map.insert("colorSelection".to_owned(), self.selection.iter().map(|color| Value::String(hex(*color))).collect());
+        map.insert("eyedropperColor".to_owned(), Value::String(hex(self.eyedropper_color)));
+        map.insert("tool".to_owned(), serde_json::to_value(self.tool).ok()?);
+        map.insert("slicesVisible".to_owned(), Value::from(!self.slices.is_empty() && !self.slices_hidden));
         if let Some((k, start, scope)) = self.optimize_state {
             map.insert("optimizeK".to_owned(), Value::from(k));
             map.insert("optimizeStart".to_owned(), serde_json::to_value(start).ok()?);
@@ -629,6 +675,18 @@ impl StackDialog for HostedSaveForWeb {
                 let kbps = value.as_f64().filter(|kbps| WEB_SPEEDS.contains(kbps)).ok_or_else(rejected)?;
                 self.speed = kbps;
                 self.inputs.push(WebInput::Speed(kbps));
+                Ok(())
+            }
+            "tool" => {
+                self.tool = parsed(field, &value)?;
+                self.inputs.push(WebInput::Tool(self.tool));
+                Ok(())
+            }
+            // As the strip's toggle, which is disabled while the document has no slices.
+            "slicesVisible" => {
+                let visible = value.as_bool().filter(|_| !self.slices.is_empty()).ok_or_else(rejected)?;
+                self.slices_hidden = !visible;
+                self.inputs.push(WebInput::SlicesVisible(visible));
                 Ok(())
             }
             "zoom" => {
@@ -819,7 +877,7 @@ impl StackDialog for HostedSaveForWeb {
         let options = self.options.clone();
         let opened = (self.recalled, self.reset.clone());
         let path = self.path.clone();
-        let shown = (self.view, self.frame, self.speed, self.zoom, self.done);
+        let shown = (self.view, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden);
         let queued = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
         let mut ordered: Vec<&(String, Value)> = fields.iter().collect();
         if fields.iter().any(|(field, _)| field == "matte") {
@@ -840,7 +898,7 @@ impl StackDialog for HostedSaveForWeb {
                 self.options = options;
                 (self.recalled, self.reset) = opened;
                 self.path = path;
-                (self.view, self.frame, self.speed, self.zoom, self.done) = shown;
+                (self.view, self.frame, self.speed, self.zoom, self.done, self.tool, self.slices_hidden) = shown;
                 self.inputs.truncate(queued.0);
                 self.table_events.truncate(queued.1);
                 self.output_settings_pressed = queued.2;
@@ -908,6 +966,7 @@ impl StackDialog for HostedSaveForWeb {
                 marks: Some(&self.marks),
                 optimize: self.optimize,
                 table_files: self.table_files,
+                preview_color: self.preview_color,
                 profile_unavailable: self.profile_unavailable,
                 output_settings: self.output_settings,
                 blur: self.blur,
@@ -954,6 +1013,12 @@ impl StackDialog for HostedSaveForWeb {
         self.speed = shown.speed;
         self.zoom = shown.zoom;
         self.selection = shown.selection;
+        self.eyedropper_color = shown.eyedropper_color;
+        self.tool = shown.tool;
+        self.slices_hidden = shown.slices_hidden;
+        if shown.eyedropper.is_some() {
+            self.sample = shown.eyedropper;
+        }
         self.optimize_state = shown.optimize_state;
         if let Some(remembered) = shown.remembered.take() {
             self.reset.set_opening(remembered.options.clone());
