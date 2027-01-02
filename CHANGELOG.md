@@ -4576,6 +4576,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `parse_rfc3339` reads a time with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It accepts the same texts
   and returns the same seconds as before, and the public API is the same.
 
+### craft-media: a Matroska `V_QUICKTIME` track names its codec
+
+- `isobmff::SampleEntry::from_quicktime_private` reads the `CodecPrivate` of a `V_QUICKTIME` track into the entry a
+  QuickTime file has for the same video, so an app opens it with the decoder it uses for MOV. ffmpeg stores DNxHR,
+  Cinepak and Hap in Matroska this way. `matroska::Codec` does not change.
+
 ### craft-media: the dates of an MXF file are worked out with jiff instead of chrono
 
 - `mxf::Timestamp::from_unix` uses jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It returns the same values

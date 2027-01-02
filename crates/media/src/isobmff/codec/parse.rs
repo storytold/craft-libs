@@ -282,6 +282,64 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
     Ok(SampleEntry { format, data_reference_index, codec: unknown(), video: None, audio: None, bitrate: None })
 }
 
+/// The bytes of a video sample description between its FourCC and its extension boxes (QTFF, "Video sample
+/// description": the common fields, then up to the colour table ID).
+const VIDEO_DESCRIPTION_LEN: usize = 78;
+
+impl SampleEntry {
+    /// The video entry a Matroska track of CodecID `V_QUICKTIME` describes, read as the demuxer reads one from a
+    /// QuickTime `stsd`. `private` is the track's `CodecPrivate`: a sample description from its size and FourCC
+    /// on (Matroska codec mappings), or from its FourCC on, as some files leave the size out.
+    ///
+    /// `width` and `height` are the track's pixel size, each taken where the description says 0: muxers write one whose
+    /// fixed fields are all zero. A description that ends before its fixed fields do gives an entry of its FourCC
+    /// alone. As from a `stsd`, a codec this crate does not know, or whose configuration box is missing or cut
+    /// short, is [`CodecConfig::Unknown`].
+    ///
+    /// # Errors
+    ///
+    /// Without a FourCC, with a size that `private` does not hold, with a FourCC this crate knows as sound or
+    /// timecode, or with a codec configuration box that does not parse.
+    pub fn from_quicktime_private(private: &[u8], width: u16, height: u16) -> Result<SampleEntry> {
+        let (format, payload) = split_quicktime_private(private)?;
+        let mut entry = if payload.len() < VIDEO_DESCRIPTION_LEN {
+            parse_sample_entry(format, &[0; VIDEO_DESCRIPTION_LEN], FourCc(*b"vide"), true)?
+        } else {
+            parse_sample_entry(format, payload, FourCc(*b"vide"), true)?
+        };
+        let Some(v) = entry.video.as_mut() else {
+            return Err(Error::Unsupported(format!("{format} is not a video sample description")));
+        };
+        if v.width == 0 {
+            v.width = width;
+        }
+        if v.height == 0 {
+            v.height = height;
+        }
+        Ok(entry)
+    }
+}
+
+/// The FourCC of a `V_QUICKTIME` `CodecPrivate` and what follows it. The first four bytes are the description's
+/// size when they can be one: a FourCC of printable characters read as a size is over 512 MiB, more than any
+/// description holds.
+fn split_quicktime_private(private: &[u8]) -> Result<(FourCc, &[u8])> {
+    let mut c = Cur::labeled(private, "V_QUICKTIME private data");
+    let first = c.fourcc()?;
+    if first.0.iter().all(|b| (0x20..=0x7E).contains(b)) {
+        return Ok((first, c.rest()));
+    }
+    // A size of 0 reaches the end of the data, as a box's does (ISO/IEC 14496-12 §4.2).
+    let description = match usize::try_from(first.as_u32()) {
+        Ok(0) => private,
+        Ok(size) if size >= 8 => private.get(..size).ok_or(Error::Truncated("V_QUICKTIME private data"))?,
+        _ => return Err(Error::Invalid(format!("a sample description of {} bytes", first.as_u32()))),
+    };
+    let mut c = Cur::labeled(description, "V_QUICKTIME private data");
+    c.skip(4)?;
+    Ok((c.fourcc()?, c.rest()))
+}
+
 /// Stores what a box that may appear once in an entry says. Two such boxes are ambiguous, so from
 /// the second on neither is believed and the value reads as `None`.
 fn read_once<T>(slot: &mut Option<T>, seen: &mut bool, value: Option<T>) {
