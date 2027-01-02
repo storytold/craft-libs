@@ -1,16 +1,14 @@
 //! [`HostedAdjustDialog`]: an Image › Adjustments dialog on the dialog host, around any adjustment editor.
 
 use craft_behavior::{GestureId, Value};
-use std::cell::Cell;
-
-use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Sampler as _, Show as _};
 use craft_ui::dialog::{
     ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field,
     whole_number,
 };
-use craft_ui::patterns::form_dialogs::{FormDialog, FormDialogWords};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::patterns::form_dialogs::FormDialog;
+use craft_ui::runtime::env::Label;
+use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::memory::SaveKey;
 use craft_ui::sections::FooterButton;
 use egui::{Context, Ui};
@@ -128,6 +126,8 @@ pub struct HostedAdjustDialog<V, E = ()> {
     context: AdjustContext,
     resizable: bool,
     button_place: ButtonPlace,
+    initial_focus: Initial,
+    preview_key: Option<char>,
     /// The editor's controls between the buttons and the Preview box.
     side: Option<Box<SideControls>>,
     remember: Option<SaveKey>,
@@ -176,6 +176,8 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
             context: AdjustContext::dialog(true),
             resizable: false,
             button_place: ButtonPlace::Foot,
+            initial_focus: Initial::FirstField,
+            preview_key: None,
             side: None,
             remember: None,
             canvas: None,
@@ -236,6 +238,21 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
     #[must_use]
     pub fn button_place(mut self, place: ButtonPlace) -> Self {
         self.button_place = place;
+        self
+    }
+
+    /// The dialog's opening focus policy; the normal environment-sensitive first field by default.
+    #[must_use]
+    pub fn initial_focus(mut self, initial: Initial) -> Self {
+        self.initial_focus = initial;
+        self
+    }
+
+    /// An optional Alt access key for Preview while this dialog is the top modal.
+    /// Without this opt-in Preview keeps its existing pointer and focused-key behavior.
+    #[must_use]
+    pub fn preview_key(mut self, key: char) -> Self {
+        self.preview_key = Some(key);
         self
     }
 
@@ -388,6 +405,8 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             context,
             resizable,
             button_place,
+            initial_focus,
+            preview_key,
             side,
             remember,
             editor,
@@ -414,25 +433,27 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         // The side controls work on this pass's picker, channel and clipping display, which the editor holds meanwhile.
         let (mut side_picker, mut side_channel, mut side_clipping) = (*picker, *channel, *clipping);
         let side_before = (side_picker, side_channel, side_clipping);
-        let side_comparing = Cell::new(false);
-        let form =
-            FormDialog::new(title.clone(), Bind::bound(value)).opened(Bind::bound(open)).button_place(*button_place).opening(opening.clone()).shaped(
-                move |dialog| {
-                    let dialog = dialog.resizable(resizable);
-                    match remember {
-                        Some(key) => dialog.remember(key),
-                        None => dialog,
-                    }
-                },
-            );
+        let form = FormDialog::new(title.clone(), Bind::bound(value))
+            .opened(Bind::bound(open))
+            .preview(Some(Bind::bound(&mut *preview)))
+            .button_place(*button_place)
+            .initial_focus(*initial_focus)
+            .preview_key(*preview_key)
+            .opening(opening.clone())
+            .shaped(move |dialog| {
+                let dialog = dialog.resizable(resizable);
+                match remember {
+                    Some(key) => dialog.remember(key),
+                    None => dialog,
+                }
+            });
         let form = match side.as_deref() {
-            None => form.preview(Some(Bind::bound(&mut *preview))),
-            // The form shows its Preview box before the footer's controls: after them, the box is the dialog's own.
+            None => form,
+            // Use the form's own Preview for the binding, shortcut, accessibility and comparison even
+            // with side controls: those controls belong before Preview.
             Some(side) => {
-                let label = Env::of(ui).words::<FormDialogWords>().preview.clone();
-                let comparing = &side_comparing;
                 let (picker, channel, clipping) = (&mut side_picker, &mut side_channel, &mut side_clipping);
-                form.footer_extra(move |ui| {
+                form.footer_before_preview(move |ui| {
                     let mut cx = AdjustDialogCx {
                         context,
                         canvas,
@@ -444,9 +465,6 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
                         pressed: None,
                     };
                     side(ui, &mut cx);
-                    let shown = Checkbox::new(Bind::bound(&mut *preview)).label(label.clone()).show(ui);
-                    // The box toggles at the release: while it is held it still shows its value.
-                    comparing.set(*preview && craft_ui::contract::pressed(&shown.response));
                 })
             }
         };
@@ -474,7 +492,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             asks.extend(editor(ui, value, &mut cx));
             true
         });
-        *comparing = if side.is_some() { side_comparing.get() } else { shown.comparing };
+        *comparing = shown.comparing;
         if side_picker != side_before.0 {
             *picker = side_picker;
         }

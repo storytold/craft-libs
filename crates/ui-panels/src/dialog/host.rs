@@ -577,10 +577,38 @@ struct OverWindow {
     /// The window the host runs in: a dialog drawn there leaves these to the host.
     host: ViewportId,
     stack: DialogStack,
+    /// The host's live routing order, including entries temporarily moved out of its open list.
+    routing: Vec<RoutedOpening>,
     /// Bottom first.
     dialogs: Vec<OverDialog>,
     /// Whether the dialog's own window showed them in this pass.
     shown: bool,
+}
+
+/// One opening the host actually routes, not a hidden duplicate id.
+#[derive(Clone, Copy)]
+struct RoutedOpening {
+    id: DialogId,
+    serial: u64,
+    modeless: bool,
+}
+
+fn input_owner(routing: &[RoutedOpening]) -> Option<DialogId> {
+    // Modeless tools never veto a modal. Without a modal, retain the original last-entry rule.
+    routing.iter().rfind(|opening| !opening.modeless).or_else(|| routing.last()).map(|opening| opening.id)
+}
+
+/// Drops closed window-child families and refreshes the modal state of the live openings.
+fn refresh_routing(routing: &mut Vec<RoutedOpening>, dialogs: &[OverDialog]) {
+    let mut closed = Vec::new();
+    for dialog in dialogs {
+        if dialog.result.is_some() || dialog.opened.opened_from(&closed) {
+            closed.push(dialog.opened.serial);
+        } else if let Some(opening) = routing.iter_mut().find(|opening| opening.serial == dialog.opened.serial) {
+            opening.modeless = dialog.opened.modeless();
+        }
+    }
+    routing.retain(|opening| !closed.contains(&opening.serial));
 }
 
 /// One of [`OverWindow`]'s dialogs, and how its shows of this pass ended.
@@ -622,17 +650,17 @@ pub(super) fn show_in_window(ui: &mut Ui) {
             |values| {
                 values.set(super::DialogPlacement::Layer);
             },
-            |ui| show_over(ui, &over.stack, &mut over.dialogs),
+            |ui| show_over(ui, &over.stack, &mut over.routing, &mut over.dialogs),
         );
     } else {
-        show_over(ui, &over.stack, &mut over.dialogs);
+        show_over(ui, &over.stack, &mut over.routing, &mut over.dialogs);
     }
     OverSlot::with(&ctx, |slot| *slot = Some(over));
 }
 
 /// Shows `dialogs` in the running window, bottom first. One that stands in an OS window of its own shows the dialogs
 /// opened over it there, as the host's do.
-fn show_over(ui: &mut Ui, stack: &DialogStack, dialogs: &mut Vec<OverDialog>) {
+fn show_over(ui: &mut Ui, stack: &DialogStack, routing: &mut Vec<RoutedOpening>, dialogs: &mut Vec<OverDialog>) {
     let ctx = ui.ctx().clone();
     let window = ctx.viewport_id();
     // The openings that need no show here: a window over this one showed them, or they close with their parent.
@@ -655,14 +683,18 @@ fn show_over(ui: &mut Ui, stack: &DialogStack, dialogs: &mut Vec<OverDialog>) {
             settled.extend(family);
             continue;
         }
+        refresh_routing(routing, dialogs);
+        let top = input_owner(routing) == Some(dialogs[at].id);
         let (over, rest): (Vec<_>, Vec<_>) = dialogs.drain(at + 1..).partition(|dialog| family.contains(&dialog.opened.serial));
         dialogs.extend(rest);
-        let inner = OverWindow { host: window, stack: stack.clone(), dialogs: over, shown: false };
+        let inner = OverWindow { host: window, stack: stack.clone(), routing: routing.clone(), dialogs: over, shown: false };
         OverSlot::with(&ctx, |slot| *slot = Some(inner));
         let dialog = &mut dialogs[at];
         dialog.opened.window = Some(window);
         let OverDialog { opened, id, place, values, .. } = dialog;
-        let shown = crate::runtime::overlay::stack_place(ui, *place, *id, id.with(0_usize), |ui| show_with(ui, values.clone(), &mut **opened, stack));
+        let shown = crate::runtime::overlay::stack_place_child_routed(ui, *place, *id, id.with(0_usize), top, |ui| {
+            show_with(ui, values.clone(), &mut **opened, stack)
+        });
         if let Some(child) = dialog.opened.take_child_erased() {
             dialog.child = Some(child);
         }
@@ -882,7 +914,18 @@ impl DialogHost {
             let Some(at) = self.position_by_id(id) else { continue };
             // The dialog's own ids: by its id, and by how many dialogs of the same id are under it.
             let scope = id.with(shown_ids[..place].iter().filter(|&&under| under == id).count());
-            let over = self.take_over_window(&ctx, at, shown_ids.len(), &pending);
+            // Inspect the live routed first opening of every stack id, before its children are temporarily
+            // taken off the host for the OS-window path.
+            let routing: Vec<_> = self
+                .stack
+                .ids()
+                .filter_map(|id| {
+                    let dialog = self.open.get(self.position_by_id(id)?)?;
+                    Some(RoutedOpening { id, serial: dialog.serial, modeless: dialog.modeless() })
+                })
+                .collect();
+            let top = input_owner(&routing) == Some(id);
+            let over = self.take_over_window(&ctx, at, shown_ids.len(), &pending, routing);
             // A host run inside a dialog's body puts its own dialogs here for its run.
             let outer = OverSlot::with(&ctx, |slot| std::mem::replace(slot, over));
             let values = self.values_of(at);
@@ -890,7 +933,8 @@ impl DialogHost {
             let dialog = &mut self.open[at];
             let (opener, serial) = (dialog.opener, dialog.serial);
             dialog.window = Some(ctx.viewport_id());
-            let shown = crate::runtime::overlay::stack_place_from(ui, place, id, scope, opener, |ui| show_with(ui, values, &mut **dialog, stack));
+            let shown =
+                crate::runtime::overlay::stack_place_routed(ui, place, id, scope, opener, top, |ui| show_with(ui, values, &mut **dialog, stack));
             // The child is taken after every show, so a request is never left for a later pass; a dialog that just
             // finished would close its child with it, so its request is dropped.
             let child = dialog.take_child_erased();
@@ -936,7 +980,14 @@ impl DialogHost {
     /// Takes the dialogs opened over the one at `at`, its children and theirs, off the list while it shows, as far as
     /// they are still to show in this pass; their places start at `place`. `None` when there is none. Every one comes
     /// after its parent on the list, so `at` stays the parent's index.
-    fn take_over_window(&mut self, ctx: &Context, at: usize, place: usize, pending: &VecDeque<DialogId>) -> Option<OverWindow> {
+    fn take_over_window(
+        &mut self,
+        ctx: &Context,
+        at: usize,
+        place: usize,
+        pending: &VecDeque<DialogId>,
+        routing: Vec<RoutedOpening>,
+    ) -> Option<OverWindow> {
         let mut family = vec![self.open[at].serial];
         let mut taken = Vec::new();
         for next in at + 1..self.open.len() {
@@ -959,7 +1010,7 @@ impl DialogHost {
             dialogs.push(OverDialog { at, id: opened.id(), opened, place: last - 1 - back, values, result: None, child: None });
         }
         dialogs.reverse();
-        Some(OverWindow { host: ctx.viewport_id(), stack: self.stack.clone(), dialogs, shown: false })
+        Some(OverWindow { host: ctx.viewport_id(), stack: self.stack.clone(), routing, dialogs, shown: false })
     }
 
     /// Puts the dialogs of [`take_over_window`](DialogHost::take_over_window) back where they stood. Returns how the show

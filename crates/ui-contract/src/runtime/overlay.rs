@@ -6,7 +6,7 @@
 use crate::runtime::commands;
 use crate::runtime::egui::areas::{self, Layer, Tier};
 use crate::runtime::egui::pass;
-use crate::runtime::frame::{PassStep, PerViewport, Stamped};
+use crate::runtime::frame::{PassStep, PerViewport, Stamped, Stored};
 use crate::runtime::pass_state;
 use crate::runtime::pointer;
 use crate::runtime::shift::Shift;
@@ -331,6 +331,8 @@ pub(crate) struct Pass {
     /// The dialog stack place of the layers recorded now, and the dialog they show for (`stack_place`).
     place: Option<usize>,
     dialog: Option<Id>,
+    /// The host already routed input to another dialog, even if its overlay has not been drawn yet.
+    dialog_covered: bool,
     /// The layer the dialog whose `stack_place_from` runs now was opened from, and how many layer bodies were running
     /// when its `stack_place_from` started (`adopted_parent`).
     opener: Option<(Id, usize)>,
@@ -477,6 +479,7 @@ fn with_pass_of<R>(ctx: &Context, viewport: ViewportId, f: impl FnOnce(&mut Pass
             pass.raise.clear();
             pass.place = None;
             pass.dialog = None;
+            pass.dialog_covered = false;
             pass.opener = None;
             pass.modal_order = None;
         },
@@ -1340,14 +1343,56 @@ pub fn stack_place<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, show: im
 /// so focus moving into it does not leave `opener`. The dialog still closes only through its host.
 #[doc(hidden)]
 pub fn stack_place_from<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, opener: Option<Id>, show: impl FnOnce(&mut Ui) -> R) -> R {
+    stack_place_routed(ui, place, dialog, scope, opener, true, show)
+}
+
+/// Like [`stack_place_from`], with the dialog host's live routing decision for this opening.
+#[doc(hidden)]
+pub fn stack_place_routed<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, opener: Option<Id>, top: bool, show: impl FnOnce(&mut Ui) -> R) -> R {
+    show_routed(ui, RoutedPlace { place, dialog, scope, opener }, top, false, show)
+}
+
+/// A child of the same dialog host drawn in its parent's OS window, in that host's routing order.
+/// It replaces the parent's own coverage decision, not the coverage of a host enclosing them.
+#[doc(hidden)]
+pub fn stack_place_child_routed<R>(ui: &mut Ui, place: usize, dialog: Id, scope: Id, top: bool, show: impl FnOnce(&mut Ui) -> R) -> R {
+    show_routed(ui, RoutedPlace { place, dialog, scope, opener: None }, top, true, show)
+}
+
+struct RoutedPlace {
+    place: usize,
+    dialog: Id,
+    scope: Id,
+    opener: Option<Id>,
+}
+
+/// The current host's route during its synchronous show. Like the dialog host's window-child slot,
+/// it belongs to the context, not the viewport: the dialog may show its body in its own OS window.
+#[derive(Clone, Copy, Default)]
+struct DialogRoute {
+    inherited: bool,
+    covered: bool,
+}
+
+impl Stored for DialogRoute {}
+
+fn show_routed<R>(ui: &mut Ui, spot: RoutedPlace, top: bool, same_host_child: bool, show: impl FnOnce(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
-    let outer = with_pass(&ctx, |pass| {
-        let opener = opener.map(|opener| (opener, pass.drawing.len()));
-        (pass.place.replace(place), pass.dialog.replace(dialog), std::mem::replace(&mut pass.opener, opener))
+    let outer_route = PerViewport::<DialogRoute>::with(&ctx, ViewportId::ROOT, |route| {
+        let outer = *route;
+        *route = DialogRoute { inherited: outer.inherited || (!same_host_child && outer.covered), covered: !top };
+        outer
     });
-    let mut child = crate::runtime::egui::memory::salted_child(ui, scope);
+    let outer = with_pass(&ctx, |pass| {
+        let opener = spot.opener.map(|opener| (opener, pass.drawing.len()));
+        let covered = pass.dialog_covered;
+        pass.dialog_covered = covered || !top;
+        (pass.place.replace(spot.place), pass.dialog.replace(spot.dialog), std::mem::replace(&mut pass.opener, opener), covered)
+    });
+    let mut child = crate::runtime::egui::memory::salted_child(ui, spot.scope);
     let out = show(&mut child);
-    with_pass(&ctx, |pass| (pass.place, pass.dialog, pass.opener) = outer);
+    with_pass(&ctx, |pass| (pass.place, pass.dialog, pass.opener, pass.dialog_covered) = outer);
+    PerViewport::<DialogRoute>::with(&ctx, ViewportId::ROOT, |route| *route = outer_route);
     out
 }
 
@@ -2041,7 +2086,9 @@ pub fn is_top_modal(ctx: &Context, id: Id) -> bool {
 /// focus is inside it.
 #[doc(hidden)]
 pub fn drawing_top_modal(ctx: &Context) -> bool {
-    modal_drawing(ctx).is_some_and(|id| is_top_modal(ctx, id))
+    !PerViewport::<DialogRoute>::with(ctx, ViewportId::ROOT, |route| route.inherited || route.covered)
+        && !with_pass(ctx, |pass| pass.dialog_covered)
+        && modal_drawing(ctx).is_some_and(|id| is_top_modal(ctx, id))
 }
 
 /// Whether a modal layer stands above the layer whose body is running (the window itself outside every layer), as of

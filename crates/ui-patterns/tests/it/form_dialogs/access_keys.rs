@@ -90,6 +90,42 @@ fn alt_with_a_check_rows_letter_toggles_and_focuses_its_box() {
     assert!(focused(&fixture, CLIP), "the box keeps the focus");
 }
 
+/// Keep the modal's real row access keys while a separate tool sits later in the same host, but
+/// shield the covered row on the first pass of a newly opened modal child.
+#[trial]
+fn row_access_keys_route_to_the_live_modal_not_the_last_host_entry() {
+    let (host, mut fixture) = open(DialogFields::new());
+    let parent = host.borrow().open_dialogs().first().expect("the modal").id;
+    let tool = HostedParamDialog::new(fixture.ctx(), "tool", DialogFields::new(), |fields| {
+        ParamDialog::new("tool", "Tool window", vec![Param::new("tool", "Tool option", ParamKind::bool(false))]).values(Bind::bound(fields))
+    })
+    .instance("tool")
+    .modeless();
+    let tool = host.borrow_mut().open(tool);
+    fixture.settle();
+    assert_eq!(host.borrow().open_dialogs().len(), 2);
+    alt(&mut fixture, Key::P, "p");
+    assert_eq!(field(&host, "clip"), Some(json!(true)), "the modeless tool cannot veto the modal's key");
+    assert!(focused(&fixture, CLIP));
+
+    let child = HostedParamDialog::new(fixture.ctx(), "child", DialogFields::new(), |fields| {
+        ParamDialog::new("child", "Child modal", vec![Param::new("child", "Child option", ParamKind::bool(false))]).values(Bind::bound(fields))
+    })
+    .instance("child");
+    // Open without a Context, so the previous overlay's captured row chord remains for this pass.
+    let child = host.borrow_mut().open_child(child, parent);
+    alt(&mut fixture, Key::P, "p");
+    assert_eq!(field(&host, "clip"), Some(json!(true)), "the new child shields the lower row from the first handoff key");
+    alt(&mut fixture, Key::P, "p");
+    assert_eq!(field(&host, "clip"), Some(json!(true)), "the settled child still owns modal input");
+    assert!(host.borrow_mut().cancel_by_id(fixture.ctx(), child));
+    fixture.settle();
+    assert!(host.borrow().open_dialogs().iter().any(|dialog| dialog.id == tool), "the modeless tool is still open");
+    alt(&mut fixture, Key::P, "p");
+    assert_eq!(field(&host, "clip"), Some(json!(false)), "the modal regains its key with the tool still present");
+    assert!(focused(&fixture, CLIP));
+}
+
 #[trial]
 fn alt_with_a_field_rows_letter_focuses_it_and_types_nothing() {
     let (host, mut fixture) = open(DialogFields::new());

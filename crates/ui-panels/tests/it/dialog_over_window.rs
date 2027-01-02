@@ -334,3 +334,102 @@ fn a_refused_alert_waits_for_the_user_on_its_layer_and_retries_when_reopened() {
         }
     }
 }
+
+/// A modal route observed through the actual key capture path, either in a native dialog window
+/// or as a child in that window. Each opening keeps a separate count.
+struct ShortcutDialog {
+    key: &'static str,
+    open: bool,
+    native: bool,
+    tool: bool,
+    hits: usize,
+}
+
+impl StackDialog for ShortcutDialog {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id(self.key)
+    }
+
+    fn instance(&self) -> Option<DialogId> {
+        Some(self.id())
+    }
+
+    fn modeless(&self) -> bool {
+        self.tool
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let dialog = Dialog::new(self.key).opened(Bind::bound(&mut self.open));
+        let dialog = if self.native { dialog.viewport() } else { dialog };
+        let dialog = if self.tool { dialog.modeless() } else { dialog };
+        let hits = &mut self.hits;
+        let shown = dialog.show(ui, |ui, _| {
+            ui.set_min_width(280.0);
+            if craft_ui::runtime::overlay::drawing_top_modal(ui.ctx()) && !craft_ui::runtime::measure::active(ui.ctx()) && !ui.is_sizing_pass() {
+                let owner = ui.id().with("route-test-key");
+                let chord = craft_keymap::Chord::new(craft_keymap::Mods::ALT, craft_keymap::Key::P);
+                craft_ui::runtime::keys::capture(ui.ctx(), owner, chord);
+                if craft_ui::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
+                    *hits += 1;
+                }
+            }
+            Button::new("A control").show(ui);
+        });
+        shown.output.closed.map(|_| DialogResult::Cancel)
+    }
+}
+
+#[trial]
+fn a_native_window_modal_keeps_its_chord_until_a_live_modal_child_owns_it() {
+    let windows = Windows::new();
+    let place = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(700.0, 500.0));
+    windows.child_info(ViewportInfo {
+        inner_rect: Some(place),
+        outer_rect: Some(place),
+        native_pixels_per_point: Some(1.0),
+        focused: Some(true),
+        ..Default::default()
+    });
+    let mut host = DialogHost::new();
+    let parent = host.open(ShortcutDialog { key: "Parent", open: true, native: true, tool: false, hits: 0 });
+    let idle = |host: &mut DialogHost| {
+        for _ in 0..4 {
+            windows.frame(vec![], vec![], |ui| host.run(ui));
+        }
+    };
+    let chord_frame = |host: &mut DialogHost, pressed| {
+        let key = Event::Key { key: Key::P, physical_key: None, pressed, repeat: false, modifiers: Modifiers::ALT };
+        windows.frame(vec![], vec![key], |ui| host.run(ui));
+    };
+    let hits = |host: &DialogHost, id| host.get_by_id::<ShortcutDialog>(id).expect("live opening").hits;
+    idle(&mut host);
+    chord_frame(&mut host, true);
+    chord_frame(&mut host, false);
+    assert_eq!(hits(&host, parent), 1, "the native parent captures the chord");
+
+    let tool = host.open_child(ShortcutDialog { key: "Tool", open: true, native: false, tool: true, hits: 0 }, parent);
+    idle(&mut host);
+    chord_frame(&mut host, true);
+    chord_frame(&mut host, false);
+    assert_eq!(hits(&host, parent), 2, "the modeless child in the parent's window supplies no modal veto");
+    assert_eq!(hits(&host, tool), 0);
+
+    let child = host.open_child(ShortcutDialog { key: "Child", open: true, native: false, tool: false, hits: 0 }, parent);
+    chord_frame(&mut host, true);
+    assert_eq!(hits(&host, parent), 2, "the previous viewport overlay cannot deliver the handoff key to the covered parent");
+    chord_frame(&mut host, false);
+    idle(&mut host);
+    chord_frame(&mut host, true);
+    chord_frame(&mut host, false);
+    assert_eq!(hits(&host, child), 1, "the live modal child captures in the parent's OS window");
+    assert_eq!(hits(&host, parent), 2);
+
+    assert!(host.cancel_by_id(&windows.ctx, child));
+    idle(&mut host);
+    chord_frame(&mut host, true);
+    chord_frame(&mut host, false);
+    assert_eq!(hits(&host, parent), 3, "coverage is restored even while the modeless tool is still open");
+    assert_eq!(hits(&host, tool), 0);
+}
