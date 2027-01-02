@@ -43,6 +43,7 @@ mod note_comments;
 mod paragraph_shading;
 mod partial_table_margins;
 mod passthrough;
+mod picture_bullets;
 mod picture_links;
 mod positional_tabs;
 mod privacy;

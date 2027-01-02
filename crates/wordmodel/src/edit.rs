@@ -1071,7 +1071,7 @@ impl Document {
             let id = next_num.saturating_add(i as u32);
             nums.insert(n.id, id);
             let abstract_id = abs_map.get(&n.abstract_id).copied().unwrap_or(n.abstract_id);
-            let mut n = crate::numbering::Num { id, abstract_id, ..n.clone() };
+            let mut n = crate::numbering::Num { id, abstract_id, restart_of: None, ..n.clone() };
             n.level_overrides.iter_mut().for_each(|(_, l)| restyle(&mut l.style));
             Arc::make_mut(&mut self.numbering).nums.push(n);
         }

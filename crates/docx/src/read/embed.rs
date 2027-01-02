@@ -203,6 +203,33 @@ impl Reader<'_> {
         Some(Arc::new(Embedded { xml, refs }))
     }
 
+    /// [`Reader::keep_embedded`] for markup that shows pictures and nothing else: `None` when it
+    /// relates to another kind of part. Only the pictures are kept, not what a file relates to them.
+    pub(super) fn keep_picture(&mut self, el: &El, rels: &Rels) -> Option<Embedded> {
+        let mut ids = Vec::new();
+        rel_ids(el, &mut ids, 0)?;
+        let related: Vec<&Rel> = ids.iter().map(|id| rels.by_id(id)).collect::<Option<_>>()?;
+        let xml = standalone_xml(el)?;
+        let mut refs = Vec::new();
+        for rel in related {
+            if !rel_is(&rel.kind, rt::IMAGE) || !(rel.external || self.is_picture(&rel.target)) {
+                return None;
+            }
+            if !rel.external && !self.embedded.parts.contains_key(&rel.target) && !self.keep_part(&rel.target) {
+                return None;
+            }
+            refs.push(EmbeddedRef { id: rel.id.clone(), kind: rel.kind.clone(), target: rel.target.clone(), external: rel.external });
+        }
+        Some(Embedded { xml, refs })
+    }
+
+    /// Whether the package says `part` is an image.
+    fn is_picture(&mut self, part: &str) -> bool {
+        let pkg = self.pkg;
+        let types = self.content_types.get_or_insert_with(|| ContentTypes::read(pkg));
+        types.of(part).is_some_and(|ct| ct.get(..6).is_some_and(|t| t.eq_ignore_ascii_case("image/")))
+    }
+
     /// Keep part `root` and every part it reaches through its relationships. False when `root`
     /// itself can't be kept.
     pub(super) fn keep_part_tree(&mut self, root: &str) -> bool {

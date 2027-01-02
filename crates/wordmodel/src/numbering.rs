@@ -125,6 +125,11 @@ pub struct Num {
     /// definition): Word's `w:lvlOverride/w:lvl`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub level_overrides: Vec<(u8, Level)>,
+    /// The list [`Numbering::restart`] copied this one from; the first one, when that was a copy
+    /// itself. What a file says about the levels that isn't in the model (a picture bullet) is found
+    /// under its id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart_of: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -304,11 +309,12 @@ impl Numbering {
         let source = self.num(num)?;
         let a = source.abstract_id;
         let level_overrides = source.level_overrides.clone();
+        let restart_of = Some(source.restart_of.unwrap_or(num));
         let nid = self.free_num_id()?;
         // Every level starts again at its own effective start, so a level this list defines itself keeps its start.
         let levels = self.abstracts.iter().find(|x| x.id == a).map_or(0, |x| x.levels.len());
         let start_overrides = (0..levels).filter_map(|i| self.level(num, i as u8).map(|l| (i as u8, l.start))).collect();
-        self.nums.push(Num { id: nid, abstract_id: a, start_overrides, level_overrides });
+        self.nums.push(Num { id: nid, abstract_id: a, start_overrides, level_overrides, restart_of });
         Some(nid)
     }
     /// Find an existing list whose first level matches `kind`, so consecutive bullet clicks reuse it.
@@ -642,7 +648,13 @@ mod tests {
             let plain = n.try_add_levels(None, vec![lvl(NumFormat::Decimal, "%1.", 1), lvl(NumFormat::UpperLetter, "%2)", 5)]).unwrap();
             let abs = n.num(plain).unwrap().abstract_id;
             let id = n.free_num_id().unwrap();
-            n.nums.push(Num { id, abstract_id: abs, start_overrides: overrides, level_overrides: own.into_iter().map(|l| (1, l)).collect() });
+            n.nums.push(Num {
+                id,
+                abstract_id: abs,
+                start_overrides: overrides,
+                level_overrides: own.into_iter().map(|l| (1, l)).collect(),
+                ..Default::default()
+            });
             let mut c = Counters::default();
             items.iter().map(|&(list, level)| c.next_label(&n, if list == 1 { plain } else { id }, level).unwrap().0).collect::<Vec<String>>()
         };
