@@ -4,7 +4,8 @@
 
 use std::io::Write;
 
-use craft_docx::{read, write};
+use base64::Engine as _;
+use craft_docx::{read, read_xml, write, write_wordml2003};
 use craft_wordmodel::Block;
 
 const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
@@ -177,4 +178,69 @@ fn rows_keep_their_skipped_grid_columns() {
     let again = read(&write(&d).unwrap()).unwrap();
     let Some(Block::Table(tb2)) = again.body.first().map(|b| b.as_ref()) else { panic!("table") };
     assert_eq!(tb2.rows.iter().map(|r| r.props.clone()).collect::<Vec<_>>(), tb.rows.iter().map(|r| r.props.clone()).collect::<Vec<_>>());
+}
+
+/// The `w:ffData` of `body`'s fields after a save as Word 2003 XML.
+fn ff_data_through_2003_xml(body: &str) -> Vec<String> {
+    let old = write_wordml2003(&read(&package(body)).unwrap()).unwrap();
+    let xml = document_xml(&write(&read_xml(&old).unwrap()).unwrap());
+    ff_data(&xml).into_iter().map(str::to_string).collect()
+}
+
+#[test]
+fn form_fields_keep_their_settings_in_word_2003_xml() {
+    let field = |settings: &str, code: &str| {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData>{settings}</w:ffData></w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            t("x")
+        )
+    };
+    let fields = [
+        (
+            r#"<w:name w:val="Größe 🙂"/><w:enabled w:val="0"/><w:calcOnExit/><w:entryMacro w:val="In"/><w:exitMacro w:val="Out"/><w:helpText w:type="text" w:val="a &amp; b"/><w:statusText w:type="autoText" w:val="Entry"/><w:textInput><w:type w:val="number"/><w:default w:val="1,5"/><w:maxLength w:val="40"/><w:format w:val="0,00"/></w:textInput>"#,
+            "FORMTEXT",
+        ),
+        (
+            r#"<w:name w:val="Pick"/><w:enabled/><w:calcOnExit w:val="0"/><w:ddList><w:result w:val="2"/><w:default w:val="1"/><w:listEntry w:val="Red"/><w:listEntry w:val="Green"/><w:listEntry w:val="Blue"/></w:ddList>"#,
+            "FORMDROPDOWN",
+        ),
+        (
+            r#"<w:name w:val="Auto"/><w:enabled/><w:calcOnExit w:val="0"/><w:checkBox><w:sizeAuto/><w:default w:val="0"/></w:checkBox>"#,
+            "FORMCHECKBOX",
+        ),
+        (
+            r#"<w:name w:val="Sized"/><w:enabled/><w:calcOnExit w:val="0"/><w:checkBox><w:size w:val="40"/><w:default/><w:checked w:val="0"/></w:checkBox>"#,
+            "FORMCHECKBOX",
+        ),
+    ];
+    let body: String = fields.iter().map(|(settings, code)| format!("<w:p>{}</w:p>", field(settings, code))).collect();
+    let want: Vec<String> = fields.iter().map(|(settings, _)| format!("<w:ffData>{settings}</w:ffData>")).collect();
+    assert_eq!(ff_data_through_2003_xml(&body), want);
+}
+
+/// A check box's `w:fldData` laid out by hand from [MS-DOC] FFData, so that reader and writer
+/// can't agree on a wrong layout. Cut short anywhere, the field stays, without settings.
+#[test]
+fn a_word_2003_check_box_is_read_from_its_record() {
+    let mut record = vec![0xFF, 0xFF, 0xFF, 0xFF]; // version
+    record.extend([0x05, 0x00, 0x00, 0x00, 0x14, 0x00]); // a checked check box, cch, hps
+    record.extend([2, 0, b'O', 0, b'k', 0, 0, 0]); // name
+    record.extend([0, 0]); // off by default
+    record.extend([0; 20]); // format, help, status, entry and exit macro
+    for len in 0..=record.len() {
+        let data = base64::engine::general_purpose::STANDARD.encode(&record[..len]);
+        // Word breaks the base64 over lines.
+        let (a, b) = data.split_at(data.len() / 2);
+        let old = format!(
+            r#"<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml"><w:body><w:p><w:r><w:fldChar w:fldCharType="begin"><w:fldData>{a}
+{b}</w:fldData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:body></w:wordDocument>"#
+        );
+        let xml = document_xml(&write(&read_xml(old.as_bytes()).unwrap()).unwrap());
+        assert!(xml.contains("FORMCHECKBOX"), "{len}: {xml}");
+        let form = ff_data(&xml);
+        assert_eq!(form.len(), usize::from(len == record.len()), "{len}: {xml}");
+        if let [form] = form.as_slice() {
+            assert!(form.contains(r#"<w:name w:val="Ok"/>"#) && form.contains("<w:checked/>"), "{form}");
+        }
+    }
 }
