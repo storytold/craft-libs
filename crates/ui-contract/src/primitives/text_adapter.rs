@@ -325,8 +325,11 @@ pub(crate) struct AdapterIn<'a> {
     /// Where a press that can select text by a drag went down, and where the pointer is once it drags, while the press
     /// belongs to the component: the press brought the focus, so the widget did not see it.
     pub drag_select: Option<(Pos2, Option<Pos2>)>,
-    /// A press went down on one of the component's step parts (`TextOptions::step_parts`) this pass.
-    pub step_press: bool,
+    /// A press went down on one of the component's step parts (`TextOptions::step_parts`) or the wheel steps its value
+    /// this pass, on a part that applies a draft before such a step (`TextOptions::applies_before_pointer_step`).
+    pub pointer_step: bool,
+    /// A scrub of the component started this pass.
+    pub scrub_start: bool,
     pub ink: egui::Color32,
     pub intents: &'a mut Intents,
     /// A list the component opened on the text is shown (a dropdown, the completions): Escape is the list's, except
@@ -1488,18 +1491,15 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
                 || (input.options.commit_before_arrow_step
                     && input.intents.clone().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down)).is_some()))
     };
-    // On a part that opts in (`commit_before_step`), a wheel notch on the component applies the draft first too, as an
-    // Arrow key does; the share with no scroll that ends a wheel run steps nothing and leaves the draft. Elsewhere the
-    // wheel steps the applied value under an open draft (photocraft#17612).
-    let wheel_steps = || {
-        input.options.commit_before_step
-            && wheel::peek(ctx, input.id).is_some_and(|share| share.scroll != egui::Vec2::ZERO || share.lines != egui::Vec2::ZERO)
-    };
-    // On a part that opts in, the other step sources apply the draft first as well: a press on a step part
-    // (`step_parts`) and an AccessKit Increment or Decrement, the Forward or Back move no Left or Right key gave.
+    // On a part whose arrows step its value or that opts in (`commit_before_step`), a wheel notch on the component and a
+    // press on a step part (`step_parts`) apply the draft first too, as an Arrow key does (`pointer_step`). Elsewhere,
+    // and on a part that applies it before the Up and Down keys only (`commit_before_arrow_step`), they step the applied
+    // value under an open draft (photocraft#17612).
+    // On a part that opts in, the other step sources apply the draft first as well: the start of a scrub and an
+    // AccessKit Increment or Decrement, the Forward or Back move no Left or Right key gave.
     let other_steps = || {
         input.options.commit_before_step
-            && (input.step_press || {
+            && (input.scrub_start || {
                 let mut intents = input.intents.clone();
                 std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
             })
@@ -1511,7 +1511,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
-        && (key_steps() || wheel_steps() || other_steps());
+        && (key_steps() || input.pointer_step || other_steps());
     // `entered` is any Enter; which chord submits a multi-line text is decided here, from the held modifiers. Under
     // `Enter` the widget broke no line on a submitting chord (`text_edit::show` gives it Shift+Enter alone).
     let submit_key = input.options.submit_key;

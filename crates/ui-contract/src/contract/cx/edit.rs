@@ -59,6 +59,11 @@ impl CxCore<'_> {
         same
     }
 
+    /// The number of the blocked wheel gesture ([`wheel_blocked`](Self::wheel_blocked)), with no share read.
+    pub(super) fn blocked_wheel_gesture(&self) -> Option<u64> {
+        self.memory.recall::<WheelBlocked>(sub(self.id, "wheel_blocked")).0
+    }
+
     /// The resolved label as the name an edit event carries.
     #[doc(hidden)]
     pub fn label_arc(&self) -> Arc<str> {

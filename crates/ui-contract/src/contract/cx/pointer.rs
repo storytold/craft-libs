@@ -2,12 +2,13 @@
 
 use super::context::{Activation, Cx, CxCore};
 use crate::contract::{Component, Hover};
-use crate::primitives::PartResult;
+use crate::primitives::{PartResult, WheelSteps};
 pub use crate::runtime::drag::DragEnd;
 use crate::runtime::drag::{self, DragPreview, DropTarget, DropZone, Typed, WindowDropTarget};
 use crate::runtime::egui::areas;
 use crate::runtime::memory::sub;
 use crate::runtime::{cursor, frame, pointer, wheel};
+use craft_behavior::nav::{ValueAxes, ValueSteps, WheelRule, wheel_notches};
 use craft_behavior::{
     Cursor, CursorPriority, MultiTap, PartKey, PartRef, PointerButton, PressCancel, PressPhase, PressStart, PressState, ScrollSpan, Sense, Wheel,
     WheelPhase, scroll,
@@ -279,6 +280,30 @@ impl Pointer for CxCore<'_> {
 }
 
 impl CxCore<'_> {
+    /// Whether this pass's wheel share, which stays in place, has motion that steps the value of a component that reads
+    /// the wheel as `steps` says. A blocked gesture steps nothing.
+    pub(crate) fn wheel_steps_value(&self, steps: WheelSteps) -> bool {
+        let Some(share) = wheel::peek(&self.ctx, self.id) else { return false };
+        let blocked = self.blocked_wheel_gesture();
+        if blocked.is_some_and(|gesture| gesture == wheel::read_gesture(&self.ctx, self.id)) {
+            return false;
+        }
+        match steps {
+            WheelSteps::Notches => wheel::completes_notch(&self.ctx, self.id, share, blocked),
+            WheelSteps::Bar { step } => {
+                let steps = ValueSteps::new(0.0, 0.0, 0.0, step, step);
+                wheel_notches(&steps, ValueAxes::Both, &share, false, WheelRule::Bar).is_some()
+            }
+            WheelSteps::Turns => {
+                let mut share = share;
+                if let Some(map) = areas::layer_map(&self.ctx, self.response.layer_id) {
+                    share.at = share.at.map(|at| map.to_layer(at));
+                }
+                !self.field_wheel_turns(&share, WheelSteps::PAGE_LINES).is_empty()
+            }
+        }
+    }
+
     /// For a field that took both scroll axes, the pass's ordered vertical turns
     /// in lines and whether each used Shift. A horizontal Shift turn counts too.
     /// A blocked, empty or off-field share contributes no changes.

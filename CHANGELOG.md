@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: the wheel and the step buttons of a number field step from a typed expression
+
+- A wheel notch or a press on a step button of a plain `NumberField`, or a wheel notch over the number field of a
+  `SliderField`, applies typed text such as `30+10` before it steps, as the arrow keys do: one notch up gives 41 with a
+  step of 1. Before, it stepped the last applied value.
+- While the typed text is no number, the wheel and the step buttons leave the text and the value as they are. Less than a
+  wheel notch leaves the typed text open, also on a field with `commit_typed`.
+- Fields with a presets list or a popup slider, `step_from_typed`, `applies_on_commit`, screen reader steps and scrubs
+  are unchanged. An app that shows a plain `TextOptions::steps_value` part gets the same rule for its wheel and its
+  `step_parts`.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

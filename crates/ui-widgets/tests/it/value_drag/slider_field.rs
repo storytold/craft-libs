@@ -248,6 +248,27 @@ fn a_slider_field_reports_typed_text_that_is_no_number_before_enter() {
     assert_eq!(value.get(), 0.25, "the corrected draft applies as typed");
 }
 
+/// A wheel notch over the number field applies a typed sum and steps from it; text that is no number stays, with the
+/// value unchanged.
+#[trial]
+fn the_wheel_over_a_slider_fields_number_steps_from_a_typed_sum() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    for (typed, expected, stays) in [("30+10", 41.0, false), ("abc", 20.0, true)] {
+        let mut rig = Rig::new(20.0, 0.0..=100.0, None, Some(1.0));
+        let field = rig.fixture.by_label("Strength").expect("the number field");
+        rig.fixture.click(&field).settle();
+        rig.fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        assert_eq!(rig.value.get(), 20.0, "{typed:?} waits in the draft");
+        rig.fixture.frame(vec![moved(field.rect.center())]);
+        rig.fixture.frame(vec![wheel_lines(1.0)]);
+        rig.fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(rig.value.get(), expected, "one notch over {typed:?}");
+        assert_eq!(rig.fixture.texts().iter().any(|text| text.text == typed), stays, "whether {typed:?} is still shown");
+    }
+}
+
 /// Limits imported high end first: the field neither panics nor refuses a value typed between them.
 #[trial]
 fn a_slider_field_with_reversed_limits_takes_typed_values_between_them() {
