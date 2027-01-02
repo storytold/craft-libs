@@ -30,6 +30,10 @@ use kurbo::{BezPath, PathEl, Point};
 /// The SVG namespace.
 pub const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
+/// The namespace of the attributes that make a group a layer. A document with groups from
+/// [`SvgWriter::layer`] declares it on its root, as `xmlns:inkscape`.
+pub const INKSCAPE_NS: &str = "http://www.inkscape.org/namespaces/inkscape";
+
 /// A structured SVG scene. Applications provide geometry, styles and attributes; this module
 /// owns the SVG element tree and serializes it with XML escaping.
 #[derive(Clone, Debug, PartialEq)]
@@ -373,6 +377,22 @@ impl SvgWriter {
     pub fn tag<'w>(&'w mut self, name: &'w str) -> Tag<'w> {
         self.0.tag(name)
     }
+    /// Starts the group of a layer named `name`, as Inkscape writes its layers; other programs see
+    /// a plain group. The root must declare the namespace, or the document is not valid XML:
+    ///
+    /// ```
+    /// use craft_svg::write::{INKSCAPE_NS, SvgWriter};
+    ///
+    /// let mut w = SvgWriter::fragment();
+    /// w.root().attr("xmlns:inkscape", INKSCAPE_NS).open();
+    /// w.layer("layer-1", "Walls").open();
+    /// w.close();
+    /// ```
+    ///
+    /// `id` is the caller's to keep unique in the document.
+    pub fn layer(&mut self, id: &str, name: &str) -> Tag<'_> {
+        self.tag("g").attr("id", id).attr("inkscape:groupmode", "layer").attr("inkscape:label", name)
+    }
     /// Closes the innermost open element. Nothing happens when none is open.
     pub fn close(&mut self) {
         self.0.close();
@@ -441,6 +461,23 @@ mod tests {
         assert_eq!(seen, (1..=14).map(f64::from).collect::<Vec<_>>());
         assert_eq!(BezPath::from_svg(&output).unwrap(), path);
         assert_eq!(path_data_with_format(&BezPath::new(), |_: f64| -> String { panic!("empty path") }), "");
+    }
+
+    /// The names come back from the path reader, whatever characters they hold.
+    #[cfg(feature = "paths")]
+    #[test]
+    fn layers_written_are_read_back_by_name() {
+        let names = ["Walls", "A & B <\"x\">"];
+        let mut w = SvgWriter::fragment();
+        w.root().attr("xmlns:inkscape", INKSCAPE_NS).attr("width", "20mm").attr("height", "10mm").attr("viewBox", "0 0 20 10").open();
+        for (id, name) in ["a", "b"].into_iter().zip(names) {
+            w.layer(id, name).open();
+            w.tag("path").attr("d", "M1 1L5 1L5 5Z").attr("fill", "black").empty();
+            w.close();
+        }
+        let svg = w.finish();
+        let paths = crate::paths::import::<()>(&svg, "layers").unwrap();
+        assert_eq!(paths.shapes.iter().map(|s| s.layer.as_deref()).collect::<Vec<_>>(), names.map(Some));
     }
 
     #[test]

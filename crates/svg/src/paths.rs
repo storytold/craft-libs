@@ -13,6 +13,7 @@
 use kurbo::{BezPath, PathEl, Point, Shape as _};
 
 use crate::selector_index::{Key, SelectorIndex};
+use crate::write::INKSCAPE_NS;
 
 /// Why an SVG could not be read; the message starts with the name given to [`import`].
 #[derive(Debug, thiserror::Error)]
@@ -94,7 +95,6 @@ pub struct Shape<K> {
 
 /// Most characters of a layer name kept in [`Shape::layer`].
 pub const MAX_LAYER_NAME: usize = 256;
-const INKSCAPE_NS: &str = "http://www.inkscape.org/namespaces/inkscape";
 
 /// Maximum characters retained for a group's source ID, label or requested attribute.
 pub const MAX_GROUP_LABEL: usize = 256;
