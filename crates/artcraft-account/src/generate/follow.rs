@@ -146,18 +146,13 @@ impl Generator {
         }
     }
 
-    /// The jobs with work left, newest first: those being made, not saved or not private, also when the
-    /// row was removed, and those ArtCraft did not find. Uses no network. Call it when the app starts and
-    /// after signing in, and [`Self::follow`] each one.
-    ///
-    /// While the system does not give the file of a record, it reads again for about half a second. A
-    /// record that none of these tries could read is left out, and a later call can list it.
+    /// The jobs with work left, as [`super::Records::unfinished`] lists them. Uses no network. Call it
+    /// when the app starts and after signing in, and [`Self::follow`] each one.
     ///
     /// # Errors
     /// [`ErrorKind::Storage`] when the folder cannot be read.
     pub fn unfinished(&self) -> Result<Vec<JobId>, Error> {
-        let listed = self.inner.records.disk.every_record()?;
-        Ok(listed.kept.into_iter().filter(|kept| kept.record.has_work()).map(|kept| kept.record.id).collect())
+        self.inner.records.unfinished()
     }
 
     /// Downloads a finished picture again, into `folder` when one is given. It costs no credits.

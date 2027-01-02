@@ -95,12 +95,26 @@ impl AtomicFs for Disk {
     }
 }
 
-/// Waits for nothing.
-struct Still;
+/// What a clock runs once, after its time was asked for so many times.
+type Later = (usize, Box<dyn FnOnce() + Send>);
+
+/// Waits for nothing, and moves only when a test moves it.
+#[derive(Default)]
+struct Still {
+    now: Mutex<Duration>,
+    later: Mutex<Option<Later>>,
+}
 
 impl Clock for Still {
     fn now(&self) -> Duration {
-        Duration::ZERO
+        let mut later = self.later.lock().unwrap();
+        if let Some((left, _)) = later.as_mut().filter(|(left, _)| *left > 0) {
+            *left -= 1;
+        } else if let Some((_, during)) = later.take() {
+            drop(later);
+            during();
+        }
+        *self.now.lock().unwrap()
     }
 
     fn pause(&self, _: Duration, _: Option<&CancelToken>) {}
@@ -108,6 +122,7 @@ impl Clock for Still {
 
 struct Desk {
     server: Server,
+    clock: Arc<Still>,
     trouble: Arc<Trouble>,
     folder: tempfile::TempDir,
     generator: Generator,
@@ -163,10 +178,11 @@ impl Desk {
         let disk: FileSystem = Arc::new(Disk(Arc::clone(&trouble)));
         let records = Records::open_on(&folders(folder.path()), &mira(), Some(disk)).unwrap();
         let mut config = AccountConfig::new(server.url.as_str());
-        config.clock = Arc::new(Still);
+        let clock = Arc::new(Still::default());
+        config.clock = clock.clone();
         let session = Session::read("session").unwrap();
         let generator = ArtCraftAccount::new(config).unwrap().generator(&session, &records);
-        Self { server, trouble, folder, generator, records }
+        Self { server, clock, trouble, folder, generator, records }
     }
 
     fn quote(&self) -> Quote {
@@ -280,6 +296,42 @@ fn every_new_folder_is_flushed_into_the_one_above_it() {
     assert!(flushed.starts_with(&[top.clone(), top.join("records")]), "{flushed:?}");
 }
 
+#[cfg(windows)]
+#[test]
+fn only_the_person_can_use_the_records_and_their_folders() {
+    use craft_owner_only::{current_user_sid, foreign_access, sddl_of};
+    let desk = Desk::new(|_| {});
+    desk.ready();
+    let (top, me) = (desk.folder.path().join("records"), current_user_sid().unwrap());
+    let record = desk.files("json").remove(0);
+    let folders = record.ancestors().skip(1).take_while(|dir| dir.starts_with(&top));
+    let private: Vec<&Path> = std::iter::once(record.as_path()).chain(folders).collect();
+    assert!(private.len() > 1 && private.contains(&top.as_path()), "{private:?}");
+    for path in private {
+        let sddl = sddl_of(path).unwrap();
+        assert_eq!(foreign_access(&sddl, &me), None, "{}: {sddl}", path.display());
+    }
+}
+
+/// In a folder whose access control list gives every new file and folder an entry, the records and their folders get none.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_records_and_their_folders_get_no_access_control_list() {
+    let desk = Desk::new(|_| {});
+    let shared = desk.folder.path();
+    let entry = "everyone allow read,file_inherit,directory_inherit";
+    let chmod = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(shared).output().unwrap();
+    assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+    desk.ready();
+    let top = shared.join("records");
+    let record = desk.files("json").remove(0);
+    let folders: Vec<&Path> = record.ancestors().skip(1).take_while(|dir| dir.starts_with(&top)).collect();
+    assert!(folders.contains(&top.as_path()), "{folders:?}");
+    for path in std::iter::once(record.as_path()).chain(folders) {
+        assert!(!craft_owner_only::has_access_list(path).unwrap(), "{}", path.display());
+    }
+}
+
 #[test]
 fn a_disk_with_no_way_to_flush_a_folder_can_keep_records() {
     let desk = Desk::new(|_| {});
@@ -305,6 +357,35 @@ fn a_press_that_is_taken_back_while_the_record_is_written_sends_nothing() {
         assert!(desk.after_a_restart().is_empty(), "no record asks a question later");
         desk.started();
         assert_eq!(desk.paid(), 1);
+    }
+}
+
+#[test]
+fn a_press_that_is_no_longer_good_when_the_connection_is_open_sends_nothing() {
+    type Change = fn(&CancelToken, &Records, &Still);
+    let changes: [(NotSent, Change); 3] = [
+        (NotSent::Cancelled, |cancel, _, _| cancel.cancel()),
+        (NotSent::NoPermission, |_, records, _| records.forbid().unwrap()),
+        (NotSent::ApprovalTooOld, |_, _, clock| *clock.now.lock().unwrap() = Duration::from_secs(61)),
+    ];
+    for (expected, change) in changes {
+        let desk = Desk::new(|_| {});
+        desk.records.allow(Permission::Always, std::time::SystemTime::now(), Actor::Person).unwrap();
+        let approval = desk.quote().approve("A red fox", None, Actor::Person).unwrap();
+        let cancel = CancelToken::new();
+        let (stop, records, clock) = (cancel.clone(), desk.records.clone(), Arc::clone(&desk.clock));
+        *desk.trouble.during.lock().unwrap() = Some(Box::new(move || {
+            let theirs = Arc::clone(&clock);
+            // Once the record is written, the first look at the clock comes before the connection is opened.
+            *clock.later.lock().unwrap() = Some((1, Box::new(move || change(&stop, &records, &theirs))));
+        }));
+        assert_eq!(desk.generator.submit(approval, &cancel).unwrap_err(), expected);
+        assert!(desk.clock.later.lock().unwrap().is_none(), "{expected:?}: the clock was asked again");
+        let list = desk.records.jobs().unwrap();
+        assert_eq!((desk.paid(), list.jobs.len(), list.unreadable), (0, 0, 0), "{expected:?}");
+        assert!(desk.after_a_restart().is_empty(), "{expected:?}: no record asks a question later");
+        desk.started();
+        assert_eq!(desk.paid(), 1, "{expected:?}");
     }
 }
 
@@ -401,6 +482,28 @@ fn files_stay_while_nobody_can_say_whether_their_job_is_worked_on() {
     }
     assert_eq!(desk.records.erase().unwrap(), 0);
     assert!(!left.exists() && !record.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_in_place_of_a_job_lock_is_not_waited_for() {
+    let desk = Desk::new(|_| {});
+    desk.ready();
+    let record = desk.files("json").remove(0);
+    let lock = record.with_file_name(format!("{}.lock", "a".repeat(32)));
+    let left = record.with_file_name(craft_atomic::temp_name(&format!("{}.json", "a".repeat(32))));
+    fs::write(&left, "A red fox").unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&lock).status().unwrap().success());
+    // The calls run in a thread, so that an open that waits fails the test instead of holding up the run.
+    let (sender, erased) = std::sync::mpsc::channel();
+    let at = folders(desk.folder.path());
+    std::thread::spawn(move || {
+        let records = Records::open(&at, &mira()).unwrap();
+        let _ = sender.send(records.erase().map_err(|error| error.kind));
+    });
+    let erased = erased.recv_timeout(Duration::from_secs(60)).expect("the open waited for the named pipe");
+    assert_eq!(erased.unwrap_err(), ErrorKind::Storage);
+    assert!(left.exists());
 }
 
 #[test]

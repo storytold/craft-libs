@@ -1,0 +1,33 @@
+{
+  "crate": "jxl-oxide",
+  "source_repository": "https://crates.io/api/v1/crates/jxl-oxide/0.12.6/download",
+  "source_revision": "0.12.6",
+  "source_directory": "jxl-oxide-0.12.6",
+  "source_archive_sha256": "d36c662923f47586880211f3bc7c0d83fb3a9b410d278c7bde93450748abeef3",
+  "upstream_repository": "https://github.com/tirr-c/jxl-oxide",
+  "upstream_revision": "74c45ba52f6aa6a1eb370cefc41b591fe247ec0c",
+  "upstream_directory": "crates/jxl-oxide",
+  "local_patches": [
+    "In `src/lib.rs`, `UninitializedJxlImage::try_init` passes the allocation tracker to the ICC profile functions of `jxl-color`, and `JxlImage` keeps the record of the decoded profile. `JxlImage::request_icc` records its copy. The test `an_embedded_profile_counts_toward_the_memory_limit` in `crates/jxl/tests/profile_limit.rs` covers it."
+  ],
+  "files": [
+    { "path": ".cargo_vcs_info.json", "source_sha256": "7449732a5d956f88de8ceccd1ad9100b73e59847f31e505ae0cf03b2de12eaba", "source_git_blob": null, "sha256": "7449732a5d956f88de8ceccd1ad9100b73e59847f31e505ae0cf03b2de12eaba" },
+    { "path": "Cargo.lock", "source_sha256": "7ca77157709e899f8d935b16e5144dec99080779064312b65c27748b207aff24", "source_git_blob": null, "sha256": "7ca77157709e899f8d935b16e5144dec99080779064312b65c27748b207aff24" },
+    { "path": "Cargo.toml", "source_sha256": "0845f71e2794c1393b63e700c1811f919c3889ef07ae132a5237cb5a7cf2adb4", "source_git_blob": null, "sha256": "0845f71e2794c1393b63e700c1811f919c3889ef07ae132a5237cb5a7cf2adb4" },
+    { "path": "Cargo.toml.orig", "source_sha256": "1ca49edc5d35827168645fbc0f96fe0b0e2343fa55016d67e97630d0fe3726aa", "source_git_blob": null, "sha256": "1ca49edc5d35827168645fbc0f96fe0b0e2343fa55016d67e97630d0fe3726aa" },
+    { "path": "LICENSE-APACHE", "source_sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a", "source_git_blob": null, "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a" },
+    { "path": "LICENSE-MIT", "source_sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3", "source_git_blob": null, "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3" },
+    { "path": "README.md", "source_sha256": "6c8e36a9ea76ac9e10c68769b23602b9d6b54fb7941c32e4659db7d11a37e965", "source_git_blob": null, "sha256": "6c8e36a9ea76ac9e10c68769b23602b9d6b54fb7941c32e4659db7d11a37e965" },
+    { "path": "examples/image-integration.rs", "source_sha256": "dd2e181542eee5cdf43c0d60d993cd2a9ecce47bed7348a9977c596074cbeac8", "source_git_blob": null, "sha256": "dd2e181542eee5cdf43c0d60d993cd2a9ecce47bed7348a9977c596074cbeac8" },
+    { "path": "src/aux_box.rs", "source_sha256": "ad6adfa5b6b1d7b9624ad590e3dc8fc7709915e7bfce471697d8456da7b22742", "source_git_blob": null, "sha256": "ad6adfa5b6b1d7b9624ad590e3dc8fc7709915e7bfce471697d8456da7b22742" },
+    { "path": "src/aux_box/exif.rs", "source_sha256": "013e642b5a80d8a702533c71d63231a32d78367626cb8809f9b306bc3d282e9a", "source_git_blob": null, "sha256": "013e642b5a80d8a702533c71d63231a32d78367626cb8809f9b306bc3d282e9a" },
+    { "path": "src/aux_box/jbrd.rs", "source_sha256": "4928c92461cb81e66074d31d435fbebb5dec231dac9d441d901d98f7055c0476", "source_git_blob": null, "sha256": "4928c92461cb81e66074d31d435fbebb5dec231dac9d441d901d98f7055c0476" },
+    { "path": "src/error.rs", "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "source_git_blob": null, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" },
+    { "path": "src/fb.rs", "source_sha256": "b1942dad18f40ac337c4b1516de9e3ebfe9ae874e90134eeca46c43d5d6f5705", "source_git_blob": null, "sha256": "b1942dad18f40ac337c4b1516de9e3ebfe9ae874e90134eeca46c43d5d6f5705" },
+    { "path": "src/integration.rs", "source_sha256": "751c8478623a7ad1e07b98194ab16888c551981a7446e2593fc5cb7497f3dbc0", "source_git_blob": null, "sha256": "751c8478623a7ad1e07b98194ab16888c551981a7446e2593fc5cb7497f3dbc0" },
+    { "path": "src/integration/image.rs", "source_sha256": "d479c5c323230d217340736b05014eefc0b2bdfeb7d1b83d21ba1264aa1a5373", "source_git_blob": null, "sha256": "d479c5c323230d217340736b05014eefc0b2bdfeb7d1b83d21ba1264aa1a5373" },
+    { "path": "src/lcms2.rs", "source_sha256": "efd808ff99e04212a643364e4f69145e606ff88151a70cef013a055166028aef", "source_git_blob": null, "sha256": "efd808ff99e04212a643364e4f69145e606ff88151a70cef013a055166028aef" },
+    { "path": "src/lib.rs", "source_sha256": "2b52cdd9f0e7bb960fba085d28ed96027aafb4f871563a213f32ea07bbf87c8a", "source_git_blob": null, "sha256": "b17992bc6934ab5715130cde0ef17358a55f45b59336bdad0531fc3f8afeefef" },
+    { "path": "src/moxcms.rs", "source_sha256": "a3c754e5724d4ec5f81ae519f8b2c8cda42608b87e6b702f0a6aead9ab6d2149", "source_git_blob": null, "sha256": "a3c754e5724d4ec5f81ae519f8b2c8cda42608b87e6b702f0a6aead9ab6d2149" }
+  ]
+}

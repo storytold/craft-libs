@@ -277,6 +277,124 @@ fn a_letter_runs_the_row_it_marks_in_a_menu_a_title_click_opened() {
     assert!(fixture.by_label("Save").is_none(), "and the run closes the menu");
 }
 
+/// A held letter flips the marked row it names once, in a menu that stays open; a row that is not marked runs again at
+/// each repeat.
+#[trial]
+fn a_held_letter_flips_a_marked_row_once_and_keeps_running_a_plain_one() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::{key_press, key_repeat, text};
+
+    for marked in [true, false] {
+        let (flips, steps) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (flipped, stepped) = (Rc::clone(&flips), Rc::clone(&steps));
+        let mut fixture = Fixture::new(move |ui| {
+            let titles = vec![MenuTitle::new("&View", |ui| {
+                if MenuItem::new("&Zoom In").keep_open(true).show(ui).ran {
+                    stepped.set(stepped.get() + 1);
+                }
+                if MenuItem::new("&Grid").check(flipped.get() % 2 == 1).keep_open(true).show(ui).ran {
+                    flipped.set(flipped.get() + 1);
+                }
+            })];
+            MenuBar::new("Main menu", titles).show(ui);
+        });
+        fixture.os(Os::Linux).settle();
+        let view = fixture.by_label("View").expect("the View title");
+        fixture.click(&view).settle();
+        assert!(fixture.by_label("Grid").is_some(), "View is open");
+        let mut hold = |key, letter| {
+            let repeat = if marked { key_repeat(key, Modifiers::NONE) } else { key_press(key, Modifiers::NONE) };
+            fixture.frame(vec![key_press(key, Modifiers::NONE), text(letter)]);
+            for _ in 0..3 {
+                fixture.frame(vec![repeat.clone(), text(letter)]);
+            }
+            fixture.frame(vec![key_release(key, Modifiers::NONE)]).settle();
+        };
+        hold(Key::G, "g");
+        assert_eq!(flips.get(), 1, "the held letter flips the marked row once, repeats marked: {marked}");
+        hold(Key::G, "g");
+        assert_eq!(flips.get(), 2, "the next press flips it again");
+        hold(Key::Z, "z");
+        assert!(steps.get() > 1, "the repeats run the plain row again: {}", steps.get());
+        assert!(fixture.by_label("Grid").is_some(), "the menu stays open");
+
+        // A press of one letter in the pass of a repeat of another runs its row.
+        let before = steps.get();
+        let repeat = if marked { key_repeat(Key::G, Modifiers::NONE) } else { key_press(Key::G, Modifiers::NONE) };
+        fixture.frame(vec![key_press(Key::G, Modifiers::NONE), text("g")]);
+        fixture.frame(vec![key_press(Key::Z, Modifiers::NONE), text("z"), repeat, text("g")]).settle();
+        assert_eq!((flips.get(), steps.get()), (3, before + 1), "the press runs its row and the repeat flips nothing");
+    }
+}
+
+/// A letter's row goes away in the pass of its press, and a row with the same letter takes its place while the key is
+/// held: the repeats run the new row, though no row took the press.
+#[trial]
+fn a_held_letter_runs_the_row_that_replaced_the_one_it_named() {
+    use craft_ui::testing::input::{key_press, key_repeat, text};
+
+    let (replaced, steps) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+    let (shown, stepped) = (Rc::clone(&replaced), Rc::clone(&steps));
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&View", |ui| {
+            MenuItem::new("&Zoom In").keep_open(true).show(ui);
+            if !shown.get() {
+                MenuItem::new("&Grid").id_salt("grid").keep_open(true).show(ui);
+            } else if MenuItem::new("&Go On").id_salt("go on").keep_open(true).show(ui).ran {
+                stepped.set(stepped.get() + 1);
+            }
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux).settle();
+    let view = fixture.by_label("View").expect("the View title");
+    fixture.click(&view).settle();
+    assert!(fixture.by_label("Grid").is_some(), "View is open");
+
+    replaced.set(true);
+    fixture.frame(vec![key_press(Key::G, Modifiers::NONE), text("g")]);
+    let before = steps.get();
+    for _ in 0..3 {
+        fixture.frame(vec![key_repeat(Key::G, Modifiers::NONE), text("g")]);
+    }
+    fixture.settle();
+    assert!(fixture.by_label("Go On").is_some(), "the menu stays open");
+    assert!(steps.get() > before, "the repeats run the row that has the letter now: {} after {before}", steps.get());
+}
+
+/// In a menu whose letters move the focus, a press of one letter goes ahead of a repeat of another in the same pass,
+/// whichever of the two rows comes first.
+#[trial]
+fn a_letter_moves_the_focus_ahead_of_a_held_letters_repeat() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{ShowContainer as _, Trigger};
+    use craft_ui::menu::Menu;
+    use craft_ui::testing::input::{key_press, key_repeat, text};
+
+    const ROWS: [(Key, &str); 2] = [(Key::G, "g"), (Key::Z, "z")];
+    for held in [0, 1] {
+        let ids = Rc::new(Cell::new([Id::NULL; 2]));
+        let seen = Rc::clone(&ids);
+        let mut fixture = Fixture::new(move |ui| {
+            let opener = Button::new("Show").show(ui);
+            Menu::new("Show menu").focus_mnemonics(true).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                seen.set(["&Grid", "&Zoom In"].map(|label| MenuItem::new(label).show(ui).response.id));
+            });
+        });
+        fixture.os(Os::Linux).settle();
+        let opener = fixture.by_label("Show").expect("the opener");
+        fixture.click(&opener).settle();
+        let focused = |fixture: &Fixture| fixture.focused_stop().map(|(id, _)| id);
+
+        let ((held_key, held_text), (key, letter)) = (ROWS[held], ROWS[1 - held]);
+        fixture.frame(vec![key_press(held_key, Modifiers::NONE), text(held_text)]).settle();
+        assert_eq!(focused(&fixture), Some(ids.get()[held]), "the letter {held_text} moves the focus to its row");
+        let repeat = key_repeat(held_key, Modifiers::NONE);
+        fixture.frame(vec![key_press(key, Modifiers::NONE), text(letter), repeat, text(held_text)]).settle();
+        assert_eq!(focused(&fixture), Some(ids.get()[1 - held]), "the press of {letter} moves it on, past the repeat of {held_text}");
+    }
+}
+
 /// The output's `natural` is the width of every title side by side: the titles' width in a room that holds them all, and
 /// the same width in a room that folds some into "…", where the drawn titles are narrower.
 #[trial]
@@ -662,6 +780,114 @@ fn a_settled_menu_bar_takes_its_mnemonics_and_f10() {
     fixture.key(Key::F, Modifiers::ALT);
     fixture.settle();
     assert!(fixture.by_label("New").is_some(), "Alt+F opens File");
+}
+
+#[trial]
+fn holding_f10_keeps_menu_bar_focus_until_the_next_press() {
+    use craft_ui::runtime::focus::host_empty_canvas;
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::{key_press, key_repeat};
+
+    let mut fixture = Fixture::new(|ui| {
+        main_menu(&mut MainMenu {}, ui);
+        host_empty_canvas(ui.ctx());
+    });
+    fixture.os(Os::Linux).settle();
+    fixture.frame(vec![key_press(Key::F10, Modifiers::NONE)]).settle();
+    let focused = fixture.focused_stop().map(|(id, _)| id).expect("the first press focuses File");
+
+    for repeat in [key_repeat(Key::F10, Modifiers::NONE), key_press(Key::F10, Modifiers::NONE)] {
+        fixture.frame(vec![repeat]).settle();
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(focused), "repeats keep focus on File");
+    }
+
+    fixture.frame(vec![key_release(Key::F10, Modifiers::NONE)]).settle();
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_none(), "the next distinct press returns focus to the canvas");
+}
+
+#[trial]
+fn a_held_printable_menu_focus_shortcut_does_not_type_in_the_document() {
+    use std::cell::RefCell;
+
+    use craft_ui::contract::{CommandSet as _, Input};
+    use craft_ui::runtime::commands::NavCommand;
+    use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
+    use craft_ui::testing::focus::{Stop, intents_of, key_release, register_stop, widget};
+    use craft_ui::testing::input::{key_press, key_repeat, text};
+
+    let typed = Rc::new(RefCell::new(String::new()));
+    let seen = Rc::clone(&typed);
+    let editor = Id::unique("menu_focus_document");
+    let mut fixture = Fixture::new(move |ui| {
+        main_menu(&mut MainMenu {}, ui);
+        widget(ui, editor);
+        register_stop(ui.ctx(), Stop::new(editor, KeyUse::of(Input::Editor).with_chrome_key(true)).text());
+        let mut intents = intents_of(ui.ctx(), Some(editor), false);
+        while let Some(text) = intents.take_text() {
+            seen.borrow_mut().push_str(&text);
+        }
+    });
+    let mut overrides = craft_keymap::Overrides::new();
+    assert!(overrides.insert(NavCommand::FocusMenuBar.id(), vec!["J".to_owned()]));
+    fixture.os(Os::Linux).overrides(std::sync::Arc::new(overrides)).settle();
+    request(fixture.ctx(), FocusTarget::Id(editor));
+    fixture.settle();
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(editor));
+
+    let press = || key_press(Key::J, Modifiers::NONE);
+    fixture.frame(vec![press(), text("j"), key_release(Key::J, Modifiers::NONE)]).settle();
+    assert_ne!(fixture.focused_stop().map(|(id, _)| id), Some(editor), "the first tap focuses the menu bar");
+    fixture.frame(vec![press(), text("j")]).settle();
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(editor), "the next press returns focus to the document");
+
+    let repeat = || key_repeat(Key::J, Modifiers::NONE);
+    for events in [vec![repeat(), text("j")], vec![text("j"), repeat()], vec![repeat(), text("j"), repeat(), text("j")]] {
+        fixture.frame(events).settle();
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(editor), "holding the shortcut keeps focus in the document");
+        assert!(typed.borrow().is_empty(), "holding the shortcut types nothing");
+    }
+    fixture.frame(vec![text("x"), repeat(), text("j")]).settle();
+    assert_eq!(typed.take(), "x", "unrelated text before the repeat reaches the document");
+
+    fixture.frame(vec![key_release(Key::J, Modifiers::NONE)]).settle();
+    let mut overrides = craft_keymap::Overrides::new();
+    assert!(overrides.insert(NavCommand::FocusMenuBar.id(), vec!["Shift+J".to_owned()]));
+    fixture.overrides(std::sync::Arc::new(overrides)).settle();
+    fixture.frame(vec![press(), text("j"), key_repeat(Key::J, Modifiers::SHIFT)]).settle();
+    assert_eq!(typed.take(), "j", "the ordinary press's text reaches the document before the shifted repeat");
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(editor), "the shifted repeat keeps focus in the document");
+}
+
+#[trial]
+fn the_mac_web_menu_shortcut_accepts_a_second_tap_without_a_key_up() {
+    use craft_host::target::{Caps, Runtime, ShellInfo};
+    use craft_ui::contract::CommandSet as _;
+    use craft_ui::runtime::commands::{CommandInput, NavCommand};
+    use craft_ui::runtime::focus::{focused_rec, host_empty_canvas};
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::{Frames, install_spec};
+
+    let mut frames = Frames::uninstalled();
+    let mut spec = install_spec();
+    spec.shell_info = ShellInfo::default().os(Os::Mac).runtime(Runtime::Web).caps(Caps::web());
+    craft_ui::install(&frames.ctx, spec).expect("the runtime installs");
+    let mut overrides = craft_keymap::Overrides::new();
+    assert!(overrides.insert(NavCommand::FocusMenuBar.id(), vec!["Cmd+J".to_owned()]));
+    frames.commands(CommandInput::new().overrides(std::sync::Arc::new(overrides)));
+    let mut show = |ui: &mut egui::Ui| {
+        MenuBar::new("Main menu", vec![MenuTitle::new("File", |_| {})]).in_view(true).show(ui);
+        host_empty_canvas(ui.ctx());
+    };
+    frames.idle(2, &mut show);
+    let tap = || key_press(Key::J, Modifiers::COMMAND);
+    frames.frame(vec![tap()], &mut show);
+    frames.idle(1, &mut show);
+    assert!(focused_rec(&frames.ctx).is_some(), "the first tap focuses the bar");
+
+    frames.frame(vec![tap()], &mut show);
+    frames.idle(1, &mut show);
+    assert!(focused_rec(&frames.ctx).is_none(), "the second tap returns focus without a key-up");
 }
 
 /// Over an empty document area a bar that F10 focused from nothing lets go of the keyboard on Escape and on F10, so the

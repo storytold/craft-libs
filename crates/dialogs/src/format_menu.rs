@@ -400,7 +400,7 @@ fn first_extension(filter: &Filter) -> Option<String> {
 /// ignoring ASCII case misses once each is one character. `Σ`, `σ` and `ς` are one too: `str::to_lowercase` makes a `Σ`
 /// one or the other by the letters around it, which differ between a name and an extension alone.
 fn folded(name: &str, spelled: fn(&str) -> String) -> String {
-    spelled(name).chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()
+    crate::service::fold_extension_case(&spelled(name))
 }
 
 /// The extension of one of `filters` that `name` ends with, the longest if several match (`tar.gz` before `gz`). With

@@ -45,8 +45,10 @@ use std::sync::Arc;
 
 /// The style of a raster display: it has no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "the picture fills the place the view gives the document")]
 #[non_exhaustive]
 pub struct RasterStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
     metrics: Metrics,
 }
@@ -606,6 +608,16 @@ impl<'a> RasterDisplay<'a> {
         held.details.retain(|kept| kept.plan != plan);
         held.details.push(KeptDetail { plan, revision, image: Arc::new(image.clone()), update: held.update });
         (image, read)
+    }
+
+    /// Discard a display's source textures and retained detail pixels after its document closes, even when the
+    /// display is hidden. Pass the context and the `response.id` from its last [`RasterDisplayOutput`].
+    /// Call this outside the display's show pass, before its id is reused. Showing it again reads the source anew, and
+    /// a `MemoView` that showed it runs again instead of replaying it.
+    pub fn release_cached(ctx: &Context, id: Id) {
+        Self::release(ctx, id);
+        crate::runtime::memory::with_session(ctx, id, |held: &mut Held| *held = Held::default());
+        crate::runtime::invalidate_owner(ctx, id);
     }
 
     /// Drops every texture of this display.

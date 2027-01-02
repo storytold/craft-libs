@@ -168,8 +168,9 @@ impl RowSamples<'_> {
 ///
 /// Rows of a compressed part with blocks of at least 16 KiB are requested ahead of the output by up
 /// to two blocks per compression thread (at most eight) and 16 MiB of samples plus one block, so
-/// that the blocks can be compressed in parallel. Rows of other parts are requested one block at a
-/// time, after the previous chunk has been written.
+/// that the blocks can be compressed in parallel. Rows of other parts, and every row when the system
+/// can't start a compression thread, are requested one block at a time, after the previous chunk has
+/// been written.
 pub fn write_scanlines<W: Write + Seek + ?Sized>(
     out: &mut W,
     display_window: Window,
@@ -216,8 +217,8 @@ pub(crate) fn write_scanlines_with_workers<W: Write + Seek + ?Sized>(
 /// The output and block limits are as for [`write_scanlines`], with the uncompressed block
 /// limit applied to the nominal tile dimensions.
 ///
-/// When more than one compression thread is available, tiles of a compressed part with blocks of at
-/// least 16 KiB are requested ahead of the output by up to two blocks per compression thread (at
+/// When the machine has more than one core and the system can start a compression thread, tiles of a
+/// compressed part with blocks of at least 16 KiB are requested ahead of the output by up to two blocks per compression thread (at
 /// most eight) and 16 MiB of samples plus one block, so that the blocks can be compressed in
 /// parallel; after a callback error, tiles already requested but not yet written are dropped.
 /// Otherwise tiles are requested one at a time, after the previous chunk has been written.
@@ -415,11 +416,12 @@ fn compresses_large_blocks(header: &Header) -> bool {
 
 type Compressed = (usize, usize, exr::error::Result<Chunk>);
 
-/// Fills blocks in order on this thread, compresses those for which `parallel` is true on
+/// Fills blocks in order on this thread, compresses those for which `parallel` is true on up to
 /// `workers` threads, and writes the chunks on this thread in the order the blocks were filled.
 /// Every block is compressed on its own, so the chunks and their offsets are the ones a serial
 /// write produces. A block for which `parallel` is false waits until every earlier chunk has been
 /// written, then is filled, compressed and written on this thread before the next block is filled.
+/// Every block is handled that way when the system can't start any of the threads.
 /// After an error the workers drop the blocks still queued instead of compressing them; `cancelled`
 /// is set at that moment, so a caller can also watch it.
 pub(crate) fn compress_in_parallel(
@@ -435,9 +437,10 @@ pub(crate) fn compress_in_parallel(
     let (done_sender, done) = mpsc::channel::<Compressed>();
     let jobs = Mutex::new(jobs);
     thread::scope(|scope| {
+        let mut started = 0usize;
         for _ in 0..workers {
             let (jobs, done_sender, compress) = (&jobs, done_sender.clone(), &compress);
-            scope.spawn(move || {
+            let worker = start_worker(scope, move || {
                 // A worker stops when the job sender is dropped, the writer stops listening or the
                 // write was cancelled.
                 while let Some((sequence, block)) = jobs.lock().ok().and_then(|jobs| jobs.recv().ok()) {
@@ -452,6 +455,10 @@ pub(crate) fn compress_in_parallel(
                     }
                 }
             });
+            if worker.is_err() {
+                break;
+            }
+            started += 1;
         }
         drop(done_sender);
         let written = || {
@@ -461,8 +468,8 @@ pub(crate) fn compress_in_parallel(
             let (mut next_fill, mut next_write, mut pending_bytes) = (0usize, 0usize, 0usize);
             loop {
                 match blocks.peek().copied() {
-                    Some((chunk_index, index)) if parallel(index) => {
-                        if next_fill - next_write < 2 * workers && pending_bytes < MAX_PENDING_BYTES {
+                    Some((chunk_index, index)) if started > 0 && parallel(index) => {
+                        if next_fill - next_write < 2 * started && pending_bytes < MAX_PENDING_BYTES {
                             blocks.next();
                             let block = fill(index)?;
                             pending_bytes += block.data.len();
@@ -502,6 +509,14 @@ pub(crate) fn compress_in_parallel(
         drop(job_sender);
         result
     })
+}
+
+/// Starts a thread of `scope` that runs `work`, or gives the error of a system that has no thread
+/// to spare, where `Scope::spawn` panics.
+fn start_worker<'scope>(scope: &'scope thread::Scope<'scope, '_>, work: impl FnOnce() + Send + 'scope) -> std::io::Result<()> {
+    #[cfg(test)]
+    worker_refusal::check()?;
+    thread::Builder::new().name("exr-encode".into()).spawn_scoped(scope, work).map(drop)
 }
 
 #[derive(Clone, Copy)]
@@ -829,4 +844,37 @@ fn block_buffer(bytes: usize) -> Result<Vec<u8>> {
 
 fn encode(message: impl std::fmt::Display) -> Error {
     Error::Encode(message.to_string())
+}
+
+/// Lets a test refuse the threads that [`start_worker`] starts for this thread after the first few.
+#[cfg(test)]
+pub(crate) mod worker_refusal {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many more workers this thread may start; `None` refuses none.
+        static ALLOWED: Cell<Option<usize>> = const { Cell::new(None) };
+        /// How many workers were refused.
+        static REFUSED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn check() -> std::io::Result<()> {
+        let Some(left) = ALLOWED.get() else { return Ok(()) };
+        if left == 0 {
+            REFUSED.set(REFUSED.get() + 1);
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        ALLOWED.set(Some(left - 1));
+        Ok(())
+    }
+
+    /// Runs `f` with this thread's workers refused after the first `allowed`, and gives its result
+    /// and how many were refused.
+    pub(crate) fn after<R>(allowed: usize, f: impl FnOnce() -> R) -> (R, usize) {
+        REFUSED.set(0);
+        ALLOWED.set(Some(allowed));
+        let result = f();
+        ALLOWED.set(None);
+        (result, REFUSED.get())
+    }
 }

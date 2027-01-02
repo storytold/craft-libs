@@ -2,8 +2,9 @@
 //! state, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running platform's
 //! with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
 
+use crate::native::{NativeWindow, front_to_back};
 use craft_behavior::Monitor;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
@@ -66,8 +67,32 @@ pub struct DesktopPointer {
     pub pixels: Option<[f32; 2]>,
 }
 
-/// OS services the multi-window driver reads. Every method runs on the UI thread, outside every egui lock:
-/// [`window_maximized`](Self::window_maximized) in the pass that asks, the others in the UI's `set_input`.
+/// A rect of a [`RectsWindow`], filled with one colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilledRect {
+    /// Its left, top, right and bottom, in physical pixels from the window's top left corner.
+    pub rect: [i32; 4],
+    /// Its red, green, blue and alpha, the colours multiplied by the alpha.
+    pub color: [u8; 4],
+}
+
+/// A window of the window system that shows filled rects above the other windows and nothing else: it is see-through
+/// elsewhere, lets the pointer through and never takes the focus. It closes when dropped.
+pub trait RectsWindow: Send {
+    /// Shows `rects` in place of what the window showed, and puts the window above every other. Where rects overlap the
+    /// last one alone shows: its colour, alpha included, replaces theirs and is not blended with them. The window's top left
+    /// corner is at `origin` on the desktop and it is `size` large, in physical pixels; the rects show only inside it.
+    /// Returns false when the window system failed the window, which then shows nothing it can be relied on for: drop it.
+    fn show(&mut self, origin: [i32; 2], size: [u32; 2], rects: &[FilledRect]) -> bool;
+
+    /// Shows nothing until the next [`show`](Self::show). Returns as that does.
+    fn hide(&mut self) -> bool;
+}
+
+/// OS services the multi-window driver uses. Every method runs on the UI thread, outside every egui lock:
+/// [`window_maximized`](Self::window_maximized) and [`window_focused`](Self::window_focused) in the pass that asks,
+/// [`app_active`](Self::app_active) there and in the UI's `set_input`, [`open_rects`](Self::open_rects) as the root's pass
+/// ends, the others in `set_input`.
 pub trait WindowSystem: Send + Sync {
     /// The system pointer in desktop points, or `None` where the platform does not tell (Wayland, the web).
     fn desktop_pointer(&self) -> Option<[f32; 2]>;
@@ -104,6 +129,21 @@ pub trait WindowSystem: Send + Sync {
         None
     }
 
+    /// The order the desktop shows `windows` in: their places in `windows`, that of the window in front first. A window the
+    /// platform cannot place is left out, so the result may hold fewer than were given, or none. `None` where the
+    /// platform tells no order (Wayland, the web, and X11 without a running window manager that lists its windows and says so in
+    /// `_NET_SUPPORTED`). Read while a drag can cross from one window of the app to another.
+    ///
+    /// Windows places every window that is still open. On macOS and X11 (XWayland included) the app's windows are told apart
+    /// by their titles, so a window whose title another shown or given window has too is left out. On X11 this does not
+    /// hold for a window given by its id ([`NativeWindow::of_x11_id`]), nor does its title count for the others. A window
+    /// that AppKit does not show, or that the X11 window manager does not list, is left out too. Ask on X11 only for an app
+    /// whose windows are X11 windows: the first call connects to the X server.
+    fn window_order(&self, windows: &[NativeWindow]) -> Option<Vec<usize>> {
+        let _ = windows;
+        None
+    }
+
     /// Whether the app's window titled `title` is maximized now, or `None` where the platform does not tell or the title
     /// does not name one state. Read when an action turns on the state (a double click on the title bar), because on
     /// macOS egui reports the state the window was created with, or the last one the app set.
@@ -112,11 +152,41 @@ pub trait WindowSystem: Send + Sync {
         None
     }
 
+    /// Whether the window that has the focus now is the app's and is titled `title`, or `None` where the platform does not
+    /// tell. Read before the focus goes from one window of the app to another: the first can have lost it since its last
+    /// pass.
+    fn window_focused(&self, title: &str) -> Option<bool> {
+        let _ = title;
+        None
+    }
+
     /// The connected monitors.
     fn monitors(&self) -> Vec<Monitor>;
+
+    /// Opens a [`RectsWindow`], which shows nothing yet: the running platform's, unless the system says otherwise. Windows
+    /// has one, and Linux and the BSDs on X11 (XWayland included), for an app whose windows are X11 windows. `None` where
+    /// the platform has none or the window system gives none. A system for tests overrides this, so that no window opens.
+    fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {
+        platform_rects()
+    }
 }
 
-/// A platform with none of the services: the pointer is unknown and no monitors are listed.
+#[cfg(windows)]
+fn platform_rects() -> Option<Box<dyn RectsWindow>> {
+    Some(Box::new(crate::win32::Rects::open()?))
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+fn platform_rects() -> Option<Box<dyn RectsWindow>> {
+    Some(Box::new(crate::x11::Rects::open()?))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+fn platform_rects() -> Option<Box<dyn RectsWindow>> {
+    None
+}
+
+/// A platform with none of the services: the pointer is unknown, no monitors are listed and no window opens.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoWindows;
 
@@ -140,11 +210,16 @@ impl WindowSystem for NoWindows {
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }
+
+    fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {
+        None
+    }
 }
 
 /// The running platform's services. AppKit tells the pointer, the primary button, Cmd and whether the app is active on
-/// macOS, and Core Graphics the state of a key (with the `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere
-/// none is told. It lists no monitors.
+/// macOS, and Core Graphics the state of a key (with the `appkit` feature); Windows tells the pointer, the
+/// mouse buttons and Ctrl. Both tell the order of the app's windows, as do Linux and the BSDs on X11. Elsewhere none is told.
+/// It lists no monitors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -270,9 +345,51 @@ impl WindowSystem for SystemWindows {
         }
     }
 
+    /// Windows walks its Z order from the top; AppKit's `NSApplication.orderedWindows` is read on the main thread; on X11 it
+    /// is the running window manager's `_NET_CLIENT_LIST_STACKING`.
+    fn window_order(&self, windows: &[NativeWindow]) -> Option<Vec<usize>> {
+        #[cfg(all(feature = "appkit", target_os = "macos"))]
+        {
+            Some(front_to_back(&NativeWindow::shown_front_to_back()?, windows))
+        }
+        #[cfg(windows)]
+        {
+            Some(front_to_back(&NativeWindow::met_from_the_top(windows), windows))
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        {
+            Some(front_to_back(&NativeWindow::managed_front_to_back(windows)?, windows))
+        }
+        #[cfg(not(any(
+            all(feature = "appkit", target_os = "macos"),
+            windows,
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        )))]
+        {
+            let _ = windows;
+            None
+        }
+    }
+
     /// AppKit's `NSWindow.isZoomed` ([`crate::mac::is_zoomed`]); `None` elsewhere, where egui reports the state itself.
     fn window_maximized(&self, title: &str) -> Option<bool> {
         crate::mac::is_zoomed(title)
+    }
+
+    /// The Win32 `GetForegroundWindow`; `None` while no window is in front, as during a change, and on other platforms.
+    fn window_focused(&self, title: &str) -> Option<bool> {
+        #[cfg(windows)]
+        {
+            crate::win32::is_foreground(title)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = title;
+            None
+        }
     }
 
     fn monitors(&self) -> Vec<Monitor> {
@@ -490,8 +607,16 @@ impl WindowSystem for ListingWindows {
         SystemWindows.app_active()
     }
 
+    fn window_order(&self, windows: &[NativeWindow]) -> Option<Vec<usize>> {
+        SystemWindows.window_order(windows)
+    }
+
     fn window_maximized(&self, title: &str) -> Option<bool> {
         SystemWindows.window_maximized(title)
+    }
+
+    fn window_focused(&self, title: &str) -> Option<bool> {
+        SystemWindows.window_focused(title)
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -732,7 +857,8 @@ fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<([i32; 2],
 }
 
 /// A scripted system: the pointer, the button, modifier and key state, whether the app is active, whether a window is
-/// maximized and the monitors are set by the test.
+/// maximized, the order of its windows and the monitors are set by the test, which also reads what the open
+/// [`RectsWindow`] shows.
 #[derive(Debug, Default)]
 pub struct FakeSystem {
     state: Mutex<FakeState>,
@@ -748,9 +874,72 @@ struct FakeState {
     keys: Option<Vec<String>>,
     /// Whether the app is active; `None` where the platform does not tell.
     active: Option<bool>,
+    /// The windows from front to back; `None` where the platform does not tell.
+    order: Option<Vec<NativeWindow>>,
+    order_asked: usize,
     /// The title of a window and whether it is maximized; `None` where the platform does not tell.
     maximized: Option<(String, bool)>,
+    /// The title of the window that has the focus; `None` where the platform does not tell.
+    focused: Option<String>,
     monitors: Vec<Monitor>,
+    rects: Arc<Mutex<FakeRectsState>>,
+}
+
+/// What a [`RectsWindow`] shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownRects {
+    /// The window's top left corner on the desktop, in physical pixels.
+    pub origin: [i32; 2],
+    /// Its size in physical pixels.
+    pub size: [u32; 2],
+    /// The rects, in the order [`RectsWindow::show`] got them.
+    pub rects: Vec<FilledRect>,
+}
+
+/// The windows of filled rects of a [`FakeSystem`].
+#[derive(Debug, Default)]
+struct FakeRectsState {
+    refused: bool,
+    asked: usize,
+    /// The open windows with what each shows, by the number of the call that opened it.
+    open: Vec<(usize, Option<ShownRects>)>,
+}
+
+/// One of them.
+struct FakeRects {
+    number: usize,
+    state: Arc<Mutex<FakeRectsState>>,
+}
+
+impl FakeRects {
+    fn put(&self, shown: Option<ShownRects>) -> bool {
+        let mut state = lock(&self.state);
+        if let Some((_, held)) = state.open.iter_mut().find(|(number, _)| *number == self.number) {
+            *held = shown;
+        }
+        !state.refused
+    }
+}
+
+impl RectsWindow for FakeRects {
+    fn show(&mut self, origin: [i32; 2], size: [u32; 2], rects: &[FilledRect]) -> bool {
+        self.put(Some(ShownRects { origin, size, rects: rects.to_vec() }))
+    }
+
+    fn hide(&mut self) -> bool {
+        self.put(None)
+    }
+}
+
+impl Drop for FakeRects {
+    fn drop(&mut self) {
+        lock(&self.state).open.retain(|(number, _)| *number != self.number);
+    }
+}
+
+/// Locks `state`. A poisoned lock still holds consistent plain data.
+fn lock<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl FakeSystem {
@@ -794,9 +983,21 @@ impl FakeSystem {
         self.with(|state| state.active = active);
     }
 
+    /// Sets the order the test system tells of the app's windows ([`NativeWindow::stand_in`], or for X11
+    /// [`NativeWindow::on_x11`] and [`NativeWindow::of_x11_id`]), the one in front first; `None` where the platform does not
+    /// tell. It leaves out the windows missing here.
+    pub fn set_window_order(&self, order: Option<Vec<NativeWindow>>) {
+        self.with(|state| state.order = order);
+    }
+
     /// Sets whether the test system reports the window titled `title` maximized. It tells nothing of any other window.
     pub fn set_window_maximized(&self, title: &str, maximized: bool) {
         self.with(|state| state.maximized = Some((title.to_owned(), maximized)));
+    }
+
+    /// Sets the title of the window that the test system reports the focus in; `None` where the platform does not tell.
+    pub fn set_window_focused(&self, title: Option<&str>) {
+        self.with(|state| state.focused = title.map(str::to_owned));
     }
 
     /// Sets the monitors.
@@ -804,10 +1005,32 @@ impl FakeSystem {
         self.with(|state| state.monitors = monitors);
     }
 
+    /// How many times the order of the app's windows was asked for.
+    pub fn order_asked(&self) -> usize {
+        self.with(|state| state.order_asked)
+    }
+
+    /// Makes the system refuse to open a [`RectsWindow`] and fail the open ones, or serve them again.
+    pub fn refuse_rects(&self, refused: bool) {
+        lock(&self.rects()).refused = refused;
+    }
+
+    /// How many times a [`RectsWindow`] was asked for.
+    pub fn rects_asked(&self) -> usize {
+        lock(&self.rects()).asked
+    }
+
+    /// What each open [`RectsWindow`] shows: `None` for one that shows nothing.
+    pub fn open_rects_windows(&self) -> Vec<Option<ShownRects>> {
+        lock(&self.rects()).open.iter().map(|(_, shown)| shown.clone()).collect()
+    }
+
+    fn rects(&self) -> Arc<Mutex<FakeRectsState>> {
+        self.with(|state| Arc::clone(&state.rects))
+    }
+
     fn with<R>(&self, f: impl FnOnce(&mut FakeState) -> R) -> R {
-        // A poisoned lock still holds consistent plain data.
-        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(&mut guard)
+        f(&mut lock(&self.state))
     }
 }
 
@@ -841,18 +1064,53 @@ impl WindowSystem for FakeSystem {
         self.with(|state| state.active)
     }
 
+    fn window_order(&self, windows: &[NativeWindow]) -> Option<Vec<usize>> {
+        self.with(|state| {
+            state.order_asked += 1;
+            state.order.as_ref().map(|order| front_to_back(order, windows))
+        })
+    }
+
     fn window_maximized(&self, title: &str) -> Option<bool> {
         self.with(|state| state.maximized.as_ref().filter(|(window, _)| window == title).map(|(_, maximized)| *maximized))
     }
 
+    fn window_focused(&self, title: &str) -> Option<bool> {
+        self.with(|state| state.focused.as_ref().map(|window| window == title))
+    }
+
     fn monitors(&self) -> Vec<Monitor> {
         self.with(|state| state.monitors.clone())
+    }
+
+    fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {
+        let state = self.rects();
+        let number = {
+            let mut state = lock(&state);
+            state.asked += 1;
+            if state.refused {
+                return None;
+            }
+            let number = state.asked;
+            state.open.push((number, None));
+            number
+        };
+        Some(Box::new(FakeRects { number, state }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{HeldButtons, combined_key_state, mac_key_code, mac_keypad_code, physical_buttons};
+
+    /// The system tells of no focus in a window the app does not have, and tells nothing where the platform does not.
+    #[test]
+    fn no_window_of_the_app_has_the_focus_under_an_unknown_title() {
+        use super::{SystemWindows, WindowSystem as _};
+        let told = SystemWindows.window_focused("a title no window has");
+        assert_ne!(told, Some(true));
+        assert!(cfg!(windows) || told.is_none(), "only Windows tells which window has the focus");
+    }
 
     /// A digit or Enter stays down while either its main key or its keypad key is down, and is up when both are up.
     /// Plus reads only its keypad key, and a name with no key has no state even if the reader reports keys down.

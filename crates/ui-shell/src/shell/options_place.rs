@@ -5,12 +5,12 @@ use super::canvas_shell::slots as keys;
 use super::words::ShellWords;
 use crate::contract::{
     Access, Bind, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropOperation, DropTarget, MeasureCx, Mount,
-    Name, Overlay, Pad, PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
+    Name, Overlay, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::env::{AppValues, Label, ShellEntry};
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceKind};
-use craft_behavior::{CursorIcon, CursorPriority, IconId, Metrics, PressPhase, Sense};
+use craft_behavior::{CursorIcon, CursorPriority, HitLevel, HitPriority, IconId, Metrics, PartKey, PressPhase, Sense};
 use craft_theme::Stateful;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
@@ -71,12 +71,15 @@ pub(super) struct Landing {
     pub(super) bar: Rect,
     /// The rect the bar takes once docked, for a release that docks it.
     pub(super) dock: Option<Rect>,
+    /// With a thin dock band, the line along the edge that marks a release that docks the bar, in place of `dock`: a rect
+    /// as wide as the body and as high as nothing.
+    pub(super) line: Option<Rect>,
 }
 
 impl Landing {
     /// The landing with its dock rect mapped by `map`, into the space of the zone that takes the drop.
     pub(super) fn dock_mapped(self, map: impl Fn(Rect) -> Rect) -> Landing {
-        Landing { dock: self.dock.map(map), ..self }
+        Landing { dock: self.dock.map(&map), line: self.line.map(map), ..self }
     }
 }
 
@@ -90,6 +93,9 @@ impl DropTarget<OptionsBarDrag> for Landing {
 
     fn mark(&self, drop: &Landing) -> DropMark {
         // The dragged bar itself shows where it would float.
+        if let Some(line) = drop.line {
+            return DropMark::line(line.left_top(), line.right_top());
+        }
         drop.dock.map_or(DropMark::None, DropMark::region)
     }
 }
@@ -124,9 +130,22 @@ impl FloatingOptionsBar {
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
 pub(super) struct FloatingBarGrip(pub(super) Option<(Rect, f32)>);
 
+/// The rect of the docked options bar a [`BarGrip`] leads, in a slot whose height the shell sets. A bar as tall as its
+/// content has none: a grip as tall as such a bar would set the height it reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
+pub(super) struct DockedBarGrip(pub(super) Option<Rect>);
+
+/// The part of a docked grip that takes the drag: the whole end of the bar the grip stands in.
+const STRIP: PartKey = PartKey::new("strip");
+
 /// Set around what an options bar slot shows: the shell the slot belongs to. Only a grip in there moves that shell's bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
 pub(super) struct OptionsSlotOf(pub(super) Option<egui::Id>);
+
+/// Set inside an options bar slot, docked or floating: the layer the bar shows on. A panel opened from the bar shows on a
+/// layer of its own, and a grip there does not hold the bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
+pub(super) struct OptionsBarLayer(pub(super) Option<crate::runtime::egui::LayerId>);
 
 /// Where the floating options bar sized by its content last showed, for the grip in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::EnvValue, crate::contract::MemoProps)]
@@ -137,11 +156,17 @@ pub(super) struct FloatingBarRect(pub(super) Option<Rect>);
 pub(super) struct PlaceTarget {
     /// The body as it is once the bar floats: the band a docked bar is dragged out of belongs to it.
     pub(super) body: Rect,
-    /// The docked bar's height, which is also the height of an edge band.
+    /// The docked bar's height, which is also the height of an edge band without a `dock_band`.
     pub(super) bar: f32,
     pub(super) held: OptionsBarPlace,
     /// Whether the bottom band (and the lower half of a short room) docks the bar at the bottom.
     pub(super) bottom_dock: bool,
+    /// The height of an edge band whose mark is a line along the edge, in place of a band as high as the bar.
+    pub(super) dock_band: Option<f32>,
+    /// The room between the edges where the bar docks, which a thin band counts from: the window less the slots that lie
+    /// outside the bar's own slot (those added before the options bar), so its top and bottom are the outer edges of the
+    /// slot the bar takes there, not the edges the body has once the bar floats.
+    pub(super) dock: Rect,
     /// The opt-in floating bar, and the part of the window it can be dropped in: it may cross a body or window edge
     /// while its drag strip stays reachable.
     pub(super) floating: Option<(FloatingOptionsBar, Rect)>,
@@ -151,36 +176,66 @@ pub(super) struct PlaceTarget {
 }
 
 impl PlaceTarget {
+    /// The top edge that docks the bar: with a thin band the outer edge of the slot the bar takes at the top (below the
+    /// slots added before it), else the top of the body.
+    fn dock_top(&self) -> f32 {
+        if self.dock_band.is_some() { self.dock.top() } else { self.body.top() }
+    }
+
+    /// The bottom edge that docks the bar: with a thin band the outer edge of the slot the bar takes at the bottom (the
+    /// window's edge, or the top of a status bar added before the options bar), not the top of a bar docked there.
+    fn dock_bottom(&self) -> f32 {
+        if self.dock_band.is_some() { self.dock.bottom() } else { self.body.bottom() }
+    }
+
+    /// The area that takes a drop: the body, with a thin band also the room a docked bar takes at its edge, where the
+    /// band lies.
+    pub(super) fn zone(&self) -> Rect {
+        Rect::from_min_max(pos2(self.body.left(), self.dock_top()), pos2(self.body.right(), self.dock_bottom()))
+    }
+}
+
+impl PlaceTarget {
     /// Where the bar shows and lands with the pointer of `drag` at `at`; `None` where a release leaves the bar where it
     /// was.
     pub(super) fn landing(&self, drag: &OptionsBarDrag, at: Pos2) -> Option<Landing> {
-        let PlaceTarget { body, bar, held, bottom_dock, floating, .. } = self;
-        if !at.x.is_finite() || !at.y.is_finite() || !floating.map_or(*body, |(_, window)| window).contains(at) {
+        let PlaceTarget { body, bar, held, bottom_dock, dock_band, floating, .. } = self;
+        // The room that takes a drop: the body, with a thin band also the room a docked bar takes at its edge.
+        let room = self.zone();
+        if !at.x.is_finite() || !at.y.is_finite() || !floating.map_or(room, |(_, window)| window).contains(at) {
             return None;
         }
         let shown = self.shown_rect(drag, at);
         let docked = |bottom: bool| {
             let y = if bottom { body.bottom() - bar } else { body.top() };
             let dock = Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), *bar));
-            Landing { place: OptionsBarPlace::new(bottom, false, held.at), bar: shown, dock: Some(dock) }
+            // A thin band marks the edge with a line along it, in place of the area the docked bar takes.
+            let line = dock_band.map(|_| {
+                let y = if bottom { self.dock_bottom() } else { self.dock_top() };
+                Rect::from_min_max(pos2(body.left(), y), pos2(body.right(), y))
+            });
+            Landing { place: OptionsBarPlace::new(bottom, false, held.at), bar: shown, dock: Some(dock), line }
         };
-        if body.contains(at) {
+        if room.contains(at) {
+            // The room whose edges dock the bar. A thin band lies at the outer edges of the slots the bar takes, so it is in
+            // the same place whether the bar is dragged out of its slot or floats already.
+            let band = dock_band.unwrap_or(*bar);
             // Two bands and a bar between them do not fit a shorter room: the bar docks at the nearer half.
-            if *bottom_dock && body.height() < 3.0 * bar {
-                return Some(docked(at.y > body.center().y));
+            if *bottom_dock && room.height() < 2.0 * band + *bar {
+                return Some(docked(at.y > room.center().y));
             }
             // Without the bottom dock the lower half of a room shorter than two bands floats the bar, so the top band
             // stops at the middle.
-            let top_band = if *bottom_dock { *bar } else { bar.min(body.height() / 2.0) };
-            if at.y < body.top() + top_band {
+            let top_band = if *bottom_dock { band } else { band.min(room.height() / 2.0) };
+            if at.y < room.top() + top_band {
                 return Some(docked(false));
             }
-            if *bottom_dock && at.y > body.bottom() - bar {
+            if *bottom_dock && at.y > room.bottom() - band {
                 return Some(docked(true));
             }
         }
         let corner = Some((shown.min - body.min).into());
-        Some(Landing { place: OptionsBarPlace::new(held.bottom && *bottom_dock, true, corner), bar: shown, dock: None })
+        Some(Landing { place: OptionsBarPlace::new(held.bottom && *bottom_dock, true, corner), bar: shown, dock: None, line: None })
     }
 
     /// The rect of the dragged bar with the pointer at `at`: the point it was grabbed at stays under the pointer.
@@ -217,19 +272,31 @@ impl PlaceTarget {
     }
 }
 
+/// The docked options bar the grip stands in. A grip in a panel opened from the bar shows on another layer and has none.
+fn docked_bar(cx: &MeasureCx<'_, BarGrip>) -> Option<Rect> {
+    let layer = cx.env.get::<OptionsBarLayer>().0;
+    cx.env.get::<DockedBarGrip>().0.filter(|_| layer == Some(cx.ui.layer_id()))
+}
+
 /// The style of a bar grip.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BarGripStyle {
+    /// Padding around the grip icon of a docked bar, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The side and the ink colour of the grip icon.
+    pub metrics: Metrics,
+    /// The side and the ink colour of the grip icon of a docked bar. A floating bar's grip is a plain strip.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
+    /// How far past the grip a docked bar's drag strip runs: the space a bar keeps after its leading group.
+    #[style(closed = "a longer strip takes the presses of the control after the grip, which the bar places by its own gap")]
+    after: f32,
 }
 
 /// The grip of an options bar: a drag on it starts a drag session in which the bar follows the pointer, and docks or
-/// floats on the release.
+/// floats on the release. The host shows it as the first member of its bar. In a docked bar whose height the shell sets
+/// it is as tall as the bar, so its icon stands on the line of the bar's controls, and the drag starts anywhere from the
+/// bar's start edge to the control after the grip; a control before the grip would lose its presses to that drag.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct BarGrip {
     #[common]
@@ -251,7 +318,6 @@ impl Default for BarGrip {
 
 impl Component for BarGrip {
     const ROLE: Role = Role::BUTTON;
-    const PARTS: bool = false;
     const STOPS: bool = false;
     const SHOWS_LABEL: bool = false;
     const INPUT: craft_behavior::Input = craft_behavior::Input::Pointer;
@@ -260,15 +326,41 @@ impl Component for BarGrip {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: BarGripStyleKey) -> BarGripStyle {
-        BarGripStyle { metrics: Metrics::new(), icon: IconLook::new(cx.control().icon, Stateful::new(cx.ink(Ink::default()))) }
+        BarGripStyle {
+            metrics: Metrics::new(),
+            icon: IconLook::new(cx.control().icon, Stateful::new(cx.ink(Ink::default()))),
+            after: cx.tokens.space.gap.tight,
+        }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.env.get::<FloatingBarGrip>().0.map_or_else(|| Vec2::splat(cx.style.icon.side), |(bar, strip_width)| vec2(strip_width, bar.height()))
+        if let Some((bar, strip_width)) = cx.env.get::<FloatingBarGrip>().0 {
+            return vec2(strip_width, bar.height());
+        }
+        let side = cx.style.icon.side;
+        vec2(side, docked_bar(cx).map_or(side, |bar| bar.height().max(side)))
     }
 
     fn sense(&self) -> Sense {
         Sense::DRAG
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let Some(bar) = docked_bar(cx) else { return };
+        let mut strip = Rect::from_x_y_ranges(rect.x_range(), bar.y_range());
+        if cx.flow.is_rtl() {
+            strip.min.x -= cx.style.after;
+            strip.max.x = strip.max.x.max(bar.right());
+        } else {
+            strip.min.x = strip.min.x.min(bar.left());
+            strip.max.x += cx.style.after;
+        }
+        // An edge part, so the points outside the grip's own rect are the grip's too.
+        cx.part(STRIP, strip)
+            .sense(Sense::DRAG)
+            .priority(HitPriority::new(HitLevel::Edge, 0))
+            .exact_hit()
+            .pointer_only("the host docks and floats the bar by its `OptionsBarPlace`");
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -278,17 +370,20 @@ impl Component for BarGrip {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        if !matches!(cx.press().phase, PressPhase::Idle) {
+        // A docked bar's strip covers the grip, so it takes every press there.
+        let phase = cx.part_if_declared(STRIP).map_or(cx.press().phase, |strip| strip.press.phase);
+        if !matches!(phase, PressPhase::Idle) {
             cx.cursor(CursorIcon::Grab, CursorPriority::Part);
         }
-        if !matches!(cx.press().phase, PressPhase::DragStart { .. }) {
+        if !matches!(phase, PressPhase::DragStart { .. }) {
             return;
         }
-        let Some(start) = cx.press().phase.start() else { return };
+        let Some(start) = phase.start() else { return };
         let shell = cx.env.get::<ShellEntry>().0;
         // A grip the host shows elsewhere, in the body say, or in a shell inside the slot, does not hold this shell's bar.
         let slot = cx.env.get::<OptionsSlotOf>().0;
-        let key = shell.as_ref().map(|shell| shell.reveals_key()).filter(|key| slot == Some(*key));
+        let on_bar = cx.env.get::<OptionsBarLayer>().0.is_none_or(|layer| layer == cx.response.layer_id);
+        let key = shell.as_ref().map(|shell| shell.reveals_key()).filter(|key| slot == Some(*key) && on_bar);
         if let Some(bar) = cx.env.get::<FloatingBarGrip>().0.map(|(bar, _)| bar).or(cx.env.get::<FloatingBarRect>().0) {
             cx.start_drag(OptionsBarDrag { grab: start.origin - bar.min, size: bar.size(), shell: key }, DragPreview::None);
             return;
@@ -306,7 +401,7 @@ impl Component for BarGrip {
         }
         let mut spec = IconSpec::svg(IconId::new("grip"));
         spec.color = Some(cx.resolve(&cx.style.icon.color));
-        ui.draw().icon(cx.content_rect, &spec);
+        ui.draw().icon(Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.icon.side)), &spec);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -318,8 +413,9 @@ impl Component for BarGrip {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FloatingBarStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The layer a floating options bar shows in: a modeless layer over the body, as high and wide as the bar's content.

@@ -225,7 +225,7 @@ fn core_header_dibs_decode() {
     assert!(parse(&stretch_dib(core(16))).unwrap().items.is_empty());
 }
 
-fn png(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
+pub(super) fn png(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
     let mut out = Vec::new();
     let img = image::RgbaImage::from_pixel(w, h, image::Rgba(px));
     image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();

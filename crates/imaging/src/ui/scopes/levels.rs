@@ -12,7 +12,7 @@ use craft_ui::fonts::FontRef;
 use craft_ui::primitives::{DocRun, DocText, HAlign, PaintShape, Revision, StrokeWidth, TextureState, TextureStore, TextureStoreOptions};
 use craft_ui::runtime::access::Name;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceKind};
+use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceKind, within};
 use egui::{Color32, ColorImage, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 // Match the vectorscope's graticule and default height range.
@@ -128,24 +128,36 @@ impl LevelScale {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LevelPlotStyle {
+    /// The least size. The plot draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
-    well: StyleColor,
-    ring: StyleColor,
+    pub metrics: Metrics,
+    /// The plot's background: `data.scope`.
+    pub well: StyleColor,
+    /// The scale's lines and numbers: `text.faint`, faded.
+    pub ring: StyleColor,
     /// The lines between a parade's channels.
-    divider: StyleColor,
-    caption: StyleColor,
+    pub divider: StyleColor,
+    /// The name inside the plot: `text.faint`, faded.
+    pub caption: StyleColor,
     /// The size of the name inside the plot.
-    name_font: f32,
-    warn: StyleColor,
-    tints: [StyleColor; 4],
-    /// The histogram's ribbons, for a plot of a histogram.
-    inks: HistogramInks,
-    radius: CornerRadius,
+    pub name_font: f32,
+    /// The line at 203 cd/m² on a scale in nits: `status.warn.text`.
+    pub warn: StyleColor,
+    /// The traces of the red, green and blue channels, and `data.luma` for a fourth channel or a waveform of one.
+    pub tints: [StyleColor; 4],
+    /// The colours and the outline of a plot of a histogram; the plot behind it is the `well`.
+    pub inks: HistogramInks,
+    /// The corners of the plot's background: a control well's.
+    pub radius: CornerRadius,
+    /// The text size of the scale's numbers: the caption role's.
+    #[style(closed = "the margins at both sides are made for numbers of this size")]
     font: f32,
-    height: [f32; 2],
-    inset: Vec2,
-    gap: f32,
+    /// The width of a plot that is offered no room, and the plot's height, in points.
+    pub height: [f32; 2],
+    /// The margins between the background's edge and the scale's lines: the sides, which hold the numbers, and top and bottom.
+    pub inset: Vec2,
+    /// The gap between the scale's lines and their numbers, and before the name inside the plot.
+    pub gap: f32,
 }
 
 /// What a [`LevelPlot`] draws inside its graticule.
@@ -370,11 +382,11 @@ fn level_image(frame: LevelFrame<'_>, gain: f32, colours: [Color32; 4]) -> Color
                 for channel in 0..frame.channels {
                     let count = frame.counts[(channel * frame.levels + level) * frame.columns + column];
                     let alpha = ((count as f32).ln_1p() / normal * gain).clamp(0.0, 1.0);
-                    let [r, g, b, _] = colours[channel.min(3)].to_array();
+                    let [r, g, b, a] = colours[channel.min(3)].to_array();
                     for (sum, value) in light.iter_mut().zip([r, g, b]) {
                         *sum += f32::from(value) * alpha;
                     }
-                    light[3] = light[3].max(alpha * 255.0);
+                    light[3] = light[3].max(alpha * f32::from(a));
                 }
                 let [r, g, b, a] = light.map(|value| value.round().clamp(0.0, 255.0) as u8);
                 pixels[(frame.levels - 1 - level) * width + column] = Color32::from_rgba_premultiplied(r.min(a), g.min(a), b.min(a), a);
@@ -387,9 +399,9 @@ fn level_image(frame: LevelFrame<'_>, gain: f32, colours: [Color32; 4]) -> Color
                 for column in 0..frame.columns {
                     let count = frame.counts[(channel * frame.levels + level) * frame.columns + column];
                     let alpha = ((count as f32).ln_1p() / normal * gain).clamp(0.0, 1.0);
-                    let [r, g, b, _] = tint.to_array();
+                    let [r, g, b, a] = tint.to_srgba_unmultiplied();
                     pixels[(frame.levels - 1 - level) * width + channel * frame.columns + column] =
-                        Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0).round() as u8);
+                        Color32::from_rgba_unmultiplied(r, g, b, (alpha * f32::from(a)).round() as u8);
                 }
             }
         }
@@ -406,7 +418,7 @@ fn text(painter: &craft_ui::primitives::ContentPainterCx<'_>, bounds: Rect, at: 
     let size = layout.size();
     if size.x <= bounds.width() && size.y <= bounds.height() {
         let at = at - offset;
-        let at = pos2(at.x.clamp(bounds.left(), bounds.right() - size.x), at.y.clamp(bounds.top(), bounds.bottom() - size.y));
+        let at = pos2(within(at.x, bounds.left(), bounds.right() - size.x), within(at.y, bounds.top(), bounds.bottom() - size.y));
         painter.painter.galley(at, layout.galley.clone(), color.egui());
     }
 }

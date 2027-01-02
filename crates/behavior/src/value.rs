@@ -12,14 +12,20 @@ impl<T: Clone + PartialEq + Send + Sync + 'static> Value for T {}
 
 /// Whether `host`, a number an app wrote back, is the proposal `proposed` as a host that keeps it in `f32` stores it:
 /// within `f32` precision of it. Such a write-back is the gesture's own value, not a change of the document under it.
+/// Two NaNs are the same. Infinity is the same only as itself.
 pub fn same_in_f32(proposed: f64, host: f64) -> bool {
     same_in_f32_at(proposed, host, 0.0)
 }
 
 /// [`same_in_f32`] for a number the host computes in `f32` from terms as large as `magnitude`: a corner of a box it
 /// transforms lies near zero while the terms it sums do not, and holds their precision, not its own.
+/// Two NaNs are the same. Infinity is the same only as itself.
 pub fn same_in_f32_at(proposed: f64, host: f64, magnitude: f64) -> bool {
-    proposed == host || (proposed - host).abs() <= 4.0 * f64::from(f32::EPSILON) * magnitude.max(proposed.abs()).max(host.abs()).max(1.0)
+    // With an infinite side both the distance and the tolerance are infinite, so the distance has to be a finite one.
+    let apart = (proposed - host).abs();
+    proposed == host
+        || (proposed.is_nan() && host.is_nan())
+        || (apart.is_finite() && apart <= 4.0 * f64::from(f32::EPSILON) * magnitude.max(proposed.abs()).max(host.abs()).max(1.0))
 }
 
 /// A value that may differ across a multi-selection.
@@ -101,7 +107,8 @@ pub enum CancelReason {
     Blur,
     /// The component was removed while the gesture ran.
     Removed,
-    /// The app changed the value mid-gesture.
+    /// The app changed the value mid-gesture, to another value or between a single value and a mixed one, or the control
+    /// now edits another target, whose value may be equal.
     HostChanged,
     /// An undo or redo command ran while the gesture was open.
     UndoDuringGesture,
@@ -342,6 +349,7 @@ impl<T> EditEvent<T> {
 impl<T: Value> EditEvent<T> {
     /// Applies the event to `v`: a proposal, commit or set writes its value, a cancel restores the value from before
     /// the gesture.
+    #[inline(never)]
     pub fn apply(&self, v: &mut T) -> Applied {
         match self {
             EditEvent::Update { value: new, .. } | EditEvent::Commit { after: new, .. } | EditEvent::Set { after: new, .. } => {
@@ -361,6 +369,7 @@ impl<T: Value> EditEvent<T> {
     }
 
     /// Applies the event to a value that may be mixed: the written value is a concrete one.
+    #[inline(never)]
     pub fn apply_mixed(&self, v: &mut Mixed<T>) -> Applied {
         match (self, self.value()) {
             (EditEvent::Cancel { before: Some(before), .. }, _) if *v != *before => {
@@ -569,13 +578,13 @@ pub struct Gesture<V> {
     pub before: Option<Mixed<V>>,
     /// The latest proposed value.
     pub proposal: Option<V>,
-    /// Last pass's given value, read while the gesture runs for the host-change comparison.
+    /// Last pass's given value, single or mixed, read while the gesture runs for the host-change comparison.
     #[doc(hidden)]
-    pub last_given: Option<V>,
-    /// The last value the pipeline applied or emitted: the value step 11 wrote to a write-through source, or for a
-    /// given source `Begin`'s start value and then each `Update`.
+    pub last_given: Option<Mixed<V>>,
+    /// The last value the pipeline applied or emitted: `Begin`'s start value, single or mixed, and then each `Update`
+    /// that an apply step (11, or 15 for adopted edits) wrote to a write-through source or emitted for a given one.
     #[doc(hidden)]
-    pub emitted: Option<V>,
+    pub emitted: Option<Mixed<V>>,
     /// The value of the last `Update` the gesture reported; a proposal equal to it reports nothing.
     #[doc(hidden)]
     pub reported: Option<V>,
@@ -591,6 +600,10 @@ pub struct Gesture<V> {
     /// The running gesture is a wheel run (`Cx::wheel_run`); cleared when the gesture ends.
     #[doc(hidden)]
     pub wheel: bool,
+    /// The child gesture a composite adopted and the id its own gesture took for it, until the child ends its gesture. A
+    /// child gesture that outlives the composite's changes nothing, also while the composite runs another gesture.
+    #[doc(hidden)]
+    pub adopted: Option<(GestureId, GestureId)>,
     /// What the component says its running gesture is doing, beside the value (`Cx::propose_with`); cleared when the
     /// gesture ends.
     pub note: Option<GestureNote>,
@@ -638,15 +651,17 @@ impl<V> Default for Gesture<V> {
             cancel_seen: 0,
             watched: false,
             wheel: false,
+            adopted: None,
             note: None,
         }
     }
 }
 
 impl<V> Gesture<V> {
-    /// The gesture after it ended: no value, the id kept, and `dead` while the press that carried it is held.
+    /// The gesture after it ended: no value, its id and the record of the adopted child gesture kept, and `dead` while the
+    /// press that carried it is held.
     pub fn ended(&self, dead: bool) -> Gesture<V> {
-        Gesture { id: self.id, cancel_seen: self.cancel_seen, watched: self.watched, dead, ..Gesture::default() }
+        Gesture { id: self.id, cancel_seen: self.cancel_seen, watched: self.watched, adopted: self.adopted, dead, ..Gesture::default() }
     }
 
     /// A gesture is running.
@@ -667,6 +682,21 @@ mod tests {
 
     fn fold(events: Vec<EditEvent<i32>>) -> Vec<EditEvent<i32>> {
         events.into_iter().collect::<EditEvents<_>>().into_iter().collect()
+    }
+
+    #[test]
+    fn f32_comparison_accepts_rounding_and_matching_non_finite_values() {
+        assert!(same_in_f32(0.1, f64::from(0.1_f32)));
+        assert!(!same_in_f32(0.1, 0.2));
+        for infinity in [f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(same_in_f32(infinity, infinity));
+            for other in [40.0, -infinity, f64::NAN] {
+                assert!(!same_in_f32(infinity, other) && !same_in_f32(other, infinity), "{infinity} and {other}");
+            }
+        }
+        assert!(same_in_f32(f64::NAN, f64::NAN));
+        assert!(!same_in_f32(f64::NAN, 40.0));
+        assert!(!same_in_f32(40.0, f64::NAN));
     }
 
     #[test]

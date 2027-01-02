@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, Deserializer, IgnoredAny, MapAccess, Visitor};
 
+use crate::source::Src;
 use crate::zip::{Zip, local_names_include};
 use crate::{Budget, Canvas, Error, Kind, Layer, Outline, Rendition, RenditionKind, counted, lenient, malformed, parse, too_new};
 
@@ -24,19 +25,31 @@ pub(crate) fn sniff(head: &[u8]) -> bool {
 /// The archive of the bundle `bytes`, or `None` when they are not a bundle, as [`sniff`] tells. A
 /// bundle recognized only by its local headers gives the error that opening its archive gave.
 pub(crate) fn open<'a>(bytes: &'a [u8], control: Option<&crate::cancel::Control<'_>>) -> Result<Option<Zip<'a>>, Error> {
-    if !bytes.starts_with(b"PK\x03\x04") {
+    Ok(open_src(Src::Bytes(bytes), control)?.map(|(zip, _)| zip))
+}
+
+/// [`open`] of the file `src`, with the size of its `manifest.json`. Only the file's signature, the
+/// archive's list of entries and the end of the file, where the list is looked for, are read, and
+/// the local headers when the list is missing or damaged.
+pub(crate) fn open_src<'a>(src: Src<'a>, control: Option<&crate::cancel::Control<'_>>) -> Result<Option<(Zip<'a>, u64)>, Error> {
+    let signature = usize::try_from(src.len()).unwrap_or(usize::MAX).min(4);
+    if src.range(0, signature, control)?.as_ref() != b"PK\x03\x04" {
         return Ok(None);
     }
-    match Zip::open(bytes, control) {
-        Ok(zip) => Ok(zip.find(MANIFEST, control)?.is_some().then_some(zip)),
-        Err(Error::Cancelled) => Err(Error::Cancelled),
-        Err(e) => {
-            if local_names_include(bytes, MANIFEST, control)? {
+    match Zip::open(src, control) {
+        Ok(zip) => {
+            let manifest = zip.find(MANIFEST, control)?.map(Zip::size);
+            Ok(manifest.map(|size| (zip, size)))
+        }
+        // Only damage leaves open what the file is. A canceled, failed or refused read is not damage.
+        Err(e @ (Error::Malformed(_) | Error::Unsupported(_))) => {
+            if local_names_include(src, MANIFEST, control)? {
                 Err(e)
             } else {
                 Ok(None)
             }
         }
+        Err(e) => Err(e),
     }
 }
 

@@ -222,6 +222,21 @@ fn a_job_of_a_closed_question_is_not_followed() {
 }
 
 #[test]
+fn a_removed_picture_that_was_not_downloaded_is_found_without_a_session() {
+    let studio = Studio::new();
+    let id = studio.write(json!({ "stage": "finished", "job": "needle_job", "media": "needle_media", "private": "failed" }));
+    studio.records.remove(&id).unwrap();
+    let next_start = studio.records_of(&mira());
+    assert!(next_start.jobs().unwrap().jobs.is_empty(), "no row shows it");
+    assert_eq!(next_start.unfinished().unwrap(), std::slice::from_ref(&id));
+    assert_eq!(studio.server.count(), 0);
+
+    studio.follow(&id);
+    assert_eq!(studio.pictures().len(), 1);
+    assert!(next_start.unfinished().unwrap().is_empty(), "nothing is left to do");
+}
+
+#[test]
 fn several_finished_pictures_are_all_found_after_a_restart() {
     let studio = Studio::new();
     let ids: Vec<JobId> = (1..=5)

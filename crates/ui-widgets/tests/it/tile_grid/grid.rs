@@ -181,6 +181,7 @@ fn a_group_menu_keeps_its_key_until_the_menu_closes() {
     });
     fixture.room(Vec2::new(500.0, 500.0)).settle();
     let header = fixture.by_label("Album").expect("group header");
+    assert_eq!(fixture.tree().level_of(header.node), Some(0), "a group header is a top-level heading, 0 as AccessKit counts");
     fixture.frame(vec![pointer::moved(header.center()), pointer::secondary(header.center(), true)]);
     fixture.frame(vec![pointer::secondary(header.center(), false)]).settle();
     assert_eq!(request.get(), Some(100), "the held request names the group key");
@@ -936,6 +937,32 @@ fn rule_group_heads_take_no_title_no_tab_stop_and_never_close() {
     assert!(!grouped, "a click on a rule reports no group event: {:?}", events.borrow());
 }
 
+/// The position the tile content reads is the tile's in the source the app gave: the headers, a closed group and the
+/// tail rows do not shift it. `row_index` counts the headers.
+#[craft_ui::testing::trial]
+fn a_grouped_tile_reads_its_position_among_the_tiles() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [10_usize, 11, 12, 13, 14, 15];
+        let source = keyed(&keys, |key: &usize| *key);
+        let groups = [TileGroup::new(100, 0, 2, "Alpha"), TileGroup::new(101, 2, 2, "Beta").open(false), TileGroup::new(102, 4, 2, "Gamma")];
+        let tail = [TailRow::new(200, "Add")];
+        let mut built = Vec::new();
+        let _ = TileGrid::new("Library").groups(&groups).tail(&tail).collapsible().show_items(ui, &source, &mut |key, cx| {
+            built.push((*key, cx.at, cx.row_index));
+            Tile::new(format!("Tile {key}"))
+        });
+        *held.borrow_mut() = built;
+    });
+    fixture.room(Vec2::new(600.0, 900.0)).settle();
+    let seen = seen.borrow();
+    let shown: Vec<(usize, usize)> = seen.iter().map(|&(key, at, _)| (key, at)).collect();
+    assert_eq!(shown, [(10, 0), (11, 1), (14, 4), (15, 5)], "every tile shown reads its position in the source");
+    let headers: Vec<usize> = seen.iter().map(|&(_, at, row)| row - at).collect();
+    assert_eq!(headers, [1, 1, 3, 3], "the row index also counts the headers above the tile");
+}
+
 const DETAIL: &str = "128 tiles";
 const MORE: &str = "More tiles";
 
@@ -1093,6 +1120,35 @@ fn a_column_of_the_grids_column_width_holds_one_card_at_its_picture_side() {
     fixture.settle();
     let narrow = shown.borrow().tile(0);
     assert!(narrow.width() < first.width(), "a narrower column shrinks the card: {narrow:?} {first:?}");
+}
+
+/// A grid with a padding asks for a column that holds the padding beside a card at its full size.
+#[craft_ui::testing::trial]
+fn the_grids_column_width_holds_its_padding() {
+    use craft_ui::tile_grid::TileGridStyle;
+    static PADDED: craft_ui::style::Adjust<TileGridStyle> = craft_ui::style::Adjust::new("test.grid-padding", |style, _| {
+        style.metrics.padding = craft_behavior::Insets::new(30.0, 20.0, 0.0, 0.0);
+    });
+    let seen = Rc::new(Cell::new([Vec2::ZERO; 2]));
+    let out = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let show = |ui: &mut egui::Ui, padded: bool| {
+            let grid = || if padded { TileGrid::new("Library").adjust(&PADDED) } else { TileGrid::new("Library") };
+            let room = Vec2::new(grid().column_width(ui), 300.0);
+            let mut card = Vec2::ZERO;
+            ui.allocate_ui(room, |ui| {
+                let _ = grid().id_salt(padded).show_items(ui, &keyed(&[0_usize], |key: &usize| *key), &mut |_, icx| {
+                    card = icx.rect.size();
+                    Tile::new("Card")
+                });
+            });
+            card
+        };
+        seen.set([show(ui, false), show(ui, true)]);
+    });
+    fixture.room(Vec2::new(800.0, 800.0)).settle();
+    let [plain, padded] = out.get();
+    assert!(plain.x > 50.0 && (plain - padded).abs().max_elem() < 0.5, "the card is {padded:?} beside the padding, {plain:?} without");
 }
 
 /// Tiles of the shown grids: enough rows to scroll several views.

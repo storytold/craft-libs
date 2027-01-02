@@ -10,6 +10,10 @@
 //!       reject                     ends it on the server
 //! ```
 //!
+//! [`AccountConfig::sign_in`] says whether a sign-in goes through the ArtCraft website or through
+//! Craft ID. Both give the same results. The website is the default, and Craft ID needs a
+//! [`CraftIdClient`].
+//!
 //! [`SuiteStore`] keeps the sign-in in the suite's shared account store ([`craft_suite_account`]), so
 //! one sign-in serves every Craft app. The accounts of other services there, such as cloud storage,
 //! stay as they are.
@@ -37,7 +41,8 @@
 //! - The address of a picture is a secret too: it does not appear in `Debug` output or an error, and an
 //!   app cannot read it. The HTTP client writes whole addresses to the log while the target
 //!   `ureq::util` is on at trace level. No picture is asked for while it is on.
-//! - Only the ArtCraft service gets the session. Pictures come from ArtCraft's picture host alone, over
+//! - Only the ArtCraft service gets the session. A Craft ID refresh token goes to Craft ID alone, and
+//!   the access token to both. Pictures come from ArtCraft's picture host alone, over
 //!   HTTPS and without redirects.
 //! - Every call blocks, some for minutes, so an app runs them away from its interface thread and
 //!   closes its dialog without waiting for them.
@@ -50,11 +55,14 @@ mod account;
 mod clock;
 mod config;
 mod confirm;
+mod craft_id;
 mod error;
 mod folders;
 #[cfg(feature = "generate")]
 pub mod generate;
 mod http;
+#[cfg(feature = "generate")]
+mod last_look;
 mod library;
 mod notice;
 mod picture;
@@ -71,6 +79,7 @@ pub use account::{Account, ArtCraftAccount, Credits, SessionCheck, SignOutFailed
 pub use clock::{CancelToken, Clock, SystemClock};
 pub use config::AccountConfig;
 pub use confirm::{Confirmed, NotRestored, SaveFailed, UnconfirmedSignIn};
+pub use craft_id::{CraftIdClient, SignInWay};
 pub use craft_suite_account::Secret;
 pub use error::{Error, ErrorKind};
 pub use folders::{Folder, FolderId};

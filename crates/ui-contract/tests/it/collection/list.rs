@@ -95,6 +95,66 @@ fn focus_list(frames: &mut Frames, seen: &Seen, show: &mut impl FnMut(&mut Ui)) 
     frames.idle(2, &mut *show);
 }
 
+/// The number of rows of a list whose rows are together taller than a component may be.
+const LONG: usize = (craft_ui::contract::MAX_EXTENT / ROW_H) as usize + 1;
+
+/// `lists` lists of [`LONG`] rows, one above another.
+fn long_lists(ui: &mut Ui, lists: usize) {
+    for at in 0..lists {
+        let _ = List::new(SelectMode::None).id_salt(("list", at)).show_items(ui, &Count(LONG), &mut |_, _| Row::new());
+    }
+}
+
+/// A panel measured at a width and shown in a rect of the measured height, at most the window's, as a dock shows a
+/// flyout: with a long list it is as tall as the window of an 8K screen, also after the window grows to it.
+#[trial]
+fn a_long_list_measured_with_no_bound_fills_a_tall_window() {
+    use craft_behavior::Proposal;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui_test_kit::contract::Panel;
+    let measured = |frames: &mut Frames, window: f32| {
+        let height = Cell::new(0.0f32);
+        frames.screen(Vec2::new(800.0, window));
+        frames.idle(6, |ui| {
+            let panel = || Panel::new().id_salt("panel");
+            height.set(panel().measure_in(ui, Proposal::Width(VIEW.x), |ui, _| long_lists(ui, 1)).y);
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(VIEW.x, height.get().min(window)));
+            let _ = panel().show_at(ui, rect, |ui, _| long_lists(ui, 1));
+        });
+        height.get()
+    };
+    let mut frames = Frames::new();
+    for window in [600.0, 4320.0] {
+        let grown = measured(&mut frames, window);
+        assert!(grown >= window, "a window {window} tall: {grown}");
+        let fresh = measured(&mut Frames::new(), window);
+        assert!((grown - fresh).abs() < SAME, "a window that grew to {window} measures as a new one: {grown}, {fresh}");
+    }
+}
+
+/// In a window taller than any screen, seven long lists one above another stay inside the size a component may have, so
+/// the panel around them shows.
+#[trial]
+fn stacked_long_lists_with_no_bound_show_in_a_window_of_any_height() {
+    use craft_ui::contract::{MAX_EXTENT, ShowContainer as _};
+    use craft_ui_test_kit::contract::{Panel, Seen as PanelSeen};
+    let shown = |lists: usize| {
+        let seen = RefCell::new(PanelSeen::default());
+        let mut frames = Frames::new();
+        frames.screen(Vec2::new(800.0, 20_000.0));
+        frames.idle(3, |ui| {
+            let room = Rect::from_min_size(ui.cursor().min, Vec2::new(VIEW.x, f32::INFINITY));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                Panel::new().id_salt("panel").seen(&seen).show(ui, |ui, _| long_lists(ui, lists));
+            });
+        });
+        seen.borrow().rect.height()
+    };
+    let (one, seven) = (shown(1), shown(7));
+    assert!(one > 4320.0, "one list: {one}");
+    assert!(seven >= 7.0 * one - SAME && seven <= MAX_EXTENT, "seven lists: {seven}, one: {one}");
+}
+
 /// A host testing the exposed row can hand off a press on the bar without guessing
 /// whether the content overflowed or how wide the theme draws the bar.
 #[trial]
@@ -526,6 +586,36 @@ fn space_previews_and_ctrl_space_toggles_the_lead() {
     assert_eq!(items, vec![0, lead], "Ctrl+Space adds the lead");
     press(&mut frames, key, mods, &mut show);
     assert_eq!(selection.borrow().items, vec![0], "Ctrl+Space again takes it out");
+}
+
+/// Where Space picks the lead (`SpaceAction::PickLead`), a multiple selection takes the lead alone, as a click does,
+/// where the default Space toggles it.
+#[trial]
+fn space_picks_the_lead_alone_in_a_multiple_selection() {
+    for (action, alone) in [(craft_ui::contract::SpaceAction::PickLead, true), (craft_ui::contract::SpaceAction::Activate, false)] {
+        let words = Words::flat(&labels());
+        let seen = Seen::default();
+        let selection = RefCell::new(Selection::<usize>::single(0));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let mut held = selection.borrow().clone();
+            let list = List::new(SelectMode::Multi).space(action).selection(Bind::bound(&mut held));
+            show_words(ui, list, &words, &seen);
+            *selection.borrow_mut() = held;
+        };
+        frames.idle(2, &mut show);
+        focus_list(&mut frames, &seen, &mut show);
+        press(&mut frames, Key::ArrowDown, Modifiers::COMMAND, &mut show);
+        let lead = *seen.leads().last().expect("the lead moved");
+        press(&mut frames, Key::Space, Modifiers::NONE, &mut show);
+        let mut items = selection.borrow().items.clone();
+        items.sort_unstable();
+        if alone {
+            assert_eq!(items, vec![lead], "{action:?}: Space picks the lead alone");
+        } else {
+            assert_eq!(items, vec![0, lead], "{action:?}: Space adds the lead");
+        }
+    }
 }
 
 /// Space and Ctrl+Space toggle the lead's pick once however long they are held, and a Space that previews reports one

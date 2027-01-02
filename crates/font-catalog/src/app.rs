@@ -24,21 +24,24 @@
 //! }
 //! ```
 //!
-//! - Desktop: [`start`] adds the app's folders, scans on a background thread and polls the font
-//!   store's folders ([`Catalog::store_changed`]), so a family the launcher installs shows at
-//!   once. [`on_activated`] runs [`Catalog::rescan_if_changed`] on a worker thread for every other
-//!   folder, and a full [`Catalog::rescan`] at most every [`AppFonts::full_rescan_every`], for
-//!   fonts a font service (Adobe Fonts, FontBase) activates from folders no scan has seen.
+//! - Desktop: [`start`] adds the app's folders, scans on a background thread and waits for the
+//!   system to tell of changes in the font store's folders ([`Catalog::store_changed`],
+//!   [`AppFonts::store_poll`]), so a family the launcher installs shows without an activation.
+//!   [`on_activated`] runs [`Catalog::rescan_if_changed`] on a worker thread for every other
+//!   folder, rescans when a font service (Adobe Fonts, FontBase) turned a font on or off
+//!   ([`Catalog::font_services_changed`]), and runs a full [`Catalog::rescan`] at most every
+//!   [`AppFonts::full_rescan_every`]. [`Catalog::watch`] hears of those changes without an activation.
 //! - CLI: [`configure`] instead of [`start`]: the first lookup scans and waits for it, and nothing
-//!   polls.
+//!   watches the store.
 //! - wasm: there are no folders, no font service and no threads. Fonts come in through
-//!   [`Catalog::add_bytes`]; [`start`] scans on the calling thread and polls nothing, and
+//!   [`Catalog::add_bytes`]; [`start`] scans on the calling thread and watches nothing, and
 //!   [`on_activated`] does nothing.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use crate::watch::{self, Watch};
 use crate::{Catalog, Changes};
 
 /// How often [`on_activated`] runs a full [`Catalog::rescan`] at most, by default. A full rescan
@@ -46,8 +49,9 @@ use crate::{Catalog, Changes};
 /// Linux, on the worker thread.
 pub const FULL_RESCAN_EVERY: Duration = Duration::from_secs(5 * 60);
 
-/// How often [`start`] checks the font store's folders, by default. A check reads the
-/// modification time of each folder in the store, one per installed family.
+/// How often [`start`] checks the font store's folders while the system doesn't tell of changes in
+/// them, by default ([`AppFonts::store_poll`]). A check reads the modification time of each folder in
+/// the store, one per installed family.
 pub const STORE_POLL: Duration = Duration::from_secs(1);
 
 /// Called on a worker thread after a family was added, removed or changed.
@@ -61,7 +65,11 @@ pub struct AppFonts {
     /// How often [`on_activated`] runs a full [`Catalog::rescan`] at most ([`Duration::MAX`]:
     /// never).
     pub full_rescan_every: Duration,
-    /// How often [`start`] checks the font store's folders; `None`: only on activation.
+    /// How often [`start`] checks the font store's folders while the system doesn't tell of changes in
+    /// them: without the `system` feature, on systems with kqueue, or when a folder can't be watched.
+    /// While the system does, it checks without a notice every 30 seconds, or this often when that is
+    /// longer; on macOS it also checks this often whether a missing store was made. `None`: only on
+    /// activation, and no notices.
     pub store_poll: Option<Duration>,
     /// Called after a store change or [`on_activated`] added, removed or changed a family, to wake
     /// an idle window so it checks [`changes_since`]. Keep it short: activations do nothing while
@@ -76,8 +84,8 @@ impl Default for AppFonts {
 }
 
 /// Start the global catalog for a desktop or web app: [`configure`], the first scan on a
-/// background thread, and the font store poll. It doesn't wait for the scan, except on a target
-/// without threads (wasm32), where the scan runs on this thread before it returns. Call it once,
+/// background thread, and the watch of the font store's folders. It doesn't wait for the scan, except
+/// on a target without threads (wasm32), where the scan runs on this thread before it returns. Call it once,
 /// before the first window and before anything else uses [`Catalog::global`] or [`on_activated`].
 pub fn start(fonts: AppFonts) -> &'static Arc<Catalog> {
     let poll = fonts.store_poll;
@@ -91,7 +99,7 @@ pub fn start(fonts: AppFonts) -> &'static Arc<Catalog> {
     catalog
 }
 
-/// [`start`] without the background scan or the store poll, for a CLI: the first lookup scans and
+/// [`start`] without the background scan or the watch of the font store, for a CLI: the first lookup scans and
 /// waits for it.
 pub fn configure(fonts: AppFonts) -> &'static Arc<Catalog> {
     let catalog = Catalog::global();
@@ -100,8 +108,9 @@ pub fn configure(fonts: AppFonts) -> &'static Arc<Catalog> {
     catalog
 }
 
-/// For a window's activation: on a worker thread, [`Catalog::rescan_if_changed`], or a full
-/// [`Catalog::rescan`] when the last was [`AppFonts::full_rescan_every`] ago or more. It never
+/// For a window's activation: on a worker thread, [`Catalog::rescan_if_changed`], a rescan when
+/// [`Catalog::font_services_changed`], or a full [`Catalog::rescan`] when the last was
+/// [`AppFonts::full_rescan_every`] ago or more. It never
 /// blocks: while a worker runs, another activation does nothing. Nothing happens before the
 /// first scan has finished, or on wasm. Returns whether a worker started.
 pub fn on_activated() -> bool {
@@ -135,11 +144,18 @@ pub(crate) struct Refresh {
     full_every: Duration,
     on_change: Option<OnChange>,
     state: Mutex<RefreshState>,
+    /// Notified when [`RefreshState::running`] is cleared.
+    idle: Condvar,
+    /// Of the font store's folders ([`Refresh::watch_store`]).
+    store_watch: Mutex<Option<Watch>>,
 }
 
 #[derive(Default)]
 struct RefreshState {
     running: bool,
+    /// See [`Refresh::tell_store_wait`].
+    #[cfg(test)]
+    on_store_wait: Option<std::sync::mpsc::Sender<()>>,
     /// When the last full rescan started; the first activation counts the first scan as one.
     /// Not taken at construction: `Instant::now` panics on wasm.
     last_full: Option<Instant>,
@@ -150,17 +166,18 @@ fn lock(m: &Mutex<RefreshState>) -> MutexGuard<'_, RefreshState> {
 }
 
 /// Clears [`RefreshState::running`] when the rescan ends, panicking included.
-struct Running<'a>(&'a Mutex<RefreshState>);
+struct Running<'a>(&'a Refresh);
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        lock(self.0).running = false;
+        lock(&self.0.state).running = false;
+        self.0.idle.notify_all();
     }
 }
 
 impl Refresh {
     pub(crate) fn new(catalog: Arc<Catalog>, full_every: Duration, on_change: Option<OnChange>) -> Self {
-        Self { catalog, full_every, on_change, state: Mutex::default() }
+        Self { catalog, full_every, on_change, state: Mutex::default(), idle: Condvar::new(), store_watch: Mutex::default() }
     }
 
     pub(crate) fn activated_at(self: &Arc<Self>, now: Instant) -> bool {
@@ -182,51 +199,70 @@ impl Refresh {
         };
         let me = Arc::clone(self);
         let spawned = std::thread::Builder::new().name("font-catalog-refresh".into()).spawn(move || {
-            let _running = Running(&me.state);
+            let _running = Running(&me);
             let before = me.catalog.generation();
-            if full {
+            if full || !me.catalog.rescan_if_changed() && me.catalog.font_services_changed() {
                 me.catalog.rescan();
-            } else {
-                me.catalog.rescan_if_changed();
             }
             me.changed_since(before);
         });
         if spawned.is_err() {
-            let mut state = lock(&self.state);
-            state.running = false;
-            state.last_full = Some(last_full);
+            let _running = Running(self);
+            lock(&self.state).last_full = Some(last_full);
             return false;
         }
         true
     }
 
-    /// Check the font store's folders every `interval` on a background thread, and rescan when
-    /// they changed. A check that finds an activation's rescan running skips its turn. Stops when
-    /// the `Refresh` is dropped.
+    /// Rescan on a background thread when the font store's folders changed, as the system tells it
+    /// ([`AppFonts::store_poll`]). Stops when the `Refresh` is dropped.
     pub(crate) fn watch_store(self: &Arc<Self>, interval: Duration) {
         let me: Weak<Self> = Arc::downgrade(self);
-        let _ = std::thread::Builder::new().name("font-catalog-store".into()).spawn(move || {
-            loop {
-                std::thread::sleep(interval);
-                let Some(refresh) = me.upgrade() else { return };
-                if !refresh.catalog.store_changed() {
-                    continue;
-                }
-                {
-                    let mut state = lock(&refresh.state);
-                    if state.running {
-                        continue;
-                    }
-                    state.running = true;
-                    // A rescan lists the font service's files again: it counts as the full one.
-                    state.last_full = Some(Instant::now());
-                }
-                let _running = Running(&refresh.state);
-                let before = refresh.catalog.generation();
-                refresh.catalog.rescan();
-                refresh.changed_since(before);
+        let watch = watch::start_store(&self.catalog, interval, move |_| {
+            if let Some(refresh) = me.upgrade() {
+                refresh.reload_store();
             }
         });
+        *self.store_watch.lock().unwrap_or_else(PoisonError::into_inner) = Some(watch);
+    }
+
+    /// Rescans when the font store's folders changed since the last scan, after an activation's
+    /// rescan that is running: that one can have listed the store before the change, and no other
+    /// notice comes.
+    fn reload_store(&self) {
+        loop {
+            let idle = self.idle.wait_while(lock(&self.state), |state| {
+                #[cfg(test)]
+                if state.running
+                    && let Some(waits) = state.on_store_wait.take()
+                {
+                    let _ = waits.send(());
+                }
+                state.running
+            });
+            drop(idle.unwrap_or_else(PoisonError::into_inner));
+            // Without the lock, which an activation takes on the interface's thread.
+            if !self.catalog.store_changed() {
+                return;
+            }
+            let mut state = lock(&self.state);
+            if !state.running {
+                state.running = true;
+                // A rescan lists the font service's files again: it counts as the full one.
+                state.last_full = Some(Instant::now());
+                break;
+            }
+        }
+        let _running = Running(self);
+        let before = self.catalog.generation();
+        self.catalog.rescan();
+        self.changed_since(before);
+    }
+
+    /// Tells `waits` once, when [`Refresh::reload_store`] waits for a rescan to end.
+    #[cfg(test)]
+    pub(crate) fn tell_store_wait(&self, waits: std::sync::mpsc::Sender<()>) {
+        lock(&self.state).on_store_wait = Some(waits);
     }
 
     /// [`rescan_now`] at `now` (`None` on wasm, which has no clock).
