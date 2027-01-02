@@ -94,6 +94,16 @@ fn x11_windows_are_named_to_the_portal() {
     assert_eq!(parent_id(None), "");
 }
 
+/// The portal is asked for the title the app gave, and for one of ours when it gave none: the portal's call has to
+/// carry a title.
+#[trial]
+fn the_portal_save_dialog_has_the_title_the_app_gave() {
+    let titled = SaveRequest::new(&FileDialog::save().title("Enregistrer sous"), SaveHint::default(), String::new());
+    assert_eq!(arguments(&titled, "token").1, "Enregistrer sous");
+    let untitled = SaveRequest::new(&FileDialog::save(), SaveHint::default(), String::new());
+    assert!(!arguments(&untitled, "token").1.is_empty());
+}
+
 /// The Save dialog shows the suggested name's stem and starts on its type; a dialog that keeps the
 /// extension (asked again for a name the document portal did not grant) shows the whole name and
 /// starts on the type picked before, even where an earlier type lists the same extension.

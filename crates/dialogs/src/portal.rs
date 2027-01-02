@@ -40,6 +40,9 @@ pub(crate) const CLOSED_AT_ONCE: &str = "the system file dialog closed at once";
 /// tell: no dialog can answer it, and a guessed type would write the wrong format.
 pub(crate) const AMBIGUOUS: &str = "ambiguous file type";
 
+/// The title of a Save whose request names none.
+const TITLE: &str = "Save As";
+
 /// The portal's bus name.
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 
@@ -48,6 +51,8 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub(crate) struct SaveRequest {
     /// The portal's parent window identifier (`x11:<xid>`), or empty.
     pub parent: String,
+    /// The dialog's title; `None` shows [`TITLE`].
+    pub title: Option<String>,
     /// The name the dialog shows. A dialog that explicitly keeps its extension shows the whole name.
     /// When the recipient settles the picked type, an offered glob other than `*` that matches
     /// the suggested basename as `*.{pattern}`, ignoring ASCII case, also keeps the whole name.
@@ -103,6 +108,7 @@ impl SaveRequest {
         });
         Self {
             parent,
+            title: dialog.title.clone(),
             name: stripped
                 .as_ref()
                 .map(|(stem, _)| (*stem).to_owned())
@@ -330,7 +336,7 @@ fn save_file(conn: &zbus::blocking::Connection, req: &SaveRequest, cancel: &Canc
     let mut owners = block_on(bus.inner().receive_signal_with_args("NameOwnerChanged", &[(0, PORTAL)])).map_err(text)?;
     let chooser = Proxy::new(conn, PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser").map_err(text)?;
     let started = Instant::now();
-    let handle: OwnedObjectPath = chooser.call("SaveFile", &(req.parent.as_str(), "Save As", options(req, &token))).map_err(text)?;
+    let handle: OwnedObjectPath = chooser.call("SaveFile", &arguments(req, &token)).map_err(text)?;
     // A portal older than 0.9 ignores `handle_token` and answers on a request path of its own,
     // which it returns: listen there instead, as the Request documentation asks.
     let (request, mut replies) = if handle.as_str() == path {
@@ -379,6 +385,11 @@ fn save_file(conn: &zbus::blocking::Connection, req: &SaveRequest, cancel: &Canc
 /// patterns [`Filter`] gives rfd).
 fn wire(filter: &Filter) -> (String, Vec<(u32, String)>) {
     (filter.name.clone(), filter.patterns().iter().map(|p| (0u32, if p == "*" { p.clone() } else { format!("*.{p}") })).collect())
+}
+
+/// The `SaveFile` arguments for `req`: the parent window, the title and the options.
+fn arguments<'a>(req: &'a SaveRequest, token: &'a str) -> (&'a str, &'a str, HashMap<&'static str, Value<'a>>) {
+    (req.parent.as_str(), req.title.as_deref().unwrap_or(TITLE), options(req, token))
 }
 
 /// The `SaveFile` options for `req`.
