@@ -110,6 +110,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `es-ES` for `es`, and `zh-TW` for `zh-Hant`.
 - `az-Cyrl-AZ`, `uz-Cyrl-UZ` and `mn-Mong-CN` have the numeric IDs 0x082c, 0x0843 and 0x0850, in both directions.
 
+### craft-raw: a dark right edge no longer changes the frame of a Nikon NEF
+
+- On the Nikon bodies with a measured image area, such as the D7100, D700, D300 and D90, a photo whose right edge is
+  very dark keeps that area. Before, `decode` and `probe_info` took up to 64 dark columns for masked ones, cut them off
+  and gave the rest of the sensor data as the crop, so the photo had another size than the camera's JPEG.
+
 ### craft-font-catalog: localized family names include more Windows languages
 
 - A name under a Windows ID that skrifa has no tag for, such as 0x0455 for `my-MM`, has its language in
