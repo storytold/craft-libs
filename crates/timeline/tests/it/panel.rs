@@ -900,6 +900,35 @@ fn the_dividers_drag_from_the_header_is_cancelled_when_a_pane_goes() {
     assert!(events.iter().all(|event| event.id() == events[0].id()) && Some(events[0].id()) != first, "a gesture of its own: {events:?}");
 }
 
+/// V1 going while the divider is dragged from its header, with V2 and A1 left so the divider stays, ends the drag with
+/// one cancel that puts the share back, and the next drag from the header is a gesture of its own.
+#[trial]
+fn the_dividers_drag_from_the_header_is_cancelled_when_its_track_goes() {
+    let mut panel = panel();
+    video_editor(&mut panel);
+    let v1 = panel.row("V1");
+    let from = Pos2::new(v1.left() + 3.0, v1.bottom() - 5.0);
+    let tracks = panel.sequence.borrow().tracks.clone();
+    panel.fixture.drag_hold_at(from, Vec2::new(0.0, RESIZE_TRAVEL));
+    let first = shares(&panel).first().map(EditEvent::id);
+    let Some(EditEvent::Begin { before, .. }) = shares(&panel).into_iter().next() else { panic!("the drag began: {:?}", shares(&panel)) };
+    panel.set(|sequence| sequence.tracks.retain(|(track, _, _)| *track != V1));
+    panel.fixture.release_at(from + Vec2::new(0.0, RESIZE_TRAVEL)).settle();
+    let shown = |track| panel.sequence.borrow().rows.iter().any(|row| row.track == track);
+    assert!(shown(V2) && shown(A1) && !shown(V1), "premise: V1 went and both panes stay");
+    let ends: Vec<_> = shares(&panel).into_iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect();
+    assert!(matches!(ends.as_slice(), [EditEvent::Cancel { .. }]), "one cancel ends the drag: {ends:?}");
+    assert_eq!(ends.first().map(EditEvent::id), first, "the cancel ends the drag that began");
+    assert!(matches!(ends.first(), Some(EditEvent::Cancel { before: Some(back), .. }) if *back == before), "the share goes back: {ends:?}");
+
+    panel.set(|sequence| sequence.tracks = tracks);
+    panel.clear();
+    panel.fixture.drag_at(from, Vec2::new(0.0, RESIZE_TRAVEL)).settle();
+    let events = shares(&panel);
+    assert!(matches!(events.first(), Some(EditEvent::Begin { .. })) && matches!(events.last(), Some(EditEvent::Commit { .. })), "{events:?}");
+    assert!(events.iter().all(|event| event.id() == events[0].id()) && Some(events[0].id()) != first, "a gesture of its own: {events:?}");
+}
+
 /// The ruler and the lanes share one time origin: the ruler starts where the lanes do and spans the time area, so a clip
 /// sits under its time on the ruler. The headers hold only the switches some track has: no track here has a sync lock.
 #[trial]

@@ -599,6 +599,8 @@ struct Memory {
 #[derive(Clone, Copy, Debug)]
 struct DividerDrag {
     id: GestureId,
+    /// The track whose row's header the drag began on.
+    track: TrackId,
     /// The video side's share when the drag began, and its height then.
     share: f32,
     height: f32,
@@ -606,12 +608,14 @@ struct DividerDrag {
 
 /// What a press on the divider's grab area in the header of the row beside it does to the divider: the events that the
 /// divider's own drag gives. `share` is the video side's share and `frames` the panes' rects, neither of which goes
-/// below the least height of a pane. With no `frames` a pane went, and the divider with it: a drag ends in a cancel.
+/// below the least height of a pane. With no `frames` a pane went, and the divider with it; with `tracks` no longer
+/// holding the track the drag began on, no row is left to end it. Either way a drag ends in a cancel.
 fn divider_drag(
     ui: &Ui,
-    phase: Option<PressPhase>,
+    phase: Option<(TrackId, PressPhase)>,
     share: f32,
     frames: &[(Side, Rect)],
+    tracks: &[TrackInfo<'_>],
     label: &str,
     drag: &mut Option<DividerDrag>,
 ) -> EditEvents<f32> {
@@ -624,25 +628,26 @@ fn divider_drag(
         if most > least { (drag.height + by).clamp(least, most) / room } else { drag.share }
     };
     let mut events = EditEvents::new();
-    if frames.is_empty() {
+    let source_gone = drag.as_ref().is_some_and(|drag| !tracks.iter().any(|track| track.id == drag.track));
+    if frames.is_empty() || source_gone {
         let removed = craft_behavior::CancelReason::Removed;
         events.extend(drag.take().map(|drag| EditEvent::cancel(drag.id, removed, Some(Mixed::Same(drag.share)))));
         return events;
     }
     match phase {
-        Some(PressPhase::DragStart { start, pos, .. }) => {
-            let began = DividerDrag { id: next_gesture_id(ui.ctx()), share, height: video };
+        Some((track, PressPhase::DragStart { start, pos, .. })) => {
+            let began = DividerDrag { id: next_gesture_id(ui.ctx()), track, share, height: video };
             events.push(EditEvent::begin(began.id, Mixed::Same(share), Arc::from(label), None));
             events.push(EditEvent::update(began.id, moved(&began, pos.y - start.origin.y)));
             *drag = Some(began);
         }
-        Some(PressPhase::Drag { start, pos, .. }) => {
+        Some((_, PressPhase::Drag { start, pos, .. })) => {
             events.extend(drag.as_ref().map(|drag| EditEvent::update(drag.id, moved(drag, pos.y - start.origin.y))));
         }
-        Some(PressPhase::Release { start, pos, .. }) => {
+        Some((_, PressPhase::Release { start, pos, .. })) => {
             events.extend(drag.take().map(|drag| EditEvent::commit(drag.id, Mixed::Same(drag.share), moved(&drag, pos.y - start.origin.y))));
         }
-        Some(PressPhase::Cancel { reason, .. }) => {
+        Some((_, PressPhase::Cancel { reason, .. })) => {
             events.extend(drag.take().map(|drag| EditEvent::cancel(drag.id, reason.into(), Some(Mixed::Same(drag.share)))));
         }
         _ => {}
@@ -763,8 +768,8 @@ struct Reports {
     scroll: Vec<(Side, f32)>,
     /// A row refused a press (a locked track).
     refused: bool,
-    /// The press on the divider's grab area in the header of the row beside it.
-    divider: Option<PressPhase>,
+    /// The press on the divider's grab area in the header of the row beside it, with that row's track.
+    divider: Option<(TrackId, PressPhase)>,
 }
 
 /// The panes in show order, with the pane each is to the model.
@@ -1008,7 +1013,7 @@ impl Mapping<'_> {
                     }
                     reports.refused |= row.refused;
                     edits.extend(row.height.clone().map(|height| TimelineEdit::TrackHeight { track: *track, height, from: row.height_from }));
-                    reports.divider = row.divider.or(reports.divider);
+                    reports.divider = row.divider.map(|phase| (*track, phase)).or(reports.divider);
                     if row.label_menu.is_some() {
                         memory.label_menu = Some(*track);
                         memory.label_open = true;
@@ -1485,7 +1490,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
                     edits.extend(split.output.pair_size().map(to_share).into_iter().map(TimelineEdit::Divider));
                 }
-                let grabbed = divider_drag(ui, reports.divider, share, &frames, words.divider.as_str(), &mut memory.divider_drag);
+                let grabbed = divider_drag(ui, reports.divider, share, &frames, &tracks, words.divider.as_str(), &mut memory.divider_drag);
                 edits.extend(grabbed.into_iter().map(TimelineEdit::Divider));
                 let placed = placed_rows(&panes, &tracks, &reports.shown, &pane_rects);
                 let axis = time_axis(&Env::of(ui).view());
