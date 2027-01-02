@@ -1123,3 +1123,20 @@ fn a_nested_block_that_fails_part_way_leaves_nothing_behind() {
     assert_eq!(w.iter().filter(|w| w.starts_with("lfx2 block")).count(), 1, "{w:?}");
     assert_eq!(little, clean.to_bytes(ByteOrder::Little).unwrap().0);
 }
+
+/// photocraft#28188: a generative layer's `pcGn` block is big-endian in either byte order, so a
+/// little-endian file keeps it as stored.
+#[test]
+fn generative_layer_block_is_copied_as_stored() {
+    // Version, selected variation, prompt length and prompt, variation count, padding.
+    let mut data = Vec::new();
+    for n in [1u32, 0, 3] {
+        data.extend(n.to_be_bytes());
+    }
+    data.extend(b"sky");
+    data.extend(1u32.to_be_bytes());
+    data.push(0);
+    let (_, little) = block_rt(*b"pcGn", data.clone());
+    // After the 36-byte signature, the signature, key and length: the block data.
+    assert_eq!(little.get(36 + 12..36 + 12 + data.len()), Some(data.as_slice()));
+}
