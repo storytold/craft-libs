@@ -186,7 +186,7 @@ fn a_length_that_the_app_sets_in_another_unit_during_the_typing_stays() {
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
     assert_eq!(host.borrow().settings, sized(CropLength::new(5.0, UnitKind::Inches)), "the typed length applies");
-    let app = sized(CropLength::new(5.0, UnitKind::Centimeters));
+    let app = sized(CropLength::new(5.0, UnitKind::Centimetres));
     host.borrow_mut().settings = app.clone();
     fixture.settle();
     fixture.key(Key::Escape, Modifiers::NONE).settle();
@@ -233,8 +233,8 @@ fn one_value_of_the_size_that_the_app_sets_under_the_preset_list_stays() {
     let ratio = CropRatio::Sides { width: 16.0, height: 9.0 };
     let start = CropSettings { ratio, ratio_fields: [16.0, 9.0], size, ..CropSettings::default() };
     let cases: [(&str, fn(&mut CropSizeFields)); 4] = [
-        ("the unit of an empty width", |size| size.width_unit = Some(UnitKind::Centimeters)),
-        ("the unit of an empty height", |size| size.height_unit = Some(UnitKind::Centimeters)),
+        ("the unit of an empty width", |size| size.width_unit = Some(UnitKind::Centimetres)),
+        ("the unit of an empty height", |size| size.height_unit = Some(UnitKind::Centimetres)),
         ("the width", |size| size.width = Some(CropLength::new(9.0, UnitKind::Inches))),
         ("the resolution", |size| (size.resolution, size.resolution_unit) = ("50".to_owned(), ResolutionUnit::PixelsPerCentimetre)),
     ];

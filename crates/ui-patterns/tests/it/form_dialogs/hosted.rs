@@ -1230,6 +1230,8 @@ fn a_size_that_automation_sets_during_an_edit_of_the_resolution_keeps_its_length
         ("Resolution", "200", "width", 2.0, [2.0, 100.0], 200),
         // 200.98 and 100.49 pixels: the pixels come from the length and not from the pixels that it gave before.
         ("Resolution", "200", "width", 1.0049, [1.0049, 100.0], 100),
+        // At 20 pixels per inch the new width has the 20 pixels of the old one.
+        ("Resolution", "20", "width", 1.02, [1.02, 100.0], 102),
         ("Width", "2", "resolution", 200.0, [1.0, 200.0], 200),
     ] {
         let case = format!("{label} {typed}, then {field} {value}");

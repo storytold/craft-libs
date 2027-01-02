@@ -203,7 +203,12 @@ impl SizePart {
 
     /// [`merged`](Self::merged) where the part `moved` stands for `now` at the resolution that the result has.
     fn merged_as(start: &Self, left: &Self, now: &Self, moved: &Self, linked: bool) -> Self {
-        let is_same = [left.current.width == now.current.width, left.current.height == now.current.height];
+        // A side that was set in the meantime is a change, also where it is rounded to the pixels that it had.
+        let set = now.typed.as_ref().filter(|_| now.typed != left.typed).map(|typed| typed.side);
+        let is_same = [
+            left.current.width == now.current.width && set != Some(Side::Width),
+            left.current.height == now.current.height && set != Some(Side::Height),
+        ];
         let current = merged_sides(start.current, is_same, moved.current, linked);
         let typed = if now.typed == left.typed { &start.typed } else { &moved.typed };
         // A side typed in the meantime describes the merged size too: only the other side differs.

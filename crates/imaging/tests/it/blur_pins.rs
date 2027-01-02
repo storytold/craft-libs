@@ -222,16 +222,21 @@ fn escape_in_the_amount_field_changes_only_the_pin_that_was_edited() {
     }
 }
 
+/// A change of the pins by the app.
+type PinChange = fn(&mut BlurPins);
+
 /// The app removes the first pin, or replaces it, while its amount is typed. The pin that is then at its index has the typed
-/// amount too, and Escape leaves that pin alone.
+/// amount too, and Escape leaves that pin alone. After the app adds a pin behind it, Escape still puts the amount back.
 #[trial]
 fn escape_leaves_a_pin_that_took_the_place_of_the_edited_one() {
-    let remove = |pins: &mut BlurPins| {
+    let remove: PinChange = |pins| {
         pins.pins.remove(0);
     };
-    let replace = |pins: &mut BlurPins| pins.pins[0] = BlurPin::new(0.9, 0.9, 30.0);
-    let changes: [(&str, fn(&mut BlurPins), &[f64]); 2] = [("removes", remove, &[30.0]), ("replaces", replace, &[30.0, 30.0])];
-    for (case, change, expected) in changes {
+    let replace: PinChange = |pins| pins.pins[0] = BlurPin::new(0.9, 0.9, 30.0);
+    let add: PinChange = |pins| pins.pins.push(BlurPin::new(0.9, 0.9, 50.0));
+    for (case, change, expected) in
+        [("removes", remove, vec![30.0]), ("replaces", replace, vec![30.0, 30.0]), ("adds one behind", add, vec![15.0, 30.0, 50.0])]
+    {
         let pins = Rc::new(RefCell::new(pins_of(BlurKind::Field, &[15.0, 30.0])));
         let shown = Rc::clone(&pins);
         let mut fixture = Fixture::new(move |ui| {
