@@ -122,7 +122,8 @@ fn create_requires_the_requested_windows_leaf_to_be_new() {
 #[test]
 fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
     const ATTEMPTS: usize = 200;
-    const MAX_SWAPS: usize = 400;
+    // Each attempt needs the junction put back once, which takes two swaps, so this leaves room for every attempt.
+    const MAX_SWAPS: usize = 1000;
 
     let layout = Layout::new();
     let sub = layout.write.join("sub");
@@ -146,11 +147,14 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                     break;
                 }
                 if junction {
+                    // Clears the flag before the link goes, so no attempt counts a junction that is already gone.
+                    lock(&race).junction_live = false;
                     // Removes the link only. Only a successful removal lets the real folder come back.
                     if fs::remove_dir(&sub).is_ok() {
                         junction = false;
-                        lock(&race).junction_live = false;
                         make_real_folder(&sub);
+                    } else {
+                        lock(&race).junction_live = true;
                     }
                 } else {
                     // Empties the real folder of whatever the reader created in it, so the link can replace it.
@@ -187,7 +191,8 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
             let confinement = layout.confinement();
             for attempt in 0..ATTEMPTS {
                 {
-                    let mut state = wait_until(&race, &moved, |r| attempt > 0 || r.junction_live || r.swapper_done);
+                    // Every attempt waits for a live junction (or the end of the swapper), so none runs without one.
+                    let mut state = wait_until(&race, &moved, |r| r.junction_live || r.swapper_done);
                     if state.junction_live {
                         state.started_on_junction += 1;
                     }
