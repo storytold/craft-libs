@@ -5,7 +5,8 @@
 //! an extension block number (`0xFF` = last block of the subtitle), in / out timecodes (hours,
 //! minutes, seconds, frames as binary bytes), vertical position, justification, a comment flag
 //! and a 112-byte text field (`0x8A` = new line, `0x8F` = unused; `0x80`/`0x81` italics on/off,
-//! `0x82`/`0x83` underline on/off; `0x00`–`0x1F` teletext control codes are skipped on read).
+//! `0x82`/`0x83` underline on/off; `0x00`–`0x1F` teletext control codes each take a character
+//! cell shown as a space, so on read they set nothing but keep the words around them apart).
 //!
 //! - **Frame rates:** `STL25.01` is 25 fps; `STL30.01` is read and written as 29.97 fps with
 //!   non-drop-frame timecode labels (how it is used in practice). Timecodes are made relative to
@@ -158,8 +159,28 @@ pub fn encode_6937(c: char) -> Option<Vec<u8>> {
     None
 }
 
+/// What decides whether a teletext control code needs a space, kept from block to block.
+#[derive(Default)]
+struct Spacing {
+    /// The last character of the line is not a space (style tags are no characters).
+    after_word: bool,
+    /// Control codes came since the last character.
+    gap: bool,
+}
+
+impl Spacing {
+    /// Write the space a control code before `c` stands for, and take `c` as the last character.
+    fn before(&mut self, c: char, out: &mut String) {
+        let word = !c.is_whitespace();
+        if word && self.gap && self.after_word {
+            out.push(' ');
+        }
+        *self = Spacing { after_word: word, gap: false };
+    }
+}
+
 /// Decode a text field (up to the first unused byte) into caption text with `<i>` / `<u>` tags.
-fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut bool) {
+fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut bool, spacing: &mut Spacing) {
     let mut i = 0;
     while i < tf.len() {
         let b = tf[i];
@@ -167,6 +188,7 @@ fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut boo
         match b {
             0x8f => {}
             0x8a => {
+                *spacing = Spacing::default();
                 // a line break; repeated 0x8A (double-height rows) count once
                 if !out.ends_with('\n') || out.is_empty() {
                     out.push('\n');
@@ -188,22 +210,27 @@ fn decode_tf(tf: &[u8], out: &mut String, italic: &mut bool, underline: &mut boo
                 out.push_str("</u>");
                 *underline = false;
             }
-            0x00..=0x1f | 0x7f..=0x9f => {}
-            // literal text, kept apart from the style tags this reader makes
-            b'<' => out.push_str("&lt;"),
-            b'&' => out.push_str("&amp;"),
-            0x20..=0x7e => out.push(b as char),
-            0xc1..=0xcf => {
-                if let Some(&base) = tf.get(i)
-                    && let Some(c) = compose(b, base)
-                {
-                    out.push(c);
+            0x00..=0x1f => spacing.gap = true,
+            0x7f..=0x9f => {}
+            _ => {
+                let composed = tf.get(i).and_then(|&base| compose(b, base));
+                let special = || SPECIALS.iter().find(|x| x.0 == b).map(|x| x.1);
+                let c = match b {
+                    0x20..=0x7e => Some(b as char),
+                    0xc1..=0xcf => composed,
+                    _ => special(),
+                };
+                // A byte that stands for no character leaves the spacing as it was.
+                let Some(c) = c else { continue };
+                if matches!(b, 0xc1..=0xcf) {
                     i += 1;
                 }
-            }
-            _ => {
-                if let Some((_, c)) = SPECIALS.iter().find(|x| x.0 == b) {
-                    out.push(*c);
+                spacing.before(c, out);
+                // literal text, kept apart from the style tags this reader makes
+                match c {
+                    '<' => out.push_str("&lt;"),
+                    '&' => out.push_str("&amp;"),
+                    _ => out.push(c),
                 }
             }
         }
@@ -309,7 +336,7 @@ fn tc_frames(b: &[u8], rate: FrameRate) -> Option<i64> {
 
 /// A subtitle being assembled from its TTI blocks: number, in and out frames, text, and whether
 /// italics and underline are open.
-type Pending = (u16, Option<(i64, i64)>, String, bool, bool);
+type Pending = (u16, Option<(i64, i64)>, String, bool, bool, Spacing);
 
 pub fn parse(bytes: &[u8]) -> Result<Document> {
     if !sniff(bytes) {
@@ -330,7 +357,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     let mut doc = Document::default();
     let mut cur: Option<Pending> = None;
     let finish = |c: Option<Pending>, doc: &mut Document| {
-        if let Some((_, times, mut text, italic, underline)) = c {
+        if let Some((_, times, mut text, italic, underline, _)) = c {
             if italic {
                 text.push_str("</i>");
             }
@@ -363,11 +390,11 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
         if !same {
             finish(cur.take(), &mut doc);
             let times = tc_frames(&blk[5..9], rate).zip(tc_frames(&blk[9..13], rate));
-            cur = Some((sn, times, String::new(), false, false));
+            cur = Some((sn, times, String::new(), false, false, Spacing::default()));
         }
         if let Some(c) = cur.as_mut() {
             let (mut it, mut ul) = (c.3, c.4);
-            decode_tf(&blk[16..16 + TF], &mut c.2, &mut it, &mut ul);
+            decode_tf(&blk[16..16 + TF], &mut c.2, &mut it, &mut ul, &mut c.5);
             c.3 = it;
             c.4 = ul;
         }
@@ -502,10 +529,44 @@ mod tests {
         for c in "Ñandú café Škoda Łódź Ærø ß £ ½ ♪ « » ‘q’ “q”".chars() {
             let b = encode_6937(c).unwrap_or_else(|| panic!("{c}"));
             let mut s = String::new();
-            decode_tf(&b, &mut s, &mut false, &mut false);
+            decode_tf(&b, &mut s, &mut false, &mut false, &mut Spacing::default());
             assert_eq!(s, c.to_string());
         }
         assert_eq!(encode_6937('€'), None);
+    }
+
+    /// A teletext control code is shown as a space (EBU Tech 3360, 1.4): a colour change between two
+    /// speakers must not join their words, and codes before, after or beside a space add nothing.
+    #[test]
+    fn teletext_control_codes_keep_words_apart() {
+        let full = |end: &[u8]| [&vec![b'x'; TF - end.len()][..], end].concat();
+        let xs = |n: usize| "x".repeat(TF - n);
+        let cases: [(&[u8], &str); 14] = [
+            (b"\x0d\x07\x0b\x0bReady?\x03Yes.\x0a\x0a\x8a\x8a\x0d\x06\x0b\x0bGo \x02now\x0a\x0a", "Ready? Yes.\nGo now"),
+            (b"\x07\x80Ready?\x81\x03Yes.", "<i>Ready?</i> Yes."),
+            (b"Ready?\x03\x80Yes.\x81", "Ready?<i> Yes.</i>"),
+            (b"A\xa0\x07B", "A\u{a0}B"),
+            (b"A\x07\xd8 B", "A B"),
+            (b"A\x07\xd8B", "A B"),
+            (b"A\x07\xc1 B", "A B"),
+            (b"A\x07\xa0B", "A\u{a0}B"),
+            (b"1\x07<\x072\x07\xc2e", "1 &lt; 2 \u{e9}"),
+            // the field splits after the code: the text goes on in an extension block
+            (&[&full(b"\x07")[..], b"y"].concat(), &format!("{} y", xs(1))),
+            (&[&full(b"\x07\x80")[..], b"y\x81"].concat(), &format!("{}<i> y</i>", xs(2))),
+            (&[&full(b"\x07")[..], b" y"].concat(), &format!("{} y", xs(1))),
+            (&[&full(b"")[..109], b"\x80z\x07"].concat(), &format!("{}<i>z</i>", xs(3))),
+            // many style codes are no character either
+            (b"A \x80\x81\x80\x81\x80\x81\x80\x81\x80\x81\x07B", &format!("A {}B", "<i></i>".repeat(5))),
+        ];
+        for (field, text) in cases {
+            let cue = Cue { end: FrameRate::FPS_25.tick_of(25), text: "x".repeat(field.len()), ..Default::default() };
+            let mut file = write(&Document { cues: vec![cue], ..Default::default() }, None, "test");
+            for (block, part) in file[GSI..].as_chunks_mut::<TTI>().0.iter_mut().zip(field.chunks(TF)) {
+                block[16..16 + part.len()].copy_from_slice(part);
+            }
+            assert_eq!(parse(&file).unwrap().cues[0].text, text, "{field:x?}");
+        }
     }
 
     #[test]
