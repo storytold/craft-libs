@@ -111,6 +111,19 @@ fn aac_round_trips_in_place() {
     assert_in_place(CodecId::Aac, &input, &out, 0.95);
 }
 
+/// 7 channels are written with a program config element and 8 with channel configuration 7; each
+/// decodes with the speakers it was encoded with, not as an unordered layout.
+#[test]
+fn aac_7_and_8_channels_round_trip_in_place() {
+    for (channels, layout) in [(7, ChannelLayout::SURROUND_6_1), (8, ChannelLayout::from_mask(0xFF))] {
+        let input = tones(48_000, channels, 30_001);
+        let opts = EncodeOptions::new(EncodeFormat::Aac).with_bitrate(64_000 * channels as u32).with_layout(layout);
+        let (enc, out) = round_trip(CodecId::Aac, &opts, 48_000, &input);
+        assert!(enc.layout().is_ordered(), "{channels} channels");
+        assert_in_place(CodecId::Aac, &input, &out, 0.95);
+    }
+}
+
 /// 16-bit ALAC is lossless: the input comes back bit for bit.
 #[test]
 fn alac_round_trips_exactly() {

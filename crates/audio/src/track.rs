@@ -410,14 +410,43 @@ impl TrackDecoder {
                 // A failed frame leaves the decoder as it was, so the frames before it in the
                 // packet must too: their audio is replaced by the packet's concealment.
                 let before = (units.len() > 1).then(|| dec.clone());
-                let decoded = units.into_iter().try_for_each(|unit| append(&mut out, dec.decode(unit)?));
+                let (mut now, mut layout) = (*order, self.layout);
+                let mut packet_speakers = None;
+                let mut mixed = false;
+                let decoded = units.into_iter().try_for_each(|unit| {
+                    let frame = dec.decode(unit)?;
+                    // A program config element in the frame can reorder the elements and keep their number.
+                    let cfg = aac::speaker_config(dec.config());
+                    let speakers = aac_layout(cfg, dec.channels());
+                    // Frames with another channel count fail the packet, as a frame that does not decode.
+                    let first = *packet_speakers.get_or_insert(speakers);
+                    if first.channels() != speakers.channels() {
+                        return Err(AudioError::Malformed("the frames of a packet change the channel count".into()));
+                    }
+                    // One buffer has one layout: frames with other speakers cannot join it. The rest
+                    // still decode, so that the decoder ends where the stream does.
+                    mixed |= first != speakers;
+                    let wav = speakers.is_ordered().then(|| aac::wav_order(cfg)).flatten();
+                    if wav != now {
+                        (now, layout) = (wav, speakers);
+                    }
+                    if mixed { Ok(()) } else { append(&mut out, reorder(frame, now)) }
+                });
                 if let Err(e) = decoded {
                     if let Some(before) = before {
                         *dec = before;
                     }
                     return Err(e);
                 }
-                reorder(out, *order)
+                *order = now;
+                self.layout = layout;
+                // Every frame decoded, so the decoder keeps the configuration of the last one: the
+                // packets after it may use its elements without repeating its program config. Only
+                // this packet's audio is refused, to be concealed in that layout.
+                if mixed {
+                    return Err(AudioError::Malformed("the frames of a packet change the speaker layout".into()));
+                }
+                out
             }
             #[cfg(feature = "alac-decode")]
             Inner::Alac { dec, order, scale } => {
@@ -1026,7 +1055,7 @@ pub(crate) fn pcm_kind(bits: u16, float: bool, big_endian: bool, unsigned: bool)
 
 #[cfg(feature = "aac-decode")]
 /// The speakers of an AAC channel configuration, in the WAV order [`aac::wav_order`] gives;
-/// configuration 7 and program-config layouts keep the decoded order and are unordered.
+/// program-config layouts that are not a configuration keep the decoded order and are unordered.
 pub(crate) fn aac_layout(channel_config: u8, channels: usize) -> ChannelLayout {
     match channel_config {
         1 => ChannelLayout::MONO,
@@ -1035,6 +1064,8 @@ pub(crate) fn aac_layout(channel_config: u8, channels: usize) -> ChannelLayout {
         4 => ChannelLayout::from_mask(0x107),
         5 => ChannelLayout::from_mask(0x607),
         6 => ChannelLayout::SURROUND_5_1_SIDE,
+        // 7.1 wide: C, Lc Rc, L R, Ls Rs, LFE
+        7 => ChannelLayout::from_mask(0xFF),
         11 => ChannelLayout::SURROUND_6_1,
         12 => ChannelLayout::SURROUND_7_1,
         _ => ChannelLayout::unordered(crate::layout::count(channels)),
@@ -1370,6 +1401,96 @@ mod tests {
         // Still three channels: SCE and CPE with no program config of their own.
         let plain = adts_of(&au_of(None, &[(0, 0), (1, 0)]), 0);
         assert_eq!(dec.decode(&plain).unwrap().channels.len(), 3);
+    }
+
+    /// A program config element that reorders the front elements and keeps their number changes the
+    /// speakers with them, and one that puts them back restores the layout. A packet that fails
+    /// after such a change leaves the layout as it was.
+    #[cfg(feature = "aac-decode")]
+    #[test]
+    fn a_program_config_that_reorders_the_elements_changes_the_layout() {
+        let centre_first = aac::ProgramConfig { front: vec![(false, 0), (true, 0)], ..Default::default() };
+        let pair_first = aac::ProgramConfig { front: vec![(true, 0), (false, 0)], ..Default::default() };
+        let first = adts_of(&au_of(Some(&centre_first), &[(0, 0), (1, 0)]), 0);
+        let swapped = adts_of(&au_of(Some(&pair_first), &[(1, 0), (0, 0)]), 0);
+        let bad = adts_of(&au_of(None, &[(2, 0)]), 0); // ID_CCE, unsupported
+        let mut dec = TrackDecoder::new(&aac_params(), &[&first]).unwrap();
+        let ordered = dec.layout();
+        assert!(ordered.is_ordered());
+        assert!(dec.decode(&[swapped.clone(), bad].concat()).is_err());
+        assert_eq!(dec.layout(), ordered, "a failed packet changes nothing");
+        assert_eq!(dec.decode(&swapped).unwrap().channels.len(), 3);
+        assert!(!dec.layout().is_ordered(), "the pair comes first: no longer the order of configuration 3");
+        assert_eq!(dec.decode(&first).unwrap().channels.len(), 3);
+        assert_eq!(dec.layout(), ordered);
+    }
+
+    /// The frames of a packet share its buffer and layout, so a packet whose frames have the same
+    /// number of channels but other speakers is refused; the decoder still follows its frames, and
+    /// ends in the layout of the last. Frames that keep the speakers join, also when each one names
+    /// its elements anew.
+    #[cfg(feature = "aac-decode")]
+    #[test]
+    fn a_packet_whose_frames_change_the_speakers_is_refused() {
+        // both C, L R, Ls Rs: the first in no known order, the second as configuration 5
+        let pairs_first = aac::ProgramConfig { front: vec![(true, 0), (true, 1), (false, 0)], ..Default::default() };
+        let config_5 = |tag| aac::ProgramConfig { front: vec![(false, tag), (true, 0)], side: vec![(true, 1)], ..Default::default() };
+        let unordered = adts_of(&au_of(Some(&pairs_first), &[(1, 0), (1, 1), (0, 0)]), 0);
+        let ordered = adts_of(&au_of(Some(&config_5(0)), &[(0, 0), (1, 0), (1, 1)]), 0);
+        let retagged = adts_of(&au_of(Some(&config_5(1)), &[(0, 1), (1, 0), (1, 1)]), 0);
+        for (first, second) in [(&unordered, &ordered), (&ordered, &unordered)] {
+            let mut dec = TrackDecoder::new(&aac_params(), &[first]).unwrap();
+            let layout = dec.layout();
+            assert_eq!(dec.decode(&first.repeat(2)).unwrap().frames(), 2048);
+            for frames in [vec![first.as_slice(), second], vec![first, first, second], vec![first, second, first]] {
+                let mixed = frames.concat();
+                // each packet starts in the first frame's layout, as the stream would after it
+                assert_eq!(dec.decode(first).unwrap().frames(), 1024);
+                assert!(matches!(dec.decode(&mixed), Err(AudioError::Malformed(_))));
+                assert_eq!(dec.layout() == layout, frames.last() == Some(&first.as_slice()), "the layout of the last frame");
+                let silence = dec.conceal(Some(&mixed)).unwrap();
+                assert_eq!((silence.channels.len(), silence.frames()), (5, frames.len() * 1024));
+            }
+            assert_eq!(dec.decode(first).unwrap().frames(), 1024);
+            // in a packet of its own, the other layout is followed
+            assert_eq!(dec.decode(second).unwrap().frames(), 1024);
+            assert_ne!(dec.layout(), layout);
+        }
+        let mut dec = TrackDecoder::new(&aac_params(), &[&ordered]).unwrap();
+        assert_eq!(dec.decode(&[ordered, retagged].concat()).unwrap().frames(), 2048);
+        assert!(dec.layout().is_ordered());
+    }
+
+    /// A packet refused because its frames change the speakers still leaves the decoder where its
+    /// last frame put it: packets after it that keep that frame's element tags, without repeating
+    /// its program config, decode. The refused packet's own audio is concealed in its layout.
+    #[cfg(feature = "aac-decode")]
+    #[test]
+    fn a_refused_mixed_packet_keeps_the_program_config_it_ends_with() {
+        // A: C, L R, Ls Rs in no known order (centre tag 0); B: the same as configuration 5, its
+        // centre now tag 1
+        let pairs_first = aac::ProgramConfig { front: vec![(true, 0), (true, 1), (false, 0)], ..Default::default() };
+        let config_5 = aac::ProgramConfig { front: vec![(false, 1), (true, 0)], side: vec![(true, 1)], ..Default::default() };
+        let a = adts_of(&au_of(Some(&pairs_first), &[(1, 0), (1, 1), (0, 0)]), 0);
+        let b = adts_of(&au_of(Some(&config_5), &[(0, 1), (1, 0), (1, 1)]), 0);
+        let a_plain = adts_of(&au_of(None, &[(1, 0), (1, 1), (0, 0)]), 0);
+        let b_plain = adts_of(&au_of(None, &[(0, 1), (1, 0), (1, 1)]), 0);
+        let mut probe = TrackDecoder::new(&aac_params(), &[&a]).unwrap();
+        let a_layout = probe.layout();
+        probe.decode(&b).unwrap();
+        let b_layout = probe.layout();
+        assert_ne!(a_layout, b_layout);
+        for (frames, ends_with_b) in [(vec![&a, &b], true), (vec![&a, &a, &b], true), (vec![&a, &b, &a], false), (vec![&b, &a], false)] {
+            let mut dec = TrackDecoder::new(&aac_params(), &[&a]).unwrap();
+            let mixed: Vec<u8> = frames.iter().flat_map(|f| f.iter().copied()).collect();
+            assert!(matches!(dec.decode(&mixed), Err(AudioError::Malformed(_))));
+            let (layout, plain) = if ends_with_b { (b_layout, &b_plain) } else { (a_layout, &a_plain) };
+            assert_eq!(dec.layout(), layout, "the layout of the packet's last frame");
+            let silence = dec.conceal(Some(&mixed)).unwrap();
+            assert_eq!((silence.channels.len(), silence.frames()), (5, frames.len() * 1024));
+            assert_eq!(dec.decode(plain).unwrap().frames(), 1024, "the next packet decodes with that frame's elements");
+            assert_eq!(dec.layout(), layout);
+        }
     }
 
     /// Whole frames before a damaged or truncated end of a packet still decode.
