@@ -12,6 +12,7 @@ mod font_tables;
 mod hard_edges;
 mod image_alpha_is_shape;
 mod image_default_spaces;
+mod image_smoothing;
 mod image_soft_masks;
 mod interpretation;
 mod knockout;
