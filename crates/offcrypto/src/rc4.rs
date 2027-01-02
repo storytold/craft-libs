@@ -100,7 +100,13 @@ pub struct Rc4 {
 }
 
 impl Rc4 {
-    pub fn new(key: &[u8]) -> Rc4 {
+    /// A cipher keyed with `key`; `None` for an empty key, which RC4 does not define.
+    pub fn new(key: &[u8]) -> Option<Rc4> {
+        (!key.is_empty()).then(|| Self::keyed(key))
+    }
+
+    /// The key schedule. Every caller passes a key of at least one byte.
+    fn keyed(key: &[u8]) -> Rc4 {
         let mut s = [0u8; 256];
         for (n, v) in s.iter_mut().enumerate() {
             *v = n as u8;
@@ -231,6 +237,10 @@ impl Key {
         if hsize < 32 || hsize > info.len() {
             return Err(Error::Malformed("the encryption header has a bad size".into()));
         }
+        // The flags at offset 4 are a copy of EncryptionHeader.Flags ([MS-OFFCRYPTO] §2.3.5.1).
+        if u32_at(info, 12).ok_or_else(truncated)? != hflags {
+            return Err(Error::Malformed("the encryption header's two copies of its flags differ".into()));
+        }
         let alg_id = u32_at(info, 20).ok_or_else(truncated)?;
         let alg_hash = u32_at(info, 24).ok_or_else(truncated)?;
         if !matches!(alg_id, 0 | 0x6801) {
@@ -255,7 +265,7 @@ impl Key {
         }
         let salt = info.get(v + 4..v + 20).ok_or_else(truncated)?;
         let enc_verifier = info.get(v + 20..v + 36).ok_or_else(truncated)?;
-        if u32_at(info, v + 36) != Some(20) {
+        if u32_at(info, v + 36).ok_or_else(truncated)? != 20 {
             return Err(Error::Unsupported("verifier hash other than SHA-1".into()));
         }
         let enc_hash = info.get(v + 40..v + 60).ok_or_else(truncated)?;
@@ -288,7 +298,8 @@ impl Key {
 
     /// A fresh cipher for block number `block`.
     pub fn cipher(&self, block: u32) -> Rc4 {
-        Rc4::new(&self.block_key(block))
+        // A block key is 16 bytes, or 5 to 16 for RC4 CryptoAPI, so never empty.
+        Rc4::keyed(&self.block_key(block))
     }
 
     /// Decrypt (or encrypt) `data` in place as a stream re-keyed every [`BLOCK`] bytes, block
@@ -337,7 +348,55 @@ mod tests {
     #[test]
     fn rc4_matches_a_published_vector() {
         let mut d = b"Plaintext".to_vec();
-        Rc4::new(b"Key").apply(&mut d);
+        Rc4::new(b"Key").expect("a key").apply(&mut d);
         assert_eq!(hex(&d), "bbf316e8d940af0ad3");
+    }
+
+    #[test]
+    fn an_empty_key_makes_no_cipher() {
+        assert!(Rc4::new(&[]).is_none());
+        assert!(Rc4::new(&[0]).is_some());
+    }
+
+    /// An RC4 CryptoAPI header (version 4.2, 128-bit) for `password`, and the offset of its
+    /// EncryptionVerifier.
+    fn crypto_api_header(password: &str) -> (Vec<u8>, usize) {
+        let mut header = Vec::new();
+        for word in [H_CRYPTO_API, 0, 0x6801, 0x8004, 128, 1, 0, 0] {
+            header.extend_from_slice(&word.to_le_bytes());
+        }
+        let mut info = Vec::new();
+        info.extend_from_slice(&4u16.to_le_bytes());
+        info.extend_from_slice(&2u16.to_le_bytes());
+        info.extend_from_slice(&H_CRYPTO_API.to_le_bytes());
+        info.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        info.extend_from_slice(&header);
+        let v = info.len();
+        let salt = [7u8; 16];
+        let verifier = [3u8; 16];
+        let key = Key { base: sha1(&[&salt, &utf16le(password)]), crypto_api: true, key_len: 16 };
+        let mut check = [&verifier[..], &sha1(&[&verifier])].concat();
+        key.cipher(0).apply(&mut check);
+        info.extend_from_slice(&16u32.to_le_bytes());
+        info.extend_from_slice(&salt);
+        info.extend_from_slice(&check[..16]);
+        info.extend_from_slice(&20u32.to_le_bytes());
+        info.extend_from_slice(&check[16..]);
+        (info, v)
+    }
+
+    #[test]
+    fn a_crypto_api_header_whose_flag_copies_differ_is_malformed() {
+        let (mut info, _) = crypto_api_header("pw");
+        assert!(Key::open(&info, "pw").is_ok(), "the header as built opens");
+        // EncryptionHeader.Flags also claims fExternal, which the outer copy does not.
+        info[12] |= H_EXTERNAL as u8;
+        assert!(matches!(Key::open(&info, "pw"), Err(Error::Malformed(_))));
+    }
+
+    #[test]
+    fn a_crypto_api_header_cut_inside_its_verifier_hash_size_is_malformed() {
+        let (info, v) = crypto_api_header("pw");
+        assert!(matches!(Key::open(&info[..v + 38], "pw"), Err(Error::Malformed(_))));
     }
 }

@@ -17,7 +17,7 @@ const ICON_CELLS: f32 = 3.0;
 /// A collapsed column of `ICON_CELLS` icon cells, `width` wide when the user resized it, else the rail's width: it
 /// resizes from the rail's width up to the width of the expanded story window.
 fn icon_strip(ui: &Ui, edge: DockEdge, width: Option<f32>) -> WindowColumn {
-    let sizes = IconicSizes::of(ui.ctx());
+    let sizes = IconicSizes::of_scope(ui);
     let widths = (sizes.column.iconic_least, START.width());
     let width = width.unwrap_or(widths.0).clamp(widths.0, widths.1);
     WindowColumn::collapsed(edge, Vec2::new(width, sizes.cell * ICON_CELLS), widths)
@@ -39,8 +39,8 @@ fn floating_group(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.output.into()
 }
 
-/// A dock window: its title row is its column's bar, with the double arrow at the end the window keeps to. The
-/// arrow and a double click on the band collapse the column to a strip of icons against that edge.
+/// A dock window: its title row is its column's bar, with the double arrow at its end. The
+/// arrow and a double click on the band collapse the column to a strip of icons against the edge the window keeps to.
 #[story(FloatingGroup<'static>, covers = [Open], drive = Drive::Never)]
 fn floating_dock_window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let rect = *data.value("rect", START);

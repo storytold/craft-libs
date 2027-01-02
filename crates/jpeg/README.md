@@ -84,6 +84,9 @@ A file of under a hundred bytes can declare a frame that fills the default limit
 decoding it still renders every sample. Callers that decode for a UI or for previews should
 pass a `max_alloc` well below the default.
 
+`decode` and `decode_reduced` also return `LimitExceeded`, with a message that starts with "cannot
+allocate", when the system has no memory for a buffer within the limits.
+
 ## Routing
 
 An app that decodes baseline JPEG with another decoder keeps its own rule for which files come
@@ -143,7 +146,9 @@ if reader.damaged() { /* warn: part of the image is missing */ }
 ```
 
 - `limits.max_pixels` bounds the image; `limits.max_alloc` bounds one reader's buffers
-  (`Bands::reader_bytes`) and the upsampling maps, not the image.
+  (`Bands::reader_bytes`) and the upsampling maps, not the image. `Bands::try_reader` returns
+  `LimitExceeded` when the system has no memory for a reader's buffers; `Bands::reader` ends the
+  process then.
 - **In parallel.** A band that starts a restart interval is a seek point once
   `Bands::find_seek_points` has found the restart marker before it (one pass over the scan
   data). The k-th marker in the data begins interval k, as a reader that reads in order pairs
@@ -159,6 +164,10 @@ if reader.damaged() { /* warn: part of the image is missing */ }
   first MCU (where `decode` reports that there is no image data). `Reader::damaged` does not
   tell that case from later damage, and neither does the size of the scan: data that fails at
   its first code can be any length.
+- `decode` and `decode_reduced` (1/2, 1/4 and 1/8) read these files in bands too, so a reduction
+  holds its reduced output and a few reduced MCU lines, not every block's coefficients. Other files
+  are decoded into whole-image coefficients first. Both check `limits` against the frame at its
+  full size either way.
 
 ## Boundaries
 
@@ -190,13 +199,16 @@ if reader.damaged() { /* warn: part of the image is missing */ }
   MCUs and of one and two MCU lines) and over interleaved layouts from a test-only encoder
   (factors of 3 and 4 across and down, four components), read in order and by seeking; against
   `zune-jpeg`; on damaged data (with and without restarts, in the first interval, and bytes
-  added before a restart marker), limits, and the files it refuses.
+  added before a restart marker), limits, and the files it refuses. Reductions read in bands
+  equal the whole-image reductions at 1/2, 1/4 and 1/8 over the same kinds of stream, and a
+  reader holds no more than `Bands::reader_bytes` counts at each size.
 - `tests/conformance.rs` also decodes the Huffman-coded 8-bit test images in bands.
 - `tests/mutation.rs`: a seeded mutation run (truncations, bit flips, byte and frame-header
   overwrites, deleted and repeated spans) over the test images and the fuzz seeds. Decoding must
   not panic and must stay within small `Limits`. The band decoder gets the same mutations, and
   wherever seek points survive one, reading from them must give the samples reading in order
-  does.
+  does. `decode_reduced` must give the whole-image route's result on mutated streams, whichever
+  route it takes; pull requests run 1/`CRAFT_HOSTILE_DIVISOR` of these cases.
 
 `.github/workflows/jpeg.yml` runs fmt, clippy, the tests and a `wasm32-unknown-unknown` check on
 Linux.

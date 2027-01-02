@@ -56,5 +56,7 @@ craft_ui::words! {
         names_cut: count "swatches.namesCut" = "{n} name was cut to the length the format holds." | "{n} names were cut to the length the format holds.";
         /// The value read for a colour-book colour, which the panel cannot show.
         book_color: "swatches.bookColor" = "Color book color";
+        /// The value read for a None swatch, which paints nothing.
+        no_color: "swatches.noColor" = "No Color";
     }
 }

@@ -1252,7 +1252,12 @@ fn build_pictures(
         }
     } else {
         let frame_elements = if required_body.is_some() { single_element.map_or(elements, std::slice::from_ref) } else { elements };
-        for (i, e) in frame_elements.iter().filter(|e| !e.truncated).enumerate() {
+        // An element without bytes is a slot of the timeline, unless the elements with bytes alone fill the duration:
+        // then it is one too many, and as a slot it would move every later picture by an edit unit. Only a track found
+        // by its body has the duration of the stored essence; a material clip can select a part of it.
+        let whole = || frame_elements.iter().filter(|e| !e.truncated);
+        let extra = required_body.is_some() && expected.is_some_and(|n| whole().count() > n && whole().filter(|e| e.size > 0).count() == n);
+        for (i, e) in whole().filter(|e| !extra || e.size > 0).enumerate() {
             let size = e.size.min(u32::MAX as u64) as u32;
             samples.push(Sample { offset: e.value_offset, size, pts: i as i64, key: size > 0, b_picture: false });
         }
@@ -1349,8 +1354,9 @@ impl MxfFile {
     pub fn op_atom_track_by_package(&self, uid: &[u8; 32], kind: TrackKind) -> Option<&EssenceTrack> {
         let [track] = self.tracks.as_slice() else { return None };
         let mono = kind != TrackKind::Sound || track.sound.as_ref().is_some_and(|s| s.channels_declared && s.channels == 1);
-        (self.operational_pattern == OperationalPattern::Atom && track.kind == kind && track.file_package_uid.as_ref() == Some(uid) && mono)
-            .then_some(track)
+        let stored = track.file_package_uid?;
+        let matches = stored == *uid || super::Umid(*uid).legacy_alternate() == Some(super::Umid(stored));
+        (self.operational_pattern == OperationalPattern::Atom && track.kind == kind && matches && mono).then_some(track)
     }
 
     /// The first track of a kind.

@@ -54,3 +54,33 @@ fn a_short_label_stays_beside_a_row_of_controls_that_fits() {
     let (label, field) = (caption(&fixture, LABEL), fixture.by_label(LABEL).expect("the label names the path field").rect);
     assert!(label.max.x <= field.min.x + SLACK && label.max.y > field.min.y, "the label stays beside the path field: {label:?} {field:?}");
 }
+
+/// A row of controls that starts with another row needs room for all its controls beside the label. Where only the inner
+/// row fits there, the label goes above them, and the last control ends inside the room.
+#[trial]
+fn a_label_goes_above_a_row_of_controls_when_only_the_row_it_starts_with_fits_beside_it() {
+    const LABEL: &str = "Swatches";
+    let mut fixture = Fixture::new(|ui| {
+        Field::new(LABEL).show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    Button::new("Add").show(ui);
+                    Button::new("Remove").show(ui);
+                });
+                Button::new("Reset").show(ui);
+            });
+        });
+    });
+    let shown = |fixture: &Fixture| {
+        let button = |name: &str| fixture.by_label(name).expect("the button is shown").rect;
+        (caption(fixture, LABEL), button("Add"), button("Reset"))
+    };
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    let (label, first, last) = shown(&fixture);
+    assert!(label.max.x <= first.min.x + SLACK, "a wide room holds the label beside the buttons: {label:?} {first:?}");
+    let room = last.center().x - label.min.x;
+    fixture.room(Vec2::new(room, 300.0)).settle();
+    let (label, first, last) = shown(&fixture);
+    assert!(label.max.y <= first.min.y + SLACK, "the label goes above the buttons: {label:?} {first:?}");
+    assert!(last.max.x <= label.min.x + room + SLACK, "the last button ends inside a room {room} wide: {last:?}");
+}

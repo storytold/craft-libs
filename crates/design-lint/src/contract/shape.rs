@@ -7,7 +7,7 @@ use crate::rules::flatten_use;
 
 use super::Cx;
 use super::sites::is_egui;
-use super::types::{flat_items, self_name, trait_name};
+use super::types::{file_items, self_name, trait_name};
 
 /// An inherent show function on a component.
 pub const SHADOW: &str = "contract/shadow";
@@ -22,7 +22,7 @@ pub const REGISTRATION: &str = "contract/registration";
 const SHOW_NAMES: [&str; 5] = ["show", "show_at", "show_in", "show_with_tip", "show_at_with_tip"];
 
 fn check_registration(cx: &Cx<'_>, out: &mut Vec<Finding>) {
-    for item in flat_items(&cx.file.items) {
+    for item in file_items(cx.file) {
         let Item::Impl(imp) = item else { continue };
         let contract = match trait_name(imp).as_deref() {
             Some("Component") => "Component",
@@ -46,7 +46,7 @@ fn check_registration(cx: &Cx<'_>, out: &mut Vec<Finding>) {
 pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
     check_registration(cx, out);
     let widget_names = egui_widget_names(cx);
-    for item in flat_items(&cx.file.items) {
+    for item in file_items(cx.file) {
         let Item::Impl(imp) = item else { continue };
         let Some(owner) = self_name(imp) else { continue };
         let fns = imp.items.iter().filter_map(|i| if let ImplItem::Fn(m) = i { Some(m) } else { None });
@@ -90,7 +90,7 @@ struct WidgetNames {
 
 fn egui_widget_names(cx: &Cx<'_>) -> WidgetNames {
     let mut names = WidgetNames { bound: Vec::new(), glob: false };
-    for item in flat_items(&cx.file.items) {
+    for item in file_items(cx.file) {
         let Item::Use(u) = item else { continue };
         let mut found = Vec::new();
         flatten_use(&mut Vec::new(), &u.tree, &mut found);

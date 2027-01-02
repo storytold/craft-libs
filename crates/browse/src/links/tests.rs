@@ -1,12 +1,15 @@
 //! `LinkMonitor` over `FakeLinkFiles` and `ManualJobs`.
 
 use craft_ui::testing::trial;
+use std::fs::{File, FileTimes};
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, UNIX_EPOCH};
 
 use craft_docpath::links::{FakeLinkFiles, FileInfo, FolderEntry, Link, LinkFiles, LinkIdentity, LinkStatus};
 use craft_host::{ManualJobs, Wake};
+use craft_platform::watch::FileWatch;
 
 use super::{LinkChange, LinkMonitor};
 
@@ -93,4 +96,27 @@ fn a_check_older_than_known_now_is_dropped() {
     jobs.run_all();
     assert!(m.take_changes().is_empty(), "the stale Modified is not reported");
     assert_eq!(m.status(&1), Some(LinkStatus::Ok));
+}
+
+#[trial]
+fn a_known_link_records_its_stamp_without_taking_a_content_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("art.png");
+    std::fs::write(&path, b"linked art").unwrap();
+    let file = File::options().write(true).open(&path).unwrap();
+    let set_modified = |seconds| file.set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(seconds))).unwrap();
+    set_modified(1_700_000_000);
+
+    let stored = path.to_str().unwrap();
+    let files = Disk::new(FakeLinkFiles::new().with(stored, b"linked art", 1));
+    let linked = link(1, stored, files.identity_of(stored));
+    let jobs = Arc::new(ManualJobs::new());
+    let mut m = monitor(&files, &jobs);
+    m.watch = FileWatch::new(Wake::none()).inline();
+    m.set(&[linked], None);
+    m.known_now(&1, LinkStatus::Ok);
+    assert!(!m.watch.wait_for_digest(&1), "relinking must not hash the linked file");
+
+    set_modified(1_700_003_600);
+    assert!(m.watch.check_stamp(&1, &path).wait(), "the monitor remembers the old stamp and detects a new one");
 }

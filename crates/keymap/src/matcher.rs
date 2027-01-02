@@ -2,7 +2,7 @@
 //! Alt variant. It reads no toolkit's events; craft-ui's key stage runs it.
 
 use crate::DOUBLE_PRESS;
-use crate::chord::{Chord, Key, Mods, PressKind, Trigger};
+use crate::chord::{Chord, Key, Mods, Trigger};
 use crate::command::CommandRef;
 use crate::keymap::{DeleteKeys, Keymap, Lookup};
 use crate::layout::{KeyInput, Layout};
@@ -175,7 +175,7 @@ impl Chords {
             }
         }
         let (_, chord, lookup) = best?;
-        Hit::from_lookup(lookup, Trigger { chord, press: if double { PressKind::Double } else { PressKind::Single } }, chord == first)
+        Hit::from_lookup(lookup, if double { Trigger::double(chord) } else { Trigger::single(chord) }, chord == first)
     }
 
     /// The first chord a hold is bound to.
@@ -202,13 +202,9 @@ impl Chords {
             }
             let plain = Chord::new(Mods { alt: false, ..chord.mods }, chord.key);
             match keymap.lookup_where(&plain, false, &Active { typing: false, ..*active }, outer, accept) {
-                Lookup::Run(command) if keymap.bindable(&command).is_some_and(|b| b.has_alt_variant) => Some(Hit {
-                    command,
-                    cycle: Vec::new(),
-                    trigger: Trigger { chord, press: PressKind::Single },
-                    exact: chord == first,
-                    alt_variant: true,
-                }),
+                Lookup::Run(command) if keymap.bindable(&command).is_some_and(|b| b.has_alt_variant) => {
+                    Some(Hit { command, cycle: Vec::new(), trigger: Trigger::single(chord), exact: chord == first, alt_variant: true })
+                }
                 _ => None,
             }
         })

@@ -14,18 +14,27 @@ pub mod browser;
 /// Direct local-CUPS transport, independent of command-line spooler selection.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cups;
+/// Sheets drawn by the application, sent through GDI (Windows).
+mod drawn;
 #[cfg(any(test, windows))]
 mod font_names;
 #[cfg(any(test, windows))]
 mod grayscale;
 #[cfg(any(test, windows))]
 mod image_tiles;
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+mod lookups;
+#[cfg(any(target_os = "macos", test))]
+mod mac_custom_papers;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
+pub mod postscript;
+mod ppd_names;
 /// Print as image: the pixel grid a printed region is drawn on.
 pub mod raster;
 pub mod spool;
 pub mod submission;
+pub use drawn::{DrawnSheet, MAX_DRAWN_PAGES, SheetPainter, draw_refused, submit_drawn};
 
 pub(crate) mod dev_mode;
 #[cfg(any(test, windows))]
@@ -42,9 +51,14 @@ pub(crate) mod ticket;
 pub(crate) mod windows;
 mod windows_paper;
 #[cfg(any(test, windows))]
+pub(crate) mod windows_route;
+#[cfg(any(test, windows))]
 pub(crate) mod xml;
 
-pub use windows_paper::{WindowsPaper, WindowsPaperCatalog, margins_from_imageable_mm, windows_form_for_settings, windows_paper_catalog};
+pub use windows_paper::{
+    WindowsPaper, WindowsPaperCatalog, WindowsPaperSize, margins_from_imageable_mm, windows_form_for_settings, windows_paper_catalog,
+    windows_paper_sizes,
+};
 
 /// Native Windows driver settings, printable geometry and explicit RGB/GDI transport.
 /// Callers perform ICC conversion and compose page pixels/vector strokes. Other platforms
@@ -101,17 +115,39 @@ pub struct PrinterPaper {
     /// The driver's display name, else the standard name of the size, else its size in points.
     pub name: String,
     /// The width the driver lists, in points.
+    /// Uses the standard width when the driver gives only one side of a standard paper.
     pub width: f64,
     /// The height the driver lists, in points.
+    /// Uses the standard height when the driver gives only one side of a standard paper.
     pub height: f64,
+}
+
+/// The user's macOS Manage Custom Sizes entries, with dimensions in points. Missing, malformed
+/// or oversized preferences add nothing. This reads only the preferences file; it neither changes
+/// printer settings nor queries a device. Other platforms return no entries.
+/// At most 400 distinct name/size entries are returned, sorted by name, with names capped at
+/// 128 characters and positive, finite sides no greater than 200 inches (14,400 points).
+pub fn mac_custom_papers() -> Vec<PrinterPaper> {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(folder) = std::env::var_os("HOME") else { return Vec::new() };
+        let path = std::path::PathBuf::from(folder).join("Library/Preferences/com.apple.print.custompapers.plist");
+        mac_custom_papers::read(&path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
 }
 
 /// One paper offered by a Windows queue, with an identity when the driver has a distinct named option.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowsPaperChoice {
-    /// The paper's name and size as the driver lists them.
+    /// The paper's name and size as the driver lists them; the standard size for a standard paper
+    /// the driver gives only one side of.
     pub paper: PrinterPaper,
-    /// An unnamed or ambiguous driver option can only be used by physical size.
+    /// `None` for an unnamed or ambiguous driver option, and for a standard paper the driver gives
+    /// only one side of: it can only be used by physical size.
     pub form: Option<WindowsPaperForm>,
 }
 
@@ -173,6 +209,26 @@ pub enum OutputColor {
     Monochrome,
 }
 
+/// How a Windows job reaches the printer's driver. The route is chosen before anything is sent,
+/// and a submission that fails on one route is not sent again on the other. An application that
+/// draws its own sheets can then call [`draw_refused`], which prints a job that was never sent as
+/// vectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum WindowsRoute {
+    /// `Windows.Data.Pdf` draws each page with Direct2D into the XPS print API, as vectors.
+    #[default]
+    Xps,
+    /// Each page is drawn as a bitmap on a GDI printer DC, at most 300 dpi, and the job is
+    /// followed in the spooler until it reports the job printed or sent to the printer whole. The
+    /// route is for a printer whose driver does not
+    /// render XPS itself ([`xps_driver`] is `Some(false)`) and refuses jobs on the XPS route. A
+    /// job for a driver that renders XPS, or whose driver type can't be read, is refused before
+    /// anything is sent. The output is raster: text and vector art reach the printer as pixels, so
+    /// the route does not suit cutters, engravers or plotters, which follow vector paths.
+    GdiRaster,
+}
+
 /// The settings of one print job.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
@@ -206,6 +262,8 @@ pub struct Job {
     /// poster features are removed from them. A job printed on a printer of another name than the
     /// one they were chosen for prints without them. Windows only; CUPS ignores them.
     pub driver_settings: Option<DriverSettings>,
+    /// How the job reaches the driver ([`WindowsRoute`]). Windows only; CUPS ignores it.
+    pub windows_route: WindowsRoute,
 }
 
 /// The settings a Windows printer driver's own dialog returned for one printer
@@ -287,6 +345,25 @@ pub struct DriverChoices {
     pub duplex: Option<Duplex>,
 }
 
+/// The paper and orientation the user changed in the driver's own dialog
+/// ([`driver_settings_dialog_sheet`]), for the app to show in its own paper controls: the job
+/// prints on the paper the app asks for, whatever the dialog shows. `None`: the dialog returned
+/// what it opened on, or the driver does not say. A paper that the settings give only by its form
+/// name, with no number and no sides, is not reported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DriverSheet {
+    /// The width and height of the upright paper in micrometers, as the driver states them.
+    pub size: Option<(u32, u32)>,
+    /// Whether [`size`](Self::size) is a custom paper's: the settings give a side or both, under no
+    /// number, the custom number or a number that the driver lists without a size. A custom sheet can
+    /// be a tenth of a millimeter off a standard paper; the size of a numbered paper can be off by
+    /// that much because the driver rounded it. `false` without a size.
+    pub custom: bool,
+    /// `Some(true)`: turned to landscape; `Some(false)`: turned back upright.
+    pub landscape: Option<bool>,
+}
+
 /// The job's [`Job::driver_settings`] when they were chosen for the printer named exactly
 /// `printer`. Settings chosen for a printer of another name are left out, since Windows may
 /// replace settings meant for another printer with defaults.
@@ -307,6 +384,7 @@ impl Default for Job {
             title: "Craft".into(),
             options: Vec::new(),
             driver_settings: None,
+            windows_route: WindowsRoute::Xps,
         }
     }
 }
@@ -422,18 +500,22 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     a
 }
 
-/// One of the printer driver's job options (a PPD `OpenUI` entry), such as the paper tray.
+/// One of the printer driver's job options (a PPD `OpenUI` or `JCLOpenUI` entry), such as the paper tray.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrinterOption {
     /// The PPD keyword (`InputSlot`).
     pub key: String,
     /// What the driver calls it (`Paper tray`); the keyword when it gives no name.
     pub label: String,
-    /// The driver's group (`Paper Handling`); empty outside a group.
+    /// The driver's group (`Paper Handling`); empty outside a group and for an option
+    /// listed by `lpoptions`, which names no groups.
     pub group: String,
     /// The choices: keyword and label (`Tray2`, `Tray 2`).
     pub choices: Vec<(String, String)>,
-    /// The choice the printer uses when a job doesn't say.
+    /// The choice the printer uses when a job doesn't say. For options listed by the `lpoptions`
+    /// fallback, this is empty when a custom value is starred. For PPD-supplied options, the PPD
+    /// default is retained when the current value is not among the choices. It is also empty for
+    /// the macOS tray's [`AUTO_SELECT`] (see [`apply_queue_defaults`]).
     pub default: String,
 }
 
@@ -472,29 +554,31 @@ fn name_label(s: &str) -> (&str, &str) {
 }
 
 /// The job options a PPD offers, in file order, without the installable-hardware group and the
-/// options Craft sets itself ([`HANDLED_OPTIONS`]). Lenient: malformed lines are skipped.
+/// options Craft sets itself ([`HANDLED_OPTIONS`]). An option the driver sends as printer commands
+/// (`*JCLOpenUI`) is one like any other. Lenient: malformed lines are skipped.
 pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
     let mut out: Vec<PrinterOption> = Vec::new();
+    let names = ppd_names::Encoding::of(ppd);
     let (mut group, mut group_key) = (String::new(), String::new());
     let mut open: Option<PrinterOption> = None;
     for line in ppd.lines() {
         let line = line.trim_end_matches('\r');
         if let Some(rest) = line.strip_prefix("*OpenGroup:") {
             let (k, l) = name_label(rest);
-            (group_key, group) = (k.to_string(), ppd_label(l));
+            (group_key, group) = (k.to_string(), ppd_label(&names.read(k, l)));
         } else if line.starts_with("*CloseGroup") {
             (group_key, group) = (String::new(), String::new());
-        } else if let Some(rest) = line.strip_prefix("*OpenUI") {
+        } else if let Some(rest) = line.strip_prefix("*OpenUI").or_else(|| line.strip_prefix("*JCLOpenUI")) {
             let Some((head, _kind)) = rest.trim().rsplit_once(':') else { continue };
             let (key, label) = name_label(head.trim().trim_start_matches('*'));
             open = is_ppd_keyword(key).then(|| PrinterOption {
                 key: key.to_string(),
-                label: ppd_label(label),
+                label: ppd_label(&names.read(key, label)),
                 group: group.clone(),
                 choices: Vec::new(),
                 default: String::new(),
             });
-        } else if line.starts_with("*CloseUI") {
+        } else if line.starts_with("*CloseUI") || line.starts_with("*JCLCloseUI") {
             if let Some(o) = open.take()
                 && !o.choices.is_empty()
                 && group_key != "InstallableOptions"
@@ -507,12 +591,12 @@ pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
             let Some(rest) = line.strip_prefix('*') else { continue };
             if let Some(value) = rest.strip_prefix("Default").and_then(|r| r.strip_prefix(o.key.as_str())).and_then(|r| r.strip_prefix(':')) {
                 o.default = value.trim().to_string();
-            } else if let Some(rest) = rest.strip_prefix(o.key.as_str()).and_then(|r| r.strip_prefix(' ')) {
+            } else if let Some(rest) = rest.strip_prefix(o.key.as_str()).and_then(|r| r.strip_prefix([' ', '\t'])) {
                 // `*InputSlot Tray2/Tray 2: "<< ... >>"`; the code after the colon is the driver's.
                 let head = rest.split_once(':').map_or(rest, |(h, _)| h);
                 let (choice, label) = name_label(head);
                 if is_ppd_keyword(choice) && o.choices.len() < MAX_CHOICES && o.choices.iter().all(|(c, _)| c != choice) {
-                    o.choices.push((choice.to_string(), ppd_label(label)));
+                    o.choices.push((choice.to_string(), ppd_label(&names.read(choice, label))));
                 }
             }
         }
@@ -570,11 +654,16 @@ fn apply_queue_defaults_for(options: &mut [PrinterOption], current: &[(String, S
     }
 }
 
-/// A PPD's text: UTF-8, or ISO Latin-1 (the PPD default) when it isn't valid UTF-8.
+/// A PPD's text: UTF-8. When it isn't valid UTF-8, it is Windows ANSI if its `*LanguageEncoding`
+/// says so, and ISO Latin-1 (the PPD default) otherwise.
 pub fn ppd_text(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => s.to_string(),
-        Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    let text: String = bytes.iter().map(|&b| char::from(b)).collect();
+    match ppd_names::Encoding::of(&text) {
+        ppd_names::Encoding::WindowsAnsi => bytes.iter().map(|&b| craft_codepage::cp1252(b)).collect(),
+        _ => text,
     }
 }
 
@@ -590,9 +679,11 @@ fn local_ppd(printer: &str) -> Option<String> {
     Some(ppd_text(&bytes))
 }
 
-/// The driver's job options for a CUPS queue or saved instance, from its PPD or client listing;
-/// empty when it has none or on other platforms. Reads files and runs `lpoptions`, so call it
-/// when the user asks, not every frame.
+/// The driver's job options for a CUPS queue or saved instance, without the ones Craft sets itself
+/// ([`HANDLED_OPTIONS`]). They come from the queue's local PPD or, when that gives none
+/// of them (a remote server's queue, a sandbox that hides `/etc`), from `lpoptions -p NAME -l`, which
+/// lists the choices too. Empty when neither gives any or on other platforms. Reads files and runs
+/// `lpoptions`, so call it when the user asks, not every frame.
 pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
@@ -661,7 +752,7 @@ pub const HAS_DRIVER_SETTINGS_DIALOG: bool = cfg!(windows);
 /// [`driver_settings_dialog_choices`] also returns the colour and two-sided choices made in it.
 ///
 /// The paper, orientation and scaling the job's ticket sets are its own, whatever the dialog
-/// shows. An error says which step failed: the printer, reading the driver's settings, or the
+/// shows; [`driver_settings_dialog_sheet`] returns the paper and orientation chosen in it. An error says which step failed: the printer, reading the driver's settings, or the
 /// dialog itself (a driver without one). Other platforms return an error.
 pub fn driver_settings_dialog(job: &mut Job, parent: Option<isize>) -> Result<bool, Error> {
     driver_settings_dialog_choices(job, parent).map(|chosen| chosen.is_some())
@@ -680,6 +771,47 @@ pub fn driver_settings_dialog_choices(job: &mut Job, parent: Option<isize>) -> R
         let _ = (job, parent);
         Err(Error::Spool("the printer driver's own settings open only on Windows".into()))
     }
+}
+
+/// [`driver_settings_dialog`], returning the paper and orientation the user changed in it (`Some`,
+/// when the user chose OK and the job's settings changed) for the app to show in its own paper
+/// controls; `None` when the job is unchanged. A paper the user left as the dialog opened on it is
+/// not reported, so an app that asks for another paper keeps its own.
+pub fn driver_settings_dialog_sheet(job: &mut Job, parent: Option<isize>) -> Result<Option<DriverSheet>, Error> {
+    #[cfg(windows)]
+    {
+        let papers = |printer: &str| {
+            rgb::papers(printer).unwrap_or_else(|e| {
+                log::warn!("could not list the printer's papers after its settings dialog: {e}");
+                Vec::new()
+            })
+        };
+        sheet_via(job, windows::default_printer(), windows::settings_seed, |printer, seed| rgb::settings_dialog(printer, Some(seed), parent), papers)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (job, parent);
+        Err(Error::Spool("the printer driver's own settings open only on Windows".into()))
+    }
+}
+
+/// [`driver_settings_dialog_sheet`] with the driver supplied, as for [`dialog_via`]; `papers` lists
+/// the papers of the printer named.
+#[cfg(any(test, windows))]
+pub(crate) fn sheet_via(
+    job: &mut Job,
+    default: Option<String>,
+    seed: impl FnOnce(&Job, &str) -> Result<Seed, Error>,
+    dialog: impl FnOnce(&str, &rgb::DevMode) -> rgb::Result<Option<rgb::DevMode>>,
+    papers: impl FnOnce(&str) -> Vec<rgb::Paper>,
+) -> Result<Option<DriverSheet>, Error> {
+    let mut opened = None;
+    let chosen = dialog_via(job, default, seed, |printer, seed| {
+        opened = Some(seed.clone());
+        dialog(printer, seed)
+    })?;
+    let (Some(_), Some(opened), Some(settings)) = (chosen, opened, &job.driver_settings) else { return Ok(None) };
+    Ok(Some(dev_mode::changed_sheet(&opened, settings.dev_mode(), || papers(settings.printer()))))
 }
 
 /// [`driver_settings_dialog`] with the default printer, the settings the dialog opens on
@@ -949,6 +1081,26 @@ pub fn two_sided(printer: &str) -> Option<bool> {
     }
 }
 
+/// Whether `printer`'s driver offers colour that a job can ask for, read for that one printer. On
+/// Windows, `Some(true)` when its PrintCapabilities' `PageOutputColor` feature has the schema's
+/// `Color` option, the one [`Job::set_output_color`] with [`OutputColor::Color`] asks for and a
+/// job then requires; `Some(false)` when the driver has no such option (grey only, no colour
+/// feature, or only a vendor's own colour option); `None` when they can't be read or no queue has
+/// that name. Elsewhere `None`. An app can ask for colour only where it is offered, so a driver
+/// without the option still prints with its own colour setting. It can wait on the device, so ask
+/// off the UI thread.
+pub fn offers_color(printer: &str) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        windows::offers_color_named(printer)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = printer;
+        None
+    }
+}
+
 /// Whether `printer`'s driver renders XPS itself: on Windows, `Some(true)` for v4 drivers and v3
 /// drivers with an XPS rendering filter, `Some(false)` for GDI drivers, which the XPS print API
 /// reaches through Windows' XPS-to-GDI conversion. A page with transparency can come out wrong or
@@ -969,8 +1121,8 @@ pub fn xps_driver(printer: &str) -> Option<bool> {
 /// The papers `printer`'s driver offers, read for that one printer. On Windows they are the
 /// `PageMediaSize` options of its PrintCapabilities, listed once each, with sizes under 1 inch or
 /// over 200 inches left out; empty when no queue has that name or the driver can't be read. It can
-/// wait on the device, so ask off the UI thread. Elsewhere empty: a CUPS queue's papers are in the
-/// options of its PPD ([`printer_options`]).
+/// wait on the device, so ask off the UI thread. Elsewhere empty: `cups::media_catalog`
+/// lists a CUPS queue's papers.
 pub fn printer_papers(printer: &str) -> Vec<PrinterPaper> {
     #[cfg(windows)]
     {
@@ -1070,7 +1222,6 @@ pub struct Cancel(std::sync::Arc<std::sync::atomic::AtomicU8>);
 
 const PENDING: u8 = 0;
 const CANCELLED: u8 = 1;
-#[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
 const SENDING: u8 = 2;
 #[cfg(any(test, windows, all(unix, not(target_arch = "wasm32"))))]
 const CANCELLED_MESSAGE: &str = "the print job was cancelled before anything was sent to the printer";
@@ -1092,9 +1243,20 @@ impl Cancel {
         }
     }
 
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == CANCELLED
+    }
+
+    /// Lets the job be cancelled again after a submission that sent nothing, until the next one
+    /// starts sending. A job that was cancelled stays cancelled.
+    pub(crate) fn reopen(&self) {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        let _ = self.0.compare_exchange(SENDING, PENDING, AcqRel, Acquire);
+    }
+
     #[cfg(any(test, windows))]
     pub(crate) fn check_cancelled(&self) -> Result<(), Error> {
-        if self.0.load(std::sync::atomic::Ordering::Acquire) == CANCELLED { Err(Error::Spool(CANCELLED_MESSAGE.into())) } else { Ok(()) }
+        if self.is_cancelled() { Err(Error::Spool(CANCELLED_MESSAGE.into())) } else { Ok(()) }
     }
 
     /// The last point before anything reaches the spooler: the job is being sent from here on,

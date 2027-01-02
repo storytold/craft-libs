@@ -123,6 +123,7 @@ fn the_same_bytes_as_a_new_file_are_not_a_change_on_disk() {
     let mut watch = FileWatch::<u32>::new(Wake::none());
     watch.known_now(1, &path);
     assert!(watch.wait_for_digest(&1));
+
     let before = FileStamp::at(&path).unwrap();
     replace(&path, "saved");
     assert_ne!(FileStamp::at(&path).unwrap(), before, "a new file has a new stamp");
@@ -147,6 +148,52 @@ fn the_same_bytes_as_a_new_file_are_not_a_change_on_disk() {
     watch.forget(&1);
     replace(&path, "other");
     assert!(!watch.check_disk(&1, &path, None).wait());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_replacement_with_the_same_windows_times_checks_the_bytes() {
+    use std::fs::{File, FileTimes};
+    use std::os::windows::fs::FileTimesExt as _;
+
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "saved");
+    let times = std::fs::metadata(&path).unwrap();
+    let created = times.created().unwrap();
+    let modified = times.modified().unwrap();
+    let mut watch = FileWatch::<u32>::new(Wake::none());
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+
+    let replace = |content| {
+        let temp = file(&dir, "doc.sync", content);
+        File::options().write(true).open(&temp).unwrap().set_times(FileTimes::new().set_created(created).set_modified(modified)).unwrap();
+        std::fs::rename(temp, &path).unwrap();
+        let times = std::fs::metadata(&path).unwrap();
+        assert_eq!(times.created().unwrap(), created);
+        assert_eq!(times.modified().unwrap(), modified);
+    };
+
+    replace("saved");
+    assert!(!watch.check_disk(&1, &path, None).wait(), "the same bytes need no Save confirmation");
+    replace("other");
+    assert!(watch.check_disk(&1, &path, None).wait(), "replacement bytes need Save confirmation even when the file times match");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_metadata_stamps_still_record_the_open_version() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "saved");
+    let stamp = FileStamp::of(&std::fs::metadata(&path).unwrap());
+    let mut watch = watcher();
+    watch.known_as(1, &path, Some(stamp));
+    assert!(watch.wait_for_digest(&1), "a digest can still be recorded from a metadata stamp");
+    watch.known_stamp_only_as(2, &path, Some(stamp));
+    watch.set([(1, path.clone()), (2, path.clone())]);
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty(), "the watcher does not report its own version");
+    assert!(!watch.check_stamp(&2, &path).wait(), "an unchanged metadata-only file needs no prompt");
 }
 
 // A comparison on its thread wakes the app once it has the answer, so a save waiting for it

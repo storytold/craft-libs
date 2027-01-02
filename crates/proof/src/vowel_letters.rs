@@ -2,7 +2,7 @@
 //! `ા`) instead of its own letter (`આ`). Many fonts draw both alike and text converted from older
 //! fonts is full of them, but Unicode says not to use them (the Core Specification's tables of
 //! vowel letters, chapter 12), and no dictionary lists a word spelled so. A script gives its
-//! table; Gujarati's is here, and Devanagari's (`अ` + `ा` and the rest) can be added the same way.
+//! table: Gujarati's and Devanagari's are here.
 
 /// Sequences a script's text should not use, each with the letter or sign to use instead, or
 /// `None` for one to leave as typed (so that a shorter sequence inside it is not fixed alone).
@@ -37,6 +37,40 @@ pub(crate) const GUJARATI: Sequences = &[
     ("\u{0AC5}\u{0ABE}", Some('\u{0AC9}')),
 ];
 
+/// The Devanagari vowel letters Unicode lists as not to be composed from parts (Core
+/// Specification, section 12.1, Table 12-1 "Devanagari Vowel Letters", the same in versions 16.0
+/// to 18.0): every row of the table, then the five that apply it twice, `अ` `ा` and a sign whose
+/// row starts from `आ` (`अ` `ा` `ॅ` is `आ` `ॅ`, which is `ऑ`), so none is half fixed.
+pub(crate) const DEVANAGARI: Sequences = &[
+    ("\u{0905}\u{0946}", Some('\u{0904}')),
+    ("\u{0905}\u{093E}", Some('\u{0906}')),
+    ("\u{0930}\u{094D}\u{0907}", Some('\u{0908}')),
+    ("\u{0909}\u{0941}", Some('\u{090A}')),
+    ("\u{090F}\u{0945}", Some('\u{090D}')),
+    ("\u{090F}\u{0946}", Some('\u{090E}')),
+    ("\u{090F}\u{0947}", Some('\u{0910}')),
+    ("\u{0905}\u{0949}", Some('\u{0911}')),
+    ("\u{0906}\u{0945}", Some('\u{0911}')),
+    ("\u{0905}\u{094A}", Some('\u{0912}')),
+    ("\u{0906}\u{0946}", Some('\u{0912}')),
+    ("\u{0905}\u{094B}", Some('\u{0913}')),
+    ("\u{0906}\u{0947}", Some('\u{0913}')),
+    ("\u{0905}\u{094C}", Some('\u{0914}')),
+    ("\u{0906}\u{0948}", Some('\u{0914}')),
+    ("\u{0905}\u{0945}", Some('\u{0972}')),
+    ("\u{0905}\u{093A}", Some('\u{0973}')),
+    ("\u{0905}\u{093B}", Some('\u{0974}')),
+    ("\u{0906}\u{093A}", Some('\u{0974}')),
+    ("\u{0905}\u{094F}", Some('\u{0975}')),
+    ("\u{0905}\u{0956}", Some('\u{0976}')),
+    ("\u{0905}\u{0957}", Some('\u{0977}')),
+    ("\u{0905}\u{093E}\u{0945}", Some('\u{0911}')),
+    ("\u{0905}\u{093E}\u{0946}", Some('\u{0912}')),
+    ("\u{0905}\u{093E}\u{0947}", Some('\u{0913}')),
+    ("\u{0905}\u{093E}\u{0948}", Some('\u{0914}')),
+    ("\u{0905}\u{093E}\u{093A}", Some('\u{0974}')),
+];
+
 /// `w` with every sequence of `table` replaced by its letter (or kept as typed), the longest
 /// first where two start at one place (`અ` `ા` `ૈ` is `ઔ`, not `આ` and `ૈ`), or `None` when
 /// nothing changed.
@@ -64,6 +98,23 @@ pub(crate) fn compose(w: &str, table: Sequences) -> Option<String> {
         rest = rest.get(len..).unwrap_or_default();
     }
     changed.then_some(out)
+}
+
+/// `fixed`, a word typed in parts (`typed`, trimmed) as it should be typed, as a suggestion: as
+/// `d` shows its words (`OCONV`), when it is one word the ranking takes (no space, not too long)
+/// and `d` lists it and may suggest it, spelled as it is or as `variant` spells it. Never `typed`
+/// itself, which `OCONV` could give back.
+pub(crate) fn fixed_suggestion(d: &crate::affix::AffixDict, typed: &str, fixed: &str, variant: Option<fn(&str) -> Option<String>>) -> Option<String> {
+    let fixed = fixed.trim();
+    let one_word = !fixed.is_empty() && fixed.chars().count() <= crate::affix_suggest::MAX_LETTERS && !fixed.contains(char::is_whitespace);
+    if !one_word {
+        return None;
+    }
+    // As spelled, never through a case variant of a stem kept from suggestions.
+    let listed = |w: &str| d.check(w) && d.can_suggest_cased(w, w);
+    let spelled = if listed(fixed) { fixed.to_owned() } else { variant.and_then(|v| v(fixed)).filter(|v| listed(v))? };
+    let shown = d.output(&spelled).into_owned();
+    (shown != typed).then_some(shown)
 }
 
 #[cfg(test)]
@@ -97,6 +148,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn devanagari_vowels_typed_in_parts_become_their_letters() {
+        for (typed, want) in [
+            ("अाज", "आज"),
+            ("अोर", "ओर"),
+            ("अौरत", "औरत"),
+            ("एेसा", "ऐसा"),
+            ("उुपर", "ऊपर"),
+            ("अॉफ़िस", "ऑफ़िस"),
+            ("अॅ", "ॲ"),
+            ("एॅ", "ऍ"),
+            // A row from आ, and the same vowel typed as अ, ा and the sign.
+            ("आेर", "ओर"),
+            ("अाेर", "ओर"),
+            ("अाैरत", "औरत"),
+            ("अाॅफ़िस", "ऑफ़िस"),
+            // ई typed as र, virama and इ, after a consonant as text converted from old fonts has it.
+            ("कर्इ", "कई"),
+            // Twice in one word.
+            ("अाजअोर", "आजओर"),
+        ] {
+            assert_eq!(compose(typed, DEVANAGARI).as_deref(), Some(want), "{typed:?}");
+        }
+        // Words typed right, a lone अ, signs on consonants and a र with virama before a consonant.
+        for w in ["आज", "अमर", "अ", "कोई", "घरों", "धर्म", "", "ज़मीन"] {
+            assert_eq!(compose(w, DEVANAGARI), None, "{w:?}");
+        }
+    }
+
     proptest::proptest! {
         /// Composing finds every sequence: the result has none left, and composing it again does nothing.
         #[test]
@@ -104,6 +184,15 @@ mod tests {
             if let Some(fixed) = compose(&s, GUJARATI) {
                 proptest::prop_assert!(fixed != s && fixed.len() < s.len());
                 proptest::prop_assert_eq!(compose(&fixed, GUJARATI), None, "{:?} -> {:?}", s, fixed);
+            }
+        }
+
+        /// The same for Devanagari, whose table has rows from `आ` and `ए` too.
+        #[test]
+        fn composing_devanagari_leaves_no_sequence(s in "[\u{0905}\u{0906}\u{0907}\u{090F}\u{0915}\u{0930}\u{093A}\u{093E}\u{0945}\u{0946}\u{0947}\u{0948}\u{094B}\u{094D} a]{0,24}") {
+            if let Some(fixed) = compose(&s, DEVANAGARI) {
+                proptest::prop_assert!(fixed != s && fixed.len() < s.len());
+                proptest::prop_assert_eq!(compose(&fixed, DEVANAGARI), None, "{:?} -> {:?}", s, fixed);
             }
         }
     }

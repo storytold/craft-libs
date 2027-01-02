@@ -19,6 +19,7 @@ use crate::vp8::tables::{
     MVPARTITION_TREE, PCAT, SEGMENT_TREE, SMALL_MV_TREE, SPLIT_COUNTS, SPLIT_MAPS, SUB_MV_REF_TREE, TM_PRED, UV_MODE_TREE, V_PRED, YMODE_TREE,
     ZERO_4X4, ZIGZAG,
 };
+use crate::vp8::tracker;
 use crate::vp8::transform;
 
 /// Largest frame dimension in macroblocks (14-bit sizes).
@@ -166,19 +167,7 @@ impl Decoder {
     /// the probabilities, segment data and loop filter deltas as they are now (or keeps its
     /// probability updates to itself). Only the frame header is read.
     pub fn is_disposable(&self, frame: &[u8]) -> bool {
-        let Ok(tag) = FrameTag::parse(frame) else { return false };
-        if tag.key_frame || self.refs[0].is_none() {
-            return false;
-        }
-        let Some(first) = frame.get(tag.header_len..tag.header_len.saturating_add(tag.first_part_size)) else { return false };
-        let mut d = BoolDecoder::new(first);
-        let (mut seg, mut lf, mut ctx, mut saved) = (self.seg, self.lf, self.ctx.clone(), None);
-        let h = read_header(&mut d, false, &mut seg, &mut lf, &mut ctx, &mut saved);
-        let refs_untouched = !h.refresh_golden && !h.refresh_altref && !h.refresh_last && h.copy_to_golden == 0 && h.copy_to_altref == 0;
-        let probs_kept = !h.refresh_entropy || ctx == self.ctx;
-        let segments_kept = !seg.update_map && seg.absolute == self.seg.absolute && seg.quant == self.seg.quant && seg.lf_level == self.seg.lf_level;
-        let deltas_kept = lf.ref_deltas == self.lf.ref_deltas && lf.mode_deltas == self.lf.mode_deltas;
-        refs_untouched && probs_kept && segments_kept && deltas_kept
+        tracker::probe_disposable(&self.seg, &self.lf, &self.ctx, self.refs[0].is_some(), frame)
     }
 
     /// Key frame setup: frame size (with its limits) and the default state of 9.3, 9.4, 9.7,
@@ -200,12 +189,7 @@ impl Decoder {
         // changed.
         self.seg_map.clear();
         self.seg_map.resize(self.mb_w * self.mb_h, 0);
-        self.ctx = EntropyContext::default();
-        self.seg.absolute = false;
-        self.seg.quant = [0; 4];
-        self.seg.lf_level = [0; 4];
-        self.lf.ref_deltas = [0; 4];
-        self.lf.mode_deltas = [0; 4];
+        tracker::reset_for_key_frame(&mut self.seg, &mut self.lf, &mut self.ctx);
         self.sign_bias = [false; 4];
         Ok(())
     }
@@ -377,9 +361,7 @@ impl Decoder {
         if hdr.filter_level > 0 {
             loop_filter(&mut frame, self.mb_w, self.mb_h, &lf_info, &hdr, tag.key_frame);
         }
-        if let Some(s) = saved {
-            self.ctx = s;
-        }
+        tracker::restore_saved_probs(&mut self.ctx, saved);
 
         let frame = Arc::new(frame);
         self.update_references(&hdr, &frame);

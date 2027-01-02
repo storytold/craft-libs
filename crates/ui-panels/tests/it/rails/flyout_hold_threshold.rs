@@ -1,14 +1,17 @@
 //! Tool slots use their measured hold deadline; other popup holds retain the shared deadline.
 
+use craft_behavior::{PointerKind, PointerSample};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Role, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::rails::FlyoutButton;
 use craft_ui::runtime::commands::{CommandRef, EditCommands};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::runtime::pen::PenSource;
+use craft_ui::runtime::pointer::with_pass_pointer;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
-use craft_ui::testing::{Frames, trial};
-use egui::{Event, Rect};
+use craft_ui::testing::{Frames, install_spec, trial};
+use egui::{Event, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase};
 
 use super::{REDO, UNDO, tools};
 
@@ -122,6 +125,64 @@ fn a_secondary_press_keeps_the_shared_hold_and_a_right_click_still_opens_the_fly
     rail_frame(&mut frames, vec![], false, &mut selected);
     assert!(!frames.tree().with_role(Role::MENU).is_empty(), "the right click still opens the flyout");
     assert!(selected.is_empty(), "a right click selects no tool");
+}
+
+/// A finger and a pen double-tap a slot as a mouse does: the second press opens the flyout, its quick release is one
+/// more activation, and its release past the hold deadline is none.
+#[trial]
+fn a_finger_and_a_pen_double_tap_activates_on_a_quick_release_and_not_after_a_hold() {
+    for kind in [PointerKind::Touch, PointerKind::Pen] {
+        for held in [false, true] {
+            let pen = PenSource::default();
+            let mut frames = Frames::uninstalled();
+            frames.still_clock();
+            craft_ui::install(&frames.ctx, install_spec().pen(pen.clone())).expect("the runtime installs once");
+            let (mut rect, mut activated, mut seen) = (Rect::NOTHING, 0, None);
+            let mut step = |frames: &mut Frames, events: Vec<Event>| {
+                // The tablet sends a reading with each of the pen's events.
+                if kind == PointerKind::Pen && !events.is_empty() {
+                    pen.set(Some(PointerSample::new(0.5)));
+                }
+                frames.frame(events, |ui| {
+                    seen = with_pass_pointer(ui.ctx(), |pass| pass.frame.as_ref().map(|frame| frame.kind));
+                    let tools = tools(&[UNDO, REDO]);
+                    let out = FlyoutButton::new(&tools, &UNDO).hold_selects(false).double_click_opens(true).show(ui);
+                    rect = out.response.rect;
+                    activated += u32::from(out.activated);
+                });
+                (rect.center(), activated, seen)
+            };
+            // The events of the contact landing at or leaving `at`.
+            let contact = |at: Pos2, down: bool| {
+                let phase = if down { TouchPhase::Start } else { TouchPhase::End };
+                let touch = Event::Touch { device_id: TouchDeviceId(0), id: TouchId(0), phase, pos: at, force: None };
+                let mut events = if kind == PointerKind::Touch { vec![touch] } else { vec![] };
+                events.extend(if down { [moved(at), press(at)] } else { [moved(at), release(at)] });
+                events
+            };
+            for _ in 0..3 {
+                step(&mut frames, vec![]);
+            }
+            let (at, ..) = step(&mut frames, vec![]);
+
+            assert_eq!(step(&mut frames, contact(at, true)).2, Some(kind), "the press is the contact's own");
+            step(&mut frames, contact(at, false));
+            let (_, once, _) = step(&mut frames, vec![]);
+            assert_eq!(once, 1, "{kind:?}: a tap activates the button");
+            assert!(frames.tree().with_role(Role::MENU).is_empty(), "{kind:?}: a tap opens no flyout");
+
+            step(&mut frames, contact(at, true));
+            step(&mut frames, vec![]);
+            assert!(!frames.tree().with_role(Role::MENU).is_empty(), "{kind:?}: the second press opens the flyout");
+            if held {
+                frames.advance(0.155);
+                step(&mut frames, vec![]);
+            }
+            step(&mut frames, contact(at, false));
+            let (_, twice, _) = step(&mut frames, vec![]);
+            assert_eq!(twice, if held { 1 } else { 2 }, "{kind:?}, held {held}: the activations after the second release");
+        }
+    }
 }
 
 #[trial]

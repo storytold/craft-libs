@@ -2,8 +2,8 @@
 //! revision (`ThumbSource`); the library uploads, stores, evicts, asks for a redraw and paints (`Thumbnails::paint`).
 
 use super::limits::MAX_TEXTURE;
-use super::loader::{LoadFailure, LoadedPicture, LoaderOptions, Priority, TextureLoader};
-use super::store::{CachedTexture, Revision, TextureKey, TextureState, TextureStoreOptions};
+use super::loader::{LoadFailure, LoadedPicture, LoaderOptions, Priority, TextureLoader, keep_visible};
+use super::store::{CachedTexture, Revision, TextureKey, TextureLedger, TextureState, TextureStoreOptions};
 use super::words::TextureWords;
 use crate::primitives::{Checker, ContentPainterCx, HAlign, IconSpec, Surface, TextRun, Wrap};
 use crate::runtime::egui::{memory, pass, repaint, textures};
@@ -68,7 +68,7 @@ impl ThumbRequest {
 }
 
 /// The request's region as hashable bits.
-fn region_bits(region: Option<Rect>) -> Option<[u32; 4]> {
+pub(super) fn region_bits(region: Option<Rect>) -> Option<[u32; 4]> {
     region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()])
 }
 
@@ -127,12 +127,28 @@ pub struct ThumbnailOptions {
     pub jobs: Option<Arc<dyn Jobs>>,
     /// Renders on the UI thread per pass: 16.
     pub renders_per_pass: usize,
+    /// Where the store reports its held bytes and hears a request to evict; see `LoaderOptions::ledger`.
+    pub ledger: Option<Arc<dyn TextureLedger>>,
 }
 
 impl ThumbnailOptions {
     /// Sides up to 512, thumbnail budgets, the machine's lanes, the host's jobs, 16 renders per pass.
     pub fn new() -> Self {
-        Self { max_side: 512, store: TextureStoreOptions::thumbnails(), lanes: QueueOptions::default_lanes(), jobs: None, renders_per_pass: 16 }
+        Self {
+            max_side: 512,
+            store: TextureStoreOptions::thumbnails(),
+            lanes: QueueOptions::default_lanes(),
+            jobs: None,
+            renders_per_pass: 16,
+            ledger: None,
+        }
+    }
+
+    /// Where the store reports its held bytes and hears a request to evict.
+    #[must_use]
+    pub fn ledger(mut self, ledger: Arc<dyn TextureLedger>) -> Self {
+        self.ledger = Some(ledger);
+        self
     }
 
     /// The longest side any request is lowered to.
@@ -187,6 +203,10 @@ pub enum ThumbFit {
     Contain,
     /// The cell filled, the picture cut at its long sides around its centre (a square grid of photos).
     Cover,
+    /// The whole picture stretched over the cell, aspect ignored: for a picture that must land exactly on
+    /// another picture's mapping (a detail region on its base picture's transform, crop included), where
+    /// contain's letterbox or cover's crop would shift it by a device pixel or so.
+    Fill,
 }
 
 /// How to paint one thumbnail.
@@ -203,6 +223,26 @@ pub struct ThumbPaint {
     /// The paper the picture sits on, when the document gives one: a fill under the picture's rect in place of the
     /// transparency grid (default none). It wins over `checker`; the two never paint together.
     pub paper: Option<DataColor>,
+    /// Stretch the picture a device pixel past its rect over the paper's edge (default off): for a
+    /// page picture in a view that clips to the page rect, where the filled paper rect tessellates
+    /// (rounding and feathering) a pixel past the hard textured quad. An unpacked texture's UV
+    /// grows with the quad, so the interior mapping is unchanged and the added pixel samples
+    /// clamped edge texels; a packed texture keeps its atlas-clamped UV and stretches slightly
+    /// instead, so it never samples a neighbour. Off where the caller clips to a core rect the
+    /// picture exactly fills: there the added pixel is trimmed away unused.
+    pub paper_overscan: bool,
+    /// Paint the rect at its exact, possibly fractional, bounds instead of rounding them to whole
+    /// pixels (default off). For a picture that must land on another picture's mapping (a detail
+    /// region on its base picture's transform), where moving the bounds by half a device pixel
+    /// would shift its content. Other callers keep the rounding that keeps thumbnails crisp.
+    pub exact_bounds: bool,
+    /// Fill the paper over the whole cell, not only under the fitted picture (default off): a
+    /// contained picture (another aspect, or a stand-in from a differently-shaped layout)
+    /// letterboxes inside the cell, and the letterbox stays on paper. Independent of
+    /// `paper_overscan`: a caller can want cell paper without the stretch (a gapped page view)
+    /// or the stretch is meaningless without paper. Off where the caller painted inside the
+    /// cell around the picture (a tile's frame strokes), which a whole-cell fill would cover.
+    pub paper_cell: bool,
     /// Multiplies the picture (default untinted): a dimmed row's faint thumbnail.
     pub tint: DataColor,
     /// What a picture that is not ready, or failed, shows: a glyph or a caption (default `Glyph`).
@@ -227,6 +267,9 @@ impl Default for ThumbPaint {
             checker: true,
             grid: Checker::new(),
             paper: None,
+            paper_overscan: false,
+            paper_cell: false,
+            exact_bounds: false,
             tint: DataColor::new(super::UNTINTED),
             states: StateLook::Glyph,
         }
@@ -260,6 +303,30 @@ impl ThumbPaint {
     #[must_use]
     pub fn paper(mut self, paper: DataColor) -> Self {
         self.paper = Some(paper);
+        self
+    }
+
+    /// Sets whether the picture stretches a device pixel past its rect over the paper's edge (see
+    /// [`paper_overscan`](Self::paper_overscan)).
+    #[must_use]
+    pub fn paper_overscan(mut self, overscan: bool) -> Self {
+        self.paper_overscan = overscan;
+        self
+    }
+
+    /// Sets whether the paper fills the whole cell instead of only under the fitted picture (see
+    /// [`paper_cell`](Self::paper_cell)).
+    #[must_use]
+    pub fn paper_cell(mut self, cell: bool) -> Self {
+        self.paper_cell = cell;
+        self
+    }
+
+    /// Sets whether painting keeps the rect's exact fractional bounds (see
+    /// [`exact_bounds`](Self::exact_bounds)).
+    #[must_use]
+    pub fn exact_bounds(mut self, exact: bool) -> Self {
+        self.exact_bounds = exact;
         self
     }
 
@@ -356,12 +423,34 @@ impl<K: TextureKey> Thumbnails<K> {
         if let Some(jobs) = &options.jobs {
             loader_options = loader_options.jobs(Arc::clone(jobs));
         }
+        if let Some(ledger) = &options.ledger {
+            loader_options = loader_options.ledger(Arc::clone(ledger));
+        }
         let loader = TextureLoader::in_context(ctx, &salt, loader_options);
         let id = loader.cache().salt();
         let inner = memory::with(ctx, |hubs: &mut Hubs<K>| {
             Arc::clone(hubs.by_salt.entry(id).or_insert_with(|| Arc::new(Mutex::new(Inner { options, hold: false, frame: None, renders: 0 }))))
         });
         Self { loader, inner }
+    }
+
+    /// Removes the thumbnails with keys of type `K` stored in `ctx` under `salt`: their pictures, their jobs, their
+    /// options and the record itself. For a store of one document, when the document closes. Running jobs are
+    /// cancelled, and the call does not wait for them. When the store held bytes, its ledger hears that it holds none
+    /// now. Does nothing when `salt` has none. The loader and the store live under the same salt, so a
+    /// `TextureLoader<K>` or `TextureStore<K>` an app made itself under `salt` is the thumbnails' own and goes too.
+    ///
+    /// The next [`in_context`](Self::in_context) with `salt` starts empty and takes its own options. Drop the handles
+    /// kept from before the call: asking one again stores its pictures under `salt` once more, without the ledger, or
+    /// with the jobs, the store and the ledger that `salt` was made again with. Call `remove` on the thread that asks
+    /// for the thumbnails, and not from one of their jobs or a [`TextureLedger`]'s methods.
+    pub fn remove(ctx: &Context, salt: impl std::hash::Hash) {
+        let id = super::TextureStore::<K>::salt_of(&salt);
+        let hub = memory::with(ctx, |hubs: &mut Hubs<K>| hubs.by_salt.remove(&id));
+        TextureLoader::<K>::remove(ctx, salt);
+        // The options hold the app's jobs and ledger. Their destructors run outside the service lock, and only now: one
+        // can ask for a picture under this salt again, which the removal of the loader would cancel.
+        drop(hub);
     }
 
     /// What `key` shows now; renders or queues it when its revision has no picture yet.
@@ -373,6 +462,10 @@ impl<K: TextureKey> Thumbnails<K> {
     /// `source.render`:
     /// `Ready` is put in the store (counted against the budget), `Blank` is stored as `Empty`, and `Later` is
     /// submitted at `priority` (counted against the budget when the loader's jobs run inline, on this thread).
+    ///
+    /// A memoized view that is recorded keeps the picture it is given at [`Priority::VISIBLE`] or above; a view that
+    /// draws one asked for below that keeps it with [`TextureStore::keep_for_replay`](super::TextureStore::keep_for_replay)
+    /// on [`cache`](Self::cache).
     pub fn state(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
         match self.resolve(ctx, source, key, request, priority) {
             TextureState::Loading { stand_in, .. } => TextureState::Loading { stand_in, waited: self.loader.waited(ctx, key) },
@@ -402,7 +495,11 @@ impl<K: TextureKey> Thumbnails<K> {
         if let Some(state) = self.loader.ask(ctx, key, revision, priority) {
             return state;
         }
-        let stand_in = || TextureState::Loading { stand_in: self.loader.cache().state(ctx, key, revision).shown(), waited: None };
+        let stand_in = || {
+            let (state, recorded) = self.loader.cache().peek(ctx, key, revision);
+            keep_visible(ctx, recorded, priority);
+            TextureState::Loading { stand_in: state.shown(), waited: None }
+        };
         // A measuring run can ask at a size the real run never shows, and a `Ready` picture is rendered and uploaded
         // by the asking: the real run makes it, once per revision. A component may ask in a measuring run, so this is
         // not `measure::effect`, whose record the purity probe reports.
@@ -427,7 +524,8 @@ impl<K: TextureKey> Thumbnails<K> {
         let guard = source.revision_guard(key, &request);
         match source.render(key, &request) {
             ThumbRender::Ready(image) => {
-                let texture = self.loader.cache().put_guarded(ctx, key.clone(), revision, image, guard);
+                let (texture, recorded) = self.loader.cache().put_guarded(ctx, key.clone(), revision, image, guard);
+                keep_visible(ctx, recorded, priority);
                 let mut inner = self.lock();
                 inner.renders += 1;
                 TextureState::Ready(texture)
@@ -437,7 +535,7 @@ impl<K: TextureKey> Thumbnails<K> {
                 TextureState::Empty
             }
             ThumbRender::Later(job) => {
-                if self.loader.runs_inline() {
+                if self.loader.runs_inline_now(ctx) {
                     self.lock().renders += 1;
                 }
                 self.loader.submit_guarded(ctx, key.clone(), revision, priority, guard, job)
@@ -456,9 +554,11 @@ impl<K: TextureKey> Thumbnails<K> {
     ///   "Rendering…", "Still rendering…" once the state's `waited` reaches 6 s, and the failure's text when it failed.
     /// - `Empty`: nothing; returns false, and the row paints its own tile.
     ///
-    /// Rects are rounded to whole pixels.
+    /// Rects are rounded to whole pixels, unless [`ThumbPaint::exact_bounds`] asks to keep their
+    /// fractional bounds: a detail region inherits its base picture's mapping, which rounding the
+    /// bounds would shift by up to half a device pixel.
     pub fn paint(&self, cx: &ContentPainterCx<'_>, rect: Rect, state: &TextureState, paint: &ThumbPaint) -> bool {
-        let rect = rect.round_to_pixels(cx.pixels_per_point());
+        let rect = if paint.exact_bounds { rect } else { rect.round_to_pixels(cx.pixels_per_point()) };
         match state {
             TextureState::Empty => false,
             TextureState::Ready(texture) | TextureState::Loading { stand_in: Some(texture), .. } => {
@@ -486,6 +586,9 @@ impl<K: TextureKey> Thumbnails<K> {
 
     /// Stops the queue of `Later` renders and waits up to `timeout` for the running ones to end
     /// (`TextureLoader::shutdown`); returns whether they have. For an app about to exit the process.
+    ///
+    /// A handle kept from before [`remove`](Self::remove) does not stop the jobs its salt was made again with, so call
+    /// it on a handle from the latest [`in_context`](Self::in_context).
     pub fn shutdown(&self, timeout: Duration) -> bool {
         self.loader.shutdown(timeout)
     }
@@ -498,7 +601,7 @@ impl<K: TextureKey> Thumbnails<K> {
 
     /// Keeps only the pictures whose key `keep` accepts (the open documents changed).
     pub fn retain(&self, ctx: &Context, keep: impl FnMut(&K) -> bool) {
-        self.loader.cache().retain(ctx, keep);
+        self.loader.retain(ctx, keep);
     }
 
     /// The store under the thumbnails, for `forget`, `clear` and `statistics`.
@@ -553,15 +656,49 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
     let size = texture.size_vec2();
     let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     let (target, fit) = match paint.fit {
-        ThumbFit::Contain => (fit_rect(cell, size).round_to_pixels(cx.pixels_per_point()), full),
+        ThumbFit::Contain => {
+            let fitted = fit_rect(cell, size);
+            (if paint.exact_bounds { fitted } else { fitted.round_to_pixels(cx.pixels_per_point()) }, full)
+        }
         ThumbFit::Cover => (cell, cover_uv(cell, size)),
+        ThumbFit::Fill => (cell, full),
     };
     if let Some(paper) = paint.paper {
-        cx.painter.rect_filled(target, 0.0, paper.0);
+        // With paper_cell, paper under the whole cell: a contained picture (another aspect, or a
+        // stand-in from a differently-shaped layout) letterboxes inside the cell, and the
+        // letterbox stays on paper instead of showing the canvas beneath. Without it the paper
+        // stays under the fitted picture only, preserving whatever the caller painted inside
+        // the cell around the picture (a tile's frame strokes, say).
+        let paper_rect = if paint.paper_cell { cell } else { target };
+        cx.painter.rect_filled(paper_rect, 0.0, paper.0);
     } else if paint.checker {
         cx.checker_with(&paint.grid, target, egui::CornerRadius::ZERO);
     }
-    textures::paint(&cx.painter, texture.id, target, within(texture.uv(), fit), paint.tint.0, egui::CornerRadius::ZERO);
+    // The filled paper rect tessellates with rounding and feathering; the textured quad is hard.
+    // At the bottom (and by alignment at other edges) the paper can extend a device pixel past
+    // the quad, showing as a paper line along the picture's edge. Grow the quad and its UV by
+    // the same device pixel: the interior mapping is unchanged (texel for texel), and the added
+    // pixel samples clamped edge texels — transparent there stays transparent, so the paper
+    // still shows through it. Only an unpacked texture (its own, like page pictures) may grow
+    // its UV: a packed picture's UV stops at its atlas cell, and expanding past it would sample
+    // the gutter or a neighbour when the expansion exceeds the padding, so packed pictures keep
+    // the clamped UV and take the slight stretch instead.
+    let ppp = cx.pixels_per_point();
+    let (texture_rect, uv_rect) =
+        if paint.paper.is_some() && paint.paper_overscan && ppp.is_finite() && ppp > 0.0 && target.width() > 0.0 && target.height() > 0.0 {
+            let grow = 1.0 / ppp;
+            let unpacked = texture.origin == [0, 0] && texture.page.width == texture.size.width && texture.page.height == texture.size.height;
+            let uv_rect = if unpacked {
+                let uv_grow = vec2(fit.width() * grow / target.width(), fit.height() * grow / target.height());
+                Rect::from_min_max(fit.min - uv_grow, fit.max + uv_grow)
+            } else {
+                fit
+            };
+            (target.expand(grow), uv_rect)
+        } else {
+            (target, fit)
+        };
+    textures::paint(&cx.painter, texture.id, texture_rect, within(texture.uv(), uv_rect), paint.tint.0, egui::CornerRadius::ZERO);
 }
 
 /// The part `fit` (fractions of `outer`, 0 to 1) of the uv rect `outer`.

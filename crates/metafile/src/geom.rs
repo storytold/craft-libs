@@ -13,6 +13,16 @@ pub(crate) enum Op {
     Z,
 }
 
+/// Make an implicit cubic start explicit at its first control point.
+pub(crate) fn lead_cubic(ops: &mut Vec<Op>) {
+    if let Some((i, Op::C(first, ..))) = ops.iter().copied().enumerate().find(|(_, op)| *op != Op::Z) {
+        // Leading closes have no figure to close.
+        ops.drain(..i);
+        ops.reserve_exact(1);
+        ops.insert(0, Op::M(first));
+    }
+}
+
 /// Whether a path can enclose some area: one of its figures has points (curve control points
 /// included) that do not all lie on one line.
 pub(crate) fn encloses_area(ops: &[Op]) -> bool {
@@ -38,6 +48,17 @@ pub(crate) fn encloses_area(ops: &[Op]) -> bool {
         }
     }
     false
+}
+
+/// `op` moved by `d`.
+pub(crate) fn offset(op: Op, d: P) -> Op {
+    let by = |p: P| (p.0 + d.0, p.1 + d.1);
+    match op {
+        Op::M(p) => Op::M(by(p)),
+        Op::L(p) => Op::L(by(p)),
+        Op::C(a, b, c) => Op::C(by(a), by(b), by(c)),
+        Op::Z => Op::Z,
+    }
 }
 
 pub(crate) fn rect(l: f64, t: f64, r: f64, b: f64) -> Vec<Op> {

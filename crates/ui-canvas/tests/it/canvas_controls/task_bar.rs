@@ -8,14 +8,15 @@ use craft_behavior::overlay::{Align, Side};
 use craft_ui::bars::BarEdge;
 use craft_ui::buttons::Button;
 use craft_ui::canvas_controls::{TaskBar, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarPlace};
-use craft_ui::contract::{Bind, Show as _};
-use craft_ui::menu::PanelRow;
+use craft_ui::contract::{Bind, Entry, Show as _};
+use craft_ui::menu::{GroupItem, PanelRow};
 use craft_ui::runtime::commands::{CommandRef, EditCommands};
 use craft_ui::testing::canvas_story::{StoryDocument, on_canvas, on_canvas_view};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Vec2};
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 const SLACK: f32 = 1.5;
@@ -32,6 +33,9 @@ struct Scene {
     area: Rect,
     /// The bar's rect.
     rect: Rect,
+    /// How many times the host's leading action was selected.
+    leading_actions: usize,
+    leading_action_indices: Vec<usize>,
 }
 
 /// A scene with the frame at its start and no place.
@@ -42,6 +46,8 @@ fn scene() -> Rc<RefCell<Scene>> {
         bounds: Rect::NOTHING,
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
+        leading_actions: 0,
+        leading_action_indices: Vec::new(),
     }))
 }
 
@@ -92,6 +98,8 @@ fn fixture_inner(scene: &Rc<RefCell<Scene>>, fixed: bool, configure: impl for<'a
                 let _ = Button::new("Done").show(ui);
             });
             scene.rect = shown.output.rect;
+            scene.leading_actions += usize::from(shown.output.leading_action);
+            scene.leading_action_indices.extend(shown.output.leading_action_index);
             shown.output
         });
     });
@@ -173,6 +181,36 @@ fn inside_area(scene: &Scene) -> bool {
     scene.area.expand(SLACK).contains_rect(scene.rect)
 }
 
+#[trial]
+fn a_wrapped_task_bar_hides_when_the_canvas_is_too_short() {
+    let height = Rc::new(Cell::new(280.0));
+    let canvas_height = Rc::clone(&height);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = on_canvas(ui, |ui, mut area, _| {
+            area.set_width(160.0);
+            area.set_height(canvas_height.get());
+            TaskBar::at_edge("Test tools", Align::Start).show(ui, area, |ui, _| {
+                for label in ["Rotate", "Horizontal flip", "Show overlay", "Finish"] {
+                    let _ = Button::new(label).show(ui);
+                }
+            })
+        });
+    });
+    fixture.room(Vec2::new(1120.0, 720.0));
+    fixture.settle();
+    let first = fixture.by_label("Rotate").expect("the first action shows");
+    let last = fixture.by_label("Finish").expect("the last action shows");
+    assert!(last.rect.top() > first.rect.bottom(), "the actions wrap onto another row");
+
+    height.set((last.rect.bottom() - first.rect.top()) / 2.0);
+    fixture.settle();
+    assert!(fixture.by_label("Finish").is_none(), "the wrapped bar keeps the area below the canvas clear");
+
+    height.set(280.0);
+    fixture.settle();
+    assert!(fixture.by_label("Finish").is_some(), "the bar returns when its rows fit");
+}
+
 /// Opens the More menu and runs its row `row`.
 fn pick(fixture: &mut Fixture, row: &str) {
     let more = fixture.by_label("More options").expect("the bar has its More button");
@@ -201,6 +239,43 @@ fn a_selection_bar_hangs_above_its_anchor_flips_below_without_room_and_cannot_be
     let flipped = picked(&pick);
     assert!(flipped.rect.top() >= flipped.bounds.bottom() - SLACK, "below the anchor {:?} with no room above: {:?}", flipped.bounds, flipped.rect);
     assert!(flipped.area.expand(SLACK).contains_rect(flipped.rect), "inside the canvas {:?}: {:?}", flipped.area, flipped.rect);
+
+    *pick.borrow_mut() = picked(&new_pick(TaskBarDismiss::Close, false));
+    fixture.settle();
+    let back = picked(&pick);
+    assert!(back.rect.bottom() <= back.bounds.top() + SLACK, "above an anchor {:?} with room there: {:?}", back.bounds, back.rect);
+}
+
+/// A bar that stays open while its anchor changes takes its side by the new anchor: above one with no room below it, and
+/// under the next one that has the room, also when that one leaves room above it as well. A drag then leaves the bar
+/// where it was dropped.
+#[trial]
+fn an_open_bar_hangs_under_each_anchor_that_has_room_below() {
+    for fixed in [false, true] {
+        let scene = scene();
+        let mut fixture = fixture(&scene, fixed);
+        // A frame in the middle of the canvas, with room for the bar on both sides.
+        let middle = || frame(DocVec::new(0.0, 80.0));
+        for (anchor, below) in [(low_frame(), false), (middle(), true), (low_frame(), false), (middle(), true)] {
+            scene.borrow_mut().anchor = anchor;
+            fixture.settle();
+            let shown = seen(&scene);
+            assert!(shown.rect.is_positive(), "fixed {fixed}: the bar shows: {:?}", shown.rect);
+            let at = format!("fixed {fixed}: anchor {:?}, bar {:?}", shown.bounds, shown.rect);
+            assert_eq!(centred_under_anchor(&shown), below, "{at}");
+            assert_eq!(shown.rect.bottom() <= shown.bounds.top() + SLACK, !below, "{at}");
+            let above = shown.bounds.top() - shown.area.top();
+            assert!(above > 1.5 * shown.rect.height(), "{at}: precondition, the bar also has room above its anchor in {:?}", shown.area);
+        }
+        if fixed {
+            continue;
+        }
+        let before = seen(&scene);
+        let (grip, by) = (fixture.by_label("Move bar").expect("the grip is named"), Vec2::new(-60.0, 20.0));
+        fixture.drag(&grip, by).settle();
+        let dropped = seen(&scene);
+        assert!((dropped.rect.min - (before.rect.min + by)).length() < 2.0 * SLACK, "dropped at {:?} from {:?}", dropped.rect, before.rect);
+    }
 }
 
 #[trial]
@@ -299,7 +374,7 @@ fn the_task_bar_follows_its_anchor_until_moved_and_stays_inside_the_area() {
     assert!(inside_area(&far), "a place far outside comes back inside {:?}: {:?}", far.area, far.rect);
 }
 
-/// The More menu lists Hide, Pin and Reset, then the host's rows in the order given; a submenu opens.
+/// The More menu lists Hide, Reset and Pin, then the host's rows in the order given; a submenu opens.
 #[trial]
 fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     let scene = scene();
@@ -312,7 +387,7 @@ fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     fixture.settle();
     let more = fixture.by_label("More options").expect("the bar has its More button");
     fixture.click(&more).settle();
-    let tops: Vec<f32> = ["Hide bar", "Pin bar position", "Reset bar position", "Undo", "Arrange"]
+    let tops: Vec<f32> = ["Hide bar", "Reset bar position", "Pin bar position", "Undo", "Arrange"]
         .into_iter()
         .map(|label| fixture.by_label(label).unwrap_or_else(|| panic!("the More menu lists {label}")).rect.top())
         .collect();
@@ -321,6 +396,85 @@ fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     let arrange = fixture.by_label("Arrange").expect("the submenu row");
     fixture.click(&arrange).settle();
     assert!(fixture.by_label("Cut").is_some(), "the submenu opens");
+}
+
+/// Whether a bar refuses `row` as a row of its More menu, as a debug build does with a dock row.
+fn refuses(row: PanelRow) -> bool {
+    let anchor = frame(DocVec::ZERO);
+    let taken = catch_unwind(AssertUnwindSafe(|| {
+        let _ = TaskBar::fixed("Crop", &anchor).more_rows(vec![row]);
+    }));
+    match taken {
+        Ok(()) => false,
+        Err(panic) => {
+            let text = panic.downcast_ref::<&str>().copied().unwrap_or_default();
+            assert!(text.contains("no dock rows"), "another panic than the refusal: {text:?}");
+            true
+        }
+    }
+}
+
+/// A debug build refuses a dock row in the More menu however it is wrapped, and takes a command row in the same wraps.
+#[trial]
+fn the_more_menu_refuses_a_dock_row_in_any_wrap_and_takes_a_command_row() {
+    type Wrap = fn(PanelRow) -> PanelRow;
+    let wraps: [(&str, Wrap); 8] = [
+        ("bare", |row| row),
+        ("keyed", |row| PanelRow::keyed("part", row)),
+        ("tinted", |row| PanelRow::tinted(craft_theme::Rgba::rgb(190, 60, 60), row)),
+        ("hidden", PanelRow::hidden),
+        ("keyed, tinted and hidden", |row| PanelRow::keyed("part", PanelRow::tinted(craft_theme::Rgba::rgb(190, 60, 60), PanelRow::hidden(row)))),
+        ("keyed in a submenu", |row| PanelRow::Submenu("More".into(), vec![PanelRow::Separator, PanelRow::keyed("part", row)])),
+        ("in a keyed submenu", |row| PanelRow::keyed("part", PanelRow::Submenu("More".into(), vec![row]))),
+        ("in a hidden disabled submenu", |row| PanelRow::hidden(PanelRow::SubmenuEnabled("More".into(), false, vec![row]))),
+    ];
+    for (name, wrap) in wraps {
+        let dock_row = PanelRow::Item(Entry::new(GroupItem::AutoCollapse, "Auto-Collapse"));
+        assert_eq!(refuses(wrap(dock_row)), cfg!(debug_assertions), "a dock row, {name}");
+        assert!(!refuses(wrap(PanelRow::Command(CommandRef::from(EditCommands::Undo)))), "a command row, {name}");
+    }
+}
+
+#[trial]
+fn a_leading_more_action_precedes_the_bar_actions_and_reports_the_pick() {
+    let scene = scene();
+    let mut fixture = fixture_with(&scene, |bar| bar.leading_more_action("More Properties"));
+    fixture.settle();
+    let more = fixture.by_label("More options").expect("the bar has its More button");
+    fixture.click(&more).settle();
+
+    let rows = ["More Properties", "Hide bar", "Reset bar position", "Pin bar position"]
+        .map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("the More menu lists {name}")));
+    assert!(rows.windows(2).all(|pair| pair[0].rect.top() < pair[1].rect.top()));
+    assert_eq!(seen(&scene).leading_actions, 0);
+    fixture.click(&rows[0]).settle();
+    assert_eq!(seen(&scene).leading_actions, 1);
+    assert_eq!(seen(&scene).leading_action_indices, [0]);
+    assert!(fixture.by_label("More Properties").is_none(), "the menu has closed");
+}
+
+#[trial]
+fn leading_more_actions_report_the_selected_index_and_do_not_pick_on_escape() {
+    let scene = scene();
+    let mut fixture = fixture_with(&scene, |bar| bar.leading_more_actions(vec!["Apply Cutout".into(), "Preview Mask".into()]));
+    fixture.settle();
+
+    let more = fixture.by_label("More options").expect("the bar has its More button");
+    fixture.click(&more).settle();
+    let rows = ["Apply Cutout", "Preview Mask", "Hide bar", "Reset bar position", "Pin bar position"]
+        .map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("the More menu lists {name}")));
+    assert!(rows.windows(2).all(|pair| pair[0].rect.top() < pair[1].rect.top()));
+
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert!(fixture.by_label("Apply Cutout").is_none(), "Escape dismisses the menu");
+    assert!(seen(&scene).leading_action_indices.is_empty());
+    assert_eq!(seen(&scene).leading_actions, 0);
+
+    pick(&mut fixture, "Preview Mask");
+    assert!(fixture.by_label("Preview Mask").is_none(), "picking an action dismisses the menu");
+    pick(&mut fixture, "Apply Cutout");
+    assert_eq!(seen(&scene).leading_action_indices, [1, 0]);
+    assert_eq!(seen(&scene).leading_actions, 2);
 }
 
 /// Beside the anchor near the canvas's right edge the bar flips to the anchor's other side, and a moved bar whose
@@ -380,6 +534,8 @@ fn a_fixed_task_bar_ignores_a_drag_shows_no_more_menu_and_opens_above_with_no_ro
         bounds: Rect::NOTHING,
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
+        leading_actions: 0,
+        leading_action_indices: Vec::new(),
     }));
     let mut fixture = fixture(&scene, true);
     fixture.settle();
@@ -442,6 +598,8 @@ fn a_bar_whose_anchor_fills_the_area_keeps_its_members_at_the_bottom_edge() {
             bounds: Rect::NOTHING,
             area: Rect::NOTHING,
             rect: Rect::NOTHING,
+            leading_actions: 0,
+            leading_action_indices: Vec::new(),
         }));
         let mut fixture = fixture(&scene, fixed);
         fixture.settle();
@@ -496,6 +654,8 @@ fn a_dragged_task_bar_stands_under_the_pointer_in_each_frame_and_writes_its_plac
         bounds: Rect::NOTHING,
         area: Rect::NOTHING,
         rect: Rect::NOTHING,
+        leading_actions: 0,
+        leading_action_indices: Vec::new(),
     }));
     let mut fixture = fixture(&scene, false);
     fixture.settle();

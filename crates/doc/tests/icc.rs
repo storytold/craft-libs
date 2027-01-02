@@ -4,7 +4,7 @@
 use super::common;
 
 use common::{store, zip};
-use craft_doc::{Error, Limits, pcraft_icc_profile};
+use craft_doc::{Error, Limits, pcraft_icc_profile, pcraft_icc_profile_with_cancel};
 
 /// Blob identity is over the decoded payload, not its compressed representation.
 fn hash(bytes: &[u8]) -> String {
@@ -30,6 +30,31 @@ fn named_manifest(hash: &str) -> String {
 fn bundle(payload: &[u8]) -> Vec<u8> {
     let name = craft_pcraft_format::blob_path(&hash(payload)).unwrap();
     zip(&[store("manifest.json", named_manifest(&hash(payload)).as_bytes()), store(&name, &frame(payload))])
+}
+
+#[test]
+fn profile_read_can_cancel_during_payload_processing() {
+    use std::cell::Cell;
+
+    let limits = Limits::default();
+    let small = bundle(b"opaque profile");
+    let payload = vec![42; 256 * 1024];
+    let large = bundle(&payload);
+    let polls = Cell::new(0);
+    let small_result = pcraft_icc_profile_with_cancel(&small, &limits, &|| {
+        polls.set(polls.get() + 1);
+        false
+    });
+    assert_eq!(small_result, Ok(Some(b"opaque profile".to_vec())));
+
+    let stop_after = polls.get() + 4;
+    polls.set(0);
+    let canceled = pcraft_icc_profile_with_cancel(&large, &limits, &|| {
+        polls.set(polls.get() + 1);
+        polls.get() >= stop_after
+    });
+    assert_eq!(canceled, Err(Error::Cancelled));
+    assert_eq!(pcraft_icc_profile_with_cancel(&large, &limits, &|| false), Ok(Some(payload)));
 }
 
 #[test]

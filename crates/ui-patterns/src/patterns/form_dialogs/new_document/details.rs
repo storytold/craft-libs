@@ -126,6 +126,9 @@ pub(super) fn show<S: DocumentSettings>(
             if read.tabs == DocumentTabs::RecentPresetsSaved {
                 let title = words.save_preset_title.clone();
                 let save = IconButton::new(IconId::new("save")).label(title.clone()).tooltip(title).id_salt("save-preset").show(ui);
+                if session.focus_save_icon {
+                    session.focus_save_icon = !focus::request(ui.ctx(), FocusTarget::Id(save.response.id));
+                }
                 if clicked(&save) {
                     session.naming = Some(proposed_name(read));
                     session.name_tried = false;
@@ -441,9 +444,9 @@ fn pixel_aspect_label<'w>(words: &'w NewDocumentWords, id: &str) -> &'w Label {
     }
 }
 
-/// The Save Document Preset pane in place of the details: its header, the name (the proposed one selected, so typing
-/// replaces it) and Save Preset and Cancel. Enter in the name saves the preset and never creates the document; Cancel
-/// goes back to the details.
+/// Shows the Save Document Preset pane in place of the details and selects the proposed name. Enter in the name
+/// field saves the preset and never creates the document. Activating Cancel or pressing Escape on a pane control
+/// returns to the details and focuses the save icon.
 fn save_pane<S: DocumentSettings>(ui: &mut Ui, session: &mut Session<S>, read: &Read<'_, S>, right: &mut Right) {
     let words = read.words;
     let cancel = Env::of(ui).words::<CommonWords>().cancel.clone();
@@ -452,37 +455,47 @@ fn save_pane<S: DocumentSettings>(ui: &mut Ui, session: &mut Session<S>, read: &
     let refusals = RefusalWords { taken: &read.library_words.name_taken, invalid: &read.library_words.name_invalid, full: &read.words.too_many };
     let inputs = (read.library.names(), tried, refusals);
     Text::new(words.save_preset_title.clone()).role(TypeRole::Label).shade(Shade::Muted).show(ui);
-    Field::new(words.preset_name.clone()).id_salt("preset-name").show(ui, |ui, _| {
-        let shown = TextField::new(
-            words.preset_name.clone(),
-            Bind::given(name.clone()).check_with(&inputs, |(names, tried, refusals), typed| match refusal(names, typed) {
-                Some(refused) if *tried => Validity::Error(Message::new(refusals.message(&refused))),
-                _ => Validity::Ok,
-            }),
-        )
-        .limit(MAX_NAME)
-        .select_on_focus()
-        .submits()
-        .show(ui);
-        if let Some(typed) = shown.value().cloned() {
-            session.naming = Some(typed);
-            session.name_tried = false;
-        }
-        if shown.submitted {
-            right.save = true;
-        }
-        if session.focus_preset_name {
-            focus::request(ui.ctx(), FocusTarget::Id(shown.response.id));
-        }
-    });
+    let name_stop = Field::new(words.preset_name.clone())
+        .id_salt("preset-name")
+        .show(ui, |ui, _| {
+            let shown = TextField::new(
+                words.preset_name.clone(),
+                Bind::given(name.clone()).check_with(&inputs, |(names, tried, refusals), typed| match refusal(names, typed) {
+                    Some(refused) if *tried => Validity::Error(Message::new(refusals.message(&refused))),
+                    _ => Validity::Ok,
+                }),
+            )
+            .limit(MAX_NAME)
+            .select_on_focus()
+            .submits()
+            .show(ui);
+            if let Some(typed) = shown.value().cloned() {
+                session.naming = Some(typed);
+                session.name_tried = false;
+            }
+            if shown.submitted {
+                right.save = true;
+            }
+            if session.focus_preset_name {
+                focus::request(ui.ctx(), FocusTarget::Id(shown.response.id));
+            }
+            (shown.response.id, shown.escaped)
+        })
+        .inner;
     session.focus_preset_name = false;
-    Row::new().show(ui, |ui, _| {
-        if clicked(&Button::new(words.save_preset.clone()).id_salt("save").show(ui)) {
+    Row::new().show(ui, |ui, cx| {
+        let save = Button::new(words.save_preset.clone()).id_salt("save").show(ui);
+        if clicked(&save) {
             right.save = true;
         }
-        if clicked(&Button::new(cancel.clone()).id_salt("cancel-save").show(ui)) {
+        let cancel = Button::new(cancel.clone()).id_salt("cancel-save").show(ui);
+        let pane_owns_escape = name_stop.is_some_and(|(id, escaped)| escaped || focus::is_focused(ui.ctx(), id))
+            || focus::is_focused(ui.ctx(), save.response.id)
+            || focus::is_focused(ui.ctx(), cancel.response.id);
+        if (pane_owns_escape && cx.take_cancel()) || clicked(&cancel) {
             session.naming = None;
             session.name_tried = false;
+            session.focus_save_icon = true;
         }
     });
 }

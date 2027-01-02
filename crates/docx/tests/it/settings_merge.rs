@@ -175,6 +175,46 @@ fn settings_written_by_wordcraft_keep_no_original() {
     assert_eq!(text(&save(&back), "word/settings.xml"), text(&save(&doc), "word/settings.xml"));
 }
 
+#[test]
+fn a_merge_that_wouldnt_be_xml_gives_way_to_the_settings_the_model_writes() {
+    // The merge copies the settings the model doesn't hold byte for byte. One with an end tag
+    // that doesn't match its start (which the reader reads past) would make the saved part
+    // something that isn't XML.
+    let damaged = format!(r#"<w:settings xmlns:w="{W}"><w:zoom w:percent="120"/><w:proofState w:spelling="clean"></w:proofStat></w:settings>"#);
+    let files = save(&craft_docx::read(&with_settings(&damaged)).unwrap());
+    let saved =
+        craft_xml::Options::default().strict().parse(&files["word/settings.xml"]).unwrap_or_else(|e| panic!("the saved settings aren't XML: {e}"));
+    assert_eq!(saved.child("w:zoom").and_then(|z| z.attr("w:percent")), Some("120"), "the model's own settings are still saved");
+}
+
+#[test]
+fn settings_with_bytes_that_arent_utf8_give_way_to_the_settings_the_model_writes() {
+    // The reader keeps these settings for the merge (they hold a mail merge) whatever their bytes,
+    // and the merge copies the file's root start tag, with what stands before it, and the
+    // settings the model doesn't hold. Bytes that aren't UTF-8 in any of them mustn't be saved.
+    let docvar = r#"<w:docVar w:name="ClauseSet" w:val="B"/>"#;
+    let damaged = |from: &str, to: &[u8]| {
+        let (at, settings) = (pos(SETTINGS, from), SETTINGS.as_bytes());
+        [&settings[..at], to, &settings[at + from.len()..]].concat()
+    };
+    for (name, kept) in [
+        ("0xFF in a document variable's value", damaged(docvar, b"<w:docVar w:name=\"ClauseSet\" w:val=\"B\xFF\"/>")),
+        ("a truncated sequence in a document variable's value", damaged(docvar, b"<w:docVar w:name=\"ClauseSet\" w:val=\"B\xC3\"/>")),
+        ("0xFF in the XML declaration", damaged(r#"standalone="yes""#, b"standalone=\"yes\xFF\"")),
+    ] {
+        let mut files = unzip(&with_settings(SETTINGS));
+        files.insert("word/settings.xml".to_string(), kept);
+        let entries: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let doc = craft_docx::read(&zip(&entries)).unwrap();
+        assert!(doc.passthrough.contains_key("wordcraft:settings.orig"), "{name}: the reader keeps the file's settings for the merge");
+        let files = save(&doc);
+        let saved = &files["word/settings.xml"];
+        assert!(std::str::from_utf8(saved).is_ok(), "{name}: the saved settings aren't UTF-8");
+        let settings = craft_xml::Options::default().strict().parse(saved).unwrap_or_else(|e| panic!("{name}: the saved settings aren't XML: {e}"));
+        assert_eq!(settings.child("w:zoom").and_then(|z| z.attr("w:percent")), Some("120"), "{name}: the model's own settings are still saved");
+    }
+}
+
 /// Gap #5: `w:doNotTrackMoves` (ECMA-376 §17.15.1.29) turns Track moves off; it is read, written
 /// back right after `w:trackRevisions` (in a merged part and a generated one), and left out
 /// while moves are tracked.
@@ -236,6 +276,26 @@ fn cleared_compatibility_mode_removes_it_from_merged_settings() {
     let reopened2 = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
     assert_eq!(reopened2.settings.compat_mode, None);
     assert!(reopened2.settings.do_not_expand_shift_return);
+}
+
+/// `w:adjustLineHeightInTable` follows the model through a merged save: turned on, it is written
+/// once and in CT_Compat order; turned off, an original copy is not kept.
+#[test]
+fn table_line_grid_switch_follows_the_model_in_merged_settings() {
+    let mut doc = craft_docx::read(&with_settings(SETTINGS)).unwrap();
+    assert!(!doc.settings.adjust_line_height_in_table);
+    doc.settings.adjust_line_height_in_table = true;
+    let s = text(&save(&doc), "word/settings.xml");
+    assert_eq!(s.matches("adjustLineHeightInTable").count(), 1, "{s}");
+    assert!(pos(&s, "<w:adjustLineHeightInTable/>") < pos(&s, "compatibilityMode"), "{s}");
+    assert!(s.contains("enableOpenTypeFeatures"), "{s}");
+
+    let mut reopened = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+    assert!(reopened.settings.adjust_line_height_in_table);
+    reopened.settings.adjust_line_height_in_table = false;
+    let s = text(&save(&reopened), "word/settings.xml");
+    assert!(!s.contains("adjustLineHeightInTable"), "{s}");
+    assert!(!craft_docx::read(&craft_docx::write(&reopened).unwrap()).unwrap().settings.adjust_line_height_in_table);
 }
 
 /// Hide spelling errors and Hide grammar errors in this document only (`w:hideSpellingErrors`,

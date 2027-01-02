@@ -286,8 +286,8 @@ impl<S: ByteSource> Demuxer<S> {
                 self.pos = he;
                 match h.id {
                     TIMESTAMP => {
-                        let v = cluster_timestamp(ebml::uint(io.peek(h.data_start(), (he - h.data_start()) as usize)?));
-                        self.cluster = Some(InCluster { ts: v, end: c.end });
+                        let ts = ebml::uint(io.peek_int(h.data_start(), he)?).map_or(c.ts, cluster_timestamp);
+                        self.cluster = Some(InCluster { ts, end: c.end });
                     }
                     SIMPLE_BLOCK | BLOCK_GROUP => {
                         if let Some(b) = parse_block_elem(&mut io, &h, he, c.ts, lookup)? {

@@ -2,12 +2,13 @@
 
 use super::{CellMarks, Swatch, SwatchFill, SwatchImage, SwatchShape};
 use crate::choice::RadioGroup;
-use crate::contract::{Gap, Props as _, Show as _, ShowContainer as _};
-use crate::layout_components::{Row, Stack};
+use crate::contract::{Gap, Props as _, Show as _, ShowContainer as _, Sizing};
+use crate::layout_components::{Grid, Row, Stack};
 use crate::primitives::FacePaint;
+use crate::style::DataChannel;
 use crate::testing::pictures::sample_picture;
 use crate::testing::{Drive, StoryData, StoryOutput, show_as_only_item, story};
-use craft_behavior::Mixed;
+use craft_behavior::{ColumnWidth, Mixed};
 use craft_theme::Srgba;
 use egui::Ui;
 
@@ -126,6 +127,23 @@ fn swatch_face(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Swatch::new("Face", BLUE).face(face).show(ui).into()
 }
 
+/// Three captioned wells of equal width in a `RadioGroup`: each caption centred in capitals, inked black or white by
+/// its well's colour, and the radio's name starting with it.
+#[story(Swatch<u8>, covers = [], drive = Drive::Never)]
+fn swatch_caption_face(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    const THIRDS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+    let styles = [("Light", PALETTE[3]), ("Middle", PALETTE[11]), ("Deep", BLUE)];
+    RadioGroup::new("Desk style", data.bind("style", 0u8))
+        .show(ui, |ui, _| {
+            Grid::new(&THIRDS).fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                for (n, (name, color)) in (0u8..).zip(styles) {
+                    Swatch::new(format!("{name} desk"), color).caption(name).sizing(Sizing::FillWidth).member(n).show(ui);
+                }
+            });
+        })
+        .into()
+}
+
 /// The colour as a ring, opaque, translucent, selected and mixed.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_stroke(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
@@ -138,7 +156,7 @@ fn swatch_stroke(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     StoryOutput::default()
 }
 
-/// One cell for each mark: edge, locked, web safe, transparent and source colour.
+/// One cell for each mark: edge, locked, web safe, transparent, source colour and inverted.
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_marks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let marks = [
@@ -147,6 +165,7 @@ fn swatch_marks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         ("Web safe", CellMarks::default().web_safe(true)),
         ("Transparent", CellMarks::default().transparent(true)),
         ("Source", CellMarks::default().source(PALETTE[0])),
+        ("Inverted", CellMarks::default().inverted(true)),
     ];
     Row::new().gap(Gap::Tight).show(ui, |ui, _| {
         for (name, marks) in marks {
@@ -154,6 +173,24 @@ fn swatch_marks(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
                 show_as_only_item(ui, Swatch::new(name, BLUE).cell().marks(marks));
             });
         }
+    });
+    StoryOutput::default()
+}
+
+/// The channel wells of an export: an RGB well, a split well, a red, a green and a blue well, a gray well and an
+/// inverted gray well, each captioned and with its channel's bar along the bottom.
+#[story(Swatch<u8>, covers = [], drive = Drive::Never, title = "Channel swatches")]
+fn swatch_channels(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let gray = Srgba::rgb(0.5, 0.5, 0.5);
+    Row::new().show(ui, |ui, _| {
+        Swatch::new("Base color", PALETTE[1]).caption("RGB").show(ui);
+        Swatch::with_fill("Roughness and metal", SwatchFill::Split(PALETTE[0], PALETTE[7])).caption("R/G").show(ui);
+        let channels = [("Red", "R", DataChannel::Red), ("Green", "G", DataChannel::Green), ("Blue", "B", DataChannel::Blue)];
+        for (name, caption, channel) in channels {
+            Swatch::new(name, gray).caption(caption).bar(channel).show(ui);
+        }
+        Swatch::new("Gray", gray).caption("L").bar(DataChannel::Luma).show(ui);
+        Swatch::new("Inverted gray", gray).caption("L").bar(DataChannel::Luma).marks(CellMarks::default().inverted(true)).show(ui);
     });
     StoryOutput::default()
 }
@@ -214,6 +251,13 @@ fn swatch_image(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(Swatch<u8>, covers = [], drive = Drive::Never)]
 fn swatch_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Swatch::with_fill("Empty", SwatchFill::Empty).show(ui).into()
+}
+
+/// A neutral well: the plain raised surface, a constant channel's swatch, which reads as no picture rather than as
+/// transparent.
+#[story(Swatch<u8>, covers = [], drive = Drive::Never)]
+fn swatch_neutral(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Swatch::with_fill("Constant", SwatchFill::Neutral).show(ui).into()
 }
 
 /// A row of toggle chips, one off: a click, Space or Enter turns a chip on or off, and the off chip shows its colour

@@ -34,7 +34,8 @@ const CLOUD_BUMP: f32 = 8.0;
 const SCALLOP_STEPS: u32 = 8;
 
 fn scalloped(corners: &[Pos2], bump: f32) -> Vec<Pos2> {
-    let area: f32 = corners.iter().zip(corners.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+    let corner = |i: usize| corners[i % corners.len()] - corners[0];
+    let area: f32 = (0..corners.len()).map(|i| corner(i).x * corner(i + 1).y - corner(i + 1).x * corner(i).y).sum();
     let outward = if area >= 0.0 { -1.0 } else { 1.0 };
     let mut out = Vec::new();
     for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
@@ -187,11 +188,17 @@ fn ring(rect: egui::Rect) -> PaintShape {
 #[non_exhaustive]
 pub struct AnnotationOverlayStyle {
     #[style(metrics)]
+    #[style(closed = "the annotations are painted at their places on the canvas, whatever the style says")]
     metrics: Metrics,
-    handle: HandleLook,
-    line: StyleColor,
-    text_size: f32,
-    /// The side of a note, attachment or caret icon on screen, whatever the zoom.
+    /// The handles of the last selected annotation: the shared canvas handle look. The tool takes a press near a
+    /// handle's middle whatever its `side`.
+    pub handle: HandleLook,
+    /// The frame around each selected annotation: `overlay.line`.
+    pub line: StyleColor,
+    /// The size of the text in text boxes and callouts, in document points at any zoom: the body type's size.
+    pub text_size: f32,
+    /// The side of a note, attachment or caret icon and of a comment marker on screen, whatever the zoom.
+    #[style(closed = "the tool finds the icon under a press by the same token; a `TokenAdjust` changes both")]
     icon_side: f32,
 }
 
@@ -286,9 +293,7 @@ impl Component for AnnotationOverlay<'_> {
         if scale > 0.0 {
             let icon_side = f64::from(cx.style.icon_side) / scale;
             let room = cx.response.rect;
-            let page = space
-                .document()
-                .map_or_else(|| Rect::from_points(view.to_doc(room.min), view.to_doc(room.max)), |size| Rect::from_origin_size(Point::ZERO, size));
+            let page = space.document_bounds().unwrap_or_else(|| Rect::from_points(view.to_doc(room.min), view.to_doc(room.max)));
             for a in &shown {
                 if let Some(marker) = marker_rect(a, page, icon_side) {
                     paint_marker(&draw, a, screen_rect(marker, &to_screen), &to_screen);

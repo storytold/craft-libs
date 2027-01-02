@@ -22,8 +22,6 @@ pub struct Query {
 pub struct Search {
     folder: Folder,
     families: Vec<String>,
-    /// Per language: its name, autonym and id, folded.
-    languages: Vec<String>,
     /// Language positions sorted by name.
     languages_by_name: Vec<usize>,
     /// Script positions sorted by name.
@@ -35,13 +33,11 @@ impl Search {
     pub fn new(index: &Index) -> Search {
         let folder = Folder::new("en");
         let families = index.families().iter().map(|f| folder.key(&f.family)).collect();
-        let languages =
-            index.languages().iter().map(|l| folder.key(&format!("{}\n{}\n{}", l.name, l.autonym.as_deref().unwrap_or(""), l.id))).collect();
         let mut languages_by_name: Vec<usize> = (0..index.languages().len()).collect();
         languages_by_name.sort_by_cached_key(|&i| index.languages().get(i).map(|l| folder.key(&l.name)));
         let mut scripts_by_name: Vec<usize> = (0..index.scripts().len()).collect();
         scripts_by_name.sort_by_cached_key(|&i| index.scripts().get(i).map(|s| folder.key(&s.name)));
-        Search { folder, families, languages, languages_by_name, scripts_by_name }
+        Search { folder, families, languages_by_name, scripts_by_name }
     }
 
     /// The families `query` selects, as positions in [`Index::families`], in index order.
@@ -61,10 +57,9 @@ impl Search {
             .collect()
     }
 
-    /// Languages whose English name, autonym or id contains `text`, sorted by English name.
-    pub fn languages(&self, text: &str) -> Vec<usize> {
-        let text = self.folder.key(text.trim());
-        self.languages_by_name.iter().copied().filter(|&i| self.languages.get(i).is_some_and(|key| key.contains(&text))).collect()
+    /// Every language, sorted by English name.
+    pub fn languages(&self) -> &[usize] {
+        &self.languages_by_name
     }
 
     /// Every script, sorted by English name.

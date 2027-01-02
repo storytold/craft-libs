@@ -23,7 +23,7 @@ use crate::layout_components::{Grid, Stack};
 
 use crate::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary, PresetWords as LibraryWords};
 
-use crate::runtime::env::{Env, Label, Units};
+use crate::runtime::env::{Env, Label, UnitKind, Units};
 use crate::runtime::overlay::CloseReason;
 use crate::style::SurfaceKind;
 use craft_behavior::{ColumnWidth, PixelSize};
@@ -215,6 +215,8 @@ struct Session<S: DocumentSettings> {
     name_tried: bool,
     focus_name: bool,
     focus_preset_name: bool,
+    /// The save icon takes focus when the details show it again after Escape or Cancel left the Save Document Preset pane.
+    focus_save_icon: bool,
     /// What the settings type's details rows keep.
     memory: S::Memory,
 }
@@ -229,6 +231,7 @@ impl<S: DocumentSettings> Default for Session<S> {
             name_tried: false,
             focus_name: true,
             focus_preset_name: false,
+            focus_save_icon: false,
             memory: S::Memory::default(),
         }
     }
@@ -518,9 +521,9 @@ pub enum DocumentTabs {
 ///   [`grey_create_on_empty_saved`](NewDocumentDialog::grey_create_on_empty_saved) disables Create. With
 ///   [`DocumentTabs::Presets`] only the categories show, the first one open, and there is no Save Document Preset.
 /// - Pictures: a card that names a picture (`DocumentCard::picture`) shows it square from the store given to
-///   [`thumbnails`](NewDocumentDialog::thumbnails).
-/// - Cards: a click or an arrow fills the details; Enter on a card or a double click creates. A built-in card turns with
-///   the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
+///   [`thumbnails`](NewDocumentDialog::thumbnails), or as the app paints it ([`pictures`](NewDocumentDialog::pictures)).
+/// - Cards: a click or an arrow fills the details; Enter on a card or a double click creates. A right-click or a middle
+///   click on a card changes neither the details nor the picked card. A built-in card turns with the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
 ///   Artboards on; a card of another category turns it off again only when such a card turned it on.
 /// - Details: Name with the Save Document Preset icon, Width and Height with their units, Orientation, Artboards,
 ///   Resolution, Color Mode, Depth, Background Contents, then an Advanced Options disclosure (open by default)
@@ -530,9 +533,11 @@ pub enum DocumentTabs {
 /// - Save Document Preset: the icon opens a pane in place of the details with the first free `Saved N` selected;
 ///   Save Preset or Enter saves the preset and does not create the document, Cancel goes back. The name is checked by
 ///   the preset library (not blank, different from the saved names ignoring case), and at most 256 presets are kept.
-/// - Keys: Tab walks the fields, Enter is Create unless a field owns it, Escape closes. Holding Alt turns Close into
-///   Reset, which restores the settings from when the dialog opened and keeps it open. Ctrl+Z inside the dialog steps
-///   the dialog's own settings.
+/// - Keys: Tab moves through the controls. Enter activates Create unless the focused control handles it. The focused
+///   control can handle Escape first, as when an input method cancels its composition. Otherwise, Escape returns to
+///   the details and focuses the save icon from the preset name, Save Preset, or Cancel, and closes the dialog
+///   elsewhere. Holding Alt turns Close into Reset, which restores the opening settings and keeps the dialog open.
+///   Ctrl+Z steps through the dialog's settings history.
 /// - Settings: the dialog opens on the value in the bind (the app seeds it from the last created settings) and writes
 ///   its edits back. Create answers with `result`, the same settings under the name trimmed.
 /// - Custom under Background Contents, or the colour button, asks the app for a colour: the output's `requests` carries
@@ -598,19 +603,31 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     /// What the dialog is set up with besides the cards.
     #[prop]
     setup: S::Setup,
-    /// The resolution print presets open at, in pixels per inch, over the setup's.
+    /// The resolution print presets open at, in pixels per inch, over the setup's. A preset marked with
+    /// `DocumentPreset::listed_resolution` keeps its own resolution.
     #[prop(quantity = "resolution in pixels per inch")]
     print_resolution: Option<f64>,
-    /// The resolution screen presets open at, in pixels per inch, over the setup's.
+    /// The resolution screen presets open at, in pixels per inch, over the setup's. A preset marked with
+    /// `DocumentPreset::listed_resolution` keeps its own resolution.
     #[prop(quantity = "resolution in pixels per inch")]
     screen_resolution: Option<f64>,
+    /// The unit print presets show their resolution in, over the setup's: pixels per inch or per centimetre. The
+    /// resolution itself stays in pixels per inch.
+    #[prop]
+    print_resolution_unit: Option<UnitKind>,
+    /// The unit screen presets show their resolution in, over the setup's, as `print_resolution_unit`.
+    #[prop]
+    screen_resolution_unit: Option<UnitKind>,
     /// Which tabs the dialog shows.
     #[prop]
     tabs: DocumentTabs,
     /// The dialog's title, in place of the word `newDocument.title`.
     #[prop(into)]
     title: Option<Label>,
-    /// Paints a card's picture from the borrowed thumbnail store; see [`NewDocumentDialog::thumbnails`].
+    /// Paints the picture of each card that has one (`DocumentCard::picture`), given the picture's name: for pictures
+    /// the app draws itself rather than loads ([`thumbnails`](NewDocumentDialog::thumbnails) loads them). A card without
+    /// a picture keeps its `PresetCardLook`.
+    #[prop(boxed = "Fn(&str, &ContentPainterCx<'_>, Rect) + 'a")]
     pictures: Option<Box<PicturePainter<'a>>>,
     reset_saved_card: bool,
 }
@@ -636,6 +653,8 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             setup: S::Setup::default(),
             print_resolution: None,
             screen_resolution: None,
+            print_resolution_unit: None,
+            screen_resolution_unit: None,
             tabs: DocumentTabs::default(),
             title: None,
             pictures: None,
@@ -646,12 +665,11 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
     /// Paints the picture of each card that has one (`DocumentCard::picture`) from `thumbnails`, which loads it from
     /// `source` under the key `key` maps the picture's name to. A card without a picture, or a dialog without
     /// thumbnails, keeps its `PresetCardLook`.
-    pub fn thumbnails<K: TextureKey>(mut self, thumbnails: &'a Thumbnails<K>, source: &'a dyn ThumbSource<K>, key: impl Fn(&str) -> K + 'a) -> Self {
-        self.pictures = Some(Box::new(move |picture: &str, cx: &ContentPainterCx<'_>, rect: Rect| {
+    pub fn thumbnails<K: TextureKey>(self, thumbnails: &'a Thumbnails<K>, source: &'a dyn ThumbSource<K>, key: impl Fn(&str) -> K + 'a) -> Self {
+        self.pictures(move |picture: &str, cx: &ContentPainterCx<'_>, rect: Rect| {
             // The card's tile has its own surface, so a picture the store does not paint needs no stand-in here.
             let _ = thumbnails.paint_cell(cx, rect, source, &key(picture), None);
-        }));
-        self
+        })
     }
 }
 
@@ -732,12 +750,15 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             mut setup,
             print_resolution,
             screen_resolution,
+            print_resolution_unit,
+            screen_resolution_unit,
             tabs,
             title,
             pictures,
             reset_saved_card,
         } = self;
         S::set_resolutions(&mut setup, print_resolution, screen_resolution);
+        S::set_resolution_units(&mut setup, print_resolution_unit, screen_resolution_unit);
         let recent_is_bound = recent_bound.is_some();
         let recent: Vec<S> = match recent_bound.as_mut() {
             Some(bind) => read_bind(bind).unwrap_or_default(),
@@ -883,6 +904,14 @@ pub struct HostedNewDocument<S: DocumentSettings = DocumentOptions> {
 }
 
 impl<S: DocumentSettings> HostedNewDocument<S> {
+    /// Supplies the host's initial details memory before the dialog is opened or receives automation.
+    /// Callers that omit this keep [`Default::default`].
+    #[must_use]
+    pub fn memory(mut self, memory: S::Memory) -> Self {
+        self.memory = memory;
+        self
+    }
+
     /// Names the tab the dialog opens on.
     #[must_use]
     pub fn tab(mut self, key: impl Into<String>) -> Self {
@@ -964,6 +993,7 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
         let built = (self.build)(&mut self.options);
         let mut setup = self.setup.clone().unwrap_or(built.setup);
         S::set_resolutions(&mut setup, built.print_resolution, built.screen_resolution);
+        S::set_resolution_units(&mut setup, built.print_resolution_unit, built.screen_resolution_unit);
         setup
     }
 
@@ -1096,6 +1126,20 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
         }
     }
 
+    /// Sets the fields in turn, each over the settings the ones before it left. A refusal puts back the settings, the
+    /// shown tab and what the dialog remembers beside the settings (the resolution of a custom size) as they were before
+    /// the first.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.options.clone(), self.tab.clone(), self.memory.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.options, self.tab, self.memory) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
@@ -1147,6 +1191,10 @@ impl<S: DocumentSettings> StackDialog for HostedNewDocument<S> {
 
     fn cancelled(&mut self, _: &egui::Context) {
         self.requests.cancel();
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
     }
 
     fn held_state(&self) -> Option<HeldOk> {

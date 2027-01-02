@@ -16,19 +16,17 @@ const MAX_DIR_ENTRIES: usize = 16_384;
 
 /// The folders the fontconfig configuration for `env` names, in the order it names them.
 ///
-/// The main file is `FONTCONFIG_FILE`, else the first of `/etc/fonts/fonts.conf` and
-/// `/usr/local/etc/fonts/fonts.conf` (FreeBSD) that exists. The user's own configuration
+/// The main file is chosen as fontconfig does. An absolute `FONTCONFIG_FILE` is used as it is. Else
+/// the name (`FONTCONFIG_FILE` if it is relative, `fonts.conf` if unset) is looked up in the
+/// `FONTCONFIG_PATH` folders in order, then in `/etc/fonts` and `/usr/local/etc/fonts` (FreeBSD),
+/// and the first readable file wins. The user's own configuration
 /// (`$XDG_CONFIG_HOME/fontconfig/fonts.conf` and `conf.d`) is read too, in case the main file
 /// doesn't include it. In a Flatpak sandbox ([`FontEnv::flatpak`]) the host's folders are added:
 /// those `/run/host/font-dirs.xml` maps, and those of the host's own configuration when the
 /// sandbox can see it (`/run/host/etc/fonts/fonts.conf`), under `/run/host`.
 pub fn fontconfig_dirs(env: &FontEnv) -> Vec<PathBuf> {
     let mut reader = Reader { env, out: Vec::new(), seen: HashSet::new(), dirs: HashSet::new(), entries_left: MAX_DIR_ENTRIES, host: None };
-    let root = match &env.fontconfig_file {
-        Some(f) => Some(f.clone()),
-        None => ["/etc/fonts/fonts.conf", "/usr/local/etc/fonts/fonts.conf"].map(|p| env.rooted(p)).into_iter().find(|p| p.is_file()),
-    };
-    if let Some(root) = root {
+    if let Some(root) = fontconfig_root(env) {
         reader.file(&root, 0);
     }
     if let Some(c) = env.config_home() {
@@ -41,6 +39,38 @@ pub fn fontconfig_dirs(env: &FontEnv) -> Vec<PathBuf> {
         reader.file(&env.rooted("/run/host/etc/fonts/fonts.conf"), 0);
     }
     reader.out
+}
+
+/// The main configuration file: an absolute `FONTCONFIG_FILE` bypasses the search (even if it is
+/// missing, no other file is picked); otherwise the first readable `<folder>/<name>` over the
+/// `FONTCONFIG_PATH` folders and the standard folders.
+fn fontconfig_root(env: &FontEnv) -> Option<PathBuf> {
+    if let Some(file) = &env.fontconfig_file
+        && file.is_absolute()
+    {
+        return Some(file.clone());
+    }
+    let file = env.fontconfig_file.as_deref().unwrap_or_else(|| Path::new("fonts.conf"));
+    let mut dirs = Vec::new();
+    if let Some(path) = &env.fontconfig_path {
+        let mut paths = std::env::split_paths(path).peekable();
+        while let Some(mut dir) = paths.next() {
+            // Fontconfig ignores a final empty item; an interior empty item names `/`.
+            if dir.as_os_str().is_empty() {
+                if paths.peek().is_none() {
+                    continue;
+                }
+                dir = PathBuf::from("/");
+            }
+            dirs.push(dir);
+        }
+    }
+    dirs.extend(["/etc/fonts", "/usr/local/etc/fonts"].map(|d| env.rooted(d)));
+    dirs.into_iter().map(|dir| dir.join(file)).find(|p| readable_config(p))
+}
+
+fn readable_config(path: &Path) -> bool {
+    path.is_file() && std::fs::File::open(path).is_ok()
 }
 
 struct Reader<'a> {

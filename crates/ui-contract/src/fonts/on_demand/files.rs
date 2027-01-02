@@ -295,7 +295,7 @@ fn file_names(script: &str) -> &'static [&'static str] {
         "Hebr" => &["notosanshebrew", "notoserifhebrew", "segoeui", "arialhb", "sfhebrew", "dejavusans", "arial", "freesans", "culmus"],
         "Armn" => &["notosansarmenian", "notoserifarmenian", "segoeui", "sylfaen", "mshtakan", "dejavusans", "freesans"],
         "Geor" => &["notosansgeorgian", "notoserifgeorgian", "segoeui", "sylfaen", "dejavusans", "freesans"],
-        "Ethi" => &["notosansethiopic", "notoserifethiopic", "ebrima", "kefa", "abyssinicasil"],
+        "Ethi" => &["notosansethiopic", "notoserifethiopic", "ebrima", "nyala", "kefa", "kefaiii", "abyssinicasil"],
         "Deva" => &[
             "notosansdevanagari",
             "notosansdevanagariui",

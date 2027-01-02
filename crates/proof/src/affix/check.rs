@@ -8,10 +8,10 @@ use super::{
     MAX_SUGGEST_SIMPLE_WORK, MAX_WORD_BYTES, Rule, capitalize, casing, compound, decapitalize, has, hash_str,
 };
 
-/// Does a compound rule's token list match a split of the word into two or more parts? `part(a,
-/// b)` is the flags of the stem between char cuts `a` and `b` (`None`: not a stem). States are
+/// Does a compound rule's token list match a split of the word into two or more parts?
+/// `part(a, b, flag)` checks the required flag between char cuts `a` and `b`. States are
 /// (cut, token, parts so far capped at 2), each visited once.
-fn compound_matches<'a>(rule: &[(Option<u16>, Repeat)], part: &mut impl FnMut(usize, usize) -> Option<&'a [u16]>, n: usize) -> bool {
+fn compound_matches(rule: &[(Option<u16>, Repeat)], part: &mut impl FnMut(usize, usize, u16) -> bool, n: usize) -> bool {
     let t = rule.len();
     let idx = |cut: usize, tok: usize, k: usize| (cut * (t + 1) + tok) * 3 + k;
     let mut seen = vec![false; n * (t + 1) * 3];
@@ -32,8 +32,12 @@ fn compound_matches<'a>(rule: &[(Option<u16>, Repeat)], part: &mut impl FnMut(us
             stack.push((cut, tok + 1, k));
         }
         for next in cut + 1..n {
+            // A rule compound must contain at least two parts.
+            if k == 0 && next + 1 == n {
+                continue;
+            }
             if let Some(flag) = flag
-                && part(cut, next).is_some_and(|set| has(set, flag))
+                && part(cut, next, flag)
             {
                 let k = (k + 1).min(2);
                 stack.push((next, if repeat == Repeat::Any { tok } else { tok + 1 }, k));
@@ -84,8 +88,8 @@ impl AffixDict {
     }
 
     /// Is `w` listed with `FORBIDDENWORD`? Then it is no word, however else it could be built
-    /// (affixes, compounds), as in Hunspell.
-    pub(super) fn is_forbidden(&self, w: &str) -> bool {
+    /// (affixes, compounds), as in Hunspell. `w` is as [`Self::normalize`] gives it.
+    pub(crate) fn is_forbidden(&self, w: &str) -> bool {
         self.forbidden.is_some_and(|f| self.stem_set(w).is_some_and(|set| has(set, f)))
     }
 
@@ -249,7 +253,7 @@ impl AffixDict {
     /// `w` after the `ICONV` conversions (at each position the longest match wins) and without
     /// the `IGNORE` characters. Input longer than [`MAX_INPUT_BYTES`] is no word and comes back
     /// unchanged, so the length check after this rejects it without converting it.
-    pub(super) fn normalize<'a>(&self, w: &'a str) -> std::borrow::Cow<'a, str> {
+    pub(crate) fn normalize<'a>(&self, w: &'a str) -> std::borrow::Cow<'a, str> {
         if w.len() > MAX_INPUT_BYTES {
             return std::borrow::Cow::Borrowed(w);
         }
@@ -378,7 +382,7 @@ impl AffixDict {
         false
     }
 
-    /// Is `w` a compound of two or more stems (no affixes) whose flags spell out one of the
+    /// Is `w` a compound of two or more stems, with optional final suffixes, whose flags spell out one of the
     /// `COMPOUNDRULE` patterns, each part at least `COMPOUNDMIN` characters? `21st` is `2/m` +
     /// `1st/p` under `n*mp`. A dynamic programme over (byte offset, token, parts so far), so a
     /// hostile pattern costs at most a few thousand lookups. A forbidden word is never rebuilt
@@ -402,18 +406,27 @@ impl AffixDict {
         // after a cut a rule reaches are looked up, so a word with no first part costs `n`.
         let mut parts: Vec<Option<Option<&[u16]>>> = vec![None; n * n];
         let min = self.compound_min;
-        let mut part = |a: usize, b: usize| -> Option<&[u16]> {
+        // A number such as 2026-ban is 2/0 + 0/0 + 2/0 + 6/1 with a suffix
+        // licensed by the final digit's flags. Share a bounded analysis budget.
+        let mut work = 0;
+        let mut final_parts: Vec<Option<compound::TerminalFlags<'_>>> = vec![None; n];
+        let mut part = |a: usize, b: usize, flag: u16| -> bool {
             if b < a.saturating_add(min) {
-                return None;
+                return false;
             }
-            let slot = parts.get_mut(a * n + b)?;
-            *slot.get_or_insert_with(|| {
+            if b + 1 == n {
+                let Some(flags) = final_parts.get_mut(a) else { return false };
+                return cuts.get(a).and_then(|&at| w.get(at..)).is_some_and(|p| self.rule_final_has_flag(p, excluded, flag, &mut work, flags));
+            }
+            let Some(slot) = parts.get_mut(a * n + b) else { return false };
+            let set = *slot.get_or_insert_with(|| {
                 let (Some(&x), Some(&y)) = (cuts.get(a), cuts.get(b)) else { return None };
                 w.get(x..y)
                     .and_then(|p| self.stem_lookup(p))
                     .map(|(stem, set)| self.rule_sets.get(&stem).map_or(set, |&s| self.set(s)))
                     .filter(|set| !excluded.hits(set) && bare(set))
-            })
+            });
+            set.is_some_and(|set| has(set, flag))
         };
         self.compound_rules.iter().any(|rule| compound_matches(rule, &mut part, n))
     }
@@ -521,6 +534,32 @@ impl AffixDict {
         self.check_except(w, self.excluded(false))
     }
 
+    /// [`Self::check`] of a word already read ([`Self::normalize`]), or of another spelling built
+    /// from one, which must not go through `ICONV` again.
+    pub(crate) fn check_read(&self, w: &str) -> bool {
+        self.check_read_except(w, self.excluded(false))
+    }
+
+    /// Whether the normalized spelling or its case variant names an explicitly forbidden stem.
+    pub(crate) fn explicitly_forbidden(&self, word: &str) -> bool {
+        if self.forbidden.is_none() || word.len() > MAX_INPUT_BYTES {
+            return false;
+        }
+        let word = self.normalize(word);
+        if self.is_forbidden(&word) {
+            return true;
+        }
+        match casing(&word) {
+            Casing::Initial => self.is_forbidden(&word.to_lowercase()),
+            Casing::Upper => {
+                let lower = word.to_lowercase();
+                self.is_forbidden(&capitalize(&lower)) || self.is_forbidden(&lower)
+            }
+            Casing::Mixed => self.is_forbidden(&decapitalize(&word)),
+            Casing::Lower => false,
+        }
+    }
+
     /// Whether a suggestion is correct in its displayed case and has an eligible stem.
     pub fn can_suggest(&self, w: &str) -> bool {
         self.check_except(w, self.excluded(true))
@@ -565,8 +604,11 @@ impl AffixDict {
     }
 
     fn check_except(&self, w: &str, excluded: Excluded) -> bool {
-        let w = self.normalize(w);
-        if self.contains_except(&w, excluded) {
+        self.check_read_except(&self.normalize(w), excluded)
+    }
+
+    fn check_read_except(&self, w: &str, excluded: Excluded) -> bool {
+        if self.contains_except(w, excluded) {
             return true;
         }
         // Over this no case variant can be a word either.
@@ -574,11 +616,11 @@ impl AffixDict {
             return false;
         }
         let keep = excluded.keeping(self.keepcase);
-        match casing(&w) {
+        match casing(w) {
             Casing::Lower => false,
             // A compound may join a capitalized stem to others, and the word start with a
             // capital (`FooQux` from `foo` and `Qux`: right in the CLI).
-            Casing::Mixed => w.chars().next().is_some_and(char::is_uppercase) && self.flag_compound(&decapitalize(&w), keep, true),
+            Casing::Mixed => w.chars().next().is_some_and(char::is_uppercase) && self.flag_compound(&decapitalize(w), keep, true),
             Casing::Initial => {
                 let lower = w.to_lowercase();
                 // CHECKSHARPS: a KEEPCASE word with `ß` may be capitalized (`Gruß` for `Gruß/k`).

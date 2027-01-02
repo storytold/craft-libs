@@ -16,6 +16,8 @@ use craft_ui::style::{ComponentStyle, DataColor, StyleCx};
 use craft_ui::testing::{Frames, MemoRun, document_face_budget, last_frame_memo_runs, trial};
 use egui::{Color32, FontId, Response, Vec2};
 
+use super::{first_axis, synthetic_empty_record_ttf, synthetic_ttf};
+
 const FONT: &[u8] = include_bytes!("../../fonts/NotoSans-test.ttf");
 /// A variable font (`wght`, 400 to 900).
 const VARIABLE: &[u8] = include_bytes!("../../../../font-subset/tests/data/orbitron/Orbitron[wght].ttf");
@@ -36,8 +38,13 @@ struct Tally {
     states: Arc<Mutex<HashMap<String, FaceState>>>,
     /// The widths of the same run in the face "variable" at its default, at `wght` 400 and at 900.
     widths: Arc<Mutex<Vec<f32>>>,
+    /// The widths of the same run in the faces whose axis is tagged ` wgh`, by key: "space-tag" at its default and at
+    /// 900 on ` wgh` through the run's coordinates, and "space-tag-900", the face drawn at 900, at its own coordinates.
+    space_tag: Arc<Mutex<HashMap<String, Vec<f32>>>>,
     /// The width of the Hebrew letter laid out in the face "hebrew".
     hebrew: Arc<Mutex<Option<f32>>>,
+    /// The widths of `A A` in the faces "blank" and "blank-record", by key.
+    blank: Arc<Mutex<HashMap<String, f32>>>,
     /// The widths of the same run in the default face without and with the `smcp` feature.
     features: Arc<Mutex<Vec<f32>>>,
 }
@@ -57,16 +64,32 @@ impl Tally {
 }
 
 /// The face `key` loads: "split" is a Latin subset chained to the Arabic subset "arabic", "variable" a variable
-/// font, "hebrew" a face without hinting instructions ([`unhinted_hebrew_face`]); every other key loads the Latin
-/// subset alone.
+/// font, "space-tag" that font with its axis tagged ` wgh` ([`space_tag_face`]) and "space-tag-900" that face drawn
+/// at 900, "hebrew" a face without hinting instructions ([`unhinted_hebrew_face`]), "blank" a face whose space has no
+/// glyph record and "blank-record" one whose space has a record without contours and two bytes after its header; every
+/// other key loads the Latin subset alone.
 fn face_of(key: &str) -> FaceBytes {
     match key {
         "split" => FaceBytes::new(Arc::from(FONT), 0).chain(["arabic"]),
         "arabic" => FaceBytes::new(Arc::from(ARABIC), 0),
         "variable" => FaceBytes::new(Arc::from(VARIABLE), 0),
+        "space-tag" => FaceBytes::new(Arc::from(space_tag_face()), 0),
+        "space-tag-900" => FaceBytes::new(Arc::from(space_tag_face()), 0).coords([(*b" wgh", 900.0)]),
         "hebrew" => FaceBytes::new(Arc::from(unhinted_hebrew_face()), 0),
+        "blank" => FaceBytes::new(Arc::from(synthetic_ttf("Blank", &[(' ', false), ('A', true)], false)), 0),
+        "blank-record" => FaceBytes::new(Arc::from(synthetic_empty_record_ttf("Blank", &[0; 4])), 0),
         _ => FaceBytes::new(Arc::from(FONT), 0),
     }
+}
+
+/// [`VARIABLE`] with its weight axis tagged ` wgh` in `fvar`: a tag that starts with a space, which the OpenType tag
+/// rules do not allow but a font file can hold. The axis keeps its range and its variations.
+fn space_tag_face() -> Vec<u8> {
+    let at = first_axis(VARIABLE);
+    let mut bytes = VARIABLE.to_vec();
+    assert_eq!(&bytes[at..at + 4], b"wght", "the axis record starts with its tag");
+    bytes[at..at + 4].copy_from_slice(b" wgh");
+    bytes
 }
 
 /// A TrueType face of 1,000 units per em with no `fpgm`, `prep` or glyph instructions, so egui draws it through the
@@ -167,6 +190,11 @@ impl Component for Owner {
                 if key == "hebrew" {
                     *self.tally.hebrew.lock().expect("the Hebrew width") = Some(laid.size().x);
                 }
+                if key.starts_with("blank") {
+                    let runs = [DocRun::new("A A", font.clone(), 100.0, DataColor::new(Color32::BLACK))];
+                    let width = cx.layout_doc(&DocText::new(&runs)).size().x;
+                    self.tally.blank.lock().expect("the widths").insert(key.clone(), width);
+                }
                 if key == "features" {
                     let width = |features: &[([u8; 4], u32)]| {
                         let runs = [DocRun::new("Hamburg", font.clone(), 100.0, DataColor::new(Color32::BLACK)).features(features)];
@@ -181,6 +209,14 @@ impl Component for Owner {
                         cx.layout_doc(&DocText::new(&runs)).size().x
                     };
                     *self.tally.widths.lock().expect("the widths") = at.iter().map(width).collect();
+                }
+                if key.starts_with("space-tag") {
+                    let at = if key == "space-tag" { vec![vec![], vec![(*b" wgh", 900.0)]] } else { vec![vec![]] };
+                    let width = |coords: &Vec<([u8; 4], f32)>| {
+                        let runs = [DocRun::new("Hamburg", font.clone(), 100.0, DataColor::new(Color32::BLACK)).coords(coords)];
+                        cx.layout_doc(&DocText::new(&runs)).size().x
+                    };
+                    self.tally.space_tag.lock().expect("the widths").insert(key.clone(), at.iter().map(width).collect());
                 }
             }
             self.tally.states.lock().expect("the states").insert(key.clone(), state);
@@ -243,6 +279,19 @@ fn a_run_is_laid_out_at_its_variation_coordinates() {
     assert_eq!(plain, regular, "the face's default weight");
 }
 
+/// A face whose axis tag starts with a space (` wgh`, against the OpenType tag rules) is laid out at coordinates on
+/// that tag, given to the face or to the run, as at the same coordinates of the face with a valid tag.
+#[trial]
+fn an_axis_tag_that_breaks_the_tag_rules_still_sets_its_axis() {
+    let (mut frames, jobs, tally) = rig();
+    shown(&mut frames, &jobs, &tally, &["variable".to_owned(), "space-tag".to_owned(), "space-tag-900".to_owned()]);
+    let widths = tally.widths.lock().expect("the widths").clone();
+    let [plain, _, black] = widths[..] else { panic!("{widths:?}") };
+    let space_tag = tally.space_tag.lock().expect("the widths").clone();
+    assert_eq!(space_tag["space-tag"], [plain, black], "the run's coordinates on ` wgh` set the face's axis");
+    assert_eq!(space_tag["space-tag-900"], [black], "the face's coordinates on ` wgh` set its axis");
+}
+
 #[trial]
 fn a_run_is_shaped_with_its_opentype_features() {
     let (mut frames, jobs, tally) = rig();
@@ -271,6 +320,88 @@ fn hebrew_width() -> Option<f32> {
     let (mut frames, jobs, tally) = rig();
     shown(&mut frames, &jobs, &tally, &["hebrew".to_owned()]);
     *tally.hebrew.lock().expect("the Hebrew width")
+}
+
+/// A font can give its space a glyph record without contours that holds more bytes after its header, such as padding.
+/// Text with that space is as wide as in a face whose space has no record: three advances of 0.6 em.
+#[trial]
+fn text_with_a_space_whose_record_goes_on_is_laid_out() {
+    let (mut frames, jobs, tally) = rig();
+    let keys = ["blank", "blank-record"].map(str::to_owned);
+    shown(&mut frames, &jobs, &tally, &keys);
+    let widths = tally.blank.lock().expect("the widths").clone();
+    let [no_record, goes_on] = keys.map(|key| widths.get(&key).copied().unwrap_or_else(|| panic!("{key} was laid out")));
+    assert!((no_record - 180.0).abs() < 0.01, "three advances of 60 at the size 100: {no_record}");
+    assert_eq!(goes_on, no_record, "the bytes after the header change nothing");
+}
+
+/// A simple glyph without contours draws nothing in the two scalers, unhinted and in both hinters, whatever its record
+/// holds after the header. It keeps its advance and has no overlapping contours.
+#[trial]
+fn both_scalers_draw_nothing_for_a_glyph_without_points() {
+    use skrifa::MetadataProvider as _;
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::outline::pen::{PathElement, PathStyle};
+    use skrifa::outline::{DrawSettings, Engine, HintingInstance};
+
+    // The length of the instructions, the instructions and what follows them.
+    let records: [(&str, &[u8]); _] = [
+        ("nothing", &[0, 0]),
+        ("one byte", &[0, 0, 0]),
+        ("the flags of four points", &[0, 0, 1, 1, 1, 1]),
+        ("the flag of a point of overlapping contours", &[0, 0, 0x40]),
+        ("an instruction", &[0, 1, 0]),
+        ("an instruction and padding", &[0, 1, 0, 0]),
+    ];
+    for (rest, bytes) in records {
+        let face = synthetic_empty_record_ttf("Blank", bytes);
+        let font = skrifa::FontRef::new(&face).expect("the font");
+        let outlines = font.outline_glyphs();
+        let [space, letter] = [' ', 'A'].map(|c| outlines.get(font.charmap().map(c).expect("the glyph")).expect("the outline"));
+        let size = Size::new(16.0);
+        let hinted = [Engine::Interpreter, Engine::Auto(None)]
+            .map(|engine| HintingInstance::new(&outlines, size, LocationRef::default(), engine).expect("a hinter"));
+        let every_settings = || {
+            [PathStyle::FreeType, PathStyle::HarfBuzz]
+                .map(|style| DrawSettings::unhinted(size, LocationRef::default()).with_path_style(style))
+                .into_iter()
+                .chain(hinted.iter().map(|hinter| DrawSettings::hinted(hinter, true)))
+        };
+        for (at, (for_space, for_letter)) in every_settings().zip(every_settings()).enumerate() {
+            let (mut path, mut letter_path) = (Vec::<PathElement>::new(), Vec::<PathElement>::new());
+            let metrics = space.draw(for_space, &mut path).unwrap_or_else(|err| panic!("a record with {rest}, settings {at}: {err}"));
+            assert_eq!(path, [], "a record with {rest}, settings {at}");
+            assert!(!metrics.has_overlaps, "a record with {rest}, settings {at}");
+            // The font gives the letter the advance of the space.
+            let expected = letter.draw(for_letter, &mut letter_path).expect("the letter").advance_width;
+            assert!(!letter_path.is_empty() && expected.is_some_and(|advance| advance > 0.0), "settings {at}: {expected:?}");
+            assert_eq!(metrics.advance_width, expected, "a record with {rest}, settings {at}");
+        }
+    }
+}
+
+/// A font can have substitutions and a `maxp` table that counts no glyphs. The automatic hinter is made for it, and it has
+/// no glyph to hint.
+#[trial]
+fn the_automatic_hinter_takes_a_font_that_counts_no_glyphs() {
+    use skrifa::MetadataProvider as _;
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::outline::pen::PathElement;
+    use skrifa::outline::{DrawError, DrawSettings, Engine, HintingInstance};
+
+    // Version 1.0 and no glyphs. The other limits are zero.
+    let mut maxp = vec![0u8; 32];
+    maxp[1] = 1;
+    // Version 1.0, then the offsets of the scripts, the features and the lookups, which share one empty list.
+    let gsub = vec![0, 1, 0, 0, 0, 10, 0, 10, 0, 10, 0, 0];
+    let face = super::synthetic_ttf_with("Uncounted", &[('A', true)], false, &[(b"maxp", maxp), (b"GSUB", gsub)]);
+    let font = skrifa::FontRef::new(&face).expect("the font");
+    let outlines = font.outline_glyphs();
+    let id = font.charmap().map('A').expect("the letter");
+    let letter = outlines.get(id).expect("the outline of the letter");
+    let hinter = HintingInstance::new(&outlines, Size::new(16.0), LocationRef::default(), Engine::Auto(None)).expect("a hinter");
+    let drawn = letter.draw(DrawSettings::hinted(&hinter, false), &mut Vec::<PathElement>::new());
+    assert!(matches!(drawn, Err(DrawError::GlyphNotFound(missing)) if missing == id), "{drawn:?}");
 }
 
 #[trial]
@@ -374,6 +505,25 @@ fn a_load_that_panics_leaves_its_face_unavailable_and_asks_for_no_more_passes() 
     assert_eq!(tally.state("panic"), FaceState::Unavailable);
     frame(&mut frames, &tally, &wanted);
     assert!(!frames.repaint_requested(), "the row stops asking for passes");
+}
+
+#[trial]
+fn a_failed_document_face_is_rechecked_without_repainting_or_reloading() {
+    static FAILED: LazyLock<Tally> = LazyLock::new(Tally::default);
+    fn failed(_: &mut u32, ui: &mut egui::Ui) {
+        Owner { common: Common::new(), keys: vec!["panic-memo".to_owned()], tally: FAILED.clone(), in_run: true }.show(ui);
+    }
+    let (mut frames, jobs, _) = rig();
+    for _ in 0..4 {
+        frames.frame(vec![], |ui| {
+            MemoView::new("failed face", 1u32, failed).show(ui);
+        });
+        jobs.run_all();
+    }
+    assert_eq!(FAILED.state("panic-memo"), FaceState::Unavailable);
+    assert_eq!(FAILED.loads(), 1);
+    assert!(!frames.repaint_requested());
+    assert!(!last_frame_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed));
 }
 
 /// The tally of the memoized view's owner: its `show` is a function, so it reaches the tally by name.

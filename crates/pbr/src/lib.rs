@@ -75,7 +75,7 @@ use rayon::prelude::*;
 
 pub use brdf::{MAX_SPECULAR, MIN_DIRECT_ROUGHNESS, Material, Visibility, try_environment_brdf};
 #[cfg(feature = "materialx")]
-pub use convert_materialx::try_from_materialx;
+pub use convert_materialx::{try_from_factored_materialx, try_from_materialx};
 #[cfg(feature = "mesh")]
 pub use convert_mesh::try_from_mesh;
 pub use environment::{ColorEncoding, ENVIRONMENTS, EnvImage, Environment, MAX_RADIANCE, default_environment, dir_of, uv_of};
@@ -132,7 +132,10 @@ pub struct Limits {
     pub max_pixels: u64,
     /// Most bytes of pixel data one call holds at once: for [`try_prefilter`] the source copies,
     /// the pyramid, every output level and the sample table together, and for [`try_sh9`] its
-    /// table of column integrals (48 bytes per column). Default 256 MiB.
+    /// table of column integrals (48 bytes per column). An image or slice the caller passes by
+    /// reference is not added to that total. A source [`EnvImage`] is checked against this limit on
+    /// its own, as is the result of [`EnvImage::try_half`] and [`EnvImage::try_resampled`].
+    /// Default 256 MiB.
     pub max_bytes: u64,
     /// Most levels [`try_prefilter`] makes. Default 8.
     pub max_levels: u32,

@@ -160,7 +160,7 @@ fn knot_spacing(model: &str, knots: usize, crop: Rect) -> Option<f64> {
     }
     let gaps = knots.checked_sub(1).filter(|&n| n > 0)?;
     let half_diagonal = (crop.width as f64).hypot(crop.height as f64) / 2.0;
-    (apsc_unit(model).is_some() && crate::arw_lens::is_3_2(crop)).then(|| half_diagonal / gaps as f64)
+    (apsc_unit(model).is_some() && crate::arw_lens::is_3_2(crop)).then_some(half_diagonal / gaps as f64)
 }
 
 /// The knot table at radius `r` px: knot `i` at `i · spacing`, linear in between, the last segment extended beyond

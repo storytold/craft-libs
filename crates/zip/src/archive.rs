@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
-use crate::entry::{has_traversal_component, has_traversal_component_bytes, sanitize_path};
+use crate::entry::{has_traversal_component, has_traversal_component_bytes, sanitize_path, zip_file_has_no_data};
 use crate::preflight::{ReadError, read_entry};
 use crate::{Budget, Error, check_entry_count};
 
@@ -149,7 +149,9 @@ impl<'a> Archive<'a> {
         Ok(Some(file.size()))
     }
 
-    /// Whether the entry at `index` is a directory according to ZIP filename conventions.
+    /// Whether the entry at `index` is a directory: a name ending in `/` or `\`, a Unix directory
+    /// mode from a Unix or macOS host, or the MS-DOS directory bit from an MS-DOS, NTFS or VFAT
+    /// host. For any other host only the name counts.
     pub fn entry_is_dir(&mut self, index: usize) -> Result<Option<bool>, Error> {
         if index >= self.zip.len() {
             return Ok(None);
@@ -158,7 +160,7 @@ impl<'a> Archive<'a> {
         if crate::entry::has_traversal_component_bytes(file.name_raw()) {
             return Ok(None);
         }
-        Ok(Some(file.is_dir()))
+        Ok(Some(crate::entry::zip_file_is_dir(&file)))
     }
 
     /// Whether the entry at `index` is a symbolic link according to its Unix mode bits.
@@ -203,8 +205,8 @@ impl<'a> Archive<'a> {
         self.zip.has_overlapping_files().map_err(|e| Error::NotZip(e.to_string()))
     }
 
-    /// The entry names in the archive's order, folders included. Non-UTF-8 names and names
-    /// containing path-traversal components are omitted.
+    /// The entry names in the archive's order, folders included. A name that is not UTF-8 is
+    /// read as code page 437. Names containing path-traversal components are omitted.
     pub fn names(&self) -> impl Iterator<Item = Cow<'_, str>> {
         self.zip.file_names().filter_map(Result::ok).filter(|name| !has_traversal_component(name))
     }
@@ -316,6 +318,9 @@ impl<'a> Archive<'a> {
     fn read_at(&mut self, index: usize, name: &str, max: u64) -> Result<Vec<u8>, Error> {
         let entry = |msg: String| Error::Entry { name: name.to_string(), msg };
         let f = self.zip.by_index(index).map_err(|e| entry(e.to_string()))?;
+        if zip_file_has_no_data(&f) {
+            return Ok(Vec::new());
+        }
         let declared = f.size();
         match read_entry(f, declared, max, &mut self.budget) {
             Ok(data) => Ok(data),
@@ -399,6 +404,15 @@ mod ownership_tests {
         assert_eq!(archive.entry_is_symlink(0).unwrap(), Some(true));
         assert_eq!(archive.entry_is_symlink(1).unwrap(), Some(false));
         assert_eq!(archive.entry_is_symlink(2).unwrap(), None);
+    }
+
+    #[test]
+    fn entry_is_dir_reads_directory_attributes_without_a_trailing_slash() {
+        for (host, attributes, directory) in [(3, 0o040755 << 16, true), (0, 0x10, true), (3, 0o100644 << 16, false), (42, 0x10, false)] {
+            let bytes = crate::entry::single_entry_with_attributes("x.wasm", host, attributes);
+            let mut archive = Archive::open(&bytes, Limits { max_entries: 1, max_total_bytes: 1 }).unwrap();
+            assert_eq!(archive.entry_is_dir(0).unwrap(), Some(directory), "host {host}, attributes {attributes:#x}");
+        }
     }
 
     #[test]

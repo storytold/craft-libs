@@ -1,5 +1,6 @@
 //! Track descriptions (RFC 9559 §5.1.4).
 
+use crate::dolby_vision::DolbyVisionSummary;
 use crate::matroska::codec::Codec;
 
 /// Track type (`TrackType`).
@@ -291,6 +292,16 @@ pub struct Track {
     pub audio: Option<AudioInfo>,
     /// `ContentEncodings`, in decoding order.
     pub encodings: Vec<ContentEncoding>,
+    /// The Dolby Vision configuration of a video track: the decoder configuration record in the
+    /// `BlockAddIDExtraData` of its one `BlockAdditionMapping` whose `BlockAddIDType` is `dvcC`,
+    /// `dvvC` or `dvwC` (an unsigned integer, so at most 8 bytes), read as
+    /// [`DolbyVisionSummary::from_record`] reads it (5 to 24 bytes). `None` for other tracks, and
+    /// whenever the track states no one configuration unambiguously: when a second mapping could
+    /// be a Dolby Vision one, when the track entry, the mapping that reads or one of its children
+    /// is cut short or states no size, when it states its type or record twice, when the record
+    /// has another length, or when a header in the track entry or one of its mappings doesn't
+    /// decode or one of their children states no size.
+    pub dolby_vision: Option<DolbyVisionSummary>,
     /// Timebase numerator/denominator in seconds: `TimestampScale / 1e9`, reduced.
     pub timebase: (u64, u64),
     /// Frame table (empty unless the file was opened with indexing).

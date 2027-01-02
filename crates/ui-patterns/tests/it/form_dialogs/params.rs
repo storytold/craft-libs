@@ -2,8 +2,11 @@
 //! text and tooltips.
 
 use craft_behavior::{EditEvent, GesturePhase, IconId};
-use craft_ui::contract::{Bind, LabelScheme, Role};
-use craft_ui::dialog::DialogHost;
+use craft_ui::contract::tooltip::{DELAY, hovered_hint};
+use craft_ui::contract::{Bind, LabelScheme, Role, TooltipSpec};
+use craft_ui::dialog::{Alert, DialogHost, HostedAlert, StackDialog as _};
+use craft_ui::form::{AfterSlider, SliderFieldLayout};
+use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use craft_ui::patterns::form_dialogs::{
     DialogFields, FieldValue, FormLook, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamRows, RadioLayout, open_fields,
@@ -11,18 +14,18 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::patterns::presets::{PresetFns, PresetRow, PresetSource};
 use craft_ui::primitives::IconSpec;
-use craft_ui::runtime::env::{Label, Scale, UnitKind};
+use craft_ui::runtime::env::{Env, Label, Scale, UnitKind};
 use craft_ui::runtime::memory::SaveKey;
 use craft_ui::testing::relations::{above, left_of};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::NumberLook;
-use craft_ui::value_drag::SliderScale;
+use craft_ui::value_drag::{Slider, SliderScale};
 use egui::{Color32, Key, Modifiers, Rect, Shape, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 
 const SPEC: &str = r#"{"radius":0.1..1000=1,"method":"spin|zoom"="zoom","monochromatic":bool,"seed":u32=0,"cellSize":px=4,"tint":color=#ff8000,"kernel":int[25],"layer":layer id,"curve":json,"note":text} -> {"x":1}"#;
 const KERNEL_CELLS: usize = 25;
@@ -326,6 +329,65 @@ fn a_hidden_caption_keeps_the_controls_name() {
     assert!(!paints("Width") && !paints("Range"), "hidden captions use no paint");
 }
 
+/// A range row under stacked sliders shows its caption icon and its help button, as an inline one does. The button
+/// stands past the slider and the number field, reports the row's link and does nothing while the row is disabled.
+#[trial]
+fn a_stacked_range_row_shows_its_caption_icon_and_help_button() {
+    let row = || Param::new("radius", "Radius", ParamKind::range(0.0, 100.0, 10.0, SliderScale::Linear)).enabled_when("on", true);
+    let shown = |param: Param| {
+        let values = Rc::new(RefCell::new(DialogFields::from_pairs([("on", true)])));
+        let links: Rc<RefCell<Vec<String>>> = Rc::default();
+        let (held, out) = (values.clone(), links.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let layout = craft_ui::form::SliderFieldLayout::Stacked;
+            let mut fields = held.borrow_mut();
+            let rows = ParamRows::new("Form", std::slice::from_ref(&param), Bind::bound(&mut *fields)).sliders(layout);
+            out.borrow_mut().extend(rows.show(ui).help_link);
+        });
+        fixture.settle();
+        (fixture, values, links)
+    };
+    let caption_left = |fixture: &Fixture| fixture.texts().iter().find(|text| text.text == "Radius").expect("the visible caption").rect.left();
+    let (plain, ..) = shown(row());
+    assert!(plain.by_label("Help").is_none(), "a row without a link has no help button");
+    let (decorated, ..) = shown(row().caption_icon(IconId::new("text_warp")));
+    assert!(caption_left(&decorated) > caption_left(&plain), "the icon occupies space before the caption");
+
+    let (mut fixture, values, links) = shown(row().help_link("help/radius"));
+    let help = fixture.by_label("Help").expect("the row's help button");
+    for role in [Role::SPIN_BUTTON, Role::SLIDER] {
+        let control = fixture.by_role(role);
+        assert_eq!(control.len(), 1, "one {role:?}");
+        assert!(control[0].rect.right() <= help.rect.left(), "the button stands past the {role:?}: {:?}, {:?}", control[0].rect, help.rect);
+    }
+    fixture.click(&help).settle();
+    assert_eq!(*links.borrow(), ["help/radius"], "a press reports the link");
+    values.borrow_mut().set("on", false);
+    fixture.settle();
+    fixture.click(&help).settle();
+    assert_eq!(links.borrow().len(), 1, "a disabled row's button reports nothing");
+}
+
+/// A stacked range row beside a radio option is its control alone, as an inline one is: it adds no help button.
+#[trial]
+fn a_stacked_range_row_beside_an_option_has_no_help_button() {
+    let params = vec![
+        Param::new("mode", "", ParamKind::radio(vec![("set".to_owned(), "Set:".into())], Some("set".to_owned()))).stacked_options(),
+        Param::new("radius", "Radius", ParamKind::range(0.0, 100.0, 10.0, SliderScale::Linear))
+            .help_link("help/radius")
+            .under_option("set")
+            .beside_previous(),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = Fixture::new(move |ui| {
+        let layout = craft_ui::form::SliderFieldLayout::Stacked;
+        let _ = ParamRows::new("Form", &params, Bind::bound(&mut *values.borrow_mut())).sliders(layout).show(ui);
+    });
+    fixture.settle();
+    assert_eq!(fixture.by_role(Role::SLIDER).len(), 1, "the range stands beside its option");
+    assert!(fixture.by_label("Help").is_none(), "the range beside an option adds no help button");
+}
+
 #[trial]
 fn a_choice_caption_icon_leaves_room_before_its_named_control() {
     let presets = vec![("arc".into(), "Arc".into()), ("flag".into(), "Flag".into())];
@@ -491,6 +553,133 @@ fn a_popup_slider_opens_from_a_typed_range_row() {
     assert_eq!(standard.by_role(Role::SLIDER).len(), 1, "standard range uses its visible slider");
 }
 
+/// A popup slider row's slider reports the decimals its field shows where its unit shows fewer (vectorcraft#12264).
+#[trial]
+fn a_popup_slider_reports_the_decimals_its_field_shows() {
+    let angle = Param::new("angle", "Angle", ParamKind::range(-180.0, 180.0, 10.04, SliderScale::Linear))
+        .unit(UnitKind::Degrees)
+        .decimals(2)
+        .step(0.1)
+        .popup_slider();
+    let mut fixture = rows(vec![angle], &Rc::new(RefCell::new(DialogFields::new())));
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the angle field");
+    assert!(fixture.tree().value_of(field.node).is_some_and(|text| text.starts_with("10.04")), "the field shows 10.04");
+
+    let chevron = fixture.by_label("Slider").expect("the slider arrow");
+    fixture.click(&chevron).settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the popup slider");
+    assert_eq!(fixture.tree().value_of(slider.node), Some("10.04"), "the popup slider reports what its field shows");
+}
+
+// A popup-slider row's tooltip shows while the pointer rests on its field or on the popup's thumb, not only over
+// the gaps the row's controls leave (photocraft#19643).
+#[trial]
+fn a_popup_slider_rows_tooltip_shows_over_its_field_and_the_popups_thumb() {
+    const TIP: &str = "Minimum: 0%, Maximum: 100%";
+    let row = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).popup_slider().tooltip(TIP);
+    let mut fixture = rows(vec![row], &Rc::new(RefCell::new(DialogFields::new())));
+    let shows_tip = |fixture: &Fixture| {
+        let texts = fixture.texts();
+        fixture.by_role(Role::TOOLTIP).iter().any(|tip| texts.iter().any(|run| tip.rect.contains(run.rect.center()) && run.text == TIP))
+    };
+
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the Opacity field");
+    fixture.frame(vec![pointer::moved(field.center())]);
+    fixture.advance(DELAY).settle();
+    assert!(shows_tip(&fixture), "the resting pointer on the field shows the row's tooltip");
+    fixture.frame(vec![pointer::gone()]).settle();
+
+    let chevron = fixture.by_label("Slider").expect("the slider arrow");
+    fixture.click(&chevron).settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the popup slider");
+    let thumb = pointer::part_rect_of_node(fixture.ctx(), slider.node.into(), Slider::THUMB).expect("the popup's thumb");
+    fixture.frame(vec![pointer::moved(thumb.center())]);
+    fixture.advance(DELAY).settle();
+    assert!(shows_tip(&fixture), "the resting pointer on the popup's thumb shows the row's tooltip");
+}
+
+/// A dimmed row says why it is dimmed wherever the pointer rests on it: on each control of its field and on its caption.
+#[trial]
+fn a_dimmed_rows_reason_shows_over_its_controls_and_its_caption() {
+    const TIP: &str = "The size of the first copy";
+    const REASON: &str = "Turn on Scale to use this option";
+    let range = || ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear);
+    let options = || vec![("up".into(), "Up".into()), ("down".into(), "Down".into())];
+    let (inline, stacked) = (SliderFieldLayout::Inline, SliderFieldLayout::Stacked);
+    let kinds = [
+        ("a slider", range(), inline, vec![Role::SLIDER, Role::SPIN_BUTTON]),
+        ("a stacked slider", range(), stacked, vec![Role::SLIDER, Role::SPIN_BUTTON]),
+        ("a popup slider", range(), inline, vec![Role::SPIN_BUTTON]),
+        ("a number", ParamKind::number(Some(0.0), Some(9.0), 1.0, 1.0, 0), inline, vec![Role::SPIN_BUTTON]),
+        ("a text", ParamKind::text("Words"), inline, vec![Role::TEXT_INPUT]),
+        ("a choice", ParamKind::choice(options(), Some("up".into())), inline, vec![Role::COMBO_BOX]),
+        ("an angle", ParamKind::angle(30.0), inline, vec![Role::SLIDER, Role::SPIN_BUTTON]),
+        ("a color", ParamKind::color(Some([0.0, 0.0, 0.0])), inline, vec![Role::COLOR_WELL]),
+        ("a check box", ParamKind::bool(false), inline, vec![Role::CHECK_BOX]),
+        ("a radio", ParamKind::radio(options(), Some("up".into())), inline, vec![Role::RADIO_BUTTON]),
+        ("a document radio", ParamKind::radio(options(), Some("up".into())), inline, vec![Role::RADIO_BUTTON]),
+    ];
+    let mut wrong = Vec::new();
+    for (kind, values, layout, controls) in kinds {
+        let row = match kind {
+            "a popup slider" => Param::new("row", "Size", values).popup_slider(),
+            "a check box" => Param::new("row", "Scale it", values).check_caption("Size"),
+            "a radio" => Param::new("row", "Size", values).options_after_caption(),
+            _ => Param::new("row", "Size", values),
+        };
+        let params = [row.tooltip(TooltipSpec::new(TIP).disabled_text(REASON)).disabled()];
+        let mut fields = DialogFields::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let rows = ParamRows::new("Form", &params, Bind::bound(&mut fields)).sliders(layout);
+            // A document form sets a radio row's caption and options on one line, with no field around them.
+            let rows = if kind == "a document radio" { rows.labels(LabelScheme::Inline) } else { rows };
+            let _ = rows.show(ui);
+        });
+        fixture.settle();
+        let caption = fixture.texts().iter().find(|run| run.text.starts_with("Size")).map(|run| run.rect.center()).expect("the caption");
+        let mut places = vec![("the caption".to_owned(), caption)];
+        for role in controls {
+            let found = fixture.by_role(role);
+            assert!(!found.is_empty(), "{kind} row reports its {role:?}");
+            places.extend(found.iter().map(|target| (format!("{role:?}"), target.center())));
+        }
+        for (place, at) in places {
+            fixture.frame(vec![pointer::moved(at)]);
+            fixture.advance(DELAY).settle();
+            let shown = tooltip_texts(&fixture);
+            let hint = hovered_hint(fixture.ctx());
+            if shown != [REASON] || hint.as_deref() != Some(REASON) {
+                wrong.push(format!("{kind} row, {place}: shown {shown:?}, hint {hint:?}"));
+            }
+            fixture.frame(vec![pointer::gone()]).settle();
+        }
+    }
+    assert!(wrong.is_empty(), "the reason does not show alone and once over {wrong:#?}");
+}
+
+/// The texts in the tooltips that show, in order.
+fn tooltip_texts(fixture: &Fixture) -> Vec<String> {
+    let texts = |tip: Rect| fixture.texts().iter().filter(move |run| tip.contains(run.rect.center())).map(|run| run.text.clone());
+    fixture.by_role(Role::TOOLTIP).iter().flat_map(|tip| texts(tip.rect)).collect()
+}
+
+/// The slider of a row that can be edited shows the row's tooltip, not the caption that stands beside it, and so does
+/// the caption.
+#[trial]
+fn a_slider_rows_tooltip_shows_over_its_slider_and_its_caption() {
+    const TIP: &str = "The size of the first copy";
+    let row = Param::new("row", "Size", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).tooltip(TIP);
+    let mut fixture = rows(vec![row], &Rc::new(RefCell::new(DialogFields::new())));
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider").center();
+    let caption = fixture.texts().iter().find(|run| run.text.starts_with("Size")).map(|run| run.rect.center()).expect("the caption");
+    for (place, at) in [("the slider", slider), ("the caption", caption)] {
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.advance(DELAY).settle();
+        assert_eq!(tooltip_texts(&fixture), [TIP], "a rest on {place} shows the row's tooltip once");
+        fixture.frame(vec![pointer::gone()]).settle();
+    }
+}
+
 #[trial]
 fn a_short_popup_slider_can_select_its_midpoint_without_explicit_precision() {
     let param = Param::new("scale", "Scale", ParamKind::range(0.0, 0.001, 0.0, SliderScale::Linear)).popup_slider();
@@ -504,6 +693,85 @@ fn a_short_popup_slider_can_select_its_midpoint_without_explicit_precision() {
 
     let value = values.borrow().number("scale").expect("the selected value");
     assert!((value - 0.0005).abs() <= 0.00002, "linear midpoint: {value}");
+}
+
+/// The shorter display never becomes an edit just because a user visits the field.
+#[trial]
+fn truncated_range_readouts_keep_seeded_values_and_typed_rounding() {
+    for popup in [false, true] {
+        let radius = Param::new("radius", "Radius", ParamKind::range(1.0, 500.0, 7.68, SliderScale::Linear)).decimals(0).truncated_range_display(0);
+        let strength =
+            Param::new("strength", "Strength", ParamKind::range(0.1, 4.0, 0.5296, SliderScale::Linear)).decimals(2).truncated_range_display(2);
+        let control = Param::new("control", "Rounded control", ParamKind::range(0.1, 4.0, 0.5296, SliderScale::Linear)).decimals(2);
+        let params = vec![if popup { radius.popup_slider() } else { radius }, strength, control];
+        // HDR Toning seeds its exact values before opening the form. Generic range defaults still round.
+        let mut fields = DialogFields::new();
+        fields.set("radius", FieldValue::Number(7.68));
+        fields.set("strength", FieldValue::Number(0.5296));
+        fields.set("control", FieldValue::Number(0.5296));
+        let values = Rc::new(RefCell::new(fields));
+        let mut fixture = rows(params.clone(), &values);
+        let painted = fixture.texts();
+        assert!(painted.iter().any(|run| run.text == "7"), "the displayed radius is cut off");
+        assert!(painted.iter().any(|run| run.text == "0.52"), "the displayed strength is cut off");
+        assert!(painted.iter().any(|run| run.text == "0.53"), "an ordinary neighbouring range still rounds");
+
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the radius field");
+        fixture.click(&field).key(Key::Tab, Modifiers::NONE).settle();
+        let remembered = ParamDialog::remembered(&params, &values.borrow());
+        assert_eq!(remembered.number("radius"), Some(7.68));
+        assert_eq!(remembered.number("strength"), Some(0.5296));
+
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("12.6");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("radius"), Some(13.0), "typed values still round");
+    }
+}
+
+/// A percent range row with a truncated readout keeps its trailing zero, in a slider row and in a popup slider row.
+#[trial]
+fn a_truncated_percent_range_keeps_its_trailing_zero() {
+    for popup in [false, true] {
+        let percent = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 66.7, SliderScale::Linear))
+            .unit(UnitKind::Percent)
+            .decimals(2)
+            .step(0.1)
+            .truncated_range_display(2);
+        let percent = if popup { percent.popup_slider() } else { percent };
+        let fixture = rows(vec![percent], &Rc::new(RefCell::new(DialogFields::new())));
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the opacity field");
+        let shown = fixture.tree().value_of(field.node).expect("the opacity field's value");
+        assert_eq!(shown.trim_end_matches('%').trim_end(), "66.70", "popup slider: {popup}");
+    }
+}
+
+/// A popup's shortened readout keeps the same fine wheel step as an ordinary readout.
+#[trial]
+fn a_truncated_popup_range_keeps_its_fine_wheel_step() {
+    use craft_ui::testing::pointer::moved;
+
+    for truncate in [false, true] {
+        let param = Param::new("gain", "Gain", ParamKind::range(0.0, 4.0, 1.26, SliderScale::Linear)).decimals(2).step(0.1).popup_slider();
+        let param = if truncate { param.truncated_range_display(0) } else { param };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![param], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup number field");
+        fixture.click(&field).settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "the popup stays closed while the field has focus");
+        assert_eq!(values.borrow().number("gain"), Some(1.26), "focusing the field keeps its starting value");
+
+        // Alt+arrows open or close the popup. A focused field takes its fine step from Alt+wheel.
+        fixture.frame(vec![moved(field.center())]);
+        fixture.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::ALT,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        fixture.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(values.borrow().number("gain"), Some(1.27), "one fine notch with truncation {truncate}");
+    }
 }
 
 /// A range row with a step moves by it on the slider's arrow keys, snaps a typed value to it, and keeps it when its
@@ -535,6 +803,95 @@ fn a_range_row_moves_and_snaps_by_its_step() {
     assert_eq!(gain().step(0.0), gain(), "a zero step is ignored");
     assert_eq!(gain().step(f64::NAN), gain(), "a step that is no number is ignored");
     assert_eq!(Param::new("on", "On", ParamKind::bool(false)).step(0.5), Param::new("on", "On", ParamKind::bool(false)), "other kinds are unchanged");
+}
+
+/// A range row's slider keeps focus after a click unless the rows opt in with `after_slider`, which hands it to the row's
+/// number field.
+#[trial]
+fn a_range_row_hands_focus_to_its_number_field_only_when_the_rows_opt_in() {
+    for opt_in in [false, true] {
+        let params = vec![Param::new("gain", "Gain", ParamKind::range(-30.0, 30.0, 0.0, SliderScale::Linear))];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut fields = shown.borrow_mut();
+            let rows = ParamRows::new("Form", &params, Bind::bound(&mut *fields));
+            let rows = if opt_in { rows.after_slider(AfterSlider::FocusNumber) } else { rows };
+            let _ = rows.show(ui);
+        });
+        fixture.settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.click_at(slider.center()).settle();
+        let tree = fixture.tree();
+        let focused = tree.role_of(tree.focused_key());
+        let expected = if opt_in { Role::SPIN_BUTTON } else { Role::SLIDER };
+        assert_eq!(focused, Some(expected), "focus after a click on the track (opted in: {opt_in})");
+    }
+}
+
+/// A whole-percent popup-slider row that steps from typed text (`step_from_typed`, photocraft#19641): Up over a typed,
+/// uncommitted number steps from it rather than from the value committed before, over an empty field from blank, and
+/// over text that is no number from the committed value; after each step the whole text is selected, so the next
+/// typed number replaces it.
+#[trial]
+fn a_popup_slider_row_that_steps_from_typed_text_steps_the_typed_number() {
+    let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .step_from_typed();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![opacity], &values);
+    let number = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("opacity").expect("a number");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").key(Key::Enter, Modifiers::NONE).settle();
+    let committed = number(&values);
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.6").settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let up = number(&values);
+    assert!(up > 33.6 && up < committed, "Up steps from the typed 33.6, not from the committed {committed}: {up}");
+    fixture.type_text("4").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(number(&values), 4.0, "the step selected the whole text, so the typed 4 replaced it");
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let from_blank = number(&values);
+    assert!(from_blank > 0.0 && from_blank < 4.0, "Up over an empty field steps from blank: {from_blank}");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("abc").settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let past_text = number(&values);
+    assert!(past_text > from_blank, "Up over text that is no number steps the committed value: {from_blank} to {past_text}");
+    fixture.type_text("7").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(number(&values), 7.0, "the stepped number replaced the text and is selected, so the typed 7 replaced it");
+}
+
+/// `step_from_typed` is for Up and Down alone: Page Up over a typed number on the same row still steps the committed
+/// value, as on a popup-slider row without it.
+#[trial]
+fn a_popup_slider_row_that_steps_from_typed_text_pages_from_the_committed_value() {
+    let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .step_from_typed();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![opacity], &values);
+    let number = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("opacity").expect("a number");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").key(Key::Enter, Modifiers::NONE).settle();
+    let committed = number(&values);
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.6").settle();
+    fixture.key(Key::PageUp, Modifiers::NONE).settle();
+    let paged = number(&values);
+    assert!(paged > committed, "Page Up steps the committed {committed}, not the typed 33.6: {paged}");
 }
 
 const CHOICE_TINT: craft_theme::Srgba = craft_theme::Srgba::rgb(0.7, 0.2, 0.4);
@@ -592,6 +949,46 @@ fn choice_icons_paint_their_options_and_keep_the_selected_choice() {
     result.remember(&ctx);
     let reopened = host.borrow_mut().open(HostedParamDialog::new(&ctx, "choice-icons", DialogFields::new(), choice_icons_form));
     assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(reopened).expect("reopened").fields().text("tone"), Some("tinted"));
+}
+
+/// A choice row's pictures are painted on the closed field for the chosen option and in each option's row, inside it
+/// and before its label, and a pick still stores the option's id.
+#[trial]
+fn choice_pictures_paint_on_the_field_and_in_the_list() {
+    let painted: Arc<Mutex<Vec<(String, Rect)>>> = Arc::default();
+    let seen = painted.clone();
+    let kind = ParamKind::choice([("dots", "Dots"), ("lines", "Lines")].map(|(id, label)| (id.into(), label.into())).into(), Some("dots".into()));
+    let row = Param::new("pattern", "Pattern", kind)
+        .option_icon("dots", IconSpec::swatch(CHOICE_TINT))
+        .option_pictures(ThumbAspect::new(3, 1), move |id, _, rect| seen.lock().expect("the log").push((id.to_owned(), rect)));
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![row], &values);
+    let choice = fixture.by_label("Pattern").expect("the choice");
+    let on_field = |painted: &[(String, Rect)], id: &str| painted.iter().any(|(at, rect)| at == id && choice.rect.contains_rect(*rect));
+    let closed = std::mem::take(&mut *painted.lock().expect("the log"));
+    assert!(on_field(&closed, "dots"), "the field shows the chosen option's picture: {closed:?}");
+    assert!(closed.iter().all(|(id, rect)| id == "dots" && rect.width() > rect.height()), "the closed row draws one wide picture: {closed:?}");
+
+    let swatched = |shapes: &[Shape]| shapes.iter().any(|shape| matches!(shape, Shape::Rect(chip) if chip.fill == Color32::from(CHOICE_TINT)));
+    assert!(!swatched(&fixture.frame_shapes()), "the picture takes the place of the option's icon on the field");
+
+    fixture.click(&choice).settle();
+    painted.lock().expect("the log").clear();
+    assert!(!swatched(&fixture.frame_shapes()), "the pictures take the place of the icons in the list");
+    fixture.settle();
+    let open = std::mem::take(&mut *painted.lock().expect("the log"));
+    for (id, label) in [("dots", "Dots"), ("lines", "Lines")] {
+        let option = fixture.by_label(label).expect("the option keeps its label as its name");
+        assert!(open.iter().any(|(at, rect)| at == id && option.rect.contains_rect(*rect)), "{label} has its own picture in its row: {open:?}");
+    }
+
+    let lines = fixture.by_label("Lines").expect("the option");
+    fixture.click(&lines).settle();
+    assert_eq!(values.borrow().text("pattern"), Some("lines"));
+    painted.lock().expect("the log").clear();
+    fixture.frame_shapes();
+    fixture.settle();
+    assert!(on_field(&painted.lock().expect("the log"), "lines"), "the field shows the new pick's picture");
 }
 
 fn swatch_mark(shapes: &[Shape], within: Rect, diagonal: bool) -> bool {
@@ -718,6 +1115,51 @@ fn a_row_with_two_visible_conditions_needs_both_and_a_disabled_row_takes_no_inpu
     let mut fields = values.borrow().clone();
     assert!(set_param_field(&params, &mut fields, "locked", json!(true)).is_err(), "automation is refused a disabled row");
     assert_ne!(fields.bool("locked"), Some(true), "the refused value is not set");
+}
+
+/// Automation can write a whole number with a zero fraction. A refused number row says which numbers it takes.
+#[trial]
+fn whole_number_rows_take_a_zero_fraction_and_a_refusal_names_the_range() {
+    let params = vec![
+        Param::new("rays", "Rays", ParamKind::int(Some(0), Some(50), 15)),
+        Param::new("copies", "Copies", ParamKind::int(Some(1), None, 1)),
+        Param::new("kernel", "Kernel", ParamKind::grid(4, 0)),
+        Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).numeric_range(0.0..=400.0),
+        Param::new("blur", "Blur", ParamKind::range(0.5, 9.5, 1.0, SliderScale::Linear)),
+        Param::new("below", "Below", ParamKind::int(None, Some(-1), -1)),
+        Param::new("any", "Any", ParamKind::int(None, None, 0)),
+        Param::new("size", "Size", ParamKind::number(Some(0.25), None, 1.0, 1.0, 2)),
+        Param::new("angle", "Angle", ParamKind::angle(0.0)),
+        Param::new("gutter", "Gutter", ParamKind::optional_number(0.0, 72.0, None, 12.0, 0)),
+        Param::new("channel", "Channel", ParamKind::channel(vec!["Red".to_owned(), "Green".to_owned()], 0)),
+    ];
+    let mut fields = DialogFields::new();
+    let mut set = |field: &str, value: serde_json::Value| set_param_field(&params, &mut fields, field, value);
+    assert_eq!(set("channel", json!(1.0)), Ok(()));
+    assert_eq!(set("copies", json!(9_007_199_254_740_991.0)), Ok(()), "the largest whole number with no float beside it");
+    assert!(set("copies", json!(9_007_199_254_740_992.0)).is_err());
+    assert_eq!(set("rays", json!(4.0)), Ok(()));
+    assert_eq!(set("kernel", json!([1.0, 2, -3.0, 0])), Ok(()));
+    for (field, value, range) in [
+        ("rays", json!(4.5), "a whole number from 0 to 50"),
+        ("rays", json!(51.0), "a whole number from 0 to 50"),
+        ("rays", json!(1e300), "a whole number from 0 to 50"),
+        ("copies", json!(0), "a whole number of at least 1"),
+        ("opacity", json!(401), "a number from 0 to 400"),
+        ("blur", json!(10), "a number from 0.5 to 9.5"),
+        ("below", json!(0), "a whole number of at most -1"),
+        ("any", json!("two"), "it takes a whole number"),
+        ("size", json!(0), "a number of at least 0.25"),
+        ("angle", json!(181), "a number from -180 to 180"),
+        ("gutter", json!(73), "a number from 0 to 72"),
+        ("channel", json!(2.0), "a whole number from 0 to 1"),
+    ] {
+        let refused = set(field, value.clone()).expect_err("the row refuses it");
+        assert!(refused.contains(field) && refused.ends_with(range), "{field} with {value}: {refused}");
+    }
+    assert!(set("kernel", json!([1.5, 0, 0, 0])).is_err(), "a cell with a fraction is refused");
+    assert_eq!(fields.get("rays"), Some(&FieldValue::Int(4)), "the row keeps an integer");
+    assert_eq!(fields.get("kernel"), Some(&FieldValue::Grid(vec![1, 2, -3, 0])));
 }
 
 // A row that resets its dependents removes them when its value changes, from the row or from automation before any
@@ -868,6 +1310,37 @@ fn a_read_only_row_shows_its_text_and_keeps_no_value() {
     assert!(!values.borrow().contains("make"), "the row keeps no value");
 }
 
+/// An unlisted mode keeps its stored value until a listed mode is actually chosen, even when
+/// the readable fallback already shows that listed mode's label.
+#[trial]
+fn a_blend_row_can_label_an_unlisted_mode_without_picking_it() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let modes = vec![
+            (BlendKeyEntry::new("normal".to_owned(), BlendShortcut::Normal), "Normal".into()),
+            (BlendKeyEntry::new("multiply".to_owned(), BlendShortcut::Multiply), "Multiply".into()),
+        ];
+        let kind = ParamKind::blend_with_unlisted_label(modes, Some("historical-mode".into()), "Normal");
+        let params = vec![Param::new("mode", "Mode", kind)];
+        let _ = ParamRows::new("Effect", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    assert_eq!(values.borrow().text("mode"), Some("historical-mode"), "idle preserves the unlisted stored mode");
+    assert!(fixture.texts().iter().any(|run| run.text == "Normal"), "the readable fallback is shown");
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the blend field");
+    fixture.click(&field).settle();
+    let options = fixture.by_role(Role::LIST_BOX_OPTION);
+    assert_eq!(options.len(), 2, "the stored value adds no popup option");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().text("mode"), Some("historical-mode"), "cancel preserves the stored mode");
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the blend field");
+    fixture.click(&field).settle();
+    let normal = fixture.by_label("Normal").expect("the actual Normal option");
+    fixture.click(&normal).settle();
+    assert_eq!(values.borrow().text("mode"), Some("normal"), "an explicit same-label pick repairs the stored mode");
+}
+
 /// The blend keys work inside the dialog's modal layer, on the first Blend row only: Shift+= steps to the next mode,
 /// Shift+Alt+M picks Multiply, and a second Blend row does not move.
 #[trial]
@@ -937,7 +1410,7 @@ fn a_full_width_preview_fits_beside_its_name_field() {
     let choices = vec![
         Param::custom("preview", Label::Empty, |ui, _, _| {
             let render = || egui::ColorImage::filled([64, 64], Color32::BLACK);
-            Picture::new("Shape preview", 0, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+            Picture::new("Shape preview", 0, render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
         })
         .full_width()
         .beside_next(),
@@ -1138,6 +1611,18 @@ fn a_color_row_with_opacity_holds_four_components() {
     assert_eq!(kept.get("stroke"), None, "a stored opacity over 1 is dropped");
 }
 
+/// The value a number row commits for unreadable text is remembered as it is, outside the row's bounds too; any other
+/// value past the bounds is still dropped.
+#[trial]
+fn a_number_row_remembers_its_unreadable_value_outside_its_bounds() {
+    let row = || Param::new("factor", "Factor", ParamKind::number(Some(1.0), Some(100.0), 50.0, 1.0, 1));
+    let mut fields = DialogFields::default();
+    fields.set("factor", FieldValue::Number(0.0));
+    assert_eq!(ParamDialog::remembered(&[row().unreadable_as(0.0)], &fields).number("factor"), Some(0.0), "the fallback is kept");
+    assert_eq!(ParamDialog::remembered(&[row().unreadable_as(3.0)], &fields).number("factor"), None, "another value past the bounds is dropped");
+    assert_eq!(ParamDialog::remembered(&[row()], &fields).number("factor"), None, "a row without the fallback drops it");
+}
+
 /// The opacity field beside a color row with opacity sets the alpha and keeps the color, held to 0 to 100 percent;
 /// it takes no input while the row has no color, and a row without opacity has no such field.
 #[trial]
@@ -1221,6 +1706,39 @@ fn an_optional_number_is_held_to_its_bounds_and_remembered_while_off() {
     assert_eq!(values.borrow().number("quality"), None, "the box off leaves no value");
     toggle(&mut fixture);
     assert_eq!(values.borrow().number("quality"), Some(7.0), "the box on again brings back the value typed before");
+}
+
+/// A cleared Number row keeps its value, unless its codec reads empty text as a number (`NumberCodec::empty_as`): then
+/// the cleared field commits that number.
+#[trial]
+fn a_cleared_number_row_commits_its_codecs_empty_value() {
+    let percent = |text: &str| text.strip_suffix('%').and_then(|digits| digits.trim().parse::<f64>().ok());
+    let opacity = craft_behavior::NumberCodec::new(craft_behavior::Reader::new(), 0).or_parse(percent).empty_as(0.0);
+    let params = vec![
+        Param::number("plain", "Plain", 100.0, 1.0, 0).bounds(Some(0.0), Some(100.0)),
+        Param::number("opacity", "Opacity", 100.0, 1.0, 0).bounds(Some(0.0), Some(100.0)).codec(opacity),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    let enter = |fixture: &mut Fixture, label: &str, text: &str| {
+        let field = fixture.by_label(label).expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).type_text(text).key(Key::Tab, Modifiers::NONE).settle();
+    };
+    for label in ["Plain", "Opacity"] {
+        enter(&mut fixture, label, "60");
+    }
+    assert_eq!((values.borrow().number("plain"), values.borrow().number("opacity")), (Some(60.0), Some(60.0)));
+    enter(&mut fixture, "Plain", "");
+    let field = fixture.by_label("Opacity").expect("the number field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("opacity"), Some(60.0), "the empty value is not applied before the commit");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("plain"), Some(60.0), "a cleared row without an empty value keeps its value");
+    assert_eq!(values.borrow().number("opacity"), Some(0.0), "a cleared row with an empty value commits it");
+    enter(&mut fixture, "Opacity", "50%");
+    assert_eq!(values.borrow().number("opacity"), Some(50.0), "the codec's second reader still runs");
 }
 
 // A text row with `max_chars` stops typing at its limit, and the host's `set` refuses longer text; the limit counts
@@ -1335,6 +1853,36 @@ fn a_resettable_row_shows_its_dot_only_while_changed_and_its_press_restores_the_
     reset(&mut fixture);
     assert_eq!(values.borrow().number("radius"), Some(10.0), "the press restores the default");
     assert_eq!(log.borrow().len(), 1, "as one edit: {:?}", log.borrow());
+}
+
+// A resettable range row with stacked sliders has its reset dot after its caption, as an inline one does: a click on it
+// restores the default as one edit. A row that is not resettable has no dot.
+#[trial]
+fn a_stacked_resettable_range_row_restores_its_default_from_its_dot() {
+    for resettable in [false, true] {
+        let row = Param::new("radius", "Radius", ParamKind::range(0.0, 100.0, 10.0, SliderScale::Linear));
+        let params = vec![if resettable { row.resettable() } else { row }];
+        let values = Rc::new(RefCell::new(DialogFields::from_pairs([("radius", 40.0)])));
+        let log: Rc<RefCell<Vec<EditEvent<DialogFields>>>> = Rc::default();
+        let (shown, out) = (values.clone(), log.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let layout = craft_ui::form::SliderFieldLayout::Stacked;
+            let shown = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).sliders(layout).show(ui);
+            out.borrow_mut().extend(shown.events);
+        });
+        fixture.settle();
+        let caption = fixture.texts().iter().find(|text| text.text == "Radius").map(|text| text.rect).expect("the row's caption");
+        // The slider's round thumb is on the line below.
+        let dot = fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+            Shape::Circle(circle) if caption.y_range().contains(circle.center.y) => Some(circle.center),
+            _ => None,
+        });
+        assert_eq!(dot.is_some(), resettable, "a stacked row shows the dot only when it is resettable");
+        let Some(dot) = dot else { continue };
+        fixture.click_at(dot).settle();
+        assert_eq!(values.borrow().number("radius"), Some(10.0), "the dot restores the default");
+        assert_eq!(log.borrow().len(), 1, "as one edit: {:?}", log.borrow());
+    }
 }
 
 /// What a probe row saw: nothing yet, its key unmarked or its key marked mixed.
@@ -1820,6 +2368,62 @@ fn a_disabled_row_shows_its_disabled_value_and_keeps_its_own() {
     assert_eq!(ink(&fixture), Some(craft_behavior::Mixed::Same(false)), "enabled, it shows its own value again");
 }
 
+// A `blank_when_disabled` range row shows an empty field while it is disabled, and its kept value once enabled.
+#[trial]
+fn a_blank_when_disabled_range_row_is_empty_until_it_is_enabled() {
+    let params = vec![
+        Param::new("on", "On", ParamKind::bool(false)),
+        Param::new("bend", "Bend", ParamKind::range(-100.0, 100.0, 50.0, SliderScale::Linear)).enabled_when("on", true).blank_when_disabled(),
+    ];
+    let values = Rc::new(RefCell::new(DialogFields::from_pairs([("on", FieldValue::Bool(false)), ("bend", FieldValue::Number(50.0))])));
+    let mut fixture = rows(params, &values);
+    let shown = |fixture: &Fixture| {
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+        fixture.tree().numeric_of(field.node).expect("a number field").value
+    };
+    assert_eq!(shown(&fixture), None, "disabled, the field is empty");
+    assert_eq!(values.borrow().number("bend"), Some(50.0), "the row keeps its value");
+    let on = fixture.by_label("On").expect("the switch");
+    fixture.click(&on).settle();
+    assert_eq!(shown(&fixture), Some(50.0), "enabled, it shows its value");
+}
+
+#[trial]
+fn whole_popup_arrow_steps_stay_inside_whole_bounds_and_recover_from_fractional_values() {
+    for (whole, start, key, expected) in
+        [(true, 4.0, Key::ArrowUp, 4.0), (true, 4.8, Key::ArrowDown, 4.0), (true, 1.0, Key::ArrowDown, 1.0), (false, 4.79, Key::ArrowUp, 4.8)]
+    {
+        let row = Param::new("depth", "Depth", ParamKind::range(0.2, 4.8, start, SliderScale::Linear)).popup_slider();
+        let row = if whole { row.whole_only() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::from_pairs([("depth", FieldValue::Number(start))])));
+        let mut fixture = rows(vec![row], &values);
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("depth"), Some(expected), "{key:?} from {start}, whole={whole}");
+    }
+}
+
+/// A number row steps from the value as it is only when it opts in, and still stops at its bounds (photocraft#29457).
+#[trial]
+fn a_number_row_steps_from_the_value_as_it_is_when_it_opts_in() {
+    for (opted_in, start, key, expected) in [
+        (true, 101.0, Key::ArrowUp, 201.0),
+        (true, 12.5, Key::ArrowUp, 112.5),
+        (true, 50.0, Key::ArrowDown, 0.0),
+        (false, 101.0, Key::ArrowUp, 200.0),
+    ] {
+        let row = Param::number("width", "Width", start, 100.0, 1).bounds(Some(0.0), None);
+        let row = if opted_in { row.step_keeps_decimals() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_label("Width").expect("the number row");
+        fixture.click(&field).key(key, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("width"), Some(expected), "{key:?} from {start}, opted in: {opted_in}");
+    }
+}
+
 // A length row reads typed text with the row's codec when it has one, as a plain number row does.
 #[trial]
 fn a_length_row_reads_with_its_codec() {
@@ -1839,6 +2443,167 @@ fn a_length_row_reads_with_its_codec() {
     }
     let (plain, coded) = (values.borrow().number("plain"), values.borrow().number("coded"));
     assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
+}
+
+/// A length row that keeps the typed unit shows its value in that unit once the entry is committed and reads the next
+/// bare number in it, while the stored value stays in the stored unit (photocraft#29451).
+#[trial]
+fn a_length_row_keeps_the_typed_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0);
+    let params = vec![Param::number("width", "Width", 50.5, 1.0, 2).length(lengths).length_decimals(2).keep_typed_unit()];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params.clone(), &values);
+    let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text == text);
+    assert!((shows(&fixture, "50.5") || shows(&fixture, "50,5")) && shows(&fixture, "px"), "the row opens in its own unit, with its decimals");
+    let mut enter = |text: &str| {
+        let field = fixture.by_label("Width").expect("the length row");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+        (values.borrow().number("width").expect("a value"), shows(&fixture, "in"))
+    };
+    let (typed, kept) = enter("2in");
+    assert!((typed - 144.0).abs() < 1e-6 && kept, "2in is 144 px and stays in inches: {typed}");
+    let (bare, kept) = enter("3");
+    assert!((bare - 216.0).abs() < 1e-6 && kept, "a bare 3 is 3 in: {bare}");
+    // The unit is a field of the row: a length unit is taken, another kind is refused.
+    let mut fields = values.borrow().clone();
+    set_param_field(&params, &mut fields, "width.unit", json!("centimetres")).expect("a length unit");
+    assert!(set_param_field(&params, &mut fields, "width.unit", json!("degrees")).is_err(), "an angle is no length");
+    assert_eq!(fields.number("width"), Some(bare), "the unit leaves the stored value");
+}
+
+/// A row keeps a typed unit only with a length and no codec: otherwise it has no unit key, automation refuses the
+/// unit, and the edits of a row that keeps one carry the unit it held before.
+#[trial]
+fn a_kept_typed_unit_needs_a_length_and_no_codec() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0);
+    let coded = craft_behavior::NumberCodec::new(craft_behavior::Reader::new().bare(2.0), 2);
+    let plain = Param::number("plain", "Plain", 1.0, 0.0, 2).keep_typed_unit();
+    let with_codec = Param::number("coded", "Coded", 1.0, 0.0, 2).length(lengths).codec(coded).keep_typed_unit();
+    let late = Param::number("late", "Late", 1.0, 0.0, 2).keep_typed_unit().length(lengths);
+    assert_eq!((plain.unit_key(), with_codec.unit_key(), late.unit_key()), (None, None, Some("late.unit")));
+    let params = vec![plain, with_codec, late];
+    let mut fields = DialogFields::new();
+    for field in ["plain.unit", "coded.unit"] {
+        assert!(set_param_field(&params, &mut fields, field, json!("inches")).is_err(), "{field} is no unit field");
+    }
+    set_param_field(&params, &mut fields, "late.unit", json!("inches")).expect("a length row takes its unit");
+    // Units of the row's own come first.
+    let units = || vec![NumberUnit::new("cm", UnitKind::Centimetres, "Centimeters", 72.0 / 2.54)];
+    let menu = Param::number_with_units("menu", "Menu", 1.0, 1.0, 2, units()).length(lengths).keep_typed_unit();
+    let shared = Param::number_in_units("shared", "Shared", 1.0, 1.0, 2, "units", units()).length(lengths).keep_typed_unit();
+    assert_eq!((menu.unit_key(), shared.unit_key()), (Some("menu.unit"), None));
+    let params = vec![menu, shared];
+    for field in ["menu.unit", "shared.unit"] {
+        assert!(set_param_field(&params, &mut fields, field, json!("inches")).is_err(), "inches is no unit of {field}");
+    }
+
+    let row = Param::number("width", "Width", 50.5, 1.0, 2).length(lengths).keep_typed_unit();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let (mut fixture, log) = logged_rows(vec![row], &values, false);
+    let field = fixture.by_label("Width").expect("the length row");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("2in").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().text("width.unit"), Some("inches"));
+    let ended = log.borrow().iter().find_map(|event| match event {
+        EditEvent::Commit { before: craft_behavior::Mixed::Same(before), after, .. }
+        | EditEvent::Set { before: craft_behavior::Mixed::Same(before), after, .. } => Some((before.clone(), after.clone())),
+        _ => None,
+    });
+    let (before, after) = ended.expect("the entry is an edit");
+    assert_eq!(before.text("width.unit"), None, "the unit before the edit is the one the row held");
+    assert_eq!(after.text("width.unit"), Some("inches"));
+    assert_eq!(before.number("width"), Some(50.5));
+
+    // A mixed unit is still marked mixed before the edit.
+    let row = Param::number("width", "Width", 50.5, 1.0, 2).length(lengths).keep_typed_unit();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set_mixed("width.unit");
+    let (mut fixture, log) = logged_rows(vec![row], &values, false);
+    let field = fixture.by_label("Width").expect("the length row");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("2in").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!values.borrow().is_mixed("width.unit"), "the typed unit answers the mark");
+    let marked = log.borrow().iter().find_map(|event| match event {
+        EditEvent::Commit { before: craft_behavior::Mixed::Same(before), .. }
+        | EditEvent::Set { before: craft_behavior::Mixed::Same(before), .. } => Some(before.is_mixed("width.unit")),
+        _ => None,
+    });
+    assert_eq!(marked, Some(true));
+}
+
+/// Automation takes only a kept unit the row can convert to: inches on a pixel row without a usable resolution is
+/// refused, the row's own unit and a convertible one are taken.
+#[trial]
+fn a_kept_typed_unit_must_convert_to_the_stored_unit() {
+    use craft_ui::runtime::env::LengthUnits;
+    let row = |pixels_per_inch: f64, stored: UnitKind| {
+        Param::number("width", "Width", 1.0, 0.0, 2).length(LengthUnits::new(stored, stored, pixels_per_inch)).keep_typed_unit()
+    };
+    let mut fields = DialogFields::new();
+    for ppi in [0.0, -72.0, f64::NAN, f64::INFINITY] {
+        let params = vec![row(ppi, UnitKind::Pixels)];
+        assert!(set_param_field(&params, &mut fields, "width.unit", json!("inches")).is_err(), "inches need pixels per inch, not {ppi}");
+        set_param_field(&params, &mut fields, "width.unit", json!("pixels")).expect("the stored unit always converts");
+        assert!(set_param_field(&params, &mut fields, "width.unit", json!("degrees")).is_err(), "an angle is no length");
+    }
+    let params = vec![row(0.0, UnitKind::Inches)];
+    set_param_field(&params, &mut fields, "width.unit", json!("centimetres")).expect("lengths convert without pixels");
+    assert!(set_param_field(&params, &mut fields, "width.unit", json!("pixels")).is_err(), "pixels need a resolution");
+    let params = vec![row(96.0, UnitKind::Pixels)];
+    set_param_field(&params, &mut fields, "width.unit", json!("inches")).expect("a usable resolution converts");
+    // The unit goes with the row's key: a key changed after the opt-in leaves neither name writable.
+    let mut renamed = row(96.0, UnitKind::Pixels);
+    renamed.key = "height".into();
+    assert_eq!(renamed.unit_key(), None);
+    let params = vec![renamed];
+    for field in ["width.unit", "height.unit"] {
+        assert!(set_param_field(&params, &mut fields, field, json!("inches")).is_err(), "{field} is no unit field of the renamed row");
+    }
+}
+
+/// The row's step and unit label go with its own unit: a kept typed unit steps by its own step, by one on a whole-only
+/// row, after its symbol.
+#[trial]
+fn a_kept_typed_unit_steps_by_its_own_step() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0);
+    for (whole, inches) in [(false, 2.1), (true, 3.0)] {
+        let row = Param::number("width", "Width", 10.0, 5.0, 2).length(lengths).unit_label("dots").keep_typed_unit();
+        let row = if whole { row.whole_only() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_label("Width").expect("the length row");
+        fixture.click(&field).settle();
+        let width = || values.borrow().number("width").expect("a value");
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert!((width() - 15.0).abs() < 1e-6, "the row's own step in its own unit, whole {whole}: {}", width());
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("2in").key(Key::Enter, Modifiers::NONE).settle();
+        let field = fixture.by_label("Width").expect("the length row");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert!((width() - inches * 72.0).abs() < 1e-6, "the inch's step, whole {whole}: {}", width());
+        assert!(!fixture.texts().iter().any(|run| run.text == "dots"), "inches are not labelled with the row's own unit");
+    }
+}
+
+// A popup-slider range row reads typed text with the row's codec when it has one (photocraft#19646).
+#[trial]
+fn a_popup_range_row_reads_with_its_codec() {
+    // A codec that reads a bare number as twice itself.
+    let doubled = craft_behavior::NumberCodec::new(craft_behavior::Reader::new().bare(2.0), 0);
+    let row = |key: &'static str, label: &'static str| Param::new(key, label, ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).popup_slider();
+    let params = vec![row("plain", "Plain"), row("coded", "Coded").codec(doubled)];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    for label in ["Plain", "Coded"] {
+        let field = fixture.by_label(label).expect("the popup range row");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
+    }
+    let (plain, coded) = (values.borrow().number("plain"), values.borrow().number("coded"));
+    // Equality, not ordering: a coded row that rejected the text keeps its default, which is above the plain row too.
+    assert_eq!(plain, Some(3.0), "the plain row read the typed number");
+    assert_eq!(coded, plain.map(|plain| plain * 2.0), "the codec read the typed text");
 }
 
 /// A range row with lengths shows its value in the shown unit and keeps the stored one, with a permanent slider and
@@ -1896,6 +2661,136 @@ fn a_length_range_row_steps_and_snaps_its_field_by_the_set_step() {
         let typed = values.borrow().number("depth");
         assert!(typed.is_some_and(|points| (points - 144.0).abs() < 1e-6), "1.4 in snaps to 2 in, 144 pt, popup {popup}: {typed:?}");
     }
+}
+
+/// A whole-only popup row with lengths and no step of its own steps its field by one shown unit, not the length's
+/// fine step; a row that is not whole-only keeps the fine step.
+#[trial]
+fn a_whole_only_length_popup_row_steps_by_whole_shown_units() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let up_from_two_inches = |whole: bool| {
+        let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 144.0, SliderScale::Linear)).length(lengths).popup_slider();
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(144.0));
+        let mut fixture = rows(vec![if whole { depth.whole_only() } else { depth }], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        values.borrow().number("depth")
+    };
+    let whole = up_from_two_inches(true);
+    assert!(whole.is_some_and(|points| (points - 216.0).abs() < 1e-6), "2 in steps to 3 in, 216 pt: {whole:?}");
+    let fine = up_from_two_inches(false);
+    assert!(
+        fine.is_some_and(|points| (points - 144.0).abs() > 1e-6 && (points - 216.0).abs() > 1e-6),
+        "a row that is not whole-only steps finely: {fine:?}"
+    );
+}
+
+/// A whole-only popup length row keeps a set step only when it is whole in the shown unit: 36 pt is half an inch, so
+/// the field steps by one inch, while 144 pt is two inches and is kept.
+#[trial]
+fn a_whole_only_length_popup_row_ignores_a_step_that_is_a_fraction_of_the_shown_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let up_from_two_inches = |step: f64| {
+        let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 144.0, SliderScale::Linear))
+            .length(lengths)
+            .popup_slider()
+            .step(step)
+            .whole_only();
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(144.0));
+        let mut fixture = rows(vec![depth], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        values.borrow().number("depth")
+    };
+    let half = up_from_two_inches(36.0);
+    assert!(half.is_some_and(|points| (points - 216.0).abs() < 1e-6), "a half-inch step is ignored, 2 in to 3 in: {half:?}");
+    let two = up_from_two_inches(144.0);
+    assert!(two.is_some_and(|points| (points - 288.0).abs() < 1e-6), "a two-inch step is kept, 2 in to 4 in: {two:?}");
+}
+
+/// A whole-only length popup row judges its set step in the shown unit: half an inch stored is 36 pt shown, a whole
+/// step, so ArrowUp moves by it and not by one point.
+#[trial]
+fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_in_the_shown_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 2.0, SliderScale::Linear)).length(lengths).popup_slider().step(0.5).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(2.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let after = values.borrow().number("depth");
+    assert!(after.is_some_and(|inches| (inches - 2.5).abs() <= 1e-6), "the step is 0.5 in (36 pt), not 1 pt: {after:?}");
+}
+
+/// A converted step that is whole only up to rounding error still counts: 25.4 cm is 9.999999999999998 in.
+#[trial]
+fn a_whole_only_length_popup_step_survives_coarse_stored_decimals() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 0.0, SliderScale::Linear)).length(lengths).popup_slider().decimals(1).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(0.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let shown = values.borrow().number("depth").expect("the stepped length") * 72.0;
+    assert!((shown - 1.0).abs() < 1e-9, "the step stored one point: {shown}");
+}
+
+/// Remembering a whole-only length popup row, or setting it by automation, keeps the digits its edit stored: a
+/// whole number of points in an inch row reopens as that many points.
+#[trial]
+fn a_whole_only_length_popup_keeps_its_edits_digits_when_remembered_or_set() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+    for (decimals, step, presses) in [(1, None, 1), (0, Some(1.0 / 72.0), 36)] {
+        let depth =
+            Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 0.0, SliderScale::Linear)).length(lengths).popup_slider().decimals(decimals);
+        let depth = step.map_or(depth.clone(), |step| depth.step(step)).whole_only();
+        let params = vec![depth];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(0.0));
+        let mut fixture = rows(params.clone(), &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        for _ in 0..presses {
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        }
+        let edited = values.borrow().number("depth").expect("the stepped length");
+        assert!((edited * 72.0 - f64::from(presses)).abs() < 1e-9, "decimals({decimals}): the edit stored {presses} pt: {edited}");
+        assert_eq!(ParamDialog::remembered(&params, &values.borrow()).number("depth"), Some(edited), "decimals({decimals}): remembered");
+        let mut set = DialogFields::new();
+        set_param_field(&params, &mut set, "depth", json!(edited)).expect("automation takes the edited length");
+        assert_eq!(set.number("depth"), Some(edited), "decimals({decimals}): automation");
+    }
+}
+
+#[trial]
+fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_up_to_rounding() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Centimetres, UnitKind::Inches, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 1000.0, 0.0, SliderScale::Linear)).length(lengths).popup_slider().step(25.4).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(0.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let after = values.borrow().number("depth");
+    assert!(after.is_some_and(|cm| (cm - 25.4).abs() <= 1e-6), "the step is 25.4 cm (10 in), not 1 in: {after:?}");
 }
 
 /// A row marked `beside_previous` stands on the line of the row before it, where an unmarked one stands below.
@@ -2321,6 +3216,79 @@ fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
     assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
 }
 
+/// Both text-row branches forward the insertion budget; a path answer is never cut into another filename.
+#[trial]
+fn text_row_utf16_budget_limits_ui_and_automation() {
+    for browse in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "utf16", DialogFields::new(), move |fields| {
+            let mut row = Param::new("name", "Name", ParamKind::text("")).max_utf16_units(6);
+            if browse {
+                row = row.browse(craft_ui::runtime::requests::PathKind::SaveFile);
+            }
+            ParamDialog::new("utf16", "UTF-16 name", vec![row]).values(Bind::bound(fields))
+        }));
+        fixture.settle();
+        let field = fixture.by_label("Name").expect("name field");
+        fixture.click(&field).type_text("😀😀😀Z").settle();
+        let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+        assert_eq!(fields.text("name"), Some("😀😀😀"), "Browse: {browse}");
+        let ctx = fixture.ctx().clone();
+        assert!(host.borrow_mut().set_json_field(&ctx, id, "name", json!("😀😀😀Z")).is_err());
+        host.borrow_mut().set_json_field(&ctx, id, "name", json!("abcdef")).expect("six UTF-16 units");
+        if browse {
+            let picked = "folder/complete-file-name.pdf";
+            host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").answer_path("name", picked.into());
+            fixture.settle();
+            let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+            assert_eq!(fields.text("name"), Some(picked), "a host path must never be silently renamed by truncation");
+        }
+    }
+}
+
+/// A full Browse answer remains a path when the remembering form is reopened.
+#[trial]
+fn remembered_browse_text_preserves_full_paths_without_relaxing_automation() {
+    let row = Param::new("path", "Path", ParamKind::text("default"))
+        .browse(craft_ui::runtime::requests::PathKind::SaveFile)
+        .remember_text()
+        .max_chars(4)
+        .max_utf16_units(4);
+    let picked = "folder/😀-complete.pdf";
+    let mut values = DialogFields::new();
+    values.set("path", picked);
+    assert!(!row.accepts("path", &FieldValue::Text(picked.into())), "automation still rejects over-budget input");
+    let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+    open_fields(std::slice::from_ref(&row), &mut reopened);
+    assert_eq!(reopened.text("path"), Some(picked));
+    values.set("path", true);
+    let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+    open_fields(std::slice::from_ref(&row), &mut reopened);
+    assert_eq!(reopened.text("path"), Some("default"), "wrong types still use the default");
+    values.set("path", picked);
+    assert!(ParamDialog::remembered(&[row.not_remembered()], &values).get("path").is_none());
+    let plain = Param::new("path", "Path", ParamKind::text("default")).remember_text().max_utf16_units(4);
+    assert!(ParamDialog::remembered(&[plain], &values).get("path").is_none(), "ordinary limited text keeps its validation");
+}
+
+/// Scalar-only Browse rows keep their pre-existing character validation when remembering text.
+#[trial]
+fn scalar_only_remembered_browse_rows_keep_their_character_limit() {
+    let row =
+        Param::new("path", "Path", ParamKind::text("base")).browse(craft_ui::runtime::requests::PathKind::SaveFile).remember_text().max_chars(4);
+    for (text, accepted) in [("abcd", true), ("abcde", false), ("😀😀😀😀", true), ("😀😀😀😀😀", false)] {
+        let mut values = DialogFields::new();
+        values.set("path", text);
+        assert_eq!(row.accepts("path", &FieldValue::Text(text.into())), accepted);
+        let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+        assert_eq!(reopened.text("path"), accepted.then_some(text), "remembered input: {text}");
+        open_fields(std::slice::from_ref(&row), &mut reopened);
+        assert_eq!(reopened.text("path"), Some(if accepted { text } else { "base" }));
+    }
+}
+
 /// The display-only limit must not rewrite legacy values, even if focus visits the field without an edit.
 #[trial]
 fn number_row_display_clamp_and_numeric_filter_are_opt_in() {
@@ -2344,6 +3312,32 @@ fn number_row_display_clamp_and_numeric_filter_are_opt_in() {
             assert_eq!(values.borrow().number("pixels"), Some(13.0));
         } else {
             assert_ne!(values.borrow().number("pixels"), Some(13.0), "ordinary number fields retain expression typing");
+        }
+    }
+}
+
+/// A letter-refusing number row keeps typed arithmetic and drops letters; a plain row keeps every character.
+#[trial]
+fn number_row_refuse_letters_keeps_arithmetic_operators() {
+    for opt_in in [false, true] {
+        for (typed, draft, expected) in [("100/2", "100/2", 50.0), ("10+5", "10+5", 15.0), ("3*4", "3*4", 12.0), ("1q0a0/2", "100/2", 50.0)] {
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            values.borrow_mut().set("opacity", 7.0);
+            let mut row = Param::new("opacity", "Opacity", ParamKind::number(Some(0.0), Some(1000.0), 1.0, 1.0, 0));
+            if opt_in {
+                row = row.refuse_letters();
+            }
+            let mut fixture = rows(vec![row, Param::new("next", "Next", ParamKind::bool(false))], &values);
+            let field = fixture.by_label("Opacity").expect("number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+            let shown = fixture.tree().value_of(field.node).map(str::to_owned);
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            if opt_in {
+                assert_eq!(shown.as_deref(), Some(draft), "letters are refused, operators kept: {typed:?}");
+                assert_eq!(values.borrow().number("opacity"), Some(expected), "{typed:?}");
+            } else {
+                assert_eq!(shown.as_deref(), Some(typed), "a plain row keeps every character: {typed:?}");
+            }
         }
     }
 }
@@ -2373,6 +3367,51 @@ fn fixed_alert_decimals_do_not_change_field_values_or_ordinary_alerts() {
         let noted = alert.borrow();
         let alert = noted.as_ref().expect("range alert");
         assert_eq!(alert.decimals, if opt_in { 4..=4 } else { 0..=4 });
+    }
+}
+
+/// The opt-in drops the unit from the alert's bounds only: the field still shows it.
+#[trial]
+fn an_alert_without_unit_names_bare_bounds_and_keeps_the_unit_beside_the_field() {
+    let labelled: fn(Param) -> Param = |row| row.unit_label("%");
+    let kind: fn(Param) -> Param = |row| row.unit(UnitKind::Percent);
+    for unit in [labelled, kind] {
+        let mut shown_texts = Vec::new();
+        for opt_in in [false, true] {
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let alert = Rc::new(RefCell::new(None));
+            let (shown, noted) = (Rc::clone(&values), Rc::clone(&alert));
+            let mut row = unit(Param::new("opacity", "Opacity", ParamKind::number(Some(1.0), Some(100.0), 50.0, 1.0, 0)));
+            if opt_in {
+                row = row.alert_without_unit();
+            }
+            let mut fixture = Fixture::new(move |ui| {
+                let params = [row.clone(), Param::new("next", "Next", ParamKind::bool(false))];
+                let out = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+                if let Some(out) = out.out_of_range {
+                    *noted.borrow_mut() = Some(out);
+                }
+            });
+            fixture.settle();
+            let field = fixture.by_label("Opacity").expect("number field");
+            shown_texts.push(fixture.tree().value_of(field.node).map(str::to_owned));
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Tab, Modifiers::NONE).settle();
+            assert_eq!(values.borrow().number("opacity"), Some(100.0));
+            let noted = alert.borrow();
+            let alert = noted.as_ref().expect("range alert");
+            let hosted = HostedAlert::new(Alert::range("Form", alert, &Env::of_root(fixture.ctx())));
+            let fields = hosted.json_fields().expect("the alert's message");
+            let message = fields["message"].as_str().expect("a text");
+            if opt_in {
+                assert_eq!(message, "An integer between 1 and 100 is required. Closest value inserted.");
+            } else {
+                // A unit label is written after a space, a unit kind without one.
+                let packed: String = message.split_whitespace().collect();
+                assert!(packed.contains("between1%and100%"), "an ordinary alert keeps the unit on both ends: {message}");
+            }
+        }
+        assert!(shown_texts[0].as_deref().is_some_and(|text| text.contains('%')), "the field shows its unit: {shown_texts:?}");
+        assert_eq!(shown_texts[0], shown_texts[1], "the field shows the same text either way");
     }
 }
 
@@ -2555,4 +3594,388 @@ fn choice_enter_policy_preserves_popup_escape_and_defers_closed_enter() {
     }
     // The new activation policy must preserve the form row's existing Escape writeback semantics.
     assert_eq!(cancelled[0], cancelled[1]);
+}
+
+/// A blend row takes the same opt-in: Enter on the closed list answers the form, Enter in the open list picks.
+#[trial]
+fn choice_enter_policy_covers_the_blend_row() {
+    for submit in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blend-enter-policy", DialogFields::new(), move |fields| {
+            let modes = vec![
+                (BlendKeyEntry::new("normal".to_owned(), BlendShortcut::Normal), "Normal".into()),
+                (BlendKeyEntry::new("multiply".to_owned(), BlendShortcut::Multiply), "Multiply".into()),
+            ];
+            let rows = vec![Param::new("mode", "Mode", ParamKind::blend(modes, Some("normal".into()))).choice_submits_on_enter(submit)];
+            ParamDialog::new("blend-enter-policy", "Blend", rows)
+                .values(Bind::bound(fields))
+                .shaped(|dialog| dialog.initial_focus(craft_ui::runtime::focus::Initial::First))
+        }));
+        fixture.settle();
+        let field = fixture.by_role(Role::COMBO_BOX).first().expect("the Mode field").node;
+        assert_eq!(fixture.tree().focused_key(), field, "the blend row has the focus");
+        fixture.key(Key::Space, Modifiers::NONE).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Enter in the open list picks and closes it");
+        assert_eq!(host.borrow().get_by_id::<HostedParamDialog>(id).expect("the pick does not submit").fields().text("mode"), Some("multiply"));
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let accepted = host.borrow_mut().take_by_id::<HostedParamDialog>(id).and_then(craft_ui::dialog::DialogResult::ok);
+        assert_eq!(accepted.as_ref().and_then(|result| result.fields.text("mode")), submit.then_some("multiply"));
+        assert_eq!(fixture.by_role(Role::LIST_BOX).is_empty(), submit, "without the opt-in Enter opens the list");
+    }
+}
+
+/// The actual hosted range row forwards the dialog-only keyboard choice without changing sibling rows.
+#[trial]
+fn a_hosted_popup_range_forwards_dialog_step_keys() {
+    for opted_in in [false, true] {
+        let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 51.0, SliderScale::Linear)).step(1.0).decimals(0).popup_slider();
+        let opacity = if opted_in { opacity.dialog_step_keys() } else { opacity };
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "dialog-step-keys", DialogFields::new(), move |fields| {
+            ParamDialog::new("dialog-step-keys", "Layer", vec![opacity.clone()]).values(Bind::bound(fields))
+        }));
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the actual hosted field");
+        fixture.click(&field).key(Key::ArrowUp, Modifiers::SHIFT).settle();
+        let number = || host.borrow().get_by_id::<HostedParamDialog>(id).expect("the form remains open").fields().number("opacity");
+        assert_eq!(number(), Some(if opted_in { 61.0 } else { 60.0 }));
+        fixture.key(Key::PageUp, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 61.0 } else { 70.0 }));
+    }
+}
+
+/// Raw Page presses must not finalize snap-typed text before the opted-in field ignores the move.
+#[trial]
+fn dialog_step_pages_leave_the_hosted_snap_typed_draft_pending() {
+    for opted_in in [false, true] {
+        let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 51.0, SliderScale::Linear)).step(1.0).decimals(0).popup_slider();
+        let opacity = if opted_in { opacity.dialog_step_keys() } else { opacity };
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "pending-dialog-steps", DialogFields::new(), move |fields| {
+            ParamDialog::new("pending-dialog-steps", "Layer", vec![opacity.clone()])
+                .values(Bind::bound(fields))
+                .shaped(|dialog| dialog.close_on_enter(false))
+        }));
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the hosted snap-typed field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("63.4").settle();
+        let number = || host.borrow().get_by_id::<HostedParamDialog>(id).expect("the form remains open").fields().number("opacity");
+        assert_eq!(number(), Some(51.0), "the initial draft is pending");
+        fixture.key(Key::PageUp, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 51.0 } else { 60.0 }));
+        if opted_in {
+            assert!(fixture.texts().iter().any(|text| text.text == "63.4"), "Page Up keeps the actual pending draft");
+        }
+        fixture.key(Key::PageDown, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 51.0 } else { 50.0 }));
+        if opted_in {
+            assert!(fixture.texts().iter().any(|text| text.text == "63.4"), "Page Down keeps the actual pending draft");
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            assert_eq!(number(), Some(64.0), "the intended arrow commits the rounded draft then steps");
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("63.4").key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(number(), Some(63.0), "Enter still commits the snap-typed draft");
+        }
+    }
+}
+#[trial]
+fn whole_popup_length_fallback_keeps_integer_storage() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Pixels, 0.0);
+    let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 2.0, SliderScale::Linear))
+        .length(lengths)
+        .popup_slider()
+        .decimals(0)
+        .step(1.0)
+        .whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.settle();
+    let field = fixture.by_label("Depth").expect("the length field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().get("depth"), Some(&FieldValue::Int(3)));
+}
+
+// These fixtures use only our own synthetic rows and geometry.
+fn exercise_independent_range_numbers(layout: craft_ui::form::SliderFieldLayout, popup: bool) {
+    let basic = Param::new("offset", "Offset", ParamKind::range(-10.0, 10.0, 0.0, SliderScale::Linear)).step(0.25);
+    let mut ordinary = DialogFields::new();
+    assert!(set_param_field(std::slice::from_ref(&basic), &mut ordinary, "offset", json!(25.5)).is_err(), "default automation keeps track bounds");
+
+    let param = basic.numeric_range(-100.0..=100.0);
+    let param = if popup { param.popup_slider() } else { param };
+    let params = vec![param];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("offset", FieldValue::Number(25.12345));
+    let shown = values.clone();
+    let shown_params = params.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamRows::new("Independent range", &shown_params, Bind::bound(&mut *shown.borrow_mut())).sliders(layout).show(ui);
+    });
+    fixture.settle();
+    assert_eq!(values.borrow().number("offset"), Some(25.12345), "opening does not rewrite stored precision outside the track");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("25.5").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("offset"), Some(25.5), "the actual field accepts a value outside the physical track");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor after typing");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().number("offset"), Some(25.75), "number-field arrows continue beyond the track");
+
+    set_param_field(&params, &mut values.borrow_mut(), "offset", json!(-45.5)).expect("automation shares numeric bounds");
+    assert_eq!(
+        ParamDialog::remembered(&params, &values.borrow()).number("offset"),
+        Some(-45.5),
+        "remembering keeps an accepted value outside the track"
+    );
+    assert!(set_param_field(&params, &mut values.borrow_mut(), "offset", json!(101.0)).is_err(), "automation still rejects outside numeric bounds");
+    assert_eq!(values.borrow().number("offset"), Some(-45.5), "a rejected write leaves the value intact");
+    fixture.settle();
+    if popup {
+        let arrow = fixture.by_label("Slider").expect("popup arrow");
+        fixture.click(&arrow).settle();
+    }
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("physical slider");
+    fixture.click_at(slider.center()).settle();
+    let landed = values.borrow().number("offset").expect("track click lands");
+    assert!((-10.0..=10.0).contains(&landed), "physical track keeps its own bounds: {landed}");
+}
+
+#[trial]
+fn an_inline_range_accepts_numeric_values_outside_its_track() {
+    exercise_independent_range_numbers(craft_ui::form::SliderFieldLayout::Inline, false);
+}
+
+#[trial]
+fn a_stacked_range_accepts_numeric_values_outside_its_track() {
+    exercise_independent_range_numbers(craft_ui::form::SliderFieldLayout::Stacked, false);
+}
+
+#[trial]
+fn a_popup_range_accepts_numeric_values_outside_its_track() {
+    exercise_independent_range_numbers(craft_ui::form::SliderFieldLayout::Inline, true);
+}
+
+// Arrow-only steps retain typed precision; their storage bounds must agree with the numeric editor too.
+#[trial]
+fn arrow_step_ranges_keep_extended_numeric_edits_in_both_slider_forms() {
+    for popup in [false, true] {
+        for extended in [false, true] {
+            let param = Param::new("offset", "Offset", ParamKind::range(-10.0, 10.0, 0.0, SliderScale::Linear)).arrow_step(0.25).decimals(2);
+            let param = if extended { param.numeric_range(-100.0..=100.0) } else { param };
+            let param = if popup { param.popup_slider() } else { param };
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = rows(vec![param], &values);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("25.57").key(Key::Enter, Modifiers::NONE).settle();
+            let landed = values.borrow().number("offset").expect("the edit commits");
+            if extended {
+                assert_eq!(landed, 25.57, "arrow-step storage preserves the accepted typed value, popup={popup}");
+            } else {
+                assert!((-10.0..=10.0).contains(&landed), "ordinary arrow-step storage keeps its old bounds");
+            }
+        }
+    }
+}
+
+#[trial]
+fn an_extended_range_keeps_fractional_physical_slider_endpoints() {
+    for popup in [false, true] {
+        let row = Param::new("offset", "Offset", ParamKind::range(0.25, 1.75, 1.0, SliderScale::Linear))
+            .arrow_step(1.0)
+            .decimals(0)
+            .numeric_range(-10.0..=10.0);
+        let row = if popup { row.popup_slider() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        if popup {
+            let arrow = fixture.by_label("Slider").expect("the popup arrow");
+            fixture.click(&arrow).settle();
+        }
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.drag(&slider, Vec2::new(slider.rect.width() * 2.0, 0.0)).settle();
+        assert_eq!(values.borrow().number("offset"), Some(1.75), "the actual slider reaches its exact fractional endpoint, popup={popup}");
+    }
+}
+
+/// Rounding a slider stop to the row's decimals never leaves the track, though the number field takes a wider range: the
+/// stop at 1.6 would round to 2. A typed 1.6 rounds to 2, which the field's own range holds.
+#[trial]
+fn an_extended_range_rounds_a_slider_stop_within_its_track() {
+    for popup in [false, true] {
+        let row = Param::new("offset", "Offset", ParamKind::range(0.6, 1.9, 1.0, SliderScale::Linear))
+            .arrow_step(1.0)
+            .decimals(0)
+            .typed_decimals(2)
+            .numeric_range(-10.0..=10.0);
+        let row = if popup { row.popup_slider() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("1.6").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(2.0), "a typed number rounds in the field's own range, popup={popup}");
+        if popup {
+            let arrow = fixture.by_label("Slider").expect("the popup arrow");
+            fixture.click(&arrow).settle();
+        }
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.click_at(slider.rect.left_center() + Vec2::new(slider.rect.width() * 0.75, 0.0)).settle();
+        let landed = values.borrow().number("offset").expect("the track click lands");
+        assert!((1.0..=1.9).contains(&landed), "a slider edit stays on its track, popup={popup}: {landed}");
+    }
+}
+
+/// A drag on the arrow of a popup slider ends on the track too: 1.9 would round to 2, which the row's wider range holds.
+#[trial]
+fn a_drag_on_a_popup_sliders_arrow_ends_within_its_track() {
+    let row = Param::new("offset", "Offset", ParamKind::range(0.6, 1.9, 1.0, SliderScale::Linear))
+        .arrow_step(1.0)
+        .decimals(0)
+        .typed_decimals(2)
+        .numeric_range(-10.0..=10.0)
+        .popup_slider();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![row], &values);
+    let arrow = fixture.by_label("Slider").expect("the popup arrow").center();
+    let landed = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("offset");
+    fixture.drag_hold_at(arrow, Vec2::new(400.0, 0.0));
+    assert_eq!(landed(&values), Some(1.9), "the drag stops at the track's end");
+    fixture.release_at(arrow + Vec2::new(400.0, 0.0)).settle();
+    assert_eq!(landed(&values), Some(1.9), "and its release stores that end");
+}
+
+/// A whole row stores an `Int` only where an `i64` holds the value: typing past that keeps the number, as automation does.
+#[trial]
+fn a_whole_extended_range_keeps_numbers_past_the_integer_storage() {
+    for popup in [false, true] {
+        for (limit, typed, stored) in [
+            (1e21, "100000000000000000000", FieldValue::Number(1e20)),
+            (1e21, "-100000000000000000000", FieldValue::Number(-1e20)),
+            (9_223_372_036_854_775_808.0, "9223372036854775808", FieldValue::Number(9_223_372_036_854_775_808.0)),
+            (9_223_372_036_854_775_808.0, "-9223372036854775808", FieldValue::Int(i64::MIN)),
+            (1e21, "1000000", FieldValue::Int(1_000_000)),
+        ] {
+            let row = Param::new("count", "Count", ParamKind::range(0.0, 10.0, 0.0, SliderScale::Linear))
+                .arrow_step(1.0)
+                .decimals(0)
+                .numeric_range(-limit..=limit);
+            let row = if popup { row.popup_slider() } else { row };
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = rows(vec![row], &values);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(values.borrow().get("count"), Some(&stored), "typed {typed}, limit={limit}, popup={popup}");
+        }
+    }
+}
+
+/// Scaling a number by its decimals can pass the largest `f64`: the number is kept, not moved to the numeric bound.
+#[trial]
+fn an_extended_range_keeps_numbers_too_large_to_round() {
+    for (default, places, stored) in
+        [(1e307, 2, 1e307), (-1e307, 2, -1e307), (0.5, 400, 0.5), (2.345_6, 1 << 31, 2.345_6), (2.345_6, u32::MAX, 2.345_6), (2.345_6, 2, 2.35)]
+    {
+        let row =
+            Param::new("offset", "Offset", ParamKind::range(0.0, 10.0, default, SliderScale::Linear)).decimals(places).numeric_range(-1e308..=1e308);
+        let mut fields = DialogFields::new();
+        open_fields(std::slice::from_ref(&row), &mut fields);
+        assert_eq!(fields.number("offset"), Some(stored), "default {default:e} at {places} decimals");
+    }
+}
+
+/// A decimal count too high to give a step leaves the row the step its track implies, so typing keeps hundredths.
+#[trial]
+fn a_range_with_a_huge_decimal_count_takes_typed_fractions() {
+    for popup in [false, true] {
+        for places in [400, 1 << 31, u32::MAX] {
+            let row = Param::new("offset", "Offset", ParamKind::range(-1.0, 1.0, 0.0, SliderScale::Linear)).decimals(places);
+            let row = if popup { row.popup_slider() } else { row };
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = rows(vec![row], &values);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("0.25").key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(values.borrow().number("offset"), Some(0.25), "{places} decimals, popup={popup}");
+        }
+    }
+}
+
+/// Wider numeric bounds leave a short track's own hundredth step: typing, arrow keys and the slider keep fractions.
+#[trial]
+fn an_extended_range_keeps_its_tracks_default_step() {
+    for popup in [false, true] {
+        let row = Param::new("offset", "Offset", ParamKind::range(-1.0, 1.0, 0.0, SliderScale::Linear)).numeric_range(-100.0..=100.0);
+        let row = if popup { row.popup_slider() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("0.25").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(0.25), "typing keeps hundredths, popup={popup}");
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor after typing");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(0.26), "an arrow key moves by a hundredth, popup={popup}");
+        if popup {
+            let arrow = fixture.by_label("Slider").expect("the popup arrow");
+            fixture.click(&arrow).settle();
+        }
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.click_at(slider.rect.left_center() + Vec2::new(slider.rect.width() * 0.75, 0.0)).settle();
+        let landed = values.borrow().number("offset").expect("the track click lands");
+        assert!(landed > 0.3 && landed < 0.7, "the slider lands between whole numbers, popup={popup}: {landed}");
+    }
+}
+
+/// A track that runs high to low is as long as one that runs low to high, so a long one steps by whole numbers.
+#[trial]
+fn an_extended_range_over_a_long_descending_track_steps_by_one() {
+    for popup in [false, true] {
+        let row = Param::new("offset", "Offset", ParamKind::range(50.0, -50.0, 0.0, SliderScale::Linear)).numeric_range(-100.0..=100.0);
+        let row = if popup { row.popup_slider() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("60").key(Key::Enter, Modifiers::NONE).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor after typing");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(61.0), "popup={popup}");
+    }
+}
+
+#[trial]
+fn an_extended_range_does_not_round_a_clamped_number_past_its_numeric_bound() {
+    for popup in [false, true] {
+        let limits = -100.0..=123.005;
+        let row = Param::new("offset", "Offset", ParamKind::range(-10.0, 10.0, 0.0, SliderScale::Linear)).decimals(2).numeric_range(limits.clone());
+        let row = if popup { row.popup_slider() } else { row };
+        let params = vec![row];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(params.clone(), &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("1000").key(Key::Enter, Modifiers::NONE).settle();
+        let landed = values.borrow().number("offset").expect("the out-of-range edit commits within its limits");
+        assert!(landed > 10.0 && limits.contains(&landed), "the number is capped by its own bounds, not the physical track, popup={popup}: {landed}");
+        assert_eq!(
+            ParamDialog::remembered(&params, &values.borrow()).number("offset"),
+            Some(landed),
+            "the editor's accepted boundary survives remembering"
+        );
+    }
 }

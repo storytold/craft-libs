@@ -1,18 +1,22 @@
-//! [`BoxConstraintsPopover`]: the Rectangle and Triangle tools' gear.
+//! [`BoxConstraintsPopover`]: the Rectangle, Ellipse and Triangle tools' gear.
 
 use std::sync::Arc;
 
 use super::ShapeWords;
 use super::panel::{NumberCell, glyph_side};
+use super::star_gear::preview_fields;
+use crate::ui::pen::{PATH_OPTIONS_COLOR_KEY, PathOptionsSettings, PathOptionsWords};
 use crate::ui::shape_drag::{BoxConstraint, BoxConstraints, ShapeKind};
 use craft_behavior::{EditEvent, EditEvents, IconId, Mixed};
 use craft_ui::buttons::IconButton;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
+use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Env, Label, Units};
+use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::text::RangeAlert;
 use egui::{Response, Ui};
 
@@ -24,6 +28,10 @@ use egui::{Response, Ui};
 /// decimals (0 to 99,999); an emptied field is `None`, which draws as Unconstrained, and a value typed past its range
 /// is clamped and reported once in [`BoxConstraintsOutput::out_of_range`]. Escape closes it and keeps the values. Its
 /// `open` flag is read and written through the binding, so give it `Bind::bound`.
+///
+/// The Ellipse's Square radio reads Circle. A host that draws its paths with
+/// the Path Options gives them to [`path_options`](Self::path_options), and the popover then leads with their Thickness
+/// and Color.
 #[must_use = "show the popover with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct BoxConstraintsPopover<'a> {
@@ -31,6 +39,7 @@ pub struct BoxConstraintsPopover<'a> {
     open: Bind<'a, bool>,
     pixels_per_inch: f64,
     kind: ShapeKind,
+    path_options: Option<PathOptionsSettings>,
 }
 
 /// What [`BoxConstraintsPopover::show`] reports.
@@ -41,8 +50,14 @@ pub struct BoxConstraintsOutput {
     pub response: Response,
     /// The edits of this pass in order, each the whole value with one field replaced.
     pub edits: Vec<EditEvent<BoxConstraints>>,
-    /// A size typed past its field's range this pass, which the field clamped: the app answers with its range alert.
+    /// A size or path thickness typed past its field's range this pass, which the field clamped: the app answers with its
+    /// range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// The Path Options as edited this pass; only with [`BoxConstraintsPopover::path_options`].
+    pub path_options: Option<PathOptionsSettings>,
+    /// The path colour's swatch was activated: the host opens its colour picker keyed [`PATH_OPTIONS_COLOR_KEY`] and, on
+    /// OK, stores the colour in [`PathOptionsSettings::color`] itself.
+    pub pick_color: Option<ColorRequest>,
 }
 
 /// The most decimals a Proportional field shows.
@@ -52,7 +67,7 @@ impl<'a> BoxConstraintsPopover<'a> {
     /// The gear of `value`, open while `open` is set, in a document of `pixels_per_inch`, which sizes a Fixed Size typed
     /// in inches or points.
     pub fn new(value: Bind<'a, BoxConstraints>, open: Bind<'a, bool>, pixels_per_inch: f64) -> Self {
-        BoxConstraintsPopover { value, open, pixels_per_inch, kind: ShapeKind::Rectangle }
+        BoxConstraintsPopover { value, open, pixels_per_inch, kind: ShapeKind::Rectangle, path_options: None }
     }
 
     /// The tool the gear is for, which words it; the Rectangle by default.
@@ -61,11 +76,17 @@ impl<'a> BoxConstraintsPopover<'a> {
         self
     }
 
+    /// Leads the popover with the Path Options section over `settings`. Without it the section is left out.
+    pub fn path_options(mut self, settings: PathOptionsSettings) -> Self {
+        self.path_options = Some(settings);
+        self
+    }
+
     /// Shows the gear button and, while open, the popover.
     pub fn show(self, ui: &mut Ui) -> BoxConstraintsOutput {
-        let BoxConstraintsPopover { mut value, mut open, pixels_per_inch, kind } = self;
+        let BoxConstraintsPopover { mut value, mut open, pixels_per_inch, kind, path_options } = self;
         let env = Env::of(ui);
-        let (words, units) = (env.words::<ShapeWords>(), env.units());
+        let (words, paths, units) = (env.words::<ShapeWords>(), env.words::<PathOptionsWords>(), env.units());
         let current = match value.reborrow().get() {
             Some(Mixed::Same(shown)) => shown,
             _ => BoxConstraints::default(),
@@ -84,10 +105,26 @@ impl<'a> BoxConstraintsPopover<'a> {
             let _ = open.reborrow().apply(&event);
         }
         let mut body = Body { words: &words, units: &units, pixels_per_inch, kind, value: current, edits: Vec::new(), out_of_range: None };
+        let (mut preview, mut edited) = ((None, false, None), None);
         let _ = Popover::new(words.shape_options.clone(), open.reborrowed()).opened_by(&gear).show(ui, |ui, _| {
+            // Like the body's rows, the section starts clean on each run of a pass.
+            let mut shown = path_options;
+            let line = craft_theme::Srgba::from(env.tokens.color.overlay.line);
+            if shown.is_some() {
+                Text::new(paths.title.clone()).show(ui);
+                preview = preview_fields(ui, &paths, &words, &mut shown, Some(line), PATH_OPTIONS_COLOR_KEY);
+                edited = shown.filter(|_| preview.1);
+            }
             FieldGroup::new(words.shape_options.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| body.show(ui));
         });
-        BoxConstraintsOutput { response: gear, edits: body.edits, out_of_range: body.out_of_range }
+        let (pick_color, _, thickness_alert) = preview;
+        BoxConstraintsOutput {
+            response: gear,
+            edits: body.edits,
+            out_of_range: body.out_of_range.or(thickness_alert),
+            path_options: edited,
+            pick_color,
+        }
     }
 }
 
@@ -112,7 +149,11 @@ impl Body<'_> {
         // The Triangle's Proportional fields are empty while greyed out and show the ratio once it is chosen.
         let ratio_shown = self.kind != ShapeKind::Triangle || chosen == BoxConstraint::Proportional;
         let shown_ratio = |part: Option<f64>| part.filter(|_| ratio_shown);
-        let square = if self.kind == ShapeKind::Triangle { &words.equilateral } else { &words.square };
+        let square = match self.kind {
+            ShapeKind::Triangle => &words.equilateral,
+            ShapeKind::Ellipse => &words.circle,
+            _ => &words.square,
+        };
         let fixed = [
             NumberCell::whole_pixels(units, ppi, "fixed-width", &words.fixed_width, value.fixed.0, BoxConstraints::FIXED),
             NumberCell::whole_pixels(units, ppi, "fixed-height", &words.fixed_height, value.fixed.1, BoxConstraints::FIXED),
@@ -161,7 +202,9 @@ fn pair(ui: &mut Ui, words: &ShapeWords, cells: &[NumberCell; 2], on: bool) -> P
     let mut out = Pair::default();
     let glyphs: [&Label; 2] = [&words.width, &words.height];
     for (index, (cell, glyph)) in cells.iter().zip(glyphs).enumerate() {
-        let shown = Field::new(cell.caption.clone()).id_salt(cell.key).side(glyph_side(glyph)).enabled(on).show(ui, |ui, _| cell.show_optional(ui));
+        // As wide as its content: beside the Path Options a field that fills would stretch the popover to the window.
+        let field = Field::new(cell.caption.clone()).id_salt(cell.key).side(glyph_side(glyph)).enabled(on).sizing(Sizing::Content);
+        let shown = field.show(ui, |ui, _| cell.show_optional(ui));
         (out.edits[index], out.alerts[index]) = shown.inner.unwrap_or_default();
     }
     out

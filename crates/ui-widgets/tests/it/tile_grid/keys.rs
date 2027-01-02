@@ -1,11 +1,12 @@
 //! The tile grid's own keys and gestures: Bridge's rating and zoom keys, and the slow click that renames.
 
 use craft_behavior::{EditEvent, Selection, keyed};
-use craft_ui::contract::{Bind, CollectionEvent, ShowCollection as _};
+use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
-use craft_ui::tile_grid::{GridEvent, GridZoom, RatingKeys, Tile, TileGrid, TileGroup, TileZoom};
+use craft_ui::tile_grid::{CaptionPlace, GridEvent, GridZoom, RatingKeys, Tile, TileGrid, TileGroup, TileZoom};
 use egui::{Key, Modifiers, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const NAMES: [&str; 4] = ["Tile 1", "Tile 2", "Tile 3", "Tile 4"];
@@ -150,6 +151,31 @@ fn a_slow_click_on_the_caption_renames_and_a_double_click_activates() {
     fixture.advance(1.0).idle(2);
     let activated = seen.borrow().collection.iter().any(|event| matches!(event, CollectionEvent::Activate(1)));
     assert!(activated && renames(&seen) == 0, "a double click activates and opens no rename");
+}
+
+/// A tile without a caption has no label to click: a slow second click on it opens no rename, a double click activates
+/// it, and F2 renames it.
+#[trial]
+fn a_slow_click_on_a_tile_without_a_caption_opens_no_rename() {
+    let (mut fixture, seen) = rig(|_| TileGrid::new("Library").caption(CaptionPlace::None).rename(true));
+    let tile = fixture.by_label("Tile 2").expect("the tile has a node").rect.center();
+    let renames = |seen: &Rc<RefCell<Seen>>| {
+        seen.borrow().collection.iter().filter(|event| matches!(event, CollectionEvent::Rename(EditEvent::Begin { .. }))).count()
+    };
+    let activated = |seen: &Rc<RefCell<Seen>>| seen.borrow().collection.iter().any(|event| matches!(event, CollectionEvent::Activate(1)));
+    fixture.click_at(tile);
+    fixture.advance(1.0).idle(1);
+    fixture.click_at(tile);
+    fixture.advance(1.0).idle(2);
+    assert_eq!(renames(&seen), 0, "a slow second click on the picture opens no rename");
+    assert!(!activated(&seen), "two slow clicks are no double click");
+
+    fixture.click_at(tile).click_at(tile);
+    fixture.advance(1.0).idle(2);
+    assert!(activated(&seen) && renames(&seen) == 0, "a double click activates and opens no rename");
+
+    fixture.key(Key::F2, Modifiers::NONE).idle(2);
+    assert_eq!(renames(&seen), 1, "F2 renames the selected tile");
 }
 
 /// A tile's rename ends when the app closes the group the tile is in, so Enter on a tile still shown activates it.
@@ -367,6 +393,16 @@ fn stars_on_a_selected_tile_rate_the_selection() {
         fixture.hold(mods).click(&tile).hold(Modifiers::NONE).settle();
     }
     let stars = fixture.by_label("Rating of Tile 2").expect("a selected tile shows its stars");
+    fixture.access(AccessActionKind::SetValue(4.0), &stars).settle();
+    let rated: Vec<(Vec<usize>, u8)> = seen
+        .borrow()
+        .grid
+        .iter()
+        .filter_map(|event| if let GridEvent::Rate { keys, rating, .. } = event { Some((keys.clone(), *rating)) } else { None })
+        .collect();
+    assert_eq!(rated, [(vec![0, 1], 4)], "SetValue reports one rating for the selection");
+
+    seen.borrow_mut().grid.clear();
     fixture.click(&stars).settle();
     let tile = fixture.by_label("Tile 4").expect("the tile has a node");
     fixture.frame(vec![pointer::moved(tile.rect.center())]).settle();
@@ -375,4 +411,78 @@ fn stars_on_a_selected_tile_rate_the_selection() {
     let rated: Vec<Vec<usize>> =
         seen.borrow().grid.iter().filter_map(|event| if let GridEvent::Rate { keys, .. } = event { Some(keys.clone()) } else { None }).collect();
     assert_eq!(rated, [vec![0, 1], vec![3]], "the selection is rated together, an unselected tile alone");
+}
+
+/// Assistive technology steps a tile's stars and sets them to a number, which is kept within the stars there are.
+#[trial]
+fn assistive_technology_rates_a_tile() {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let out = TileGrid::new("Library").show_items(ui, &source, &mut |key, _| Tile::new(NAMES[*key]).rating(2));
+        held.borrow_mut().grid.extend(out.events);
+    });
+    fixture.room(Vec2::new(600.0, 400.0));
+    fixture.settle();
+    let tile = fixture.by_label("Tile 1, 2 stars").expect("the tile has a node");
+    fixture.click(&tile).settle();
+    let stars = fixture.by_label("Rating of Tile 1").expect("a selected tile shows its stars");
+    for (request, expected) in [
+        (AccessActionKind::Increment, Some(3)),
+        (AccessActionKind::Decrement, Some(1)),
+        (AccessActionKind::SetValue(3.6), Some(4)),
+        (AccessActionKind::SetValue(-1.0), Some(0)),
+        (AccessActionKind::SetValue(9.0), Some(5)),
+        (AccessActionKind::SetValue(f64::NAN), None),
+    ] {
+        seen.borrow_mut().grid.clear();
+        fixture.access(request, &stars).settle();
+        let rated: Vec<(Vec<usize>, u8)> = seen
+            .borrow()
+            .grid
+            .iter()
+            .filter_map(|event| if let GridEvent::Rate { keys, rating, .. } = event { Some((keys.clone(), *rating)) } else { None })
+            .collect();
+        assert_eq!(rated, expected.map(|rating| (vec![0], rating)).into_iter().collect::<Vec<_>>(), "{expected:?}");
+    }
+}
+
+#[trial]
+fn assistive_technology_cannot_rate_a_tile_whose_rating_became_uneditable() {
+    let editable = (true, true, false);
+    let state = Rc::new(Cell::new(editable));
+    let shown = Rc::clone(&state);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let (has_rating, enabled, read_only) = shown.get();
+        let out = TileGrid::new("Library").show_items(ui, &source, &mut |_, _| {
+            let tile = Tile::new(NAMES[0]).enabled(enabled).read_only(read_only);
+            if has_rating { tile.rating(2) } else { tile }
+        });
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(600.0, 400.0));
+    for (reason, uneditable) in [("rating removed", (false, true, false)), ("disabled", (true, false, false)), ("read-only", (true, true, true))] {
+        for request in [AccessActionKind::Increment, AccessActionKind::Decrement, AccessActionKind::SetValue(4.0)] {
+            state.set(editable);
+            fixture.settle();
+            let stars = fixture.by_label("Rating of Tile 1").expect("the editable tile shows its stars");
+            seen.borrow_mut().clear();
+            state.set(uneditable);
+            fixture.access(request, &stars);
+            assert!(!seen.borrow().iter().any(|event| matches!(event, GridEvent::Rate { .. })), "{reason}: {request:?}");
+        }
+        if uneditable.0 {
+            fixture.settle();
+            seen.borrow_mut().clear();
+            let stars = fixture.by_label("Rating of Tile 1").expect("the tile still shows its stars");
+            fixture.click(&stars).settle();
+            assert!(!seen.borrow().iter().any(|event| matches!(event, GridEvent::Rate { .. })), "{reason}: pointer click");
+        }
+    }
 }

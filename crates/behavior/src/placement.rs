@@ -5,6 +5,7 @@
 //! interface at 150 % does not open smaller each launch. Positions are physical pixels in the desktop's coordinate
 //! space, as [`Monitor`]s are. Cascades work in the points of one window.
 
+use craft_host::target::Os;
 use emath::{Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +87,29 @@ impl Placement {
         let scale = self.scale.max(f32::EPSILON);
         self.position_px.map(|p| p.map(|v| v as f32 / scale))
     }
+
+    /// The saved outer top-left corner to move the opened window to on `os`, where the position is known.
+    ///
+    /// On macOS it is in desktop points ([`position`](Self::position)): AppKit lays out every display in points, and
+    /// winit converts a position in pixels at the scale of the display the window is on when it moves, so a window
+    /// saved on a scale 1 display beside a scale 2 one would land at half its position. Elsewhere it is the saved
+    /// desktop pixels.
+    pub fn outer_position(&self, os: Os) -> Option<OuterPosition> {
+        match os {
+            Os::Mac => self.position().map(OuterPosition::Points),
+            _ => self.position_px.map(OuterPosition::Pixels),
+        }
+    }
+}
+
+/// A window's outer top-left corner in the space the platform moves windows in ([`Placement::outer_position`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum OuterPosition {
+    /// Desktop points (macOS).
+    Points([f32; 2]),
+    /// Desktop physical pixels.
+    Pixels([i32; 2]),
 }
 
 fn one() -> f32 {
@@ -233,18 +257,34 @@ fn make(size: [f32; 2], pos_px: Option<[i32; 2]>, scale: f32, zoom: f32, monitor
 /// - Without monitors (the platform lists none) nothing can be checked: the saved geometry is kept,
 ///   with the size raised to `min`.
 pub fn place(saved: Option<&Placement>, monitors: &[Monitor], home: Option<usize>, d: &Defaults) -> Placement {
+    place_with_monitor(saved, monitors, home, d).0
+}
+
+/// [`place`], with the monitor of `monitors` that the window lands on: `None` where the platform lists none.
+pub fn place_with_monitor<'m>(
+    saved: Option<&Placement>,
+    monitors: &'m [Monitor],
+    home: Option<usize>,
+    d: &Defaults,
+) -> (Placement, Option<&'m Monitor>) {
     let saved = saved.and_then(Placement::repaired);
     let primary = monitors.iter().find(|m| m.pos_px == [0, 0]).or(monitors.first());
     let home = home.and_then(|i| monitors.get(i)).or(primary);
     match (saved, home) {
-        (None, None) => make(fit(d.size, [MAX_POINTS; 2], d.min), None, 1.0, 1.0, None),
-        (None, Some(h)) => first_launch(h, d),
+        (None, None) => (make(fit(d.size, [MAX_POINTS; 2], d.min), None, 1.0, 1.0, None), None),
+        (None, Some(h)) => (first_launch(h, d), Some(h)),
         (Some(s), None) => {
             let size = fit(s.normal.size, [MAX_POINTS; 2], d.min);
             let pos = if d.no_position { None } else { s.position_px };
-            Placement { maximized: s.maximized, fullscreen: s.fullscreen && d.restore_fullscreen, ..make(size, pos, s.scale, s.zoom, s.monitor) }
+            (
+                Placement { maximized: s.maximized, fullscreen: s.fullscreen && d.restore_fullscreen, ..make(size, pos, s.scale, s.zoom, s.monitor) },
+                None,
+            )
         }
-        (Some(s), Some(h)) => restore(&s, monitors, h, primary.unwrap_or(h), d),
+        (Some(s), Some(h)) => {
+            let (placement, monitor) = restore(&s, monitors, h, primary.unwrap_or(h), d);
+            (placement, Some(monitor))
+        }
     }
 }
 
@@ -255,7 +295,7 @@ fn first_launch(home: &Monitor, d: &Defaults) -> Placement {
     Placement { maximized: too_small, ..make(size, None, home.safe_scale(), 1.0, Some(home.key.clone())) }
 }
 
-fn restore(s: &Placement, monitors: &[Monitor], home: &Monitor, primary: &Monitor, d: &Defaults) -> Placement {
+fn restore<'m>(s: &Placement, monitors: &'m [Monitor], home: &'m Monitor, primary: &'m Monitor, d: &Defaults) -> (Placement, &'m Monitor) {
     let size = s.normal.size;
     let saved_pos = if d.no_position { None } else { s.position_px };
     let by_key = || s.monitor.as_ref().and_then(|k| monitors.iter().find(|m| &m.key == k));
@@ -295,11 +335,12 @@ fn restore(s: &Placement, monitors: &[Monitor], home: &Monitor, primary: &Monito
     // A kept position on the saved monitor keeps its saved scale: the pixel ranges of mixed-DPI
     // monitors overlap, and the position was measured at that scale.
     let scale = if kept && on_saved { s.scale } else { target.safe_scale() };
-    Placement {
+    let placed = Placement {
         maximized: s.maximized,
         fullscreen: s.fullscreen && d.restore_fullscreen,
         ..make(fitted, pos, scale, s.zoom, Some(target.key.clone()))
-    }
+    };
+    (placed, target)
 }
 
 /// The room in points at `scale` of the window at `pos` (desktop pixels) of `size` points at `scale`, when it lies on
@@ -358,14 +399,25 @@ fn room_across(monitors: &[Monitor], pos: [i32; 2], size: [f32; 2], scale: f32, 
 /// the nearest. By area, not by a corner or the centre: on Windows a maximized window overhangs its monitor on every
 /// side. Monitors of no size are skipped. `None` only when there is no such monitor.
 pub fn monitor_of(monitors: &[Monitor], window_px: Rect) -> Option<&Monitor> {
+    nearest(monitors, window_px, Monitor::rect_px)
+}
+
+/// [`monitor_of`] for the window at `window` in desktop points that every window shares, as on macOS: each monitor is
+/// compared in points at its own scale, and an invalid scale counts as 1.
+pub fn monitor_of_points(monitors: &[Monitor], window: Rect) -> Option<&Monitor> {
+    nearest(monitors, window, |monitor| monitor.points_at(monitor.safe_scale()))
+}
+
+/// The monitor whose `area` shows most of `window` or, when none shows it, is nearest to it.
+fn nearest(monitors: &[Monitor], window: Rect, area: impl Fn(&Monitor) -> Rect) -> Option<&Monitor> {
     let shown = |monitor: &Monitor| {
-        let overlap = window_px.intersect(monitor.rect_px());
+        let overlap = window.intersect(area(monitor));
         overlap.width().max(0.0) * overlap.height().max(0.0)
     };
     let gap = |monitor: &Monitor| {
-        let m = monitor.rect_px();
-        let across = (m.min.x - window_px.max.x).max(window_px.min.x - m.max.x).max(0.0);
-        let down = (m.min.y - window_px.max.y).max(window_px.min.y - m.max.y).max(0.0);
+        let m = area(monitor);
+        let across = (m.min.x - window.max.x).max(window.min.x - m.max.x).max(0.0);
+        let down = (m.min.y - window.max.y).max(window.min.y - m.max.y).max(0.0);
         across * across + down * down
     };
     monitors
@@ -481,6 +533,15 @@ mod tests {
     }
 
     #[test]
+    fn placement_returns_the_monitor_showing_the_title_when_displays_share_a_key() {
+        let monitors = [mon("Display", [0, 0], [1600, 900], 1.0), mon("Display", [0, 900], [1600, 900], 1.0)];
+        let s = saved([200, 835], [300.0, 150.0], 1.0, &monitors[0]);
+        let (placed, monitor) = place_with_monitor(Some(&s), &monitors, None, &Defaults::new(s.normal.size, [1.0; 2]));
+        assert_eq!(placed.position_px, s.position_px);
+        assert!(monitor.is_some_and(|monitor| std::ptr::eq(monitor, &monitors[0])));
+    }
+
+    #[test]
     fn thin_windows_across_monitors_keep_both_axes_and_restore_again() {
         for vertical in [false, true] {
             for scale in [0.5, 1.0, 2.0] {
@@ -581,6 +642,49 @@ mod tests {
         assert!(in_work_area(&p, &main), "{p:?}");
     }
 
+    /// A 1800 × 1169 pt primary at scale 2 and a 1920 × 1080 display at scale 1 beside it, in desktop pixels, with the
+    /// second display to the right, to the left or above.
+    fn mixed_scales() -> [(&'static str, [Monitor; 2]); 3] {
+        let main = || mon("Built-in", [0, 0], [3600, 2338], 2.0);
+        let side = |pos| mon("HDMI", pos, [1920, 1080], 1.0);
+        [("right", [main(), side([3600, 0])]), ("left", [main(), side([-1920, 0])]), ("above", [main(), side([0, -1080])])]
+    }
+
+    #[test]
+    fn a_window_on_a_scale_1_display_beside_a_scale_2_one_reopens_there_whether_on_it_or_across_the_seam() {
+        for (side_at, monitors) in mixed_scales() {
+            let side = &monitors[1];
+            let [x, y] = side.pos_px;
+            let on_side = if side_at == "above" { [200, y + 180] } else { [x + 400, 100] };
+            let across = match side_at {
+                "right" => [x - 600, 100],
+                "left" => [-800, 100],
+                _ => [100, -600],
+            };
+            for (what, at, size) in [("on it", on_side, [1200.0, 800.0]), ("across the seam", across, [1200.0, 1000.0])] {
+                let s = saved(at, size, 1.0, side);
+                let p = place(Some(&s), &monitors, Some(0), &defaults());
+                assert_eq!((p.position_px, p.normal.size, p.scale), (Some(at), size, 1.0), "{what}, display {side_at}");
+                assert_eq!(p.monitor.as_ref(), Some(&side.key), "{what}, display {side_at}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_position_to_move_to_is_in_points_on_macos_and_in_pixels_elsewhere() {
+        // macOS lists no monitors while the displays have different scales, so the saved position comes back as saved.
+        // On the scale 1 display right of the scale 2 one, across the seam at scale 2, and on the scale 2 display.
+        for (at, scale, points) in [([2200, 100], 1.0, [2200.0, 100.0]), ([2400, 100], 2.0, [1200.0, 50.0]), ([400, 200], 2.0, [200.0, 100.0])] {
+            let s = make([1200.0, 800.0], Some(at), scale, 1.0, None);
+            let p = place(Some(&s), &[], None, &defaults());
+            assert_eq!(p.outer_position(Os::Mac), Some(OuterPosition::Points(points)), "saved at {at:?} at scale {scale}");
+            assert_eq!(p.outer_position(Os::Windows), Some(OuterPosition::Pixels(at)));
+            assert_eq!(p.outer_position(Os::Linux), Some(OuterPosition::Pixels(at)));
+        }
+        let unknown = Placement::new([1200.0, 800.0], 2.0);
+        assert_eq!((unknown.outer_position(Os::Mac), unknown.outer_position(Os::Windows)), (None, None));
+    }
+
     #[test]
     fn a_window_is_on_the_monitor_showing_most_of_it() {
         let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
@@ -593,5 +697,18 @@ mod tests {
         assert_eq!(monitor_of(&desktop, rect(800.0, 1700.0, 400.0, 300.0)), Some(&below), "offset and smaller");
         assert_eq!(monitor_of(&desktop, rect(-100.0, 300.0, 1000.0, 500.0)), Some(&main), "across two, mostly on one");
         assert_eq!(monitor_of(std::slice::from_ref(&main), rect(3400.0, 100.0, 800.0, 600.0)), Some(&main), "past the right edge");
+    }
+
+    /// In shared points the first monitor is 0 to 1000 across and the second 1200 to 2200, whatever their pixels are.
+    #[test]
+    fn a_window_in_shared_points_is_on_the_monitor_showing_most_of_it_or_the_nearest() {
+        let dense = mon("dense", [0, 0], [2000, 1000], 2.0);
+        let plain = mon("plain", [1200, 0], [1000, 1000], 1.0);
+        let desktop = [dense.clone(), plain.clone()];
+        let on = |left: f32, width: f32| monitor_of_points(&desktop, Rect::from_min_size(pos2(left, 10.0), vec2(width, 50.0)));
+        assert_eq!(on(800.0, 100.0), Some(&dense), "inside the dense one");
+        assert_eq!(on(900.0, 500.0), Some(&plain), "across both, 100 points on the dense one and 200 on the other");
+        assert_eq!(on(1180.0, 10.0), Some(&plain), "in the gap, 10 points from the plain one");
+        assert_eq!(on(1010.0, 10.0), Some(&dense), "in the gap, 10 points from the dense one");
     }
 }

@@ -12,7 +12,8 @@
 //! sign bias, NEAREST / NEAR / ZERO / NEW / SPLIT motion vectors, six-tap and bilinear
 //! interpolation (versions 0-3, full-pixel chroma), segmentation, the normal and simple loop
 //! filters with mode / reference deltas, multiple token partitions, probability persistence
-//! (`refresh_entropy_probs`), golden / altref copies and hidden (altref) frames.
+//! (`refresh_entropy_probs`), golden / altref copies and hidden (altref) frames. A [`HeaderTracker`] carries the same header state
+//! without decoding pixels, so a frame can be judged disposable before a hardware decoder sees it.
 //!
 //! ```no_run
 //! let mut dec = craft_video::vp8::Decoder::new();
@@ -42,12 +43,20 @@ mod spec_tables;
 #[cfg(feature = "vp8-decode")]
 mod tables;
 #[cfg(feature = "vp8-decode")]
+mod tracker;
+#[cfg(feature = "vp8-decode")]
 mod transform;
 
+#[cfg(feature = "vp8-decode")]
+pub use boolcoder::BoolContext;
 #[cfg(feature = "vp8-decode")]
 pub use decoder::{DecodeStats, Decoder};
 #[cfg(feature = "vp8-decode")]
 pub use error::{Error, Result};
+#[cfg(feature = "vp8-decode")]
+pub use header::{EntropyContext, FrameHeader, FrameTag, LfDeltas, QuantIndices, Segmentation};
+#[cfg(feature = "vp8-decode")]
+pub use tracker::{HeaderSnapshot, HeaderTracker};
 
 #[cfg(feature = "vp8-decode")]
 /// A decoded picture: 8-bit 4:2:0, planes tight (stride = width).

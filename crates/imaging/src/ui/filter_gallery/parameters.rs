@@ -1,6 +1,7 @@
 //! [`EffectParameters`]: the selected effect layer's filter select and parameters.
 
 use craft_ui::contract::{Bind, NoValue, Outcome, Show as _, ShowContainer as _};
+use craft_ui::dialog::DrawnColors;
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::form_dialogs::ParamRows;
@@ -50,17 +51,25 @@ pub struct EffectParameters<'a> {
     at: usize,
     effect: &'a EffectLayer,
     index: &'a FilterIndex,
+    drawn_colors: Option<&'a DrawnColors>,
 }
 
 impl<'a> EffectParameters<'a> {
     /// The settings of `effect` (at index `at` in the stack); `index` holds the filters.
     pub fn new(at: usize, effect: &'a EffectLayer, index: &'a FilterIndex) -> Self {
-        Self { at, effect, index }
+        Self { at, effect, index, drawn_colors: None }
+    }
+
+    /// The color each color row draws in place of its own, for a host that previews how a color prints.
+    /// The row keeps its opacity, and the values, color requests, and accessible values keep the rows' own colors.
+    pub fn drawn_colors(mut self, drawn: &'a DrawnColors) -> Self {
+        self.drawn_colors = Some(drawn);
+        self
     }
 
     /// Draws the filter select and the parameter rows, and reports any change.
     pub fn show(self, ui: &mut Ui) -> EffectParametersOutput {
-        let Self { at, effect, index } = self;
+        let Self { at, effect, index, drawn_colors } = self;
         let words = Env::of(ui).words::<FilterGalleryWords>();
         let entries = index.entries();
         let filter = index.filter(&effect.filter);
@@ -73,7 +82,12 @@ impl<'a> EffectParameters<'a> {
                 change = Some(EffectChange::set_filter(at, key.clone()));
             }
             let Some(filter) = filter else { return };
-            let rows = ParamRows::new(words.settings.clone(), &filter.params, Bind::given(effect.fields.clone())).show(ui);
+            let rows = ParamRows::new(words.settings.clone(), &filter.params, Bind::given(effect.fields.clone()));
+            let rows = match drawn_colors {
+                Some(drawn) => rows.drawn_colors(drawn),
+                None => rows,
+            }
+            .show(ui);
             if rows.changed
                 && change.is_none()
                 && let Some(fields) = rows.values

@@ -22,6 +22,9 @@ const FONT: &str = "\"ui\", \"ui_semibold\", \"mono\" or \"ui_condensed\"";
 const FONTS: [(&str, FontSlot); 4] =
     [("ui", FontSlot::Ui), ("ui_semibold", FontSlot::UiSemibold), ("mono", FontSlot::Mono), ("ui_condensed", FontSlot::UiCondensed)];
 const TOP_ORDER: [&str; 5] = ["schema", "schema_version", "id", "name", "base"];
+/// The one path a file may leave out, and the value it then has.
+const MESSAGE_ICON_PATH: &str = "base.size.dialog.message_icon";
+const MESSAGE_ICON: f32 = 36.0;
 
 /// A parsed size set file: the set and the JSON it came from, so that [`write_sizes`] keeps
 /// unknown keys.
@@ -48,27 +51,7 @@ fn path_of(path: &str) -> Vec<String> {
 
 /// Reads and validates a size set file. Every field error is reported, not only the first.
 pub fn parse_sizes(bytes: &[u8]) -> Result<SizeSetFile, FormatErrors> {
-    let stop = |path: &[&str], kind| Err(FormatErrors(vec![FormatError { path: path.iter().map(|s| (*s).to_owned()).collect(), kind }]));
-    if bytes.len() > MAX_THEME_BYTES {
-        return stop(&[], ErrorKind::TooLarge { len: bytes.len() });
-    }
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let value: Value = match serde_json::from_slice(bytes) {
-        Ok(v) => v,
-        Err(e) => return stop(&[], ErrorKind::Json(e.to_string())),
-    };
-    let Value::Object(raw) = value else { return stop(&[], ErrorKind::NotObject) };
-    match raw.get("schema") {
-        Some(Value::String(s)) if s == SIZES_SCHEMA => {}
-        Some(Value::String(s)) => return stop(&["schema"], ErrorKind::OtherSchema { schema: s.clone() }),
-        Some(_) => return stop(&["schema"], ErrorKind::WrongType { expected: "a string" }),
-        None => return stop(&["schema"], ErrorKind::Missing),
-    }
-    match raw.get("schema_version").and_then(Value::as_u64) {
-        Some(SIZES_SCHEMA_VERSION) => {}
-        Some(v) if v > SIZES_SCHEMA_VERSION => return stop(&["schema_version"], ErrorKind::TooNew { schema_version: v }),
-        _ => return stop(&["schema_version"], ErrorKind::BadSchemaVersion),
-    }
+    let raw = super::read_object(bytes, SIZES_SCHEMA, SIZES_SCHEMA_VERSION, MAX_THEME_BYTES)?;
 
     let mut errors = Vec::new();
     let id = match raw.get("id") {
@@ -92,6 +75,8 @@ pub fn parse_sizes(bytes: &[u8]) -> Result<SizeSetFile, FormatErrors> {
     };
 
     let mut base = Preset::default();
+    // A file written before this key existed leaves it out and keeps the value here.
+    base.size.dialog.message_icon = MESSAGE_ICON;
     {
         let mut table = leaves(&mut base);
         let index: HashMap<&'static str, usize> = table.iter().enumerate().map(|(i, l)| (l.path, i)).collect();
@@ -104,7 +89,7 @@ pub fn parse_sizes(bytes: &[u8]) -> Result<SizeSetFile, FormatErrors> {
         }
         for leaf in &table {
             let section_ok = matches!(raw.get(leaf.path.split('.').next().unwrap_or_default()), Some(Value::Object(_)));
-            if section_ok && !seen.contains(leaf.path) {
+            if section_ok && !seen.contains(leaf.path) && leaf.path != MESSAGE_ICON_PATH {
                 errors.push(err(&path_of(leaf.path), ErrorKind::Missing));
             }
         }

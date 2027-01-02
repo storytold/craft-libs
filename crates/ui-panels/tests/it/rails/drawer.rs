@@ -72,6 +72,102 @@ fn closing_the_drawer_returns_the_focus_to_the_rails_edit_toolbar_button() {
     assert!(fixture.by_label("Customize").is_some_and(|button| button.node == focused), "the focus is back on Edit Toolbar");
 }
 
+// The drawer hangs beside its rail's view, not at the Edit Toolbar button, so a scroll of the rail that moves the
+// button out of view leaves the drawer open.
+#[trial]
+fn the_drawer_stays_open_when_a_scroll_moves_its_edit_toolbar_button_out_of_view() {
+    use craft_ui::rails::{DrawerGroup, LastUsed, ToolRail, ToolbarDrawer};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let open = Rc::new(Cell::new(false));
+    let offset = Rc::new(Cell::new(0.0_f32));
+    let button_shown = Rc::new(Cell::new(false));
+    let (shown, scroll, seen) = (open.clone(), offset.clone(), button_shown.clone());
+    let slots = Tracked::new(vec![slot(0, &[UNDO]), slot(1, &[REDO])]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let groups = [DrawerGroup::new("Edit", vec![tool(UNDO), tool(REDO), tool(CUT)])];
+        let view = egui::ScrollArea::vertical().max_height(200.0).vertical_scroll_offset(scroll.get()).show(ui, |ui| {
+            let rail = ToolRail::new("Tools", &slots, &UNDO, &last).edit_toolbar("Customize").show_rail(ui, |_, _| {});
+            ui.add_space(2000.0);
+            rail.edit_toolbar.expect("the rail shows its Edit Toolbar button")
+        });
+        let opener = view.inner;
+        seen.set(opener.interact_rect.is_positive());
+        if craft_ui::contract::clicked(&opener) {
+            shown.set(true);
+        }
+        if shown.get() && ToolbarDrawer::new(view.inner_rect, &groups, &slots, None).opened_by(&opener).show(ui).closed {
+            shown.set(false);
+        }
+    });
+    fixture.idle(30);
+    let customize = fixture.by_label("Customize").expect("the rail shows its Edit Toolbar button");
+    fixture.click(&customize).idle(6);
+    assert!(open.get(), "premise: the button opened the drawer");
+    offset.set(1000.0);
+    fixture.idle(6);
+    assert!(!button_shown.get(), "premise: the scroll moved Edit Toolbar out of the rail's view");
+    assert!(open.get(), "the drawer, hung beside the rail's view, stays open");
+}
+
+// A rail's rect takes in the padding around its view, so a scroll of the rail, or a footer that grows by a row, can
+// leave the Edit Toolbar button hidden inside that rect. The drawer hung from the rect stays open then too, and still
+// closes when the button is disabled.
+#[trial]
+fn the_drawer_stays_open_while_its_hidden_edit_toolbar_button_lies_in_the_rails_padding() {
+    use craft_ui::rails::{DrawerGroup, LastUsed, ToolRail, ToolbarDrawer};
+    use egui::{Rect, vec2};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    // The band around the view that the rail's rect takes in, taller than the button.
+    const PADDING: f32 = 40.0;
+    let open = Rc::new(Cell::new(false));
+    let offset = Rc::new(Cell::new(0.0_f32));
+    let enabled = Rc::new(Cell::new(true));
+    let placed = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, false)));
+    let (shown, scroll, on, seen) = (open.clone(), offset.clone(), enabled.clone(), placed.clone());
+    // Edit Toolbar's rect, the view's rect and whether the button lay inside the view, in the last pass.
+    let slots = Tracked::new(vec![slot(0, &[UNDO]), slot(1, &[REDO])]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let groups = [DrawerGroup::new("Edit", vec![tool(UNDO), tool(REDO), tool(CUT)])];
+        let view = egui::ScrollArea::vertical().max_height(200.0).vertical_scroll_offset(scroll.get()).show(ui, |ui| {
+            let rail = ui
+                .add_enabled_ui(on.get(), |ui| ToolRail::new("Tools", &slots, &UNDO, &last).edit_toolbar("Customize").show_rail(ui, |_, _| {}))
+                .inner;
+            ui.add_space(2000.0);
+            rail.edit_toolbar.expect("the rail shows its Edit Toolbar button")
+        });
+        let opener = view.inner;
+        let rail = view.inner_rect.expand2(vec2(0.0, PADDING));
+        seen.set((opener.rect, view.inner_rect, opener.interact_rect.is_positive()));
+        if craft_ui::contract::clicked(&opener) {
+            shown.set(true);
+        }
+        if shown.get() && ToolbarDrawer::new(rail, &groups, &slots, None).opened_by(&opener).show(ui).closed {
+            shown.set(false);
+        }
+    });
+    fixture.idle(30);
+    let customize = fixture.by_label("Customize").expect("the rail shows its Edit Toolbar button");
+    fixture.click(&customize).idle(6);
+    assert!(open.get(), "premise: the button opened the drawer");
+    // Scroll the button up until its bottom lies just above the view.
+    let (button, view, _) = placed.get();
+    offset.set(button.bottom() - view.top() + 1.0);
+    fixture.idle(6);
+    let (button, view, button_shown) = placed.get();
+    assert!(!button_shown, "premise: the scroll moved Edit Toolbar out of the rail's view");
+    assert!(view.expand2(vec2(0.0, PADDING)).intersect(button).is_positive(), "premise: the hidden button lies in the rail's padding");
+    assert!(open.get(), "the drawer stays open while its button lies hidden in the rail's padding");
+    enabled.set(false);
+    fixture.idle(6);
+    assert!(!open.get(), "a disabled Edit Toolbar button closes the drawer");
+}
+
 /// Whether `label`'s row of the drawer `story` (opened from the rail's Edit Toolbar button) starts a drag, for each label.
 fn drawer_drags(story: &str, labels: &[&str]) -> Vec<bool> {
     let registry = Registry::of(&[craft_ui::testing::register]);

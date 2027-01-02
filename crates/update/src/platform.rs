@@ -84,6 +84,10 @@ pub enum PackageKind {
 }
 
 impl PackageKind {
+    /// Every format that [`parse_asset_name`] finds in a release.
+    pub(crate) const ALL: [Self; 9] =
+        [Self::PortableZip, Self::TarGz, Self::Msi, Self::Dmg, Self::AppImage, Self::Deb, Self::Rpm, Self::ArchPkg, Self::Flatpak];
+
     /// The name shown to the user, with the file extension.
     pub fn label(self) -> &'static str {
         match self {
@@ -123,8 +127,17 @@ pub struct Platform {
     pub arch: Arch,
 }
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "x86_64")))]
+fn macos_x86_host_arch(stdout: &[u8]) -> Option<Arch> {
+    match stdout.trim_ascii() {
+        b"1" => Some(Arch::Arm64),
+        b"0" | b"" => Some(Arch::X64), // sysctl -i leaves an unknown key empty on Intel.
+        _ => None,
+    }
+}
+
 impl Platform {
-    /// The platform this binary was built for, or `None` for wasm and unsupported targets.
+    /// The native update platform, including Apple silicon when running through Rosetta, or `None` when the host CPU or platform cannot be identified.
     pub fn current() -> Option<Self> {
         let os = if cfg!(target_os = "windows") {
             Os::Windows
@@ -137,6 +150,7 @@ impl Platform {
         } else {
             return None;
         };
+        #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
         let arch = if cfg!(target_arch = "x86_64") {
             Arch::X64
         } else if cfg!(target_arch = "x86") {
@@ -148,28 +162,41 @@ impl Platform {
         } else {
             return None;
         };
+        // A translated Intel process on Apple silicon can install the native ARM build.
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        let arch = {
+            static HOST_ARCH: std::sync::OnceLock<Arch> = std::sync::OnceLock::new();
+            if let Some(&cached) = HOST_ARCH.get() {
+                cached
+            } else {
+                let output = std::process::Command::new("/usr/sbin/sysctl").args(["-in", "sysctl.proc_translated"]).output().ok()?;
+                if !output.status.success() {
+                    return None;
+                }
+                let detected = macos_x86_host_arch(&output.stdout)?;
+                *HOST_ARCH.get_or_init(|| detected)
+            }
+        };
         Some(Self { os, arch })
     }
 
-    /// The name shown to the user: `macOS` alone, otherwise OS and architecture.
+    /// The name shown to the user: OS and architecture.
     pub fn label(self) -> String {
-        match self.os {
-            Os::MacOs => "macOS".into(),
-            os => format!("{} {}", os.label(), self.arch.label()),
-        }
+        format!("{} {}", self.os.label(), self.arch.label())
     }
 
     /// Asset platform tokens to try, best first. Windows on ARM and 64-bit Windows can fall back
-    /// to emulated builds; macOS prefers universal, then native builds. Apple silicon can fall
-    /// back to Intel builds, but Intel Macs cannot run ARM builds.
+    /// to emulated builds; macOS prefers native builds and falls back to universal builds for
+    /// older releases. Apple silicon can also fall back to Intel builds, but Intel Macs cannot
+    /// run ARM builds.
     fn tokens(self) -> &'static [&'static str] {
         match (self.os, self.arch) {
             (Os::Windows, Arch::X64) => &["windows-x64", "windows-x86"],
             (Os::Windows, Arch::X86) => &["windows-x86"],
             (Os::Windows, Arch::Arm64) => &["windows-arm64", "windows-x64", "windows-x86"],
             (Os::Windows, _) => &[],
-            (Os::MacOs, Arch::X64) => &["macos-universal", "macos-x86_64"],
-            (Os::MacOs, Arch::Arm64) => &["macos-universal", "macos-aarch64", "macos-arm64", "macos-x86_64"],
+            (Os::MacOs, Arch::X64) => &["macos-x86_64", "macos-universal"],
+            (Os::MacOs, Arch::Arm64) => &["macos-aarch64", "macos-arm64", "macos-universal", "macos-x86_64"],
             (Os::MacOs, _) => &[],
             (Os::Linux, Arch::X64) => &["linux-x86_64"],
             (Os::Linux, Arch::Arm64) => &["linux-aarch64"],
@@ -218,18 +245,7 @@ pub struct AssetName {
 /// Reads suite package names or Tauri DMG/MSI names; `None` for checksums, zsync files, CLI
 /// and web bundles, or anything else.
 pub fn parse_asset_name(name: &str, stems: &[&str]) -> Option<AssetName> {
-    const KINDS: [PackageKind; 9] = [
-        PackageKind::PortableZip,
-        PackageKind::TarGz,
-        PackageKind::Msi,
-        PackageKind::Dmg,
-        PackageKind::AppImage,
-        PackageKind::Deb,
-        PackageKind::Rpm,
-        PackageKind::ArchPkg,
-        PackageKind::Flatpak,
-    ];
-    let (kind, base) = KINDS.iter().find_map(|k| name.strip_suffix(k.suffix()).map(|b| (*k, b)))?;
+    let (kind, base) = PackageKind::ALL.iter().find_map(|k| name.strip_suffix(k.suffix()).map(|b| (*k, b)))?;
     for stem in stems {
         let Some(rest) = base.strip_prefix(stem).and_then(|r| r.strip_prefix('-')) else { continue };
         // rest = <version>-<os>-<arch>; os and arch never contain '-', versions may.
@@ -302,6 +318,14 @@ pub fn pick_asset<'a>(release: &'a Release, stems: &[&str], platform: Platform, 
 pub(crate) mod tests {
     use super::*;
     use craft_ui::testing::trial;
+
+    #[trial]
+    fn macos_x86_probe_distinguishes_intel_translation_and_unknown_output() {
+        assert_eq!(macos_x86_host_arch(b"1\n"), Some(Arch::Arm64));
+        assert_eq!(macos_x86_host_arch(b"0\n"), Some(Arch::X64));
+        assert_eq!(macos_x86_host_arch(b""), Some(Arch::X64));
+        assert_eq!(macos_x86_host_arch(b"unavailable"), None);
+    }
 
     #[trial]
     fn tauri_package_names_keep_platform_and_architecture_boundaries() {
@@ -380,5 +404,76 @@ pub(crate) mod tests {
             pick_asset(&r_riscv_deb, &["photocraft"], p_riscv, p_riscv.download_kinds()).map(|(a, _)| a.name.clone()).as_deref(),
             Some("photocraft-0.5.0-linux-riscv64.deb")
         );
+    }
+
+    #[trial]
+    fn macos_prefers_native_builds_over_universal_and_keeps_fallback() {
+        let pick_suite = |names: &[&str], arch| {
+            let r = release(names);
+            pick_asset(&r, &["photocraft"], Platform { os: Os::MacOs, arch }, &[PackageKind::Dmg]).map(|(a, _)| a.name.clone())
+        };
+        let pick_tauri = |names: &[&str], arch| {
+            let r = release(names);
+            pick_asset(&r, &["artcraft"], Platform { os: Os::MacOs, arch }, &[PackageKind::Dmg]).map(|(a, _)| a.name.clone())
+        };
+
+        // Bridge release: universal listed first, plus CLI zips and checksums to guard parser boundaries.
+        let bridge_suite = &[
+            "photocraft-0.6.0-macos-universal.dmg",
+            "photocraft-0.6.0-macos-aarch64.dmg",
+            "photocraft-0.6.0-macos-x86_64.dmg",
+            "photocraft-cli-0.6.0-macos-universal.zip",
+            "photocraft-cli-0.6.0-macos-aarch64.zip",
+            "photocraft-cli-0.6.0-macos-x86_64.zip",
+            "SHA256SUMS.txt",
+        ];
+        assert_eq!(pick_suite(bridge_suite, Arch::Arm64).as_deref(), Some("photocraft-0.6.0-macos-aarch64.dmg"));
+        assert_eq!(pick_suite(bridge_suite, Arch::X64).as_deref(), Some("photocraft-0.6.0-macos-x86_64.dmg"));
+
+        let bridge_arm64 = &["photocraft-0.6.0-macos-universal.dmg", "photocraft-0.6.0-macos-arm64.dmg"];
+        assert_eq!(pick_suite(bridge_arm64, Arch::Arm64).as_deref(), Some("photocraft-0.6.0-macos-arm64.dmg"));
+        assert_eq!(pick_suite(bridge_arm64, Arch::X64).as_deref(), Some("photocraft-0.6.0-macos-universal.dmg"));
+
+        // Pin Apple Silicon precedence: aarch64 > arm64 > universal > x86_64.
+        let arm_spelling = &["photocraft-0.6.0-macos-arm64.dmg", "photocraft-0.6.0-macos-aarch64.dmg"];
+        assert_eq!(pick_suite(arm_spelling, Arch::Arm64).as_deref(), Some("photocraft-0.6.0-macos-aarch64.dmg"));
+        let universal_over_intel = &["photocraft-0.6.0-macos-x86_64.dmg", "photocraft-0.6.0-macos-universal.dmg"];
+        assert_eq!(pick_suite(universal_over_intel, Arch::Arm64).as_deref(), Some("photocraft-0.6.0-macos-universal.dmg"));
+        assert_eq!(pick_suite(universal_over_intel, Arch::X64).as_deref(), Some("photocraft-0.6.0-macos-x86_64.dmg"));
+
+        let bridge_tauri = &["ArtCraft_0.43.0_universal.dmg", "ArtCraft_0.43.0_aarch64.dmg", "ArtCraft_0.43.0_x64.dmg"];
+        assert_eq!(pick_tauri(bridge_tauri, Arch::Arm64).as_deref(), Some("ArtCraft_0.43.0_aarch64.dmg"));
+        assert_eq!(pick_tauri(bridge_tauri, Arch::X64).as_deref(), Some("ArtCraft_0.43.0_x64.dmg"));
+
+        // Per-arch only releases (post-universal).
+        let split_suite = &[
+            "photocraft-0.7.0-macos-aarch64.dmg",
+            "photocraft-0.7.0-macos-x86_64.dmg",
+            "photocraft-cli-0.7.0-macos-aarch64.zip",
+            "photocraft-cli-0.7.0-macos-x86_64.zip",
+            "SHA256SUMS.txt",
+        ];
+        assert_eq!(pick_suite(split_suite, Arch::Arm64).as_deref(), Some("photocraft-0.7.0-macos-aarch64.dmg"));
+        assert_eq!(pick_suite(split_suite, Arch::X64).as_deref(), Some("photocraft-0.7.0-macos-x86_64.dmg"));
+
+        let split_tauri = &["ArtCraft_0.43.0_aarch64.dmg", "ArtCraft_0.43.0_x64.dmg"];
+        assert_eq!(pick_tauri(split_tauri, Arch::Arm64).as_deref(), Some("ArtCraft_0.43.0_aarch64.dmg"));
+        assert_eq!(pick_tauri(split_tauri, Arch::X64).as_deref(), Some("ArtCraft_0.43.0_x64.dmg"));
+
+        // Historical universal-only fallback.
+        let universal_only = &["photocraft-0.5.0-macos-universal.dmg"];
+        assert_eq!(pick_suite(universal_only, Arch::Arm64).as_deref(), Some("photocraft-0.5.0-macos-universal.dmg"));
+        assert_eq!(pick_suite(universal_only, Arch::X64).as_deref(), Some("photocraft-0.5.0-macos-universal.dmg"));
+
+        // Intel never selects aarch64/arm64-only; Apple Silicon still falls back to x86_64.
+        for arm_name in ["photocraft-0.7.0-macos-aarch64.dmg", "photocraft-0.7.0-macos-arm64.dmg"] {
+            assert_eq!(pick_suite(&[arm_name], Arch::X64), None);
+            assert_eq!(pick_suite(&[arm_name], Arch::Arm64).as_deref(), Some(arm_name));
+        }
+        assert_eq!(pick_suite(&["photocraft-0.7.0-macos-x86_64.dmg"], Arch::Arm64).as_deref(), Some("photocraft-0.7.0-macos-x86_64.dmg"));
+
+        // macOS platform labels distinguish Apple Silicon from Intel.
+        assert_eq!(Platform { os: Os::MacOs, arch: Arch::Arm64 }.label(), "macOS ARM64");
+        assert_eq!(Platform { os: Os::MacOs, arch: Arch::X64 }.label(), "macOS x64");
     }
 }

@@ -19,8 +19,8 @@ craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "<commit>
 | French (fr-FR, fr-CA and other French pack locales) | the installed Language pack or Hunspell dictionary; dictionary-driven elisions and accent-oriented suggestions | conservative typography and basic checks, with Quebec punctuation spacing in fr-CA | the Language pack (generic fr fallback) |
 | German | — | — | TeX patterns (embedded, or a Language pack) |
 | Bulgarian | — | — | syllable rules |
-| Gujarati, Hindi | the installed Hunspell dictionary (Gujarati: a word with a nukta also matches it without one; Hindi: nukta letters spelled either way) | generic checks | akshara rules (or a Language pack) |
-| Marathi (mr), Bengali (bn), Assamese (as), Punjabi in Gurmukhi (pa), Odia (or), Tamil (ta), Telugu (te), Kannada (kn), Malayalam (ml) | its Language pack or Hunspell dictionary, as any pack language | — | akshara rules (or a Language pack) |
+| Gujarati, Hindi | the installed Hunspell dictionary (Gujarati: a word with a nukta also matches it without one; Hindi: nukta letters spelled either way, and a loanword's nukta on क ख ग ज फ written or left out) | generic checks | akshara rules (a Language pack's exception words first) |
+| Marathi (mr), Nepali (ne), Sanskrit (sa), Maithili (mai), Bhojpuri (bho), Konkani (kok), Goan Konkani (gom), Kashmiri in Devanagari (ks-Deva), Bengali (bn), Assamese (as), Punjabi in Gurmukhi (pa), Odia (or), Tamil (ta), Telugu (te), Kannada (kn), Malayalam (ml) | its Language pack or Hunspell dictionary, as any pack language | — | akshara rules (a Language pack's exception words first) |
 
 Grammar rules, suggestion tuning and the rule-based hyphenation are code: they work in every
 build.
@@ -87,6 +87,8 @@ pub fn installed() -> Vec<InstalledPack>;              // InstalledPack { locale
 pub fn licence_texts() -> Vec<(String, String)>;       // (title, text): embedded English notices, then each pack's LICENCES/*
 pub fn load_errors() -> Vec<(String, String)>;         // ＋ (locale or folder, reason): packs skipped, pattern files that failed
 pub fn embedded_locales() -> &'static [&'static str];  // ＋ locales with embedded upstream data, not our supplements ("en-us", "en-gb", "en-ca", "en-au", "pl", "pt", "it", "de" by default; the four English ones with CRAFT_PROOF_EMBED=en)
+pub fn spelling_order(lang: ProofLang) -> SpellingOrder; // ＋ the order spelling reads packs in, installed or not: .reads_before(a, b), .looks_for(locale)
+pub fn pack_region(locale: &str) -> &str;              // ＋ the locale a pack stands for: "es" is "es-es", "de" is "de-de"
 
 // craft_proof (crate root)
 pub enum ProofLang { …, Pack(PackLocale), Other }      // ＋ Pack: a language without a dedicated built-in variant (nl, fr, sr-Latn…)
@@ -113,7 +115,8 @@ and is `""` for it, as for `Other`: anything that keys, saves or reports a langu
 region's pack of the same language (`nl` → `nl-be`), never another script's (`sr-latn` never reads
 `sr`, which is Cyrillic). A tag naming its language's default script reads the script-less packs
 (`sr-Cyrl-RS` → `sr`, `bs-Latn-BA` → `bs`), from a small default-script table. The existing languages map their Hunspell names the same way (`pt_BR` → `pt-br`, `pt`, any
-`pt-*`).
+`pt-*`). `packs::spelling_order` answers which of two packs the spelling of a language reads first, so an app that
+offers a pack can tell whether it would replace the one in use.
 
 Spelling dictionaries and hyphenation patterns for other languages come as **Language packs**:
 the app's font store (`craft-font-store`, item kind `language-pack`) downloads, verifies and
@@ -140,8 +143,8 @@ locale (`nl`, `pt-br`, `sr-latn`):
 **Lookup order.** Spelling: the dictionaries folder, then an installed pack, then the system's
 Hunspell dictionaries, then (English only) the built-in core list. A slot's Hunspell names map to
 pack locales (`pt_BR` → `pt-br`, then `pt`, then any other `pt-*` pack). Hyphenation, every
-language but English: an installed pack's patterns for a word in the language's script (Russian,
-Bulgarian, Turkish: their script; others: letters the patterns know), then the embedded ones, then the language's rules or the English fallback as before.
+language but English and the Indic ones: an installed pack's patterns for a word in the language's script (Russian,
+Bulgarian, Turkish: their script; others: letters the patterns know), then the embedded ones, then the language's rules or the English fallback as before. An Indic word takes its pack's exception word if there is one, and the akshara rules otherwise, never the pack's patterns.
 
 **Hostile packs.** Every file is read only if it is a regular file (never through a symbolic
 link), size-capped (`pack.toml` 1 MB, licences 4 MB, dictionaries and patterns 64 MB), and a pack

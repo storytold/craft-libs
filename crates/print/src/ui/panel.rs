@@ -163,6 +163,9 @@ pub struct PrintPanel<'a> {
     /// only a pick does, and the open list is wide enough for long names (PRINTER_LIST_WIDTH, within the screen).
     #[prop]
     printer_search: bool,
+    /// The captions share the label column of the field group around the panel ([`FieldGroup::joined`]).
+    #[prop]
+    joined: bool,
     /// With `PrintPanelLayout::Columns`, the host's own rows (a paper choice) under the Printer row.
     #[prop]
     host_rows: Option<&'a mut dyn FnMut(&mut Ui)>,
@@ -222,6 +225,7 @@ impl<'a> PrintPanel<'a> {
             page_error: None,
             layout: PrintPanelLayout::default(),
             printer_search: false,
+            joined: false,
             host_rows: None,
         }
     }
@@ -241,6 +245,7 @@ impl<'a> PrintPanel<'a> {
             page_error,
             layout,
             printer_search,
+            joined,
             mut host_rows,
         } = self;
         let env = Env::of(ui);
@@ -269,7 +274,7 @@ impl<'a> PrintPanel<'a> {
         let mut printer_chosen = None;
         let mut settings_clicked = false;
         let mut turned = None;
-        let group = FieldGroup::new(words.title.clone()).enabled(!busy);
+        let group = FieldGroup::new(words.title.clone()).joined(joined).enabled(!busy);
         let group = if inline { group.labels(LabelScheme::Inline) } else { group };
         // The printer list: a pick other than the shown printer is reported as chosen.
         let pick_printer = |ui: &mut Ui, now: &mut Settings, chosen: &mut Option<Destination>| {

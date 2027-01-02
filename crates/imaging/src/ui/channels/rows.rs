@@ -38,7 +38,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Copy for ThumbHost<'_, K> {}
 /// What the rows share in one pass.
 pub(super) struct RowContext<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     pub(super) rows: &'a [ChannelRow<K>],
-    pub(super) numbers: Vec<Option<u8>>,
+    /// The shortcut text of each row, in row order, as long as `rows`.
+    pub(super) shortcuts: Vec<Option<String>>,
     pub(super) thumbs: Option<ThumbHost<'a, K>>,
     pub(super) size: ThumbSize,
     pub(super) upright_spot_labels: bool,
@@ -88,7 +89,7 @@ pub(super) fn channel_row<'r, K: Clone + Eq + Hash + Debug + Send + Sync + 'stat
             }
         });
     }
-    match cx.numbers[at].and_then(super::labels::chord_text) {
+    match cx.shortcuts[at].clone() {
         Some(chord) => list_row.trailing(chord),
         None => list_row,
     }

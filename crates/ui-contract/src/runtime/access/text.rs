@@ -3,6 +3,7 @@
 //! component's layout; the policy (what is exposed, what a password hides, how a request maps back to a position)
 //! is here, and `runtime::egui::access` writes the nodes.
 
+use crate::runtime::access::RunDirection;
 use crate::runtime::egui::access::{self as adapter, NodeEnd, RunNode, TextNode};
 use crate::runtime::egui::memory::Service;
 use crate::runtime::keys;
@@ -39,6 +40,8 @@ pub(crate) struct Line {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextFacts {
     pub edit_target: Option<egui::IdSalt>,
+    /// The value's own text, when `text` is the part's resting text drawn in its place (a number fitted to its field).
+    pub edit_text: Option<String>,
     /// Whether the text belongs to a multi-line editor rather than a field.
     pub editor: bool,
     pub editor_edits: Option<Vec<(usize, usize, usize)>>,
@@ -51,7 +54,7 @@ pub(crate) struct TextFacts {
     pub editable: bool,
     /// The text part is disabled (its component may not be): the owner's node stands for the part and says so.
     pub disabled: bool,
-    pub lines: Vec<Line>,
+    pub lines: Arc<[Line]>,
     /// The anchor and focus as a line index and a byte offset in the line.
     pub selection: Option<(TextPos, TextPos)>,
 }
@@ -115,6 +118,8 @@ pub(crate) struct Report {
     pub owner: u64,
     pub edit_target: Option<egui::IdSalt>,
     pub text: String,
+    /// The value's own text, when `text` is the part's resting text drawn in its place.
+    pub edit_text: Option<String>,
     pub editor: bool,
     entries: Vec<Entry>,
 }
@@ -220,9 +225,19 @@ pub(crate) fn report_text(ctx: &Context, (owner, clip): (Id, Rect), facts: &Text
             for (run_at, run) in line.runs.iter().enumerate() {
                 let id = run_id(owner, line_at, run_at);
                 let text = line.text.get(run.bytes.clone()).unwrap_or_default();
+                let positions = adapter::from_leading_edge(run.rtl, line.rect.width(), &run.positions, &run.widths);
                 adapter::write_run(
                     ctx,
-                    &RunNode { id, parent: owner, rect: line.rect, clip, text, rtl: run.rtl, positions: &run.positions, widths: &run.widths },
+                    &RunNode {
+                        id,
+                        parent: owner,
+                        rect: line.rect,
+                        clip,
+                        text,
+                        direction: RunDirection::horizontal(run.rtl),
+                        positions: &positions,
+                        widths: &run.widths,
+                    },
                 );
                 let index = u64::try_from(entries.len()).ok();
                 keys::register_node(ctx, id, owner, Some(PartRef { key: RUN, index }), false, false);
@@ -277,7 +292,14 @@ pub(crate) fn report_text(ctx: &Context, (owner, clip): (Id, Rect), facts: &Text
             for entry in &entries {
                 tables.owners.insert(entry.node, owner);
             }
-            let report = Report { owner, edit_target: facts.edit_target, text: facts.text.clone(), editor: facts.editor, entries };
+            let report = Report {
+                owner,
+                edit_target: facts.edit_target,
+                text: facts.text.clone(),
+                edit_text: facts.edit_text.clone(),
+                editor: facts.editor,
+                entries,
+            };
             tables.reports.insert(owner, Arc::new(report));
         }
     });

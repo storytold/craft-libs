@@ -57,10 +57,10 @@ pub(super) fn open_impl<S: ByteSource + ?Sized>(src: &S, opts: &OpenOptions, cac
     for e in Children::new(&hdr) {
         match e.id {
             DOC_TYPE => doc_type = ebml::string(e.data),
-            DOC_TYPE_VERSION => dtv = ebml::uint(e.data),
-            DOC_TYPE_READ_VERSION => dtrv = ebml::uint(e.data),
-            EBML_MAX_ID_LENGTH if ebml::uint(e.data) > 4 => return Err(Error::Unsupported("EBMLMaxIDLength > 4".into())),
-            EBML_MAX_SIZE_LENGTH if ebml::uint(e.data) > 8 => return Err(Error::Unsupported("EBMLMaxSizeLength > 8".into())),
+            DOC_TYPE_VERSION => dtv = ebml::uint(e.data).unwrap_or(dtv),
+            DOC_TYPE_READ_VERSION => dtrv = ebml::uint(e.data).unwrap_or(dtrv),
+            EBML_MAX_ID_LENGTH if ebml::uint(e.data).is_some_and(|v| v > 4) => return Err(Error::Unsupported("EBMLMaxIDLength > 4".into())),
+            EBML_MAX_SIZE_LENGTH if ebml::uint(e.data).is_some_and(|v| v > 8) => return Err(Error::Unsupported("EBMLMaxSizeLength > 8".into())),
             _ => {}
         }
     }
@@ -372,7 +372,7 @@ impl Walker<'_> {
                             FILE_NAME => a.name = ebml::string(d),
                             FILE_MEDIA_TYPE => a.media_type = ebml::string(d),
                             FILE_DESCRIPTION => a.description = Some(ebml::string(d)),
-                            FILE_UID => a.uid = ebml::uint(d),
+                            FILE_UID => a.uid = ebml::uint(d).unwrap_or(a.uid),
                             _ => {}
                         }
                     }

@@ -3,8 +3,10 @@
 
 use craft_layers::ui::comps::{LayerCompRow, LayerCompsEvent, LayerCompsPanel};
 use craft_ui::contract::Bind;
+use craft_ui::contract::tooltip::DELAY;
+use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Key, Modifiers, Rect, Shape, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -122,4 +124,74 @@ fn a_rename_left_open_does_not_carry_over_to_another_document() {
         back.iter().all(|(_, name)| !name.contains('Y') && !name.starts_with("Gamma") && !name.starts_with("Delta")),
         "a commit back in the first document reports nothing of the second's rows: {back:?}"
     );
+}
+
+/// Regression (photocraft#21442): the rows were built without the list's column rects, so a row laid out as if it had
+/// no columns. Its toggle cells painted nothing (their nodes still showed) and its name ran over the Apply column.
+#[trial]
+fn a_comp_row_paints_its_cells_in_their_columns() {
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [LayerCompRow::new(1, "Alpha").visibility(true).position(true).appearance(true)];
+        let mut chosen = None::<u64>;
+        let _ = LayerCompsPanel::new("Layer Comps", &rows, Bind::bound(&mut chosen)).show(ui);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    let cell = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows")).rect;
+    let apply = cell("Apply Alpha");
+    let options = [cell("Visibility of Alpha"), cell("Position of Alpha"), cell("Appearance of Alpha")];
+    let shapes = fixture.frame_shapes();
+    let painted_in = |rect: Rect| shapes.iter().any(|shape| !matches!(shape, Shape::Text(_)) && rect.contains(shape.visual_bounding_rect().center()));
+    assert!(painted_in(apply), "the Apply cell paints its marker");
+    for option in options {
+        assert!(painted_in(option), "the option cell at {option:?} paints its glyph");
+    }
+    let name = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == "Alpha" => Some(shape.visual_bounding_rect()),
+            _ => None,
+        })
+        .expect("the name paints");
+    assert!(name.left() >= apply.right() && name.right() <= options[0].left(), "the name paints between the Apply and option columns: {name:?}");
+}
+
+/// Layer Comps shows stock option glyphs in the narrow headers, while keeping the full names available to accessibility and hover.
+#[trial]
+fn option_headers_use_glyphs_and_keep_their_full_accessible_names() {
+    let mut rig = rig();
+    let heading = rig.fixture.by_label("Visibility").expect("the full ColumnHeader name remains accessible").rect;
+    assert!(rig.fixture.texts().iter().any(|run| run.text == "Name"), "an ordinary text header remains visible");
+    assert!(
+        rig.fixture.texts().iter().all(|run| !run.text.starts_with("Visibility")),
+        "the option header does not paint its clipped text in place of the glyph",
+    );
+    rig.fixture.frame(vec![moved(heading.center())]);
+    rig.fixture.advance(DELAY);
+    rig.fixture.settle();
+    assert!(rig.fixture.texts().iter().any(|run| run.text == "Visibility"), "the header tooltip exposes the full translated name");
+}
+
+/// Regression (photocraft#21442): the Apply column's header painted its name clipped to "A..." in the narrow column.
+/// It shows the apply marker glyph instead, and keeps "Apply" as its accessible name and tooltip.
+#[trial]
+fn the_apply_header_uses_a_glyph_and_keeps_its_full_name() {
+    let mut rig = rig();
+    let heading = rig.fixture.by_label("Apply").expect("the Apply ColumnHeader keeps its full accessible name").rect;
+    let painted: Vec<&str> = rig.fixture.texts().iter().filter(|run| heading.intersects(run.rect)).map(|run| run.text.as_str()).collect();
+    assert!(painted.is_empty(), "the Apply header paints no clipped text in place of the glyph: {painted:?}");
+    // The glyph is a non-text shape inside the header, narrower than the cell (not its fill) and wider than an edge line.
+    let glyph = rig.fixture.frame_shapes().iter().any(|shape| {
+        let bounds = shape.visual_bounding_rect();
+        !matches!(shape, Shape::Text(_))
+            && heading.expand(0.5).contains_rect(bounds)
+            && bounds.width() >= 2.0
+            && bounds.height() >= 2.0
+            && bounds.width() < heading.width()
+    });
+    assert!(glyph, "the Apply header paints a glyph, not a blank cell");
+    rig.fixture.frame(vec![moved(heading.center())]);
+    rig.fixture.advance(DELAY);
+    rig.fixture.settle();
+    assert!(rig.fixture.texts().iter().any(|run| run.text == "Apply"), "the header tooltip shows the full translated name");
 }

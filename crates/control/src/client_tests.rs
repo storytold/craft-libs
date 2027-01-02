@@ -3,6 +3,7 @@
 use super::*;
 use crate::ControlRequest;
 use crate::server::{Hub, Protocol, Stop, Summary, Waits as ServerWaits};
+use craft_testkit::port::ReservedPort;
 use socket2::{Domain, Socket, Type};
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -169,6 +170,60 @@ fn a_wrong_token_or_none_is_refused() {
     }
 }
 
+/// The error names the token file that the request's token came from, also when that file is gone by then.
+#[test]
+fn a_refused_token_is_explained_by_the_file_it_was_read_from() {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let root = tempfile::tempdir().unwrap();
+    ROOT.set(root.path().to_owned()).unwrap();
+    let with_files = App { data_dir: || ROOT.get().cloned(), ..APP };
+    let file = with_files.token_path(27878).unwrap();
+    with_files.write_token_file(&file, "fedcba9876543210fedcba9876543210").unwrap();
+    let mut c = Connection::new(with_files, &addr(27878), None);
+    assert!(c.request_line("document.inspect", json!({})).contains("fedcba9876543210"));
+    std::fs::remove_file(&file).unwrap();
+    let refused = c.outcome(&json!({"ok": false, "error": "unauthorized"}));
+    assert!(matches!(&refused, Err(CallError::Refused(e)) if e.contains("; token from ") && e.contains("27878.token")), "{refused:?}");
+}
+
+/// A token file whose access control list can't be removed is not used, and the call's error says why.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_token_file_is_named_in_the_error() {
+    // The functions of an `App` hold nothing.
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let root = craft_testkit::temp::TempDir::new("control-client-refused").unwrap();
+    craft_testkit::temp::share_new_entries(root.path()).unwrap();
+    ROOT.set(root.path().to_owned()).unwrap();
+    let with_files = App { data_dir: || ROOT.get().cloned(), ..APP };
+    let app = serve(any_port(), None);
+    let file = with_files.token_path(app.port()).unwrap();
+    std::fs::create_dir(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, TOKEN).unwrap();
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    assert!(craft_owner_only::has_access_list(&file).unwrap());
+    let mut c = Connection::new(with_files, &addr(app.port()), None);
+    let mut second = Connection::new(with_files, &addr(app.port()), None);
+
+    let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&file).status().unwrap().success();
+    assert!(flag("uchg"));
+    second.connect().unwrap();
+    let cancel_refused = second.cancel(json!({}));
+    let refused = c.call(Request::new("document.inspect", json!({})));
+    let none = with_files.client_token(app.port(), None).is_none();
+    let other = c.outcome(&json!({"ok": false, "error": "no such method"}));
+    assert!(flag("nouchg"));
+    for refusal in [cancel_refused, refused] {
+        let Err(CallError::Refused(e)) = refusal else { panic!("{refusal:?}") };
+        assert!(e.starts_with("unauthorized") && e.contains("access control list can't be removed") && !e.contains(TOKEN), "{e}");
+    }
+    assert!(none);
+    assert_eq!(other, Err(CallError::Refused("no such method".into())), "another error stays as it is");
+
+    c.call(Request::new("document.inspect", json!({}))).unwrap();
+    assert!(!craft_owner_only::has_access_list(&file).unwrap());
+}
+
 #[test]
 fn an_app_not_running_says_how_to_start_it() {
     let (reserved, port) = reserve_non_listening_port();
@@ -192,8 +247,9 @@ fn the_not_running_fixture_keeps_its_port_from_another_listener() {
 /// A port a listener still holds is bound once that listener closes, not refused at the first try.
 #[test]
 fn holding_a_port_waits_for_the_listener_on_it_to_close() {
-    let mut listener = Some(any_port());
-    let port = listener.as_ref().unwrap().local_addr().unwrap().port();
+    let reserved = ReservedPort::new().unwrap();
+    let port = reserved.port();
+    let mut listener = Some(reserved.listen().unwrap());
     let mut tries = 0;
     let held = hold_after(port, || {
         tries += 1;
@@ -207,12 +263,13 @@ fn holding_a_port_waits_for_the_listener_on_it_to_close() {
 /// running, and once it runs again the next call reaches it.
 #[test]
 fn an_app_gone_during_a_call_is_lost_and_reached_again_once_back() {
-    let app = serve(any_port(), None);
-    let port = app.port();
+    let reserved = ReservedPort::new().unwrap();
+    let port = reserved.port();
+    let app = serve(reserved.listen().unwrap(), None);
     let mut c = Connection::new(APP, &addr(port), Some(TOKEN));
     c.call(Request::new("document.inspect", json!({}))).unwrap();
     app.stop();
-    // Held, not listening, until the app is back, so no other listener takes the port meanwhile.
+    // Bound, not listening, until the app is back.
     let held = hold(port);
     let e = c.call(Request::new("document.inspect", json!({}))).unwrap_err();
     let CallError::Lost(m) = &e else { panic!("{e:?}") };
@@ -273,4 +330,46 @@ fn a_request_still_running_past_the_wait_is_reported_and_its_end_kept() {
     let end = c.pending();
     assert_eq!(end["done"], json!(true), "{end}");
     assert_eq!(end["reply"]["result"]["method"], json!("solid.slow"), "{end}");
+}
+
+/// A child process the client's program starts while it is connected gets no handle to the
+/// connection, so dropping the client closes it for the app at once (#5346).
+#[test]
+fn a_child_process_does_not_keep_a_dropped_connection_open() {
+    let listener = any_port();
+    let port = listener.local_addr().unwrap().port();
+    // The app answers one request, then says whether the client's close reached it. It reads and
+    // writes through the accepted socket only, so the child gets no handle to this end either.
+    let app = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        // A hang guard only: a close is read at once, so a run that works never reaches it.
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let id = serde_json::from_str::<Value>(&line).unwrap()["id"].clone();
+        (&stream).write_all(format!("{}\n", json!({"id": id, "ok": true, "result": {}})).as_bytes()).unwrap();
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(read) => read == 0,
+            Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+        }
+    });
+    let mut c = Connection::new(APP, &addr(port), Some(TOKEN));
+    // Answered: the connection is open when the child starts.
+    c.ask("control.capabilities", json!({})).unwrap();
+    // It runs until its input closes.
+    let mut child = std::process::Command::new(if cfg!(windows) { "sort" } else { "cat" })
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // `disconnect` closes the connection the same way, by dropping it.
+    drop(c);
+    let closed = app.join().unwrap();
+    assert!(child.try_wait().unwrap().is_none(), "the child process ended first");
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    assert!(closed, "the dropped connection stayed open while a child process ran");
 }

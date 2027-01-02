@@ -1,0 +1,18 @@
+[package]
+name = "craft-font-cff2"
+description = "CFF2 variable glyph outline and horizontal font metric table encoding."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+write-fonts = "0.55"
+
+[dev-dependencies]
+rustybuzz = "0.20.1"
+ttf-parser = "0.25.1"
+
+[lints]
+workspace = true

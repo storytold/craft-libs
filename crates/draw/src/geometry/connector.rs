@@ -142,10 +142,19 @@ impl RouteEnd {
 pub fn route(from: RouteEnd, to: RouteEnd, routing: Routing) -> Option<Vec<Point>> {
     let (p0, s0) = attach(from, to.centre());
     let (p1, s1) = attach(to, from.centre());
-    let boxes: Vec<Rect> = [from, to].into_iter().filter_map(|e| if let RouteEnd::Box(b, _) = e { Some(b) } else { None }).collect();
     let pts = match routing {
         Routing::Straight => tidy(vec![p0, p1]),
-        Routing::Elbow => elbow(p0, s0, p1, s1, &boxes),
+        Routing::Elbow => {
+            let mut boxes = [Rect::ZERO; 2];
+            let mut count = 0;
+            for end in [from, to] {
+                if let RouteEnd::Box(b, _) = end {
+                    boxes[count] = b;
+                    count += 1;
+                }
+            }
+            elbow(p0, s0, p1, s1, &boxes[..count])
+        }
         Routing::Curved => curve(p0, s0, p1, s1),
     };
     finite(pts)
@@ -154,11 +163,15 @@ pub fn route(from: RouteEnd, to: RouteEnd, routing: Routing) -> Option<Vec<Point
 /// [`route`] for a connector whose `path` may have been reshaped by hand; a path that isn't for
 /// its `routing` is ignored.
 pub fn route_along(from: RouteEnd, to: RouteEnd, routing: Routing, path: Option<&ConnectorPath>) -> Option<Vec<Point>> {
-    let (p0, s0) = attach(from, to.centre());
-    let (p1, s1) = attach(to, from.centre());
     let pts = match (routing, path) {
-        (Routing::Elbow, Some(ConnectorPath::Runs { across, at })) => along_runs(p0, p1, *across, at),
+        (Routing::Elbow, Some(ConnectorPath::Runs { across, at })) => {
+            let (p0, _) = attach(from, to.centre());
+            let (p1, _) = attach(to, from.centre());
+            along_runs(p0, p1, *across, at)
+        }
         (Routing::Curved, Some(ConnectorPath::Bow { x, y })) => {
+            let (p0, s0) = attach(from, to.centre());
+            let (p1, s1) = attach(to, from.centre());
             let d = Vec2::new(*x, *y) * BOW_GAIN;
             let pull = |(i, p): (usize, Point)| if i == 1 || i == 2 { p + d } else { p };
             curve(p0, s0, p1, s1).into_iter().enumerate().map(pull).collect()

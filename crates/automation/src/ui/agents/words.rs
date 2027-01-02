@@ -1,6 +1,6 @@
 //! `AgentsWords`: every user-visible word of the Agents page (`agents.*`).
 
-use crate::agents::LinkProblem;
+use crate::agents::{AgentLinkStatus, LinkProblem};
 
 craft_ui::words! {
     /// The Agents page's words, English by default. `{app}` is the app's name, `{port}` a port number and `{error}` the
@@ -13,6 +13,8 @@ craft_ui::words! {
         managed: "agents.managed" = "Managed by the launch options (--control).";
         /// The status while agents can connect.
         listening: template "agents.listening" = "Agents can connect on 127.0.0.1:{port}.";
+        /// The status while the control server is being started.
+        starting: "agents.starting" = "Starting the connection for agents…";
         /// The status while agents can't connect and nothing went wrong.
         off: "agents.off" = "Off: turn on AI agents in ArtCraft Launcher › Settings › AI agents.";
         control_port: "agents.controlPort" = "Control Port";
@@ -37,6 +39,21 @@ craft_ui::words! {
 }
 
 impl AgentsWords {
+    /// The page's status line for `status`; `app` is the app's name.
+    pub(super) fn status(&self, status: &AgentLinkStatus, app: &str) -> String {
+        if status.launch_flags {
+            self.managed.as_str().to_owned()
+        } else if let Some(problem) = &status.problem {
+            self.problem(problem, app)
+        } else if let Some(port) = status.port {
+            self.listening.fill(&[("port", &port.to_string())])
+        } else if status.starting {
+            self.starting.as_str().to_owned()
+        } else {
+            self.off.as_str().to_owned()
+        }
+    }
+
     /// The sentence for `problem`; `app` is the app's name. The app's own note is shown as it wrote it.
     pub fn problem(&self, problem: &LinkProblem, app: &str) -> String {
         match problem {

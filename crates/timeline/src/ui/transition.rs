@@ -4,6 +4,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_behavior::{
@@ -12,11 +13,11 @@ use craft_behavior::{
 use craft_ui::contract::{
     Access, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{ContentPainterCx, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, FocusLook, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, StyleCx, TypeRole};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::{ClipFill, ClipLane, ClipLook, context_menu};
@@ -151,6 +152,33 @@ impl TransitionInfo {
     }
 }
 
+/// Where a transition the app paints itself stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TransitionPlace {
+    /// The transition's whole span, also where it runs out of view.
+    pub span: Rect,
+    /// The part of it in the lane (clip the painter to it).
+    pub visible: Rect,
+    /// Where the cut is.
+    pub cut: f32,
+}
+
+type TransitionContentFn<'a> = Rc<dyn Fn(&ContentPainterCx<'_>, &TransitionPlace, &TransitionInfo) + 'a>;
+
+/// Paints a transition in place of the lane's own box: called with the painter, the [`TransitionPlace`] and the
+/// transition, where a drag shows it. All of it is the painter's: the fill, the outline of a selected one
+/// ([`TransitionInfo::selected`]) and of a copy's ghost ([`TransitionInfo::copy`]), and the name.
+#[derive(Clone)]
+pub struct TransitionContent<'a>(TransitionContentFn<'a>);
+
+impl<'a> TransitionContent<'a> {
+    /// The content that `paint` draws.
+    pub fn new(paint: impl Fn(&ContentPainterCx<'_>, &TransitionPlace, &TransitionInfo) + 'a) -> Self {
+        TransitionContent(Rc::new(paint))
+    }
+}
+
 /// What a drag of a transition reports.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -196,6 +224,7 @@ pub struct TransitionSpans<'a> {
     lane: bool,
     roll_enabled: bool,
     face: TransitionFace,
+    content: Option<TransitionContent<'a>>,
 }
 
 const A: PartKey = PartKey::new("a");
@@ -230,6 +259,8 @@ enum Grab {
 struct Drag {
     id: GestureId,
     transition: u64,
+    /// The transition as the drag began, for a pass whose lane lists it no longer.
+    info: Option<TransitionInfo>,
     grab: Grab,
     origin: f32,
     span: TimeRange,
@@ -274,7 +305,7 @@ fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Op
 impl<'a> TransitionSpans<'a> {
     /// The spans of `transitions`.
     pub fn new(transitions: &'a [TransitionInfo]) -> Self {
-        Self { transitions, snap: None, lane: false, roll_enabled: true, face: TransitionFace::Crossed }
+        Self { transitions, snap: None, lane: false, roll_enabled: true, face: TransitionFace::Crossed, content: None }
     }
 
     fn face(mut self, face: TransitionFace) -> Self {
@@ -285,6 +316,12 @@ impl<'a> TransitionSpans<'a> {
     /// The snap targets of the drags; `None` turns snapping off.
     pub fn snap(mut self, targets: Option<&'a SnapTargets>) -> Self {
         self.snap = targets;
+        self
+    }
+
+    /// What paints each transition; `None` draws the lane's own box.
+    pub fn content(mut self, content: Option<TransitionContent<'a>>) -> Self {
+        self.content = content;
         self
     }
 
@@ -317,7 +354,10 @@ impl<'a> TransitionSpans<'a> {
         for info in self.transitions.iter().filter(|info| !info.copy) {
             let rect = span_rect(info, row, axis);
             let Some(zone) = edge_zone(rect.width(), &look.zones) else { continue };
-            let sense = Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK;
+            // A click picks a transition of a clip lane. A lane of its own reports edits only, which move by the pointer's
+            // travel, so a long hold may start the drag there.
+            let hold = if self.lane { Sense::HOLD_DRAGS } else { Sense::empty() };
+            let sense = Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK;
             let priority = HitPriority::new(HitLevel::Edge, 1);
             for (key, area, cursor) in [
                 (TRANSITION, rect, CursorIcon::Grab),
@@ -393,7 +433,15 @@ impl<'a> TransitionSpans<'a> {
     pub fn update<C: Component>(&mut self, _row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> TransitionSpanEvents {
         let mut out = TransitionSpanEvents::default();
         // A ghost shares its transition's id, so it must not read the transition's parts a second time.
-        for info in self.transitions.iter().filter(|info| !info.copy) {
+        let listed = || self.transitions.iter().filter(|info| !info.copy);
+        // The host lists what is in view, and a zoom or a scroll may carry the held transition out of it: its press
+        // still ends the drag.
+        let held = cx.press_slot::<Drag>().as_ref().and_then(|drag| drag.info.clone());
+        let gone = held.filter(|held| listed().all(|info| info.id != held.id));
+        if self.transitions.is_empty() && gone.is_none() {
+            return out;
+        }
+        for info in listed().chain(&gone) {
             for (key, grab) in [
                 (TRANSITION, Grab::Slide),
                 (TRANSITION_IN, Grab::In),
@@ -405,7 +453,7 @@ impl<'a> TransitionSpans<'a> {
                 let part = self.part(key, info.id);
                 let Some(result) = cx.part_if_declared(part) else { continue };
                 let (press, part_rect) = (result.press, result.rect);
-                if press.double_pressed() {
+                if cx.part_double_pressed_as(part, self.part(TRANSITION, info.id)) {
                     out.open = Some(info.id);
                 }
                 if let Some((point, pointer)) = context_menu(cx, part) {
@@ -433,6 +481,7 @@ impl<'a> TransitionSpans<'a> {
                         *cx.press_slot::<Drag>() = Some(Drag {
                             id,
                             transition: info.id,
+                            info: Some(info.clone()),
                             grab,
                             origin: start.origin.x,
                             span: info.span,
@@ -497,17 +546,26 @@ impl<'a> TransitionSpans<'a> {
             if let Some(drag) = preview.as_ref().filter(|drag| drag.transition == info.id && !info.copy) {
                 match &drag.now {
                     Some(TransitionEdit::Span { span, .. }) => shown.span = *span,
-                    Some(TransitionEdit::Roll { delta, .. }) => shown.span = TimeRange::new(info.span.start + *delta, info.span.duration),
+                    Some(TransitionEdit::Roll { delta, .. }) => {
+                        shown.span = TimeRange::new(drag.span.start + *delta, drag.span.duration);
+                        shown.cut = drag.cut + *delta;
+                    }
                     _ => {}
                 }
             }
-            let rect = span_rect(&shown, row, axis).intersect(row);
+            let span = span_rect(&shown, row, axis);
+            let rect = span.intersect(row);
             if !rect.is_positive() {
+                continue;
+            }
+            if let Some(content) = &self.content {
+                let place = TransitionPlace { span, visible: rect, cut: axis.x_of(shown.cut, row.left()) };
+                (content.0)(&ui.content_painter(cx), &place, &shown);
                 continue;
             }
             if self.face == TransitionFace::Outlined {
                 draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), draw.role(|c| c.surface.sunken));
-                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Medium, draw.role(|c| c.accent.solid));
+                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Medium, draw.role(|c| c.accent.indicator));
                 draw.text(rect, &TextRun::new(info.name.as_str()).elide());
                 continue;
             }
@@ -520,8 +578,11 @@ impl<'a> TransitionSpans<'a> {
             if info.kind == TransitionKind::Audio {
                 draw.stroke(&PaintShape::Path(vec![rect.left_bottom(), rect.right_top()]), StrokeWidth::Hairline, look.outline);
             }
-            let edge =
-                if info.selected || info.copy { (StrokeWidth::Medium, draw.role(|c| c.accent.solid)) } else { (StrokeWidth::Hairline, look.outline) };
+            let edge = if info.selected || info.copy {
+                (StrokeWidth::Medium, draw.role(|c| c.accent.indicator))
+            } else {
+                (StrokeWidth::Hairline, look.outline)
+            };
             draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), edge.0, edge.1);
             let run = TextRun::new(info.name.as_str()).role(TypeRole::Caption).color(look.outline);
             let size = draw.layout(&run, f32::INFINITY).size();
@@ -538,14 +599,14 @@ impl<'a> TransitionSpans<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TransitionLaneStyle {
+    /// The gap between the lane's three rows, and the least size. The rows start at the lane's top edge whatever the
+    /// padding is.
     #[style(metrics)]
-    metrics: Metrics,
-    #[style(focus)]
-    focus: FocusLook,
-    clip: ClipLook,
-    row_height: f32,
-    row_step: f32,
-    height: f32,
+    pub metrics: Metrics,
+    /// The colours of the lane's clips and transition box.
+    pub clip: ClipLook,
+    /// The height of each of the lane's three rows, in points: a control's height.
+    pub row_height: f32,
 }
 
 /// What a transition lane reports in a pass.
@@ -609,7 +670,7 @@ impl<'a> TransitionLane<'a> {
     fn rows(rect: Rect, style: &TransitionLaneStyle) -> [Rect; 3] {
         let height = style.row_height;
         std::array::from_fn(|i| {
-            let top = rect.top() + style.row_step * i as f32;
+            let top = rect.top() + (height + style.metrics.gap) * i as f32;
             Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), top + height))
         })
     }
@@ -621,16 +682,7 @@ impl Component for TransitionLane<'_> {
     type Output = TransitionLaneOutput;
 
     fn style(cx: &StyleCx<'_>, _key: TransitionLaneStyleKey) -> TransitionLaneStyle {
-        let row_height = cx.control().height;
-        let gap = cx.tokens.space.gap.tight;
-        TransitionLaneStyle {
-            metrics: Metrics::new(),
-            focus: cx.focus_look(),
-            clip: ClipLook::of(cx),
-            row_height,
-            row_step: row_height + gap,
-            height: row_height * 3.0 + gap * 2.0,
-        }
+        TransitionLaneStyle { metrics: Metrics::new().gap(cx.tokens.space.gap.tight), clip: ClipLook::of(cx), row_height: cx.control().height }
     }
 
     fn sense(&self) -> Sense {
@@ -642,7 +694,7 @@ impl Component for TransitionLane<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(0.0, cx.style.height)
+        Vec2::new(0.0, cx.style.row_height * 3.0 + cx.gap() * 2.0)
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -674,7 +726,7 @@ impl Component for TransitionLane<'_> {
                     .intersect(row);
                 if area.is_positive() {
                     cx.part(key, area)
-                        .sense(Sense::CLICK | Sense::DRAG)
+                        .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS)
                         .priority(HitPriority::new(HitLevel::Edge, 1))
                         .cursor(CursorIcon::ResizeHorizontal)
                         .pointer_only("the host's roll command edits the cut");

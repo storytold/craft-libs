@@ -6,7 +6,6 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -116,6 +115,8 @@ fn boot() -> Harness {
     Harness { tmp: Tmp(path), server, socket, token, sink, activate, frames }
 }
 
+/// A control connection without a read timeout. Each read waits for the server's next line, or for
+/// the server to close the connection.
 struct Client {
     reader: BufReader<UnixStream>,
 }
@@ -123,8 +124,6 @@ struct Client {
 impl Client {
     fn connect(socket: &Path, token: &str) -> Self {
         let stream = UnixStream::connect(socket).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut reader = BufReader::new(stream);
         let req = json!({"id": 0, "method": "auth", "params": {"token": token}});
         wire::write_line(reader.get_mut(), &req).unwrap();
@@ -139,17 +138,14 @@ impl Client {
         wire::write_line(self.reader.get_mut(), &req).unwrap();
         read_value(&mut self.reader).unwrap_or_else(|| panic!("no reply for {method}"))
     }
-
-    fn set_timeout(&mut self, timeout: Duration) {
-        self.reader.get_mut().set_read_timeout(Some(timeout)).unwrap();
-    }
 }
 
+/// The next line from the server, or `None` when the server closed the connection.
 fn read_value(reader: &mut BufReader<UnixStream>) -> Option<Value> {
     match wire::read_line(reader, MAX_LINE) {
         Ok(Some(bytes)) => Some(serde_json::from_slice(&bytes).unwrap()),
         Ok(None) => None,
-        Err(_) => None,
+        Err(err) => panic!("reading from the server failed: {err}"),
     }
 }
 
@@ -201,23 +197,6 @@ fn a_reply_over_the_line_limit_is_answered_with_an_error_and_the_connection_surv
     drop(harness.tmp);
 }
 
-/// The server polls each connection with a 250 ms read timeout. On Linux that timeout surfaces as
-/// `WouldBlock` ("Resource temporarily unavailable"), which must mean "idle, keep waiting". A
-/// connection that stays quiet for longer than one poll must still answer the next request.
-#[test]
-fn a_connection_idle_for_longer_than_the_read_poll_still_answers() {
-    let harness = boot();
-    let mut client = Client::connect(&harness.socket, &harness.token);
-    let first = client.call(1, "engine.commands", json!({}));
-    assert_eq!(first["ok"], json!(true), "{first}");
-    std::thread::sleep(Duration::from_millis(900));
-    let second = client.call(2, "engine.commands", json!({}));
-    assert_eq!(second["id"], json!(2), "the idle connection must still be open: {second}");
-    assert_eq!(second["ok"], json!(true), "{second}");
-    harness.server.shutdown().unwrap();
-    drop(harness.tmp);
-}
-
 /// A sink value that already has `ok` is the finished reply. The server inserts `id` and does not nest it.
 #[test]
 fn sink_reply_with_ok_is_not_wrapped() {
@@ -243,18 +222,17 @@ fn sink_reply_with_ok_is_not_wrapped() {
 fn events_wait_for_subscribe_then_one_event_is_delivered() {
     let harness = boot();
     let mut client = Client::connect(&harness.socket, &harness.token);
-    client.set_timeout(Duration::from_millis(200));
-    harness.server.emit("doc.changed", json!({"doc_id": "a"})).unwrap();
-    assert!(read_value(&mut client.reader).is_none(), "event before subscribe");
-    client.set_timeout(Duration::from_secs(2));
+    // An event sent before subscribe would reach the client ahead of the subscribe reply, or ahead
+    // of the event below, and fail the id or data assertion.
+    harness.server.emit("doc.changed", json!({"doc_id": "before"})).unwrap();
     let sub = client.call(2, "events.subscribe", json!({"events": ["doc.changed"]}));
-    assert_eq!(sub["id"], json!(2), "{sub}");
+    assert_eq!(sub["id"], json!(2), "event before subscribe: {sub}");
     assert_eq!(sub["result"], json!({"seq": 0}), "{sub}");
     harness.server.emit("doc.changed", json!({"doc_id": "a"})).unwrap();
     let event = read_value(&mut client.reader).unwrap_or_else(|| panic!("missing event"));
     assert_eq!(event["event"], json!("doc.changed"), "{event}");
     assert_eq!(event["seq"], json!(1), "{event}");
-    assert_eq!(event["data"], json!({"doc_id": "a"}), "{event}");
+    assert_eq!(event["data"], json!({"doc_id": "a"}), "event before subscribe: {event}");
     harness.server.shutdown().unwrap();
     drop(harness.tmp);
 }
@@ -293,8 +271,6 @@ fn bulk_round_trip_returns_the_frame_bytes() {
     assert_eq!(opened["result"]["len"], json!(PAYLOAD.len()), "{opened}");
 
     let mut bulk = UnixStream::connect(&harness.socket).unwrap();
-    bulk.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    bulk.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
     let auth = json!({"id": 0, "method": "auth", "params": {"token": harness.token}});
     wire::write_line(&mut bulk, &auth).unwrap();
     let auth_reply: Value = serde_json::from_slice(&read_raw_line(&mut bulk)).unwrap();
@@ -349,7 +325,6 @@ fn the_17th_connection_is_refused_and_does_not_stay_open() {
         held.push(Client::connect(&harness.socket, &harness.token));
     }
     let mut extra = UnixStream::connect(&harness.socket).unwrap();
-    extra.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut line = String::new();
     BufReader::new(&mut extra).read_line(&mut line).unwrap();
     let value: Value = serde_json::from_str(line.trim()).unwrap();

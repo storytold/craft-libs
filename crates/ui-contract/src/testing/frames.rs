@@ -4,7 +4,7 @@ use crate::runtime::commands::CommandInput;
 use crate::runtime::egui::access::AccessTree;
 use crate::runtime::egui::{areas, fixture, plugin};
 use crate::runtime::env::RootEnv;
-use crate::runtime::frame::{FrameInput, announce, set_input};
+use crate::runtime::frame::{FrameInput, FrameOutput, announce, set_input, take_output};
 use craft_host::Host;
 use egui::{Context, Event, Ui, Vec2};
 use std::sync::Arc;
@@ -51,7 +51,13 @@ pub struct Frames {
     pixels_per_point: Option<f32>,
     /// What the frames painted since the last `take_paint`, when they are recorded.
     paint: Option<Recorded>,
+    /// The app that gives each frame its input, as an app's driver does (`Frames::app_input`).
+    app: Option<AppInput>,
 }
+
+/// What an app hands the runtime before each frame: it takes what the runtime accumulated since the last frame and
+/// returns the frame's input.
+type AppInput = Box<dyn FnMut(&Context, FrameOutput) -> FrameInput>;
 
 impl Default for Frames {
     fn default() -> Self {
@@ -102,10 +108,20 @@ impl Frames {
         self.paint.get_or_insert_with(Recorded::default);
     }
 
-    /// What the frames painted since the last call, as a renderer takes it: the last frame's shapes and every
-    /// texture change since. `None` unless [`Frames::record_paint`] was called.
+    /// The last frame's shapes and the texture changes since the last call, without the images of textures freed before
+    /// the last frame. The ids of all freed textures are kept. `None` unless [`Frames::record_paint`] was called.
     pub fn take_paint(&mut self) -> Option<fixture::FullOutput> {
         self.paint.as_mut().map(|paint| std::mem::take(&mut paint.0))
+    }
+
+    /// What [`take_paint`](Self::take_paint) would give, which stays for it.
+    pub(crate) fn paint(&self) -> Option<&fixture::FullOutput> {
+        self.paint.as_ref().map(|paint| &paint.0)
+    }
+
+    /// Following frames are no longer recorded, and what is recorded goes unrendered.
+    pub(crate) fn stop_recording(&mut self) {
+        self.paint = None;
     }
 
     /// Frames on `ctx`, a context the caller made (an app's own, which its code reads outside the frames), with the
@@ -153,6 +169,7 @@ impl Frames {
             screen: Self::SCREEN,
             pixels_per_point: None,
             paint: None,
+            app: None,
         }
     }
 
@@ -165,6 +182,22 @@ impl Frames {
     /// The host every following frame is given.
     pub fn host(&mut self, host: Arc<Host>) {
         self.host = Some(host);
+    }
+
+    /// Every following frame takes its input from `app`, as a driver's `embed::before_input` gives it: `app` gets
+    /// what the runtime accumulated since the last frame and returns the root env, command input and host, in place of
+    /// the ones these frames hold.
+    pub fn app_input(&mut self, app: impl FnMut(&Context, FrameOutput) -> FrameInput + 'static) {
+        self.app = Some(Box::new(app));
+    }
+
+    /// Gives the coming passes the frame's input: the app's when there is one, else the one these frames hold.
+    fn give_input(&mut self) {
+        let input = match &mut self.app {
+            Some(app) => app(&self.ctx, take_output(&self.ctx)),
+            None => self.input(),
+        };
+        set_input(&self.ctx, input);
     }
 
     fn input(&self) -> FrameInput {
@@ -207,7 +240,7 @@ impl Frames {
     pub fn frame_in_viewport(&mut self, viewport: egui::ViewportId, events: Vec<Event>, mut ui: impl FnMut(&mut Ui)) -> usize {
         // The app's input is the root's, once per app frame: a child window's frame runs inside it.
         if viewport == egui::ViewportId::ROOT {
-            set_input(&self.ctx, self.input());
+            self.give_input();
         }
         let mut passes = 0;
         self.run(viewport, events, |root| {
@@ -219,7 +252,7 @@ impl Frames {
 
     /// One frame with `events`, as [`frame`](Self::frame); returns whether the frame sent a window a close command.
     pub fn frame_closing(&mut self, events: Vec<Event>, ui: impl FnMut(&mut Ui)) -> bool {
-        set_input(&self.ctx, self.input());
+        self.give_input();
         self.run(egui::ViewportId::ROOT, events, ui)
     }
 
@@ -231,9 +264,22 @@ impl Frames {
 
     /// One frame with no events; returns the shapes it painted, nested shapes flattened.
     pub fn frame_shapes(&mut self, mut ui: impl FnMut(&mut Ui)) -> Vec<egui::Shape> {
-        set_input(&self.ctx, self.input());
+        self.give_input();
         self.tick();
-        fixture::run_frame_shapes(&self.ctx, self.time, self.screen, &mut ui)
+        let mut output = fixture::run_frame_output(&self.ctx, self.time, self.screen, self.pixels_per_point, &mut ui);
+        let recorded = if self.paint.is_some() { output.shapes.clone() } else { Vec::new() };
+        self.record(std::mem::take(&mut output.textures_delta), recorded, output.pixels_per_point);
+        fixture::flattened(&self.ctx, output.shapes, output.pixels_per_point).into_iter().map(|(shape, _)| shape).collect()
+    }
+
+    /// Keeps what a frame painted for [`take_paint`](Self::take_paint), when the frames are recorded.
+    fn record(&mut self, mut textures: egui::TexturesDelta, shapes: Vec<egui::epaint::ClippedShape>, pixels_per_point: f32) {
+        let Some(Recorded(paint)) = &mut self.paint else { return textures.clear() };
+        // Only the shapes replaced below drew the textures that are freed already.
+        paint.textures_delta.discard_freed();
+        paint.textures_delta.append(textures);
+        paint.shapes = shapes;
+        paint.pixels_per_point = pixels_per_point;
     }
 
     /// The modifiers held in every following frame.
@@ -345,14 +391,7 @@ impl Frames {
             given: std::mem::take(&mut self.files.given),
         };
         let mut result = fixture::run_frame(&self.ctx, self.time, self.screen, self.pixels_per_point, viewport, events, files, ui);
-        match &mut self.paint {
-            Some(Recorded(paint)) => {
-                paint.textures_delta.append(std::mem::take(&mut result.textures));
-                paint.shapes = std::mem::take(&mut result.shapes);
-                paint.pixels_per_point = result.pixels_per_point;
-            }
-            None => result.textures.clear(),
-        }
+        self.record(std::mem::take(&mut result.textures), std::mem::take(&mut result.shapes), result.pixels_per_point);
         self.cursor = result.cursor;
         self.cursor_image = result.cursor_image;
         self.repaint_delay = result.repaint_delay;
@@ -412,6 +451,11 @@ impl Frames {
     /// `None` when it asked for none.
     pub fn repaint_delay(&self) -> Option<Duration> {
         (self.repaint_delay != Duration::MAX).then_some(self.repaint_delay)
+    }
+
+    /// Whether the last frame asked for the next one: an immediate repaint, or a running animation's next frame.
+    pub fn next_frame_asked(&self) -> bool {
+        self.repaint_delay <= crate::runtime::egui::repaint::NEXT_FRAME
     }
 
     /// Whether anything asked for a pass since the last frame ended.

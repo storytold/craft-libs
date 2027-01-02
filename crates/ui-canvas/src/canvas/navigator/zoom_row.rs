@@ -122,9 +122,9 @@ impl<'a> NavigatorZoomRow<'a> {
                 focus::request(ui.ctx(), FocusTarget::Id(id));
             }
             let shown = Row::new().wrap(true).show(ui, |ui, _| {
-                let minus = zoom_out().measure_in(ui, Proposal::Min);
-                let plus = zoom_in().measure_in(ui, Proposal::Min);
-                let track = slider().measure_in(ui, Proposal::Ideal);
+                let minus = zoom_out().with_changes(ui).measure_in(ui, Proposal::Min);
+                let plus = zoom_in().with_changes(ui).measure_in(ui, Proposal::Min);
+                let track = slider().with_changes(ui).measure_in(ui, Proposal::Ideal);
                 let gap = env.tokens.space.gap.row;
                 let buttons_width = minus.x + plus.x + 2.0 * gap;
                 // A themed thumb can be as wide as the icon. Leave room past it for pointer travel.

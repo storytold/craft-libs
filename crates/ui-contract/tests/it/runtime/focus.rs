@@ -52,6 +52,96 @@ fn any_focus_includes_framework_and_foreign_widgets() {
     assert!(!observed.get(), "application keys are available with nothing focused");
 }
 
+/// How a pass draws the app's own field besides measuring it.
+#[derive(Clone, Copy, PartialEq)]
+enum Drawn {
+    Enabled,
+    Disabled,
+    Nowhere,
+}
+
+/// Types "x" into the app's own egui field, which holds the focus with "ab" of its "abc" selected, in a frame that
+/// measures it in a `measure_slot` and then draws it as `drawn`: whether it still has the focus after the frame, and its
+/// text.
+fn type_while_measured(drawn: Drawn) -> (bool, String) {
+    use craft_ui::layout::measure_slot;
+    use craft_ui::testing::focus::{egui_focused, named_id};
+    use egui::text::{CCursor, CCursorRange};
+    use egui::{TextEdit, UiBuilder};
+
+    let field = named_id("app_field");
+    let mut text = String::from("abc");
+    let now = Cell::new(Drawn::Enabled);
+    let measures = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        if measures.get() {
+            measure_slot(ui, VIEW.x, |ui| {
+                ui.add(TextEdit::singleline(&mut text).id(field));
+            });
+        }
+        let builder = if now.get() == Drawn::Disabled { UiBuilder::new().disabled() } else { UiBuilder::new() };
+        if now.get() != Drawn::Nowhere {
+            ui.scope_builder(builder, |ui| ui.add(TextEdit::singleline(&mut text).id(field)));
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    frames.ctx.memory_mut(|memory| memory.request_focus(field));
+    frames.idle(2, &mut show);
+    let mut state = TextEdit::load_state(&frames.ctx, field).expect("the field was drawn");
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(2))));
+    TextEdit::store_state(&frames.ctx, field, state);
+    assert_eq!(egui_focused(&frames.ctx), Some(field), "the field has the focus");
+    measures.set(true);
+    now.set(drawn);
+    frames.frame(vec![egui::Event::Text("x".into())], &mut show);
+    (egui_focused(&frames.ctx) == Some(field), text)
+}
+
+/// A hidden run that measures an app's own egui widget leaves its focus and its selection for the run that shows it,
+/// which alone takes the typing. A widget the pass draws disabled, or only in the hidden run, loses the focus.
+#[trial]
+fn a_hidden_run_leaves_an_app_widgets_focus_to_the_run_that_shows_it() {
+    assert_eq!(type_while_measured(Drawn::Enabled), (true, "xc".into()), "the shown field replaces its selection once");
+    assert!(!type_while_measured(Drawn::Disabled).0, "a disabled field loses the focus");
+    assert_eq!(type_while_measured(Drawn::Nowhere), (false, "abc".into()), "a field that is only measured loses the focus");
+}
+
+/// A hidden run that panics after it drew the field, in an app that catches it, gives the focus and the pass's events back
+/// all the same.
+#[trial]
+fn a_hidden_run_that_panics_gives_the_focus_and_the_events_back() {
+    use craft_ui::layout::measure_slot;
+    use craft_ui::testing::focus::{egui_focused, named_id};
+    use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
+
+    let field = named_id("app_field");
+    let mut text = String::new();
+    let panics = Cell::new(false);
+    let caught = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        if panics.get() {
+            let run = || {
+                measure_slot(ui, VIEW.x, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut text).id(field));
+                    panic_any("measuring")
+                })
+            };
+            caught.set(catch_unwind(AssertUnwindSafe(run)).is_err());
+        }
+        ui.add(egui::TextEdit::singleline(&mut text).id(field));
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    frames.ctx.memory_mut(|memory| memory.request_focus(field));
+    frames.idle(2, &mut show);
+    panics.set(true);
+    frames.frame(vec![egui::Event::Text("x".into())], &mut show);
+    assert!(caught.get(), "the hidden run panicked");
+    assert_eq!(egui_focused(&frames.ctx), Some(field), "the field keeps the focus");
+    assert_eq!(text, "x", "the field takes the typing");
+}
+
 /// The focused stop goes away while the next stop in its scope lies far below a scrolling body's view: the focus goes
 /// nowhere and the body stays where it is (#15555: the rulers' corner panned the canvas when a closed text editor
 /// handed it the focus).
@@ -115,6 +205,102 @@ fn a_request_in_a_press_pass_keeps_the_focus_from_the_press() {
     assert_eq!(egui_focused(&frames.ctx), Some(editor), "the request of the press's pass holds");
 }
 
+/// An accessibility client can move focus without pressing a key. Show where it moved, even after a
+/// pointer click, without making an accessibility activation look like keyboard navigation.
+#[trial]
+fn an_accessibility_focus_request_shows_the_ring_after_a_click() {
+    use craft_behavior::Sense;
+    use craft_ui::testing::focus::{AccessActionKind, access_request, focus_visible, is_focused, named_id};
+    use craft_ui::testing::pointer::click;
+
+    let first = RefCell::new(Seen::default());
+    let second = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        let sense = Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS;
+        Probe::new(&first).id_salt("first").sense(sense).show(ui);
+        Probe::new(&second).id_salt("second").sense(sense).show(ui);
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let a = first.borrow().id.expect("the first control ran");
+    let b = second.borrow().id.expect("the second control ran");
+    let at = first.borrow().rect.center();
+    click(&mut frames, at, &mut show);
+    assert!(is_focused(&frames.ctx, a));
+    assert!(!focus_visible(&frames.ctx, a), "the pointer leaves the ring hidden");
+
+    frames.frame(vec![access_request(AccessActionKind::Focus, named_id("gone"))], &mut show);
+    assert!(!focus_visible(&frames.ctx, a), "a stale request cannot show a ring on the current control");
+
+    frames.frame(vec![access_request(AccessActionKind::Focus, b)], &mut show);
+    assert!(is_focused(&frames.ctx, b));
+    assert!(focus_visible(&frames.ctx, b), "an explicit focus request shows the destination");
+    assert_eq!(second.borrow().activations, 0);
+
+    frames.frame(vec![access_request(AccessActionKind::Click, a)], show);
+    assert!(is_focused(&frames.ctx, a));
+    assert!(!focus_visible(&frames.ctx, a), "a click is still a click");
+}
+
+/// A Cmd chord shows the focus ring of a shortcut recorder focused by a pointer press.
+#[trial]
+fn a_cmd_chord_shows_focus_on_a_shortcut_recorder() {
+    use craft_behavior::Sense;
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, focus_visible, is_focused, named_id, press_shape, register_stop, widget};
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::pointer::click;
+    use egui::{Key, Modifiers};
+
+    let recorder = named_id("shortcut_recorder");
+    let rect = Cell::new(Rect::NOTHING);
+    let mut show = |ui: &mut Ui| {
+        let bounds = widget(ui, recorder);
+        register_stop(ui.ctx(), Stop::new(recorder, KeyUse::RECORDER));
+        press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, recorder);
+        rect.set(bounds);
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    click(&mut frames, rect.get().center(), &mut show);
+    assert!(is_focused(&frames.ctx, recorder), "the pointer focuses the recorder");
+    assert!(!focus_visible(&frames.ctx, recorder), "the pointer hides the ring");
+
+    frames.frame(vec![key_press(Key::Z, Modifiers::COMMAND)], &mut show);
+    assert!(focus_visible(&frames.ctx, recorder), "the recorder's chord shows the ring");
+}
+
+#[trial]
+fn an_ime_commit_shows_focus_after_a_modified_press() {
+    use craft_behavior::{Input, Sense};
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, focus_visible, is_focused, key_release, named_id, press_shape, register_stop, widget};
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::pointer::click;
+    use egui::{Event, ImeEvent, Key, Modifiers};
+
+    for mods in [Modifiers::CTRL | Modifiers::ALT, Modifiers::COMMAND] {
+        let field = named_id("ime_ring_field");
+        let rect = Cell::new(Rect::NOTHING);
+        let mut show = |ui: &mut Ui| {
+            let bounds = widget(ui, field);
+            register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)).text());
+            press_shape(ui, bounds, Sense::CLICK | Sense::TAKE_FOCUS, field);
+            rect.set(bounds);
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show);
+        click(&mut frames, rect.get().center(), &mut show);
+        assert!(is_focused(&frames.ctx, field), "the pointer focuses the text stop");
+        assert!(!focus_visible(&frames.ctx, field), "the pointer hides the ring");
+        frames.frame(vec![key_press(Key::Quote, mods)], &mut show);
+        assert!(!focus_visible(&frames.ctx, field), "a chord without a commit stays quiet");
+        frames.frame(vec![key_release(Key::Quote, mods)], &mut show);
+        frames.frame(vec![key_press(Key::Quote, mods), Event::Ime(ImeEvent::Commit("{".into()))], &mut show);
+        assert!(focus_visible(&frames.ctx, field), "the associated input-method commit shows the ring");
+    }
+}
+
 /// A popover opened with nothing focused closes while a stop in it holds the focus: from the first pass of its exit
 /// fade, while its body still draws, the focus is nowhere, so a key pressed during the fade is not the stop's
 /// (VectorCraft: Cmd+A after the Artboards flyout closed still selected the list's rows).
@@ -123,9 +309,12 @@ fn a_stop_in_a_layer_that_fades_out_loses_the_focus_at_once() {
     use craft_behavior::overlay::{Align, Side};
     use craft_ui::contract::overlay::{Anchor, Place};
     use craft_ui::contract::{Mount, Overlay, Sizing};
+    use craft_ui::testing::focus::{AccessActionKind, access_request, focus_visible, is_focused};
+    let next = RefCell::new(Seen::default());
     let seen = RefCell::new(Seen::default());
     let (close, drawn) = (Cell::new(false), Cell::new(0u32));
     let mut show = |ui: &mut Ui| {
+        Probe::new(&next).id_salt("next").show(ui);
         let overlay = Overlay::popover().place(Place::anchored(Anchor::Rect(Rect::from_min_size(ORIGIN, VIEW)), Side::Below, Align::Start));
         Slab::new(ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content)).id_salt("flyout").show(ui, |ui, cx| {
             drawn.set(drawn.get() + 1);
@@ -148,4 +337,10 @@ fn a_stop_in_a_layer_that_fades_out_loses_the_focus_at_once() {
     frames.idle(1, &mut show);
     assert!(drawn.get() > 0, "the layer still draws its fade");
     assert_eq!(craft_ui::testing::focus::egui_focused(&frames.ctx), None, "the fading layer's stop has no focus");
+
+    let target = next.borrow().id.expect("the next stop ran");
+    request(&frames.ctx, FocusTarget::Id(target));
+    frames.frame(vec![access_request(AccessActionKind::Focus, list)], show);
+    assert!(is_focused(&frames.ctx, target), "a stale request cannot return focus to the fading layer");
+    assert!(!focus_visible(&frames.ctx, target), "the stale request cannot show a ring elsewhere");
 }

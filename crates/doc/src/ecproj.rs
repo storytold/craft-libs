@@ -129,9 +129,13 @@ pub(crate) fn info(bytes: &[u8], budget: &mut Budget) -> Result<(u32, Option<Str
     }
 }
 
+/// A project carries no renditions. Its head is still checked, and a newer schema whose head
+/// reads gives none too.
 pub(crate) fn renditions(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Rendition>, Error> {
-    head(json(bytes, budget)?, budget)?;
-    Ok(vec![])
+    match read_head(json(bytes, budget)?, budget)? {
+        Ok(_) | Err(ReadError::TooNew { .. }) => Ok(vec![]),
+        Err(e) => Err(malformed(e)),
+    }
 }
 
 #[derive(Deserialize)]

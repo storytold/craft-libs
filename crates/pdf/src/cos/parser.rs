@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use crate::cos::object::{Dict, ObjRef, Object, PdfString, Stream};
+use crate::cos::read_work;
 use crate::cos::{Bytes, CosError};
 
 const MAX_DEPTH: usize = 128;
@@ -149,6 +150,14 @@ impl<'a> Lexer<'a> {
                             break;
                         }
                         _ => {
+                            // A keyword that is no object, as the `R` of `[219 0 R 0 R << >>]`
+                            // whose reference lost its object number, is left out and the rest
+                            // of the array read (ISO 32000-2 §7.3.6: an array holds objects).
+                            if let Some(end) = self.stray_keyword_end() {
+                                self.pos = end;
+                                note_syntax_repair(STRAY_KEYWORD);
+                                continue;
+                            }
                             let before = self.pos;
                             match self.object_depth(depth + 1) {
                                 Ok(o) => items.push(o),
@@ -353,7 +362,26 @@ impl<'a> Lexer<'a> {
             key.push(b' ');
             key.extend(word);
         }
-        let _ = SPACED_KEYS.try_with(|c| c.set(c.get().saturating_add(1)));
+        note_syntax_repair(SPACED_KEY);
+    }
+
+    /// Where a keyword at the cursor ends, when it is no PDF object (`true`, `false` and `null`
+    /// are) and no keyword of the file's structure. `endobj`, `stream`, `obj`, `xref` and the
+    /// like say the array was never closed: skipping them would read on into the next object, so
+    /// the array fails as before. Nothing is consumed.
+    fn stray_keyword_end(&self) -> Option<usize> {
+        let first = self.peek()?;
+        if !is_regular(first) || matches!(first, b'+' | b'-' | b'.' | b'0'..=b'9') {
+            return None;
+        }
+        let rest = self.data.get(self.pos..)?;
+        let len = rest.iter().position(|b| !is_regular(*b)).unwrap_or(rest.len());
+        let keyword = rest.get(..len)?;
+        let not_stray = [&b"true"[..], b"false", b"null", b"obj", b"endobj", b"stream", b"endstream", b"xref", b"trailer", b"startxref"];
+        if not_stray.contains(&keyword) {
+            return None;
+        }
+        self.pos.checked_add(len)
     }
 
     /// The most bare words [`Self::spaced_key_words`] joins to one key.
@@ -439,15 +467,34 @@ fn real_prefix_len(s: &[u8]) -> usize {
 }
 
 thread_local! {
-    /// Keys [`Lexer::spaced_key_words`] joined on this thread (see [`swap_spaced_keys`]).
-    static SPACED_KEYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The syntax repairs [`Lexer`] made on this thread, a set of the repair bits such as
+    /// [`SPACED_KEY`] (see [`swap_syntax_repairs`]).
+    static SYNTAX_REPAIRS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
-/// Set the count of keys joined from words written with spaces, returning the count it replaces:
-/// a reader swaps in 0 before parsing an object and the old count back after, so the count it gets
-/// is that object's alone, objects parsed meanwhile included only through their own swaps.
-pub(crate) fn swap_spaced_keys(count: u64) -> u64 {
-    SPACED_KEYS.try_with(|c| c.replace(count)).unwrap_or(0)
+/// A dictionary key written with raw spaces was joined into one key ([`Lexer::spaced_key_words`]).
+pub(crate) const SPACED_KEY: u8 = 1;
+/// A keyword in an array that is no object was left out ([`Lexer::stray_keyword_end`]).
+pub(crate) const STRAY_KEYWORD: u8 = 2;
+
+fn note_syntax_repair(repair: u8) {
+    let _ = SYNTAX_REPAIRS.try_with(|c| c.set(c.get() | repair));
+}
+
+/// Set the syntax repairs made on this thread, returning the set it replaces: a reader swaps in
+/// none before parsing an object and the old set back after, so the set it gets is that object's
+/// alone, objects parsed meanwhile included only through their own swaps.
+pub(crate) fn swap_syntax_repairs(repairs: u8) -> u8 {
+    SYNTAX_REPAIRS.try_with(|c| c.replace(repairs)).unwrap_or(0)
+}
+
+/// What the repairs in `repairs` did, for a repaired-object note; empty for none.
+pub(crate) fn syntax_repair_reasons(repairs: u8) -> String {
+    let reasons = [
+        (SPACED_KEY, "a dictionary key written with spaces was read as one key"),
+        (STRAY_KEYWORD, "a keyword in an array that is no object was left out"),
+    ];
+    reasons.iter().filter(|(bit, _)| repairs & bit != 0).map(|(_, reason)| *reason).collect::<Vec<_>>().join("; ")
 }
 
 #[cfg(test)]
@@ -510,6 +557,19 @@ fn parse_indirect_in(
     endstreams: Option<&EndstreamIndex>,
 ) -> Result<(ObjRef, Object), CosError> {
     let mut lx = Lexer::new(data, offset);
+    let parsed = parse_indirect_with(&mut lx, offset, shared, resolve_length, endstreams);
+    read_work::note_text(offset, lx.pos);
+    parsed
+}
+
+fn parse_indirect_with(
+    lx: &mut Lexer,
+    offset: usize,
+    shared: Option<&Arc<Vec<u8>>>,
+    resolve_length: &dyn Fn(ObjRef) -> Option<i64>,
+    endstreams: Option<&EndstreamIndex>,
+) -> Result<(ObjRef, Object), CosError> {
+    let data = lx.data;
     lx.skip_ws();
     let num_tok = lx.token();
     lx.skip_ws();
@@ -532,21 +592,7 @@ fn parse_indirect_in(
     if let Object::Dict(dict) = &obj
         && lx.eat_keyword(b"stream")
     {
-        // The keyword is followed by CRLF or LF (a lone CR is tolerated). Microsoft Reporting
-        // Services writes a space first (`stream \r\n`); spaces and tabs count only when a line
-        // break follows, so they are never taken from the data.
-        let mut eol = lx.pos;
-        while matches!(data.get(eol), Some(b' ' | b'\t')) {
-            eol += 1;
-        }
-        if matches!(data.get(eol), Some(b'\r' | b'\n')) {
-            lx.pos = eol;
-        }
-        match (data.get(lx.pos), data.get(lx.pos + 1)) {
-            (Some(b'\r'), Some(b'\n')) => lx.pos += 2,
-            (Some(b'\n'), _) | (Some(b'\r'), _) => lx.pos += 1,
-            _ => {}
-        }
+        skip_stream_line_end(lx);
         let start = lx.pos;
         let declared = match dict.get(b"Length") {
             Some(Object::Int(n)) => Some(*n),
@@ -559,6 +605,7 @@ fn parse_indirect_in(
         let after = |len: usize| {
             let mut after = Lexer::new(data, start.saturating_add(len));
             after.skip_ws();
+            read_work::note_text(start.saturating_add(len), after.pos);
             data.get(after.pos..).unwrap_or_default()
         };
         let len = match fits {
@@ -589,6 +636,26 @@ fn parse_indirect_in(
     Ok((id, obj))
 }
 
+/// Moves past the line end after the keyword `stream`.
+///
+/// The keyword is followed by CRLF or LF (a lone CR is tolerated). Microsoft Reporting
+/// Services writes a space first (`stream \r\n`); spaces and tabs count only when a line
+/// break follows, so they are never taken from the data.
+fn skip_stream_line_end(lx: &mut Lexer) {
+    let mut eol = lx.pos;
+    while matches!(lx.data.get(eol), Some(b' ' | b'\t')) {
+        eol += 1;
+    }
+    if matches!(lx.data.get(eol), Some(b'\r' | b'\n')) {
+        lx.pos = eol;
+    }
+    match (lx.data.get(lx.pos), lx.data.get(lx.pos + 1)) {
+        (Some(b'\r'), Some(b'\n')) => lx.pos += 2,
+        (Some(b'\n'), _) | (Some(b'\r'), _) => lx.pos += 1,
+        _ => {}
+    }
+}
+
 /// Whether `rest`, what follows a stream's /Length bytes with white space skipped, is where the
 /// stream ends. A whole `endstream` token is: a token runs on through regular characters (ISO
 /// 32000-2 §7.2.3), so payload such as `endstreamer` is not one. A misspelt `endstream`
@@ -599,6 +666,14 @@ fn parse_indirect_in(
 /// of the data.
 fn at_stream_end(rest: &[u8]) -> bool {
     let mut lx = Lexer::new(rest, 0);
+    let ended = stream_ends(rest, &mut lx);
+    // Whatever the answer, the text looked at to give it, the next header's numbers included.
+    read_work::note_text(0, lx.pos);
+    ended
+}
+
+/// [`at_stream_end`], leaving `lx` after the last text it looked at.
+fn stream_ends(rest: &[u8], lx: &mut Lexer) -> bool {
     if lx.eat_keyword(b"endstream") {
         return true;
     }
@@ -611,15 +686,19 @@ fn at_stream_end(rest: &[u8]) -> bool {
     if !(misspelt || endobj) {
         return false;
     }
-    if [&b"xref"[..], b"trailer", b"startxref"].iter().any(|kw| Lexer::new(rest, lx.pos).eat_keyword(kw)) {
-        return true;
+    for kw in [&b"xref"[..], b"trailer", b"startxref"] {
+        let mut probe = Lexer::new(rest, lx.pos);
+        if probe.eat_keyword(kw) {
+            lx.pos = probe.pos;
+            return true;
+        }
     }
     let number = |lx: &mut Lexer| {
         lx.skip_ws();
         let t = lx.token();
         !t.is_empty() && t.iter().all(u8::is_ascii_digit)
     };
-    number(&mut lx) && number(&mut lx) && lx.eat_keyword(b"obj")
+    number(lx) && number(lx) && lx.eat_keyword(b"obj")
 }
 
 /// Whether a whole `endstream` token starts at `at` in `data`: one followed by a regular
@@ -690,6 +769,38 @@ mod tests {
         ] {
             assert!(Lexer::new(bad, 0).object().is_err(), "{}", String::from_utf8_lossy(bad));
         }
+    }
+
+    /// A keyword in an array that is no object, as the `R` of a reference that lost its object
+    /// number, is left out and the rest of the array kept: before, the whole array failed.
+    #[test]
+    fn a_stray_keyword_in_an_array_is_left_out() {
+        let _ = swap_syntax_repairs(0);
+        let Ok(Object::Array(items)) = Lexer::new(b"[ 219 0 R 0 R << /Obj 12 0 R /Type /OBJR >> foo true null [1 R] ]", 0).object() else {
+            panic!("the array did not parse")
+        };
+        assert_eq!(items.len(), 6, "{items:?}");
+        assert_eq!(items[0], Object::Ref(ObjRef::new(219, 0)));
+        assert_eq!(items[1], Object::Int(0));
+        assert!(items[2].as_dict().is_some_and(|d| d.name(b"Type") == Some(&b"OBJR"[..])), "{items:?}");
+        assert_eq!(items[3..5], [Object::Bool(true), Object::Null]);
+        assert_eq!(items[5], Object::Array(vec![Object::Int(1)]));
+        assert_eq!(swap_syntax_repairs(0), STRAY_KEYWORD, "the repair is recorded");
+        assert_eq!(syntax_repair_reasons(STRAY_KEYWORD), "a keyword in an array that is no object was left out");
+    }
+
+    /// A keyword of the file's structure in an array says it was never closed: the array fails
+    /// as before rather than reading on into the next object, even one a `]` ends. A sound array
+    /// records no repair.
+    #[test]
+    fn a_structure_keyword_still_fails_an_unclosed_array() {
+        for keyword in ["obj", "endobj", "stream", "endstream", "xref", "trailer", "startxref"] {
+            let bad = format!("[1 2 {keyword}\n2 0 obj\n3 ]");
+            assert!(Lexer::new(bad.as_bytes(), 0).object().is_err(), "{bad}");
+        }
+        let _ = swap_syntax_repairs(0);
+        assert!(Lexer::new(b"[1 0 R true false null /R (R)]", 0).object().is_ok());
+        assert_eq!(swap_syntax_repairs(0), 0);
     }
 
     #[test]

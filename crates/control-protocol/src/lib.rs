@@ -1,5 +1,8 @@
 //! Authenticated JSON-lines request framing and dispatch for local control services.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
+pub mod connections;
+
+pub use craft_jsonrpc::control::{error_reply, ok_reply};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -11,6 +14,16 @@ use subtle::ConstantTimeEq;
 pub fn valid_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
 }
+
+/// `a == b` for two session tokens, taking the same time wherever they differ. Tokens of
+/// different lengths never match.
+pub fn tokens_match(a: &str, b: &str) -> bool {
+    bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+/// How long a new connection has to send its first request with the token. A client connects when
+/// it has a request to send; one that sends nothing in this time loses the connection.
+pub const TOKEN_WAIT: Duration = Duration::from_secs(5);
 
 /// A new session token that [`valid_token`] accepts: 32 bytes from the operating system's random
 /// source, as lowercase hexadecimal. `None` when the system cannot supply random bytes.
@@ -67,7 +80,7 @@ fn parse_line(bytes: &[u8], token: &str) -> Line {
     };
     // Authenticate every request before constructing or enqueueing a ControlRequest. A valid
     // earlier request must not authorize a later one with a missing or incorrect credential.
-    let authenticated = obj.get("token").and_then(Value::as_str).is_some_and(|supplied| bool::from(supplied.as_bytes().ct_eq(token.as_bytes())));
+    let authenticated = obj.get("token").and_then(Value::as_str).is_some_and(|supplied| tokens_match(supplied, token));
     if !authenticated {
         return Line::Reject("control authentication failed; closing the connection".into());
     }
@@ -124,7 +137,8 @@ pub fn serve_lines<R: Read, W: Write>(read: R, out: W, token: &str, max_line: us
 /// blank lines or a line sent a byte at a time do not extend it; when it passes, the connection
 /// closes without a reply and nothing is dispatched. After the first authenticated request, each
 /// read waits at most `idle` (`None` waits without limit). A `first_request` too long for the
-/// clock to represent waits without limit. The connection is closed when this returns.
+/// clock to represent waits without limit. The socket is shut down once the connection was served,
+/// so the connection ends then also when another handle to it exists.
 ///
 /// Returns an `InvalidInput` error, before reading anything, when `first_request` or `idle` is
 /// zero, and any error from setting the socket's read timeout.
@@ -155,6 +169,8 @@ pub fn serve_tcp(
         FirstRequestDeadline::expired,
         handle,
     );
+    // The caller's other handle can have a read or a write that waits.
+    connections::close_tcp(&stream);
     timeout_error.take().map_or(Ok(()), Err)
 }
 
@@ -244,7 +260,7 @@ fn serve<R: Read, W: Write>(
                     if let Some(o) = r.as_object_mut() {
                         o.insert("id".into(), id);
                     }
-                    if write_line(&mut out, &r).is_err() {
+                    if send(&mut out, &r).is_err() {
                         return;
                     }
                     continue;
@@ -254,7 +270,7 @@ fn serve<R: Read, W: Write>(
         if !admitted && expired(reader.get_ref()) {
             return;
         }
-        let _ = write_line(&mut out, &json!({"ok": false, "error": reject}));
+        let _ = send(&mut out, &error_reply(&reject));
         return;
     }
 }
@@ -262,13 +278,23 @@ fn serve<R: Read, W: Write>(
 /// Write `reply` and its newline to `out` through a buffer, then flush. `writeln!` with a JSON
 /// value writes each string, number and separator separately, which is one system call apiece on
 /// an unbuffered socket. The buffer holds at most `REPLY_BUFFER` bytes, so a large reply is not
-/// copied whole before it is sent.
-fn write_line(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
+/// copied whole before it is sent. After a failed write or flush, `out` gets no more calls: the
+/// rest of the reply is dropped, so a socket with a write timeout waits for it once.
+pub fn send(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
     const REPLY_BUFFER: usize = 64 * 1024;
     let mut buffered = BufWriter::with_capacity(REPLY_BUFFER, out);
-    serde_json::to_writer(&mut buffered, reply).map_err(std::io::Error::other)?;
-    buffered.write_all(b"\n")?;
-    buffered.flush()
+    let sent = write_line(&mut buffered, reply);
+    // Dropping a `BufWriter` writes what it still holds; taking it apart does not. After a
+    // successful flush it holds nothing.
+    let _ = buffered.into_parts();
+    sent
+}
+
+/// Write `reply` and its newline to `out`, then flush.
+fn write_line(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
+    serde_json::to_writer(&mut *out, reply).map_err(std::io::Error::other)?;
+    out.write_all(b"\n")?;
+    out.flush()
 }
 
 #[cfg(test)]
@@ -369,10 +395,90 @@ mod tests {
         assert_eq!(reply_result(&json!({"ok": false, "error": "busy"})).unwrap_err(), "busy");
     }
     #[test]
+    fn reply_builders_match_what_clients_read() {
+        assert_eq!(ok_reply(json!([1, 2])), json!({"ok": true, "result": [1, 2]}));
+        assert_eq!(error_reply("busy"), json!({"ok": false, "error": "busy"}));
+        assert_eq!(reply_result(&ok_reply(json!({"a": 1}))).unwrap(), json!({"a": 1}));
+        assert_eq!(reply_result(&error_reply("busy")).unwrap_err(), "busy");
+        // A rejection is the same error reply, without an id.
+        let mut out = Vec::new();
+        serve_lines(&b"[]\n"[..], &mut out, "secret", 1024, |_, _| panic!("must not dispatch"));
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply, error_reply("not a control request (expected a JSON object); closing the connection"));
+    }
+    #[test]
+    fn replies_are_control_protocol_replies() {
+        use craft_jsonrpc::control::process_line;
+
+        let call =
+            |method: &str, params: &Value| -> Result<Value, &'static str> { if method == "echo" { Ok(params.clone()) } else { Err("unknown") } };
+        let reply = |line: &str| serde_json::from_str::<Value>(&process_line(line, 100, call).unwrap()).unwrap();
+        let ok = reply(r#"{"id":"a","method":"echo","params":{"x":1}}"#);
+        let mut expected = ok_reply(json!({"x": 1}));
+        expected.as_object_mut().unwrap().insert("id".into(), "a".into());
+        assert_eq!(ok, expected);
+        assert_eq!(reply_result(&ok).unwrap(), json!({"x": 1}));
+        let failed = reply(r#"{"id":2,"method":"nope"}"#);
+        let mut expected = error_reply("unknown");
+        expected.as_object_mut().unwrap().insert("id".into(), 2.into());
+        assert_eq!(failed, expected);
+        assert_eq!(reply_result(&failed).unwrap_err(), "unknown");
+    }
+    #[test]
     fn validates_session_token_shape() {
         assert!(valid_token(&"aB09".repeat(16)));
         assert!(!valid_token(&"a".repeat(63)));
         assert!(!valid_token(&"g".repeat(64)));
+    }
+    #[test]
+    fn tokens_match_only_the_same_token() {
+        assert!(tokens_match("abc123", "abc123"));
+        assert!(tokens_match("", ""));
+        assert!(!tokens_match("abc123", "abc124"));
+        assert!(!tokens_match("abc123", "abc12"));
+        assert!(!tokens_match("abc12", "abc123"));
+        assert!(!tokens_match("", "a"));
+    }
+    #[test]
+    fn send_writes_one_compact_line() {
+        let mut out = Vec::new();
+        send(&mut out, &json!({"ok": true, "result": {"a": [1, 2]}})).unwrap();
+        send(&mut out, &json!({"ok": false, "error": "busy"})).unwrap();
+        let text = std::str::from_utf8(&out).unwrap();
+        assert!(text.ends_with('\n'));
+        assert!(!text.contains(' '));
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines, [json!({"ok": true, "result": {"a": [1, 2]}}), json!({"ok": false, "error": "busy"})]);
+    }
+    #[test]
+    fn send_does_not_write_again_after_a_failed_write() {
+        /// Fails its first write and accepts every later one.
+        #[derive(Default)]
+        struct FailsOnce {
+            calls: usize,
+            accepted: Vec<u8>,
+        }
+        impl Write for FailsOnce {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.calls += 1;
+                if self.calls == 1 {
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                self.accepted.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        // The first write of a short reply is the flush, of one that fills the 64 KiB buffer (with
+        // its two quotes) the newline, and of a longer one the reply itself.
+        for (first_write, chars) in [("flush", 4), ("newline", 64 * 1024 - 2), ("reply", 200_000)] {
+            let mut out = FailsOnce::default();
+            assert!(send(&mut out, &json!("a".repeat(chars))).is_err(), "{first_write}");
+            assert_eq!(out.calls, 1, "{first_write}: the failed write is the last one");
+            assert!(out.accepted.is_empty(), "{first_write}");
+        }
     }
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
@@ -518,7 +624,53 @@ mod tests {
         assert_eq!(rest, [b'\n'; 6], "the server stops reading at the deadline");
         assert_eq!(last_timeout, Some(HOUR / 2), "the last read waits only for the time left");
     }
+    /// Another handle to the socket, as a child process can hold one on Windows, does not keep a
+    /// served connection open.
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test needs a second handle")]
+    fn a_served_connection_ends_while_another_handle_to_it_exists() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // Only stops a hung test.
+        client.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        client.write_all(b"{\"method\":\"ping\",\"token\":\"wrong\"}\n").unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let other = stream.try_clone().unwrap();
+        serve_tcp(stream, "secret", 1024, Duration::from_secs(30), None, |_, _| panic!("must not dispatch")).unwrap();
+        let mut said = String::new();
+        client.read_to_string(&mut said).expect("the connection ends");
+        assert!(said.contains("control authentication failed"), "{said}");
+        drop(other);
+    }
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test needs a second handle")]
+    fn the_end_of_a_served_connection_ends_the_read_that_waits_on_another_handle_to_it() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.write_all(b"{\"method\":\"ping\",\"token\":\"secret\"}\n").unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let other = std::sync::Arc::new(stream.try_clone().unwrap());
+        let mut waits = None;
+        serve_tcp(stream, "secret", 1024, Duration::from_secs(30), None, |_, _| {
+            // Only stops a hung test. Set here, because the first request clears the limit of the socket.
+            other.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+            let reads = std::sync::Arc::clone(&other);
+            let read = std::thread::spawn(move || (&*reads).read(&mut [0; 1]));
+            // Canceling finds the read once it waits, and leaves it waiting while the socket is open.
+            #[cfg(windows)]
+            while !craft_win32::socket::cancel_io(&*other) {
+                assert!(!read.is_finished(), "the read waits for input");
+                std::thread::yield_now();
+            }
+            waits = Some(read);
+            None
+        })
+        .unwrap();
+        let read = waits.expect("the request is dispatched").join().unwrap();
+        assert!(!matches!(&read, Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)), "{read:?}");
+    }
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "each call takes a socket of its own")]
     fn tcp_rejects_zero_wait_times() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
