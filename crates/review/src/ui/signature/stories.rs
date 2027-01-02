@@ -116,6 +116,13 @@ fn signature_pad_typed_long_name(ui: &mut Ui, data: &mut StoryData) -> StoryOutp
     dialog(ui, data, &Start { draft, scan: false })
 }
 
+/// An app that keeps several signatures names the one it saves: the Name field above the tabs, filled in by the app.
+#[story(SignaturePadDialog, covers = [], drive = Drive::Never)]
+fn signature_pad_named(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let draft = || SignatureDraft { label: Some("Signature 2".to_owned()), ..SignatureDraft::new(false, "Ana Reyes") };
+    dialog(ui, data, &Start { draft, scan: false })
+}
+
 #[story(SignaturePadDialog, covers = [], drive = Drive::Never)]
 fn signature_pad_draw(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let draft = || SignatureDraft {
