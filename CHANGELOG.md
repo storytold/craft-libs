@@ -6349,6 +6349,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   focus goes neither to the owning window nor to another such window of it, for example to another application. Before,
   the owning window was not told.
 
+### craft-ui: a tool bar can keep its scroll bar in view
+
+- `Bar::bar_at_rest` shows the overlay scroll bar of a bar too narrow for its members also while the pointer is away, as
+  `ToolRail::bar_at_rest` does for a rail. The default is unchanged.
+
 ### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
 
 - On Windows a palette window stays shown while the window that owns it shows a dialog in a layer. The palette takes no
