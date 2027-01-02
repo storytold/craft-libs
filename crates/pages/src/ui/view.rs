@@ -1497,16 +1497,31 @@ struct Pending {
 }
 
 impl Pending {
-    /// Folds the page keys and the arrow nothing in the body took into the state, with the app's step, the wheel's
-    /// turn and the go-to, clamps the offset, and hands `seen` what the caller stores.
-    fn finish(self, ctx: &egui::Context, seen: &mut Seen, inputs: &Inputs<'_>) {
-        let Pending { started, mut state, mut mem, mut geo, mut want, bar_want, wheel_turned, pointer_zoom, started_on, space, edit } = self;
+    /// Folds the page keys and the arrows nothing in the body took into the state, with the app's step, the wheel's
+    /// turn and the go-to, clamps the offset, and hands `seen` what the caller stores. Each arrow moves the view on
+    /// from where the one before it left it.
+    fn finish(mut self, ctx: &egui::Context, seen: &mut Seen, inputs: &Inputs<'_>) {
+        let mut nudges = self.space.take_nudges(ctx).into_iter();
+        seen.scrolled |= self.fold(self.space.keys(), nudges.next(), inputs);
+        for nudge in nudges {
+            self.want = self.state.offset;
+            seen.scrolled |= self.fold(BodyKeys::default(), Some(nudge), inputs);
+        }
+        let Pending { started, state, mut mem, started_on, edit, .. } = self;
+        mem.layout = inputs.build.cache.borrow().clone();
+        seen.current_changed = state.current != started_on;
+        seen.next = Some(Next { started, state, mem, edit });
+    }
+
+    /// Folds `keys` and one arrow into the state and clamps the offset; returns whether they move the view.
+    fn fold(&mut self, keys: BodyKeys, nudge: Option<(Vec2, Mods)>, inputs: &Inputs<'_>) -> bool {
+        let pointer_zoom = self.pointer_zoom;
+        let Pending { state, mem, geo, want, bar_want, wheel_turned, .. } = self;
         let build = inputs.build;
         let (vw, vh) = (build.viewport.width, build.viewport.height);
         let count = build.sizes.len();
-        let options = build.layout_options(&state);
-        let keys = KeyMoves::of(space.keys(), space.take_nudge(ctx), &state, &geo, &options, inputs.rect, f64::from(inputs.navigation.key_line));
-        seen.scrolled |= keys.moves();
+        let options = build.layout_options(state);
+        let keys = KeyMoves::of(keys, nudge, state, geo, &options, inputs.rect, f64::from(inputs.navigation.key_line));
         want.0 += keys.pan.0;
         want.1 = if keys.to_end { f64::INFINITY } else { want.1 + keys.pan.1 };
 
@@ -1514,21 +1529,21 @@ impl Pending {
         let step = state.turn.take();
         let mut go_to = keys.go_to;
         let before_turn = state.current;
-        if let Some((forward, turns)) = keys.turn.or(step).map(|forward| (forward, 1)).or(wheel_turned) {
+        if let Some((forward, turns)) = keys.turn.or(step).map(|forward| (forward, 1)).or(wheel_turned.take()) {
             let row = if state.continuous { shown_row(count, state.current, &options) } else { geo.row.clone() };
             match turned_row(count, &row, &options, forward) {
                 // A continuous view scrolls to the row, as a go-to of its first page.
                 Some(next) if state.continuous => go_to = go_to.or(Some(GoTo::Top { page: next, fraction: 0.0 })),
                 Some(next) => {
                     state.current = next;
-                    geo = build.of(&state);
+                    *geo = build.of(state);
                     for _ in 1..turns {
-                        if !fits_vertically(&geo, vh) {
+                        if !fits_vertically(geo, vh) {
                             break;
                         }
                         let Some(next) = turned_row(count, &geo.row, &options, forward) else { break };
                         state.current = next;
-                        geo = build.of(&state);
+                        *geo = build.of(state);
                     }
                     state.zoom = geo.scale / SCREEN_POINTS_PER_POINT;
                     let (lo, hi) = geo.y_range(vh);
@@ -1545,23 +1560,23 @@ impl Pending {
         state.go_to = go_to.filter(|_| pointer_zoom);
         let went = go_to.is_some();
         if let Some(go_to) = go_to {
-            geo = place_go_to(build, &mut state, go_to, (vw, vh));
-            want = go_to_offset(go_to, &geo, state.continuous, want, (vw, vh), &build.spacing, build.go_to_place);
+            *geo = place_go_to(build, state, go_to, (vw, vh));
+            *want = go_to_offset(go_to, geo, state.continuous, *want, (vw, vh), &build.spacing, build.go_to_place);
         }
         // Turned by Left or Right at an edge, a row wider than the view starts at the edge the reader comes from, so
         // the next key scrolls across it rather than turning again.
         if let Some(forward) = keys.across.filter(|_| state.current != before_turn)
-            && let Some(row) = row_rect(&geo, state.current, &options)
+            && let Some(row) = row_rect(geo, state.current, &options)
             && row.width() + 2.0 * build.spacing.side > vw
         {
             want.0 = if forward { row.x0 - build.spacing.side } else { row.x1 + build.spacing.side - vw };
         }
         if let Some(bar) = bar_want {
-            want = bar.offset;
+            *want = bar.offset;
             if let Some((page, fraction)) = bar.page {
                 if !geo.row.contains(&page) {
                     state.current = page;
-                    geo = build.of(&state);
+                    *geo = build.of(state);
                     state.zoom = geo.scale / SCREEN_POINTS_PER_POINT;
                 }
                 let (lo, hi) = geo.y_range(vh);
@@ -1576,9 +1591,7 @@ impl Pending {
             state.current = shown_most(&geo.layout, state.current, offset.1, vh);
         }
         mem.offset = Some(offset);
-        mem.layout = build.cache.borrow().clone();
-        seen.current_changed = state.current != started_on;
-        seen.next = Some(Next { started, state, mem, edit });
+        keys.moves()
     }
 }
 

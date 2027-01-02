@@ -819,21 +819,24 @@ impl Component for Rulers<'_> {
             }
         }
         let focused = cx.active_part().is_some_and(|part| part.key == CORNER);
-        if focused
-            && !self.origin_locked
-            && self.interactive
-            && let Some((direction, mods)) = cx.intents().take_nudge()
-        {
-            let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-            let mut at = round_zero(Point::new(zero.x + f64::from(direction.x) * step, zero.y + f64::from(direction.y) * step));
-            // The axis the key does not move keeps its exact value, as `origin_snap` may have put it on a target.
-            if direction.x == 0.0 {
-                at.x = zero.x;
+        if focused && !self.origin_locked && self.interactive {
+            let mut nudged = None;
+            while let Some((direction, mods)) = cx.intents().take_nudge() {
+                let step = if mods.shift { NUDGE_FAR } else { NUDGE };
+                let from = nudged.unwrap_or(zero);
+                let mut at = round_zero(Point::new(from.x + f64::from(direction.x) * step, from.y + f64::from(direction.y) * step));
+                // The axis the key does not move keeps its exact value, as `origin_snap` may have put it on a target.
+                if direction.x == 0.0 {
+                    at.x = from.x;
+                }
+                if direction.y == 0.0 {
+                    at.y = from.y;
+                }
+                nudged = Some(at);
             }
-            if direction.y == 0.0 {
-                at.y = zero.y;
+            if let Some(at) = nudged {
+                cx.set(at);
             }
-            cx.set(at);
         }
 
         // Without the corner's menu the corner still senses the secondary click and takes the Menu key and Shift+F10,

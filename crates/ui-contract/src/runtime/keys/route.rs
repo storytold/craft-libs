@@ -270,7 +270,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 && nudges(press)
                 && let Some(nudge) = nudge_of(press)
             {
-                routed.entry(None).or_default().nudge = Some(nudge);
+                routed.entry(None).or_default().nudges.push_back(nudge);
                 *taken = if canvas.is_some() { Taken::Canvas } else { Taken::Yes };
             } else if let Some(canvas) = &canvas
                 && let Some(Intent::Move(mv @ (NavMove::PageUp | NavMove::PageDown | NavMove::Start | NavMove::End), mods)) =
@@ -536,11 +536,18 @@ fn canvas_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
     match press.key {
         Key::PageUp | Key::PageDown | Key::Home | Key::End => commands::runs_now(ctx, viewport, &chord),
         Key::Enter if press.mods.cmd || press.mods.ctrl => commands::runs_now(ctx, viewport, &chord),
-        key if is_arrow(key) && (press.mods.cmd || press.mods.ctrl || press.mods.alt) => {
-            commands::binds_on_canvas(ctx, viewport, canvas.stop.id, &chord)
-        }
-        _ => false,
+        _ => canvas_arrow_runs(ctx, viewport, canvas.stop.id, keys, &chord),
     }
+}
+
+/// The arrows of `canvas_key_runs`: whether `chord`, an arrow with Cmd, Ctrl or Alt, belongs to a command bound on the
+/// document canvas `canvas` of `viewport` with the key use `keys`. The input hook asks it too, before the pass.
+pub(super) fn canvas_arrow_runs(ctx: &Context, viewport: ViewportId, canvas: Id, keys: &focus::KeyUse, chord: &Chord) -> bool {
+    keys.chrome_key
+        && !keys.is_document_editor()
+        && is_arrow(chord.key)
+        && (chord.mods.cmd || chord.mods.ctrl || chord.mods.alt)
+        && commands::binds_on_canvas(ctx, viewport, canvas, chord)
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
@@ -830,6 +837,11 @@ fn text_route(rec: &StopRec, driven: Option<Driven>, text: &str) -> Vec<(Id, Int
     };
     route.extend(to.map(|to| (to, Intent::Text(Arc::from(text)))));
     route
+}
+
+/// Whether a press of `chord` types text (`text_of`).
+pub(super) fn types_text(chord: Chord) -> bool {
+    text_of(chord).is_some()
 }
 
 /// The text a press of `chord` types: a space, or the character of a letter, digit or symbol key, pressed with no Cmd,
@@ -1465,7 +1477,7 @@ pub(super) fn undeclared_arrow(keys: &focus::KeyUse, key: Key, mods: Mods) -> bo
     is_arrow(key) && (keeps_arrow_key(keys.keep, key) || keys.moves) && !keys.keeps_arrow_mods(mods)
 }
 
-fn is_arrow(key: Key) -> bool {
+pub(super) fn is_arrow(key: Key) -> bool {
     matches!(key, Key::Left | Key::Right | Key::Up | Key::Down)
 }
 
@@ -1521,7 +1533,7 @@ fn apply_press(
         PressRoute::Activate => route_activate(ctx, rec, press.repeat, routed, activated),
         PressRoute::Close(layer) => overlay::request_close(ctx, layer, overlay::CloseReason::Requested),
         PressRoute::Intent(intent) => push(routed, id, intent, false),
-        PressRoute::Nudge(nudge) => routed.entry(id).or_default().nudge = Some(nudge),
+        PressRoute::Nudge(nudge) => routed.entry(id).or_default().nudges.push_back(nudge),
     }
     Taken::Yes
 }
@@ -1550,7 +1562,7 @@ fn nudge_of(press: &Press) -> Option<Nudge> {
         Key::Down => Vec2::Y,
         _ => return None,
     };
-    Some(Nudge { direction, mods: press.mods, held: press.held.clone() })
+    Some(Nudge { direction, mods: press.mods, held: press.held.clone(), place: press.place })
 }
 
 /// Whether `node` is a component's own focusable sub-node with no focus stop of its own (a radial menu item): a Focus

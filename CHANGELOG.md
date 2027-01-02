@@ -4,6 +4,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-canvas, craft-ui-widgets, craft-imaging: every key and letter of a slow frame counts
+
+- Several arrow presses that arrive in one frame are one nudge each, in the order of the presses and each with its own
+  modifiers. Before, they were a single nudge, so art moved too little while an arrow was held in a drawing that takes
+  long to draw. Another key between two arrows (Ctrl+Z, Enter) acts between the two moves, also in the frame in which Tab
+  or `focus::request` moves the focus.
+- `Intents::take_nudge` returns the next nudge each time it is called. A widget that calls it once in a pass moves by one
+  press however many arrived: change `if let Some((direction, mods)) = intents.take_nudge()` to `while let`, and make one
+  edit of all the moves. If the position has a limit, apply the limit after each move. A `CanvasTool` in a `ToolHost`
+  needs no change: `CanvasTool::key` gets one `ToolKey::Nudge` for each press, and the ones it declines stay for the
+  canvas.
+- New `CanvasSpace::take_nudges` returns all arrows that are left for the body of a canvas. Use it in place of a loop over
+  `CanvasSpace::take_nudge`.
+- New `WarpGridOutput::edits` lists every edit that the warp grid's mesh received in a pass, with one `WarpEdit::Point` for
+  each arrow press that changed the mesh. `WarpGridOutput::edit` is their sum. To repeat the edits under a rule that
+  limits a single move, apply `edits` one after the other.
+- A text field keeps text that arrives in the same frame as an input method's composition or commit, in the order in which
+  it was typed. Text that is typed while a composition runs takes the place of the marked text. The end of that
+  composition then inserts nothing more when it is empty or has the same text. A commit of other text is inserted.
+- Text that an input method commits, and text that is typed over its marked text, takes only the room that the field's
+  character limit leaves. Before, it pushed the characters at the end of a full field out. Where a field has no room for
+  composed text, the selected text that the composition was shown in place of stays.
+- The letters typed right after the key that opens a searchable list are all in its search field, also where the list opens
+  in a window of its own, which gets the system's focus some frames later.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only

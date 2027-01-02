@@ -9,6 +9,7 @@ use craft_behavior::focus::{EscapeFacts, EscapeStep, escape_step};
 use craft_behavior::{AccessAction, AccessRequest, CancelRule, EditCommand, EditorInput, Intent, MoveMods, NavMove, OwnerClass, PartRef};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Vec2};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 type PlacedAccess = (AccessRequest, Option<usize>, Option<Arc<crate::runtime::access::text::Report>>);
@@ -58,7 +59,8 @@ pub struct Intents {
     took_arrows: Vec<NavMove>,
     scalar_moves: Vec<((NavMove, MoveMods), bool)>,
     scalar_at: usize,
-    nudge: Option<Nudge>,
+    /// The arrow nudges not yet taken, in the order of their presses.
+    nudges: VecDeque<Nudge>,
     chords: Vec<Chord>,
     set_value: Option<(Option<PartRef>, f64)>,
     /// The node an AccessKit Click named: the component's own (`None`) or a part's.
@@ -372,16 +374,27 @@ impl Intents {
         }
     }
 
-    /// Takes the physical arrow nudge for canvas content: a unit direction and the modifiers.
+    /// Takes the physical arrow nudge for canvas content: a unit direction and the modifiers. Each arrow press of the
+    /// pass is a nudge of its own, and so is each auto-repeat of a held arrow. Each call takes the next one in the order
+    /// of the presses, so a reader calls this until it returns `None`. A nudge that is not taken does not come again in
+    /// the next pass.
     pub fn take_nudge(&mut self) -> Option<(Vec2, Mods)> {
-        self.nudge.take().map(|nudge| (nudge.direction, nudge.mods))
+        self.nudges.pop_front().map(|nudge| (nudge.direction, nudge.mods))
+    }
+
+    /// Offers every nudge to `take` in the order of the presses: its direction, its modifiers and the keys that were down
+    /// when its arrow went down. The ones for which `take` returns `false` stay for the next reader.
+    #[doc(hidden)]
+    pub fn offer_nudges(&mut self, mut take: impl FnMut(Vec2, Mods, &[Key]) -> bool) {
+        self.nudges.retain(|nudge| !take(nudge.direction, nudge.mods, &nudge.held));
     }
 
     /// The keys that were down when the arrow of the nudge not yet taken went down, the arrow not among them; empty
-    /// without one. Unlike `keys::held`, which is the state after the frame's input, it keeps the order of the frame's
-    /// events: a key let go after the arrow in the same frame was held with it, and one pressed after it was not.
+    /// without one. Of several nudges it is the one that [`take_nudge`](Self::take_nudge) takes next. Unlike
+    /// `keys::held`, which is the state after the frame's input, it keeps the order of the frame's events: a key let go
+    /// after the arrow in the same frame was held with it, and one pressed after it was not.
     pub fn nudge_held(&self) -> &[Key] {
-        self.nudge.as_ref().map_or(&[], |nudge| &nudge.held)
+        self.nudges.front().map_or(&[], |nudge| &nudge.held)
     }
 
     /// Takes the chords this pass's presses spell, for a component whose key use is `KeyUse::RECORDER`; empty for any
@@ -536,7 +549,7 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         took_arrows: Vec::new(),
         scalar_moves: routed.scalar_moves.into_iter().map(|movement| (movement, false)).collect(),
         scalar_at: 0,
-        nudge: routed.nudge,
+        nudges: routed.nudges,
         chords: routed.chords,
         set_value: routed.set_value,
         access_click: routed.access_click,
@@ -671,10 +684,11 @@ fn take_from(stage: &mut Stage, id: Option<Id>, intent: &Intent) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct Lent {
     items: Vec<(Option<Id>, Intent)>,
-    nudge: Option<Option<Id>>,
+    /// Where the lent nudges were routed, and how many there were.
+    nudges: Option<(Option<Id>, usize)>,
 }
 
-/// Lends `to`, an arena member that holds the arena's session, the Submit, Cancel and nudge routed to its arena root
+/// Lends `to`, an arena member that holds the arena's session, the Submit, Cancel and nudges routed to its arena root
 /// `arena` and, while nothing in the window has focus and no modal layer covers the arena, the window's. The member
 /// reads them through `intents_of`; `give_back` returns what it leaves, so the arena's tool and the scopes around it
 /// still see those keys.
@@ -688,7 +702,7 @@ pub(crate) fn lend(ctx: &Context, arena: Id, to: Id) -> Lent {
     let keeps_cancel = window && crate::runtime::overlay::top_takes_unfocused_escape(ctx);
     current(ctx, |stage| {
         let sources = [Some(Some(arena)), window.then_some(None)];
-        let (mut moved, mut nudge) = (Vec::new(), None);
+        let (mut moved, mut nudges) = (Vec::new(), VecDeque::new());
         for from in sources.into_iter().flatten() {
             let Some(routed) = stage.routed.get_mut(&from) else { continue };
             routed.items.retain(|item| {
@@ -703,25 +717,25 @@ pub(crate) fn lend(ctx: &Context, arena: Id, to: Id) -> Lent {
                 }
                 !lends
             });
-            if nudge.is_none()
-                && let Some(taken) = routed.nudge.take()
-            {
-                nudge = Some(taken);
-                lent.nudge = Some(from);
+            if nudges.is_empty() && !routed.nudges.is_empty() {
+                nudges = std::mem::take(&mut routed.nudges);
+                lent.nudges = Some((from, nudges.len()));
             }
         }
         let own = stage.routed.entry(Some(to)).or_default();
         own.items.extend(moved);
-        if nudge.is_some() {
-            own.nudge = nudge;
+        if !nudges.is_empty() {
+            own.nudges = nudges;
         }
     });
     lent
 }
 
-/// Returns to their sources the keys of `lent` that `to` left untaken (after `settle`).
+/// Returns to their sources the keys of `lent` that `to` left untaken (after `settle`). The nudges go back only when `to`
+/// took none of them: one that it took says that the arrows of the pass are its own, so the arena's tool gets no part of
+/// them.
 pub(crate) fn give_back(ctx: &Context, to: Id, lent: Lent) {
-    if lent.items.is_empty() && lent.nudge.is_none() {
+    if lent.items.is_empty() && lent.nudges.is_none() {
         return;
     }
     current(ctx, |stage| {
@@ -733,14 +747,14 @@ pub(crate) fn give_back(ctx: &Context, to: Id, lent: Lent) {
                 back.push((from, own.items.remove(at)));
             }
         }
-        let nudge = lent.nudge.and_then(|from| own.nudge.take().map(|nudge| (from, nudge)));
-        let taken = lent_items - back.len() + usize::from(lent.nudge.is_some() && nudge.is_none());
-        stage.lent_taken += taken as u64;
+        let nudges = lent.nudges.map(|(from, count)| (from, count, std::mem::take(&mut own.nudges)));
+        let taken_nudges = nudges.as_ref().map_or(0, |(_, count, left)| count.saturating_sub(left.len()));
+        stage.lent_taken += (lent_items - back.len() + taken_nudges) as u64;
         for (from, item) in back {
             stage.routed.entry(from).or_default().items.push(item);
         }
-        if let Some((from, nudge)) = nudge {
-            stage.routed.entry(from).or_default().nudge = Some(nudge);
+        if let Some((from, _, left)) = nudges.filter(|_| taken_nudges == 0) {
+            stage.routed.entry(from).or_default().nudges = left;
         }
     });
 }
@@ -816,9 +830,7 @@ pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
         });
         let mut scalar_taken = intents.scalar_moves.iter().map(|(_, taken)| *taken);
         routed.scalar_moves.retain(|_| !scalar_taken.next().unwrap_or(false));
-        if intents.nudge.is_none() {
-            routed.nudge = None;
-        }
+        routed.nudges.retain(|nudge| intents.nudges.iter().any(|left| left.place == nudge.place));
         if intents.chords.is_empty() {
             routed.chords.clear();
         }

@@ -147,22 +147,24 @@ impl<'a> WarpBend<'a> {
         }
     }
 
-    /// The arrows along the axis move Bend by one step (Shift ten) as one `Set`. The nudge is taken from the
-    /// intents, so a second pass finds none. While a drag of the handle is under way the nudge is taken and
+    /// The arrows along the axis move Bend by one step each (Shift ten), all of a pass as one `Set`. The nudges are taken
+    /// from the intents, so a second pass finds none. While a drag of the handle is under way the nudges are taken and
     /// dropped: a `Set` then would leave the binding out of step with the drag, which Esc must still undo.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, bend: f64) {
         if cx.active_part().is_none_or(|part| part.key != HANDLE) {
             return;
         }
         let dragging = cx.press_slot::<Press>().as_ref().is_some_and(|held| held.began);
-        if let Some((direction, mods)) = cx.intents().take_nudge()
-            && !dragging
-        {
+        let mut next = None;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             let along = space.view.unmap_vec(direction).dot(self.per_unit);
             if along.abs() > 1e-12 {
                 let step = if mods.shift { KEY_STEP_FAR } else { KEY_STEP };
-                cx.set((bend + step * along.signum()).clamp(-BEND_LIMIT, BEND_LIMIT));
+                next = Some((next.unwrap_or(bend) + step * along.signum()).clamp(-BEND_LIMIT, BEND_LIMIT));
             }
+        }
+        if let Some(next) = next.filter(|_| !dragging) {
+            cx.set(next);
         }
     }
 }

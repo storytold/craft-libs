@@ -15,6 +15,8 @@ use craft_ui::popover::Popover;
 use craft_ui::primitives::RulerFace;
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::runtime::env::with_env;
+use craft_ui::testing::focus::key_release;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
@@ -50,6 +52,12 @@ fn the_ruler_is_one_tab_stop_whose_page_keys_pick_and_arrows_move() {
     fixture.key(Key::ArrowRight, Modifiers::NONE).idle(2);
     assert_ne!(*values.borrow(), before_move, "Right moves the focused marker");
     assert_eq!(focused(&fixture, &labels), Some("Hanging Indent"), "Right keeps the focus on the marker");
+    // Each arrow of a frame stops at the column's edge: two to the left of the edge and one to the right are one step.
+    let one_step = values.replace(before_move);
+    fixture.idle(2);
+    let taps = [Key::ArrowLeft, Key::ArrowLeft, Key::ArrowRight].into_iter();
+    fixture.frame(taps.flat_map(|key| [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)]).collect()).idle(2);
+    assert_eq!(*values.borrow(), one_step, "the arrows of one frame move the marker as arrows of separate frames do");
     fixture.key(Key::Tab, Modifiers::NONE).idle(2);
     assert_eq!(focused(&fixture, &labels), Some("After"), "Tab leaves the ruler: its markers and stops are one stop");
 }

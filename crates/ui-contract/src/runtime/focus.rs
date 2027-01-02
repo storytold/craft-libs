@@ -227,6 +227,8 @@ pub(crate) struct FocusedRecord {
     pub(crate) pages: bool,
     /// The focused stop reads what is typed: a text field, or a component with type-ahead or digits.
     pub(crate) typed: bool,
+    /// The focused stop takes the arrows as nudges of its content (`KeyRole::nudge`).
+    pub(crate) nudges: bool,
     /// The component that registered as the window's menu bar (`register_menu_bar`) in the last pass: it takes the
     /// menu-bar keys, and its state-dependent claims (the letters keytips badges take) hold beside the focused one's.
     pub(crate) menu_bar: Option<Id>,
@@ -1524,9 +1526,25 @@ fn request_from(ctx: &Context, target: FocusTarget, origin: FocusOrigin) -> bool
         apply(ctx, acts);
         return true;
     }
+    request_at_begin(ctx, target, origin);
+    true
+}
+
+/// [`request`] that moves the focus at the begin hook of the running viewport's next pass also when a pass runs: the
+/// rest of the running pass reads the old focus, and the next pass routes its keys and text to `target`.
+#[doc(hidden)]
+pub fn request_next_pass(ctx: &Context, target: FocusTarget) -> bool {
+    if !crate::runtime::measure::effect(ctx, "focus::request_next_pass") {
+        return false;
+    }
+    request_at_begin(ctx, target, FocusOrigin::Request);
+    true
+}
+
+/// Leaves the move to `target` to the begin hook of the next pass of the current viewport.
+fn request_at_begin(ctx: &Context, target: FocusTarget, origin: FocusOrigin) {
     with(ctx, |state| state.pending = Some((target, origin, Moment::now())));
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
-    true
 }
 
 /// Runs `content` and moves key focus, as [`request`] does, to one of the stops `content` registers in the running
@@ -2000,12 +2018,14 @@ pub(crate) fn request_pending_in(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| state.pending.is_some())
 }
 
-/// Whether a `request` made outside a pass in `viewport` waits to move focus to another component at the next pass's
-/// begin hook. A request for the component that already has the focus moves nothing, so the presses read before it keep
-/// the focus they are routed by. A part or a document key may name another stop, so they count as a move.
-pub(crate) fn request_moves_in(ctx: &Context, viewport: ViewportId) -> bool {
+/// Whether the next pass's begin hook moves focus in `viewport` to another component before it routes a press: a `request`
+/// made outside a pass waits, or the rest of the last pass's window cycle (`pane_left`). A request for the component that
+/// already has the focus moves nothing, so the presses read before it keep the focus they are routed by. A part or a
+/// document key may name another stop, so they count as a move.
+pub(crate) fn move_waits_in(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| {
-        state.pending.as_ref().is_some_and(|(target, _, _)| !matches!(target, FocusTarget::Id(id) if state.focus_now == Some(*id)))
+        state.pane_left.is_some()
+            || state.pending.as_ref().is_some_and(|(target, _, _)| !matches!(target, FocusTarget::Id(id) if state.focus_now == Some(*id)))
     })
 }
 

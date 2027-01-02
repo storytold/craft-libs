@@ -313,12 +313,19 @@ impl Component for RulerOverlay<'_> {
         }
 
         let focused = cx.active_part().filter(|part| part.key == POINT).and_then(|part| part.index).and_then(RulerPart::of_key);
-        if let (Some(part), Some((direction, mods))) = (focused, cx.intents().take_nudge()) {
+        let mut nudged = None;
+        while let Some((direction, mods)) = cx.intents().take_nudge() {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
             let by = nudge_vector(&space.view, direction) * step;
-            if let Some(at) = line.point(part) {
-                cx.set(Some(moved(line, part, at + by, false)));
+            let now = nudged.unwrap_or(line);
+            if let Some(part) = focused
+                && let Some(at) = now.point(part)
+            {
+                nudged = Some(moved(now, part, at + by, false));
             }
+        }
+        if nudged.is_some() {
+            cx.set(nudged);
         }
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));
         let backward = cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));

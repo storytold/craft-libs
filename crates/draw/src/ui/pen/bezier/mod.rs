@@ -1791,15 +1791,20 @@ impl<'a> BezierOverlay<'a> {
                 self.report.select = Some(self.selecting(path.key, path.knot_refs().collect(), None));
             }
         }
-        if keyed && let Some((direction, mods)) = cx.intents().take_nudge() {
+        // The nudges of a pass are one edit, which the host applies from `change`.
+        let mut nudged: Option<(Vec2, bool)> = None;
+        while keyed && let Some((direction, mods)) = cx.intents().take_nudge() {
             let distance = if mods.shift { NUDGE_FAR } else { NUDGE };
-            let by = nudge_vector(&self.view_of(space), direction, distance);
+            let before = nudged.map_or(Vec2::ZERO, |(by, _)| by);
+            nudged = Some((before + nudge_vector(&self.view_of(space), direction, distance), mods.alt));
+        }
+        if let Some((by, alone)) = nudged {
             match current {
                 Some(Item { kind: Kind::Handle(side), key, knot, .. }) => {
                     if self.tool != BezierTool::Curvature
                         && let Some(k) = Self::path(paths, *key).and_then(|p| p.knot(*knot))
                     {
-                        let edit = PathEdit::MoveHandle { path: *key, knot: *knot, side: *side, to: k.handle(*side) + by, alone: mods.alt };
+                        let edit = PathEdit::MoveHandle { path: *key, knot: *knot, side: *side, to: k.handle(*side) + by, alone };
                         self.set(cx, paths, edit);
                     }
                 }

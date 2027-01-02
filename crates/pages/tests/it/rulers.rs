@@ -11,7 +11,8 @@ use craft_text::ui::DocUnit;
 use craft_text::ui::ruler::{RulerValues, TabAlign, TabLeader, TabStop, TextRulerWords};
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::runtime::env::{Direction, UnitKind};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, key_release};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rangef, Rect, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -196,6 +197,18 @@ fn a_row_grip_drag_reports_one_gesture_with_alt_free_and_the_arrow_nudges() {
     let nudge = *seen.borrow().last().expect("the arrow nudges the focused grip");
     assert_eq!(nudge.phase, GesturePhase::Commit, "a nudge is a lone Commit");
     assert!(nudge.position > 100.0, "Down moves the border down: {}", nudge.position);
+
+    // Each arrow of a frame stops at the page's top: Up at the top and Down are one step down.
+    rows.set([0.0, 150.0]);
+    fixture.idle(2);
+    seen.borrow_mut().clear();
+    let taps = [Key::ArrowUp, Key::ArrowDown].into_iter();
+    fixture.frame(taps.flat_map(|key| [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)]).collect()).idle(2);
+    let stepped: Vec<f32> = seen.borrow().iter().map(|row| row.position).collect();
+    let [stepped] = stepped[..] else { panic!("the arrows of one frame are one Commit: {stepped:?}") };
+    assert!((stepped - (nudge.position - 100.0)).abs() < 0.01, "one step down from the top: {stepped}");
+    rows.set([100.0, 150.0]);
+    fixture.idle(2);
 
     // Assistive technology sets where a border is, no higher than the border above it; the place it has is no edit.
     let borders: Vec<_> = fixture.by_role(Role::SPLITTER).into_iter().filter(|target| fixture.tree().numeric_of(target.node).is_some()).collect();

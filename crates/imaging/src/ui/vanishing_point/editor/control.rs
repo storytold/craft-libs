@@ -170,7 +170,7 @@ impl Component for VanishingPlanes<'_> {
             }
         }
         let focused = cx.active_part().filter(|part| part.key == CORNER).and_then(|part| part.index).map(|index| index as usize);
-        let nudge = focused.and_then(|_| cx.intents().take_nudge());
+        let nudges: Vec<_> = std::iter::from_fn(|| focused.and_then(|_| cx.intents().take_nudge())).collect();
         self.pass.with(&mut |work| {
             for (node, press) in &presses {
                 match press.phase {
@@ -198,7 +198,7 @@ impl Component for VanishingPlanes<'_> {
                 if work.session.planes.get(plane).is_some() && work.editor.drag.is_none() {
                     work.editor.selected = Some(plane);
                 }
-                if let Some((direction, mods)) = nudge {
+                for &(direction, mods) in &nudges {
                     let step = if mods.shift { NUDGE_FAR } else { NUDGE };
                     let by = space.view.unmap_vec(direction) * step;
                     work.gesture = Some(next_gesture_id(work.ctx));

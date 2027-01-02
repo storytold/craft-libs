@@ -97,6 +97,14 @@ pub(super) fn apply(targets: &[CornerTarget], edit: &CornerEdit) -> Vec<CornerTa
     out
 }
 
+/// The largest radius `corner` of `targets` takes: its own [`max_radius`], or its target's tightest corner's where the
+/// corners share one radius. Infinity for a corner that `targets` does not have.
+pub(super) fn cap_of(targets: &[CornerTarget], corner: CornerRef) -> f64 {
+    let Some(target) = targets.iter().find(|target| target.key == corner.target) else { return f64::INFINITY };
+    let corners = target.corners.iter().enumerate().filter(|(index, _)| !target.individual || *index == corner.corner);
+    corners.map(|(_, point)| max_radius(point)).filter(|max| *max > 0.0).fold(f64::INFINITY, f64::min)
+}
+
 /// The edit a drag of `grabbed` to `radius` makes: every target takes `radius`, capped at each
 /// corner's [`max_radius`]; with `one_corner` (⌥) an `individual` target changes only the grabbed
 /// corner (the grabbed target's; other individual targets the corner with the same index), and a
