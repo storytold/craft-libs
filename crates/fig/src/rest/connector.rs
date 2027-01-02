@@ -128,14 +128,27 @@ impl<'a> Mapper<'a> {
             (Routing::Curved, [p0, c0, c1, p1]) => vec![json!({"a": 0, "b": 1, "ta": [c0.x - p0.x, c0.y - p0.y], "tb": [c1.x - p1.x, c1.y - p1.y]})],
             _ => (1..vertices.len()).map(|i| json!({"a": i - 1, "b": i})).collect(),
         };
-        let vertices: Vec<Value> = vertices.iter().map(|p| json!({"x": p.x - x0, "y": p.y - y0})).collect();
+        let mut vertices: Vec<Value> = vertices.iter().map(|p| json!({"x": p.x - x0, "y": p.y - y0})).collect();
+        // An elbow's corners are as round as its generated line record says; not a whiteboard connector's, which is
+        // routed again when it moves, with square ones.
+        if routing == Routing::Elbow
+            && !self.board
+            && let Some(radius) =
+                generated_record(v, "nodeGenerationData", 0).and_then(|line| View::of(line).len("cornerRadius")).filter(|r| *r > 0.0)
+        {
+            let corners = vertices.len().saturating_sub(2);
+            for corner in vertices.iter_mut().skip(1).take(corners) {
+                corner["radius"] = json!(radius);
+            }
+        }
         o.insert("vectorNetwork".into(), json!({"vertices": vertices, "segments": segments}));
         middle(&path).map(|m| m - b.origin().to_vec2())
     }
 
     /// The line's paint, weight, cap and dashes, which a connector keeps in its generated line
     /// record rather than on itself: without a saved snapshot the routed line took none of them and
-    /// drew nothing (#1807). The connector's own values, when it has any, win.
+    /// drew nothing (#1807). The connector's own values, when it has any, win, but for a weight of 0:
+    /// a connector can have that and a visible line (storytold/figcraft#4409).
     fn connector_line_style(&mut self, o: &mut Obj, v: &View<'a>) {
         let Some(line_style) = generated_record(v, "nodeGenerationData", 0) else { return };
         let style = View::of(line_style);
@@ -151,6 +164,9 @@ impl<'a> Mapper<'a> {
         stroke(&mut line, &style, self.outlined_stroke);
         if v.get("dashPattern").is_some() {
             line.remove("strokeDashes");
+        }
+        if line.contains_key("strokeWeight") && o.get("strokeWeight").and_then(Value::as_f64) == Some(0.0) {
+            o.remove("strokeWeight");
         }
         for (key, value) in line {
             o.entry(key).or_insert(value);

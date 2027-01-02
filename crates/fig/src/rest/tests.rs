@@ -553,6 +553,58 @@ fn connectors_are_routed_by_the_callers_geometry() {
     assert!(out.warnings.iter().any(|w| w.contains("routed afresh")), "{:?}", out.warnings);
 }
 
+/// Routes with two corners, halfway between the ends.
+struct TwoCorners;
+
+impl Geometry for TwoCorners {
+    fn route(&self, from: RouteEnd, to: RouteEnd, routing: Routing, saved: Option<&SavedRuns>) -> Option<Vec<Point>> {
+        let line = Straight.route(from, to, routing, saved)?;
+        let (a, b) = (*line.first()?, *line.last()?);
+        let x = (a.x + b.x) / 2.0;
+        Some(vec![a, Point::new(x, a.y), Point::new(x, b.y), b])
+    }
+
+    fn attach(&self, from: RouteEnd, to: RouteEnd) -> ((Point, Option<Side>), (Point, Option<Side>)) {
+        Straight.attach(from, to)
+    }
+}
+
+/// A connector can have a stroke weight of 0 of its own, with the weight its line has, and the radius of its corners, in
+/// the generated line record (storytold/figcraft#4409).
+#[test]
+fn a_connectors_line_takes_its_weight_and_corners_from_the_generated_record() {
+    let line = |own: Option<f64>, record: Option<f64>, style: &'static str, board: bool| {
+        let end = |x: f64, y: f64| o(vec![("position", xy(x, y))]);
+        let mut row = vec![("guidPath", o(vec![("guids", arr(vec![o(vec![("sessionID", Kv::Uint(40_000_000)), ("localID", Kv::Uint(0))])]))]))];
+        row.push(("cornerRadius", f(24.0)));
+        row.extend(record.map(|w| ("strokeWeight", f(w))));
+        let mut fields = vec![
+            ("connectorStart", end(0.0, 0.0)),
+            ("connectorEnd", end(100.0, 80.0)),
+            ("connectorLineStyle", e(style)),
+            ("nodeGenerationData", o(vec![("overrides", arr(vec![o(row)]))])),
+        ];
+        fields.extend(own.map(|w| ("strokeWeight", f(w))));
+        let nodes = vec![
+            node(0, None, "DOCUMENT", "D", vec![]),
+            node(1, Some((0, "!")), "CANVAS", "P", vec![]),
+            node(2, Some((1, "!")), "CONNECTOR", "Line", fields),
+        ];
+        let msg = o(vec![("nodeChanges", arr(nodes))]);
+        let out = to_rest(&msg, "x", &Options { geometry: &TwoCorners, board, ..Options::default() });
+        let line = named(&out.json, "Line");
+        let radii: Vec<f64> = line["vectorNetwork"]["vertices"].as_array().unwrap().iter().map(|v| v["radius"].as_f64().unwrap_or(0.0)).collect();
+        (line["strokeWeight"].as_f64(), radii)
+    };
+    let (weight, radii) = line(Some(0.0), Some(2.0), "ELBOWED", false);
+    assert_eq!(weight, Some(2.0), "its own 0 isn't the line's weight");
+    assert_eq!(radii, [0.0, 24.0, 24.0, 0.0], "the corners are round, the ends aren't");
+    assert_eq!(line(Some(3.0), Some(2.0), "ELBOWED", false).0, Some(3.0), "a weight of its own wins");
+    assert_eq!(line(Some(0.0), None, "ELBOWED", false).0, Some(0.0), "no other weight");
+    // A whiteboard's connectors are routed again when they move, with square corners.
+    assert_eq!(line(Some(0.0), Some(2.0), "ELBOWED", true), (Some(2.0), vec![0.0; 4]));
+}
+
 #[test]
 fn the_outlined_stroke_note_is_read_only_under_the_key_given() {
     let plugin = o(vec![("pluginID", s("writer")), ("key", s("stroke")), ("value", s("{\"weight\":3}"))]);
