@@ -3,13 +3,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_automation::actions::ActionList;
+use craft_automation::actions::{ActionColor, ActionList};
 use craft_automation::ui::actions::mock::{FakeActionsHost, action, list_of, step};
 use craft_automation::ui::actions::{
-    ActionMove, ActionPlace, ActionSelection, ActionsEvent, ActionsPanel, ActionsPanelState, DIALOG_COLUMN, INCLUDE_COLUMN, StepCells,
+    ActionMove, ActionPlace, ActionSelection, ActionsEvent, ActionsPanel, ActionsPanelState, DIALOG_COLUMN, INCLUDE_COLUMN, ShortcutChoice, StepCells,
 };
 use craft_behavior::Mixed;
 use craft_ui::runtime::env::Direction;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
 
@@ -538,6 +539,135 @@ fn a_right_click_on_another_row_with_a_menu_open_opens_that_rows_menu() {
     right_click(&mut fixture, beta);
     assert!(fixture.by_label("Delete Set").is_some(), "the menu of Beta opened");
     assert_eq!(menu_ran(&mut fixture, &shared, "First", "Duplicate"), [ActionsEvent::Duplicate(ActionSelection::Action(1))]);
+}
+
+/// A row's menu closes when the list changes so that another row stands at its place, or its set is gone: a click where
+/// its item was reports nothing for the row that took the place.
+#[trial]
+fn a_rows_menu_closes_when_the_list_no_longer_has_the_row_at_its_place() {
+    type Change = fn(&mut ActionList);
+    let twins = || list_of(vec![action("Twin", None, &["a"]), action("Twin", None, &["b"]), action("Last", None, &["c"])]);
+    let same_steps = || list_of(vec![action("Twin", None, &["a"]), action("Twin", None, &["a"]), action("Last", None, &["c"])]);
+    let mut one_step_off = same_steps();
+    one_step_off.set_step(1, 0, false).unwrap();
+    let cases: [(&str, ActionList, &str, &str, Change); 8] = [
+        ("an earlier action is deleted", two_sets(), "First", "Duplicate", |list| {
+            list.delete_action(0).unwrap();
+        }),
+        ("an earlier action is duplicated", two_sets(), "First", "Duplicate", |list| {
+            list.duplicate_action(0, |_, _, _| {}).unwrap();
+        }),
+        ("the last action is deleted", two_sets(), "Second", "Duplicate", |list| {
+            list.delete_action(2).unwrap();
+        }),
+        ("an action of the same name moves up", twins(), "Twin", "Duplicate", |list| {
+            list.delete_action(0).unwrap();
+            list.new_action("New", None).unwrap();
+        }),
+        ("actions of the same name with other steps change places", twins(), "Twin", "Duplicate", |list| {
+            list.move_action(0, 1).unwrap();
+        }),
+        ("actions of the same name and steps, one switched off, change places", one_step_off, "Twin", "Duplicate", |list| {
+            list.move_action(0, 1).unwrap();
+        }),
+        ("the first of two equal actions is deleted", same_steps(), "Twin", "Duplicate", |list| {
+            list.delete_action(0).unwrap();
+        }),
+        ("the set is deleted", two_sets(), "Alpha", "Duplicate Set", |list| {
+            list.delete_set("Alpha").unwrap();
+        }),
+    ];
+    for (case, list, row, item, change) in cases {
+        let (mut fixture, shared) = rig(app(list));
+        let at = node(&fixture, row).center();
+        right_click(&mut fixture, at);
+        let at = node(&fixture, item).center();
+        take(&shared);
+        change(&mut shared.borrow_mut().list);
+        click(&mut fixture, at);
+        assert_eq!(duplicates(&take(&shared)), [], "{case}: {item} reports nothing");
+        assert!(fixture.by_label(item).is_none(), "{case}: the menu closed");
+    }
+}
+
+/// A row's menu stays open, and acts on its row, while edits leave the row at its place: a change the app notes for a
+/// shortcut tick, a colour, or an action added after it.
+#[trial]
+fn a_rows_menu_stays_open_while_its_row_keeps_its_place() {
+    let (mut fixture, shared) = rig(app(two_sets()));
+    let at = node(&fixture, "First").center();
+    right_click(&mut fixture, at);
+    take(&shared);
+    {
+        let list = &mut shared.borrow_mut().list;
+        list.touch();
+        list.set_color(1, ActionColor::Red).unwrap();
+        list.new_action("New", None).unwrap();
+        assert_eq!(list.action(1).map(|held| held.name.as_str()), Some("First"), "the edits leave First at its place");
+    }
+    fixture.idle(2);
+    let at = node(&fixture, "Duplicate").center();
+    click(&mut fixture, at);
+    assert_eq!(duplicates(&take(&shared)), [ActionSelection::Action(1)]);
+}
+
+/// The options of an action whose app keeps its shortcut there.
+fn kept_shortcut(shortcut: &str) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([("shortcut".to_owned(), serde_json::Value::from(shortcut))])
+}
+
+/// Of two actions with one name and set that differ in their options only, the first one's menu stays open when the app
+/// keeps the shortcut the menu reports in the action's options, also with an action added after both or the second one
+/// changed. It closes when the second one takes the first one's place, in one edit with the shortcut or later, and when
+/// the first one's options change once more without a tick.
+#[trial]
+fn the_menu_of_an_action_with_a_namesake_follows_its_shortcut_and_closes_when_the_namesake_takes_its_place() {
+    type Change = fn(&mut ActionList);
+    let swap: Change = |list| list.move_action(0, 1).unwrap();
+    let save: Change = |list| {
+        list.set_options(0, kept_shortcut("Shift+F2")).unwrap();
+        list.new_action("New", None).unwrap();
+    };
+    let save_and_swap: Change = |list| {
+        list.set_options(0, kept_shortcut("Shift+F2")).unwrap();
+        list.move_action(0, 1).unwrap();
+    };
+    let change_first: Change = |list| list.set_options(0, kept_shortcut("F4")).unwrap();
+    let change_second: Change = |list| list.set_options(1, kept_shortcut("F4")).unwrap();
+    // The second action's shortcut, the edits that keep the menu open and the one that closes it.
+    let cases: [(&str, &[Change], Change); 5] = [
+        ("F3", &[save], swap),
+        ("F3", &[], swap),
+        ("F3", &[], save_and_swap),
+        ("F3", &[save], change_first),
+        ("Shift+F2", &[save, change_second], swap),
+    ];
+    for (at, (second, keep, close)) in cases.into_iter().enumerate() {
+        let mut shown = app(list_of(vec![action("Twin", None, &["a"]), action("Twin", None, &["a"])]));
+        shown.list.set_options(0, kept_shortcut("F2")).unwrap();
+        shown.list.set_options(1, kept_shortcut(second)).unwrap();
+        shown.host.shortcuts.insert("Twin".into(), ShortcutChoice::new(2, false, false));
+        let (mut fixture, shared) = rig(shown);
+        let row = node(&fixture, "Twin").center();
+        right_click(&mut fixture, row);
+        assert_eq!(shared.borrow().state.selected, Some(ActionSelection::Action(0)), "case {at}: the first action's menu opens");
+        take(&shared);
+        let shift = node(&fixture, "Shift");
+        fixture.access(AccessActionKind::Click, &shift).idle(2);
+        let ticks = take(&shared);
+        assert!(
+            matches!(ticks.as_slice(), [ActionsEvent::AssignShortcut { action: 0, choice: Some(choice), .. }] if choice.shift),
+            "case {at}: the tick is reported: {ticks:?}"
+        );
+        for change in keep {
+            change(&mut shared.borrow_mut().list);
+            fixture.idle(2);
+            assert!(fixture.by_label("Duplicate").is_some(), "case {at}: the menu stays open");
+        }
+        close(&mut shared.borrow_mut().list);
+        fixture.idle(2);
+        assert!(fixture.by_label("Duplicate").is_none(), "case {at}: the menu closes");
+    }
 }
 
 /// The Delete events among `events`.

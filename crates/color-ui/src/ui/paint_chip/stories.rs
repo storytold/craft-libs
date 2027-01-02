@@ -106,6 +106,23 @@ fn paint_chip_menu_mark(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     first.unwrap_or_default()
 }
 
+/// Fill and Stroke chips whose host shows its own popover, open for Fill: the arrow of the open chip points up.
+#[story(PaintChip<'static>, covers = [], drive = Drive::Never)]
+fn paint_chip_expanded(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let paints = data.value("paints", [Paint::Solid(BLUE), Paint::Solid(Srgba::rgb(0.1, 0.1, 0.1))]);
+    let mut first = None;
+    Stack::new().show(ui, |ui, _| {
+        for (index, (label, paint)) in ["Fill", "Stroke"].into_iter().zip(paints.iter_mut()).enumerate() {
+            let chip = PaintChip::new(label, Bind::bound(paint), BLUE).ring(index == 1).popover(false).popup_mark(PopupMark::Menu);
+            let shown = chip.expanded(index == 0).show(ui);
+            if index == 0 {
+                first = Some(StoryOutput::from(shown));
+            }
+        }
+    });
+    first.unwrap_or_default()
+}
+
 /// Compact Fill and Stroke chips in a row, as among a task bar's buttons: a small well in a control-high slot.
 #[story(PaintChip<'static>, covers = [], drive = Drive::Never)]
 fn paint_chip_compact(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

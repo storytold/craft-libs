@@ -4,6 +4,35 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: the toolbar drawer's menu and close buttons stand at the end of its header
+
+- In `ToolbarDrawer` the menu button and the close button stood right after the title. They now stand together at the
+  end of the header. Their order, names and the drawer's width are as before.
+
+### craft-layers: the eye's menu leaves out label colors on a layer that takes none
+
+- New `LayerTree::label_colors_in_eye_menu`, `true` by default. Where a tree answers `false`, the menu on the eye of that
+  layer lists only Hide/Show this layer and Show/Hide all other layers, and a color picked for several selected layers
+  goes only to those that take one.
+- `FakeLayers` has the new field `uncolored` for it.
+
+### craft-automation: the menu of an action or set closes when its row is gone
+
+- The row menu of `ActionsPanel` closes when the list changes so that another action stands at its place, or its set is
+  deleted or renamed. Before, its items could play, delete or change another action.
+
+### craft-color-ui: a paint chip's arrow can point up while its popover is open
+
+- New `PaintChip::expanded`. A host that opens its own popover from the chip passes whether it is open: the arrow of
+  `PopupMark::Menu` points up while it is, and the chip reports the state to assistive technology. A theme's own
+  dropdown icon is drawn the same in both states, and a display-only chip reports none. Without it nothing changes.
+
+### craft-ui: a table's `Fill` column keeps the least width it declares
+
+- A column made with `ColumnWidth::fill_at_least` is no longer narrower than that least in a table. The other `Fill`
+  columns share what is left, and the table scrolls sideways when the columns do not fit. A width the user dragged stays
+  as it is.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
