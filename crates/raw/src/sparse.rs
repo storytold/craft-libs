@@ -15,13 +15,15 @@
 //! header) and a Panasonic RW2's raw data. Formats whose header probe reads samples (NEF: masked
 //! columns; ORF: bit depth and CFA phase; PEF: dark borders; ARW6, for its header plan only: the
 //! start of every tile) and anything else get [`HeaderPlan::Whole`], as does a structure that is
-//! incomplete, inconsistent or keeps metadata inside its sample data: the plan never guesses.
+//! incomplete, inconsistent or keeps metadata inside its sample data: the plan never guesses. One
+//! kind of metadata is loaded from inside sample data instead: the entries and values of a Sony
+//! ARW's maker note, which are at file offsets the TIFF walk does not follow.
 
 use std::collections::HashSet;
 
 #[cfg(feature = "cr3")]
 use craft_metadata::cr3::{Cr3TrackKind, XMP_UUID, is_cr3, parse_cr3};
-use craft_tiff::{ByteOrder, FieldType, Tiff, tags as t};
+use craft_tiff::{ByteOrder, FieldType, Tiff, makernote::makernote_reads, tags as t};
 
 use crate::RawFormat;
 
@@ -336,12 +338,33 @@ fn tiff_plan(bytes: &[u8], loaded: &Ranges, preview: bool) -> HeaderPlan {
     {
         holes.insert(off.saturating_add(HEAD), len);
     }
-    finish(len, loaded, &holes, &meta, || match crate::probe(bytes) {
-        Some(RawFormat::Nef | RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef) => {
-            HeaderPlan::Whole("its header probe reads samples")
+    finish(len, loaded, &holes, &meta, || {
+        let format = crate::probe(bytes);
+        // A Sony maker note's IFD holds file offsets, so its entries and their values may lie anywhere, in strip bytes
+        // the plan skips too: the ARW and metadata readers take the white balance, the crop and the focus point from
+        // them. What the note's parser reads is loaded like any other range.
+        if format == Some(RawFormat::Arw)
+            && let Some(note) = tiff.exif().and_then(|exif| exif.get(t::MAKER_NOTE))
+        {
+            let is_loaded = |r: std::ops::Range<u64>| loaded.contains(r.start, r.end);
+            let Some(reads) = makernote_reads(bytes, note.offset, note.count() as u64, tiff.order, is_loaded) else {
+                return HeaderPlan::Whole("maker note with child IFDs");
+            };
+            let mut w = Want::new(bytes, loaded);
+            for r in reads {
+                w.want(r.start, r.end);
+            }
+            if let Some(plan) = w.into_plan() {
+                return plan;
+            }
         }
-        Some(f) if f.is_supported() => HeaderPlan::Ready,
-        _ => HeaderPlan::Whole("not a supported raw"),
+        match format {
+            Some(RawFormat::Nef | RawFormat::Nrw | RawFormat::Orf | RawFormat::Pef | RawFormat::Erf | RawFormat::Mef) => {
+                HeaderPlan::Whole("its header probe reads samples")
+            }
+            Some(f) if f.is_supported() => HeaderPlan::Ready,
+            _ => HeaderPlan::Whole("not a supported raw"),
+        }
     })
 }
 
@@ -571,6 +594,11 @@ mod tests {
 
     /// Run a plan to its end, loading from `file` what it asks for; the buffer's unloaded bytes are `fill`.
     pub(crate) fn run(file: &[u8], prefix: usize, fill: u8) -> (HeaderPlan, Vec<u8>, Ranges) {
+        run_plan(file, prefix, fill, false)
+    }
+
+    /// [`run`] for the header plan or, with `preview`, the preview plan.
+    fn run_plan(file: &[u8], prefix: usize, fill: u8, preview: bool) -> (HeaderPlan, Vec<u8>, Ranges) {
         let mut buf = vec![fill; file.len()];
         let mut loaded = Ranges::new();
         let load = |buf: &mut Vec<u8>, loaded: &mut Ranges, a: u64, b: u64| {
@@ -579,7 +607,7 @@ mod tests {
         };
         load(&mut buf, &mut loaded, 0, prefix.min(file.len()) as u64);
         for _ in 0..32 {
-            match header_plan(&buf, &loaded) {
+            match plan(&buf, &loaded, preview) {
                 HeaderPlan::Need(r) => {
                     for &(a, b) in r.spans() {
                         assert!(!loaded.overlaps(a, b), "asked again for {a}..{b}");
@@ -698,6 +726,74 @@ mod tests {
         let file = arw6_file(&[(0, 0, 64, 48, first), (64, 0, 64, 48, tile)], 128, 48);
         assert!(crate::probe_info(&file).is_ok());
         assert_eq!(run(&file, 16, 0).0, HeaderPlan::Whole("an ARW6 header probe reads its tiles"));
+    }
+
+    /// A 1024 × 512 ARW2 file, its strip of bulk size, whose only white balance is the maker note's enciphered
+    /// `Tag2010` block (RX100 III layout). The note's IFD holds file offsets, and the block is stored `into_strip`
+    /// bytes into the raw strip instead of beside the note. Returns the file and the block's place in it.
+    #[cfg(feature = "arw")]
+    fn arw_with_tag2010_in_strip(into_strip: usize) -> (Vec<u8>, std::ops::Range<usize>) {
+        use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
+        let (w, h) = (1024u32, 512u32);
+        // `WB_RGBLevels` (R, G, B) at 612, each byte stored as its cube modulo 249
+        let mut block = vec![0u8; 700];
+        for (i, v) in [600u16, 256, 400].iter().enumerate() {
+            block[612 + 2 * i..614 + 2 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        let block: Vec<u8> = block.iter().map(|&p| if p < 249 { (u32::from(p).pow(3) % 249) as u8 } else { p }).collect();
+        let note = |block_at: usize| -> Vec<u8> {
+            let mut n = b"SONY DSC \0\0\0".to_vec();
+            n.extend([1, 0]);
+            n.extend(0x2010u16.to_le_bytes());
+            n.extend(7u16.to_le_bytes());
+            n.extend((block.len() as u32).to_le_bytes());
+            n.extend((block_at as u32).to_le_bytes());
+            n.extend([0; 4]);
+            n
+        };
+        let mut raw = IfdBuilder::new();
+        raw.set(t::MAKE, Value::Ascii("SONY".into()));
+        raw.set(t::MODEL, Value::Ascii("DSC-RX100M3".into()));
+        raw.set(t::IMAGE_WIDTH, Value::Long(vec![w]));
+        raw.set(t::IMAGE_LENGTH, Value::Long(vec![h]));
+        raw.set(t::BITS_PER_SAMPLE, Value::Short(vec![12]));
+        raw.set(t::SAMPLES_PER_PIXEL, Value::Short(vec![1]));
+        raw.set(t::PHOTOMETRIC, Value::Short(vec![t::photometric::CFA]));
+        raw.set(t::COMPRESSION, Value::Short(vec![32767]));
+        raw.set(0x7010, Value::Short(vec![8000, 10400, 12900, 14100]));
+        raw.set_child(t::EXIF_IFD, IfdBuilder::new().with(t::MAKER_NOTE, Value::Undefined(note(0))));
+        raw.set_image(ImageData::Strips { rows_per_strip: h, strips: vec![vec![0u8; (w * h) as usize]] });
+        let mut file = TiffWriter::default().write(&[raw]).unwrap();
+        let parsed = Tiff::parse(&file).unwrap();
+        let strip = parsed.ifds[0].image().unwrap().chunks(file.len() as u64)[0];
+        let at = strip.offset as usize + into_strip;
+        assert!(at + block.len() <= (strip.offset + strip.len) as usize, "the block lies in the strip");
+        let e = parsed.exif().unwrap().get(t::MAKER_NOTE).unwrap();
+        file[e.offset as usize..e.offset as usize + e.count()].copy_from_slice(&note(at));
+        file[at..at + block.len()].copy_from_slice(&block);
+        (file, at..at + block.len())
+    }
+
+    /// A Sony maker note's values are at file offsets, so one can lie in the strip bytes a plan skips: here the
+    /// `Tag2010` block that holds the file's only white balance. Both plans load it, and the buffer then probes
+    /// as the whole file does, whatever fills the rest; the strip around it stays unread.
+    #[cfg(feature = "arw")]
+    #[test]
+    fn a_sony_maker_note_value_in_the_skipped_strip_is_loaded() {
+        let (file, block) = arw_with_tag2010_in_strip(HEAD as usize + 8192);
+        let whole = crate::probe_info(&file).unwrap();
+        assert!(whole.wb_multipliers.is_some(), "the fixture's white balance is in the Tag2010 block");
+        let (start, end) = (block.start as u64, block.end as u64);
+        for (fill, preview) in [(0, false), (0xff, false), (0, true), (0xff, true)] {
+            let (plan, buf, loaded) = run_plan(&file, 16, fill, preview);
+            assert_eq!(plan, HeaderPlan::Ready, "skipped bytes {fill}, preview plan {preview}");
+            let info = crate::probe_info(&buf).unwrap();
+            assert_eq!(info.wb_multipliers, whole.wb_multipliers, "skipped bytes {fill}, preview plan {preview}");
+            assert_eq!(format!("{info:?}"), format!("{whole:?}"), "skipped bytes {fill}, preview plan {preview}");
+            assert!(loaded.contains(start, end), "skipped bytes {fill}, preview plan {preview}");
+            assert!(!loaded.overlaps(start - 4096, start) && !loaded.overlaps(end, end + 4096), "strip bytes around the block were loaded");
+            assert!(loaded.total() < file.len() as u64 / 2, "most of the file was read");
+        }
     }
 
     /// An IFD whose `SubIFDs` entries would queue 33 million child pointers (8192 entries of
