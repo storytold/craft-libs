@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::xml::{Ev, events_at, get};
+use super::xml::{Attrs, Ev, events_at, get};
 
 /// Most definitions kept from one part (hostile input).
 const MAX_DEFS: usize = 100_000;
@@ -202,6 +202,122 @@ pub(super) fn defined(xml: &str, def: &str) -> bool {
     xml.match_indices(&open).any(|(i, _)| {
         xml.get(i..).and_then(|t| t.split('>').next()).is_some_and(|tag| raw_attr(tag, attr).is_some_and(|n| attr_text(n) == attr_text(name)))
     })
+}
+
+/// The line numbering restart (ODF 1.3 §20.315 `text:line-number`) that the first paragraph
+/// in `xml` (markup kept as read) whose lines are numbered takes from its styles in `defs`, as
+/// the reader finds it: `Some(None)` for none, `None` when no paragraph there is numbered.
+/// Paragraphs of comments, notes, frames and tables are not the text's numbered lines: they
+/// are left out. The markup is read as the importer reads it (quoted `>`, comments and CDATA).
+pub(super) fn line_restart(xml: &str, defs: &BTreeMap<String, Arc<str>>) -> Option<Option<u32>> {
+    // How deep in content outside the text's line numbering the element read is.
+    let mut outside = 0usize;
+    let mut found = None;
+    fragment_events(xml, |ev| match ev {
+        _ if found.is_some() => {}
+        Ev::Start(q, _) if matches!(q.as_str(), "office:annotation" | "text:note" | "draw:frame" | "table:table") => outside += 1,
+        Ev::End(q) if matches!(q.as_str(), "office:annotation" | "text:note" | "draw:frame" | "table:table") => outside = outside.saturating_sub(1),
+        Ev::Start(q, a) if outside == 0 && matches!(q.as_str(), "text:p" | "text:h") => found = para_restart(get(&a, "text:style-name"), defs),
+        _ => {}
+    });
+    found
+}
+
+/// [`events`](super::xml::events) of `xml`, markup kept as read that may hold several elements
+/// side by side: read inside a stand-in root, which is not reported.
+fn fragment_events(xml: &str, mut f: impl FnMut(Ev)) {
+    const OPEN: &str = "<_>";
+    let wrapped = format!("{OPEN}{xml}</_>");
+    let mut depth = 0usize;
+    super::xml::events(wrapped.as_bytes(), |ev| {
+        match &ev {
+            Ev::Start(..) => depth += 1,
+            Ev::End(_) => depth = depth.saturating_sub(1),
+            Ev::Text(_) => {}
+        }
+        // The stand-in root's own start (depth 1 after it) and end (depth 0 after it).
+        let root = match &ev {
+            Ev::Start(..) => depth == 1,
+            Ev::End(_) => depth == 0,
+            Ev::Text(_) => false,
+        };
+        if !root {
+            f(ev);
+        }
+    });
+}
+
+/// The restart a paragraph in style `style` takes from its styles in `defs` (`Some(None)`:
+/// none), or `None` when its lines aren't numbered: from the nearest style giving one, on a
+/// paragraph whose lines are numbered (the nearest style saying `text:number-lines` deciding,
+/// else the default paragraph style).
+fn para_restart(style: Option<&str>, defs: &BTreeMap<String, Arc<str>>) -> Option<Option<u32>> {
+    let (mut numbered, mut restart) = (None, None);
+    let mut name = style.map(str::to_string);
+    // Its style (automatic, else common), then the common styles it derives from.
+    let mut groups: &[&str] = &["auto", "common"];
+    for _ in 0..32 {
+        let Some((head, props)) = name.as_deref().and_then(|n| groups.iter().find_map(|g| para_def(defs, g, n))) else { break };
+        if let Some(props) = &props {
+            let lines = number_lines(props);
+            numbered = numbered.or(lines);
+            if restart.is_none() && lines != Some(false) {
+                restart = line_number(props);
+            }
+        }
+        name = get(&head, "style:parent-style-name").map(str::to_string);
+        groups = &["common"];
+    }
+    let default = || defs.get("common~style:default-style~paragraph").and_then(|d| def_parts(d).1).and_then(|p| number_lines(&p));
+    (numbered.or_else(default) != Some(false)).then(|| restart.map(|n| n.min(32_767)))
+}
+
+/// Definition `def` (kept as read) as a reader finds it: its start tag's attributes, and its
+/// `style:paragraph-properties`' if it has them.
+fn def_parts(def: &str) -> (Attrs, Option<Attrs>) {
+    let (mut head, mut props) = (None, None);
+    let mut depth = 0usize;
+    super::xml::events(def.as_bytes(), |ev| match ev {
+        Ev::Start(q, a) => {
+            if depth == 0 && head.is_none() {
+                head = Some(a);
+            } else if depth == 1 && props.is_none() && q == "style:paragraph-properties" {
+                props = Some(a);
+            }
+            depth += 1;
+        }
+        Ev::End(_) => depth = depth.saturating_sub(1),
+        Ev::Text(_) => {}
+    });
+    (head.unwrap_or_default(), props)
+}
+
+/// Whether paragraph properties `props` number their paragraph's lines
+/// (`text:number-lines`), if they say.
+fn number_lines(props: &Attrs) -> Option<bool> {
+    get(props, "text:number-lines").map(|v| v.trim() != "false")
+}
+
+/// The line numbering restart paragraph properties `props` give (`text:line-number`), if any.
+fn line_number(props: &Attrs) -> Option<u32> {
+    get(props, "text:line-number").and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| *n > 0)
+}
+
+/// Whether style definition `def` (kept as read) restarts line numbering
+/// (`text:line-number` on its paragraph properties).
+pub(super) fn restarts_lines(def: &str) -> bool {
+    def_parts(def).1.as_ref().and_then(line_number).is_some()
+}
+
+/// The paragraph style `name` of `group` (`"auto"`, `"common"`) in `defs`, as [`def_parts`]
+/// reads it.
+fn para_def(defs: &BTreeMap<String, Arc<str>>, group: &str, name: &str) -> Option<(Attrs, Option<Attrs>)> {
+    let base = format!("{group}:{name}");
+    defs.range(base.clone()..)
+        .take_while(|(k, _)| k.starts_with(&base))
+        .filter(|(k, _)| k.strip_prefix(&base).is_some_and(|r| r.is_empty() || r.starts_with('|')))
+        .map(|(_, d)| def_parts(d))
+        .find(|(head, _)| get(head, "style:family").is_some_and(|f| f.trim() == "paragraph"))
 }
 
 /// An attribute's value as it reads, however XML spells it (`O'Brien`, `O&apos;Brien`).
@@ -1019,6 +1135,87 @@ mod tests {
     use super::*;
 
     const CONTENT: &str = r#"<office:document-content><office:font-face-decls><style:font-face style:name="Liberation Serif" svg:font-family="'Liberation Serif'"/></office:font-face-decls><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Body" style:list-style-name="L1"><style:text-properties style:font-name="Liberation Serif"/></style:style><text:list-style style:name="L1"><text:list-level-style-bullet text:level="1" text:style-name="Bullets"/></text:list-style><style:style style:name="P2" style:family="paragraph" style:master-page-name="First"/></office:automatic-styles><office:body/></office:document-content>"#;
+
+    #[test]
+    fn line_restarts_are_read_as_a_reader_does() {
+        let defs = |styles: &[(&str, &str)]| -> BTreeMap<String, Arc<str>> { styles.iter().map(|(k, d)| (k.to_string(), Arc::from(*d))).collect() };
+        let off = (
+            r#"auto:Off"#,
+            r#"<style:style style:name="Off" style:family="paragraph"><style:paragraph-properties text:number-lines="false"/></style:style>"#,
+        );
+        let r41 = (
+            r#"auto:R41"#,
+            r#"<style:style style:name="R41" style:family="paragraph"><style:paragraph-properties text:line-number="41"/></style:style>"#,
+        );
+        let d = defs(&[off, r41]);
+        // A comment's, a note's, a frame's or a table's paragraph isn't the text's.
+        for inner in [
+            r#"<office:annotation><text:p text:style-name="R41">c</text:p></office:annotation>"#,
+            r#"<text:note><text:note-body><text:p text:style-name="R41">n</text:p></text:note-body></text:note>"#,
+            r#"<draw:frame><draw:text-box><text:p text:style-name="R41">b</text:p></draw:text-box></draw:frame>"#,
+        ] {
+            assert_eq!(line_restart(&format!(r#"<text:p text:style-name="Off">x{inner}</text:p>"#), &d), None, "{inner}");
+        }
+        assert_eq!(
+            line_restart(r#"<text:p text:style-name="Off">x<office:annotation-end office:name="a"/></text:p><text:p text:style-name="R41"/>"#, &d),
+            Some(Some(41))
+        );
+        // Values however XML spells them.
+        let encoded = defs(&[(
+            "auto:E",
+            r#"<style:style style:name="E" style:family="paragr&#97;ph"><style:paragraph-properties text:number-lines="f&#97;lse" text:line-number="&#52;1"/></style:style>"#,
+        )]);
+        assert_eq!(line_restart(r#"<text:p text:style-name="E"/>"#, &encoded), None);
+        let encoded = defs(&[(
+            "auto:E",
+            r#"<style:style style:name="E" style:family="paragraph"><style:paragraph-properties text:line-number="&#52;1"/></style:style>"#,
+        )]);
+        assert_eq!(line_restart(r#"<text:p text:style-name="E"/>"#, &encoded), Some(Some(41)));
+        // The default paragraph style's exclusion, where no style says.
+        let mut d = defs(&[r41]);
+        d.insert(
+            "common~style:default-style~paragraph".to_string(),
+            Arc::from(
+                r#"<style:default-style style:family="paragraph"><style:paragraph-properties text:number-lines="false"/></style:default-style>"#,
+            ),
+        );
+        assert_eq!(line_restart(r#"<text:p>x</text:p>"#, &d), None);
+        assert_eq!(line_restart(r#"<text:p text:style-name="R41">x</text:p>"#, &d), None);
+    }
+
+    #[test]
+    fn line_restarts_read_tags_as_a_reader_does() {
+        let defs: BTreeMap<String, Arc<str>> = [
+            (
+                "auto:Off",
+                r#"<style:style style:name="Off" style:family="paragraph"><style:paragraph-properties text:number-lines="false"/></style:style>"#,
+            ),
+            (
+                "auto:R41",
+                r#"<style:style style:name="R41" style:family="paragraph"><style:paragraph-properties text:line-number="41"/></style:style>"#,
+            ),
+        ]
+        .into_iter()
+        .map(|(k, d)| (k.to_string(), Arc::from(d)))
+        .collect();
+        // A `>` in a quoted value doesn't end the start tag.
+        assert_eq!(line_restart(r#"<text:p xml:id="a>b" text:style-name="R41">x</text:p>"#, &defs), Some(Some(41)));
+        // A paragraph in a comment or CDATA is no paragraph.
+        for hidden in [r#"<!-- <text:p text:style-name="R41"> -->"#, r#"<![CDATA[<text:p text:style-name="R41">]]>"#] {
+            assert_eq!(line_restart(&format!(r#"<text:p text:style-name="Off">x{hidden}</text:p>"#), &defs), None, "{hidden}");
+        }
+        // Nor are a definition's commented-out properties its own.
+        let def = r#"<style:style style:name="R" style:family="paragraph"><!-- <style:paragraph-properties text:line-number="4"/> --><style:paragraph-properties fo:margin-left="1in"/></style:style>"#;
+        assert!(!restarts_lines(def));
+    }
+
+    #[test]
+    fn a_restart_is_found_however_its_attribute_is_spaced() {
+        assert!(restarts_lines(r#"<style:style style:name="R"><style:paragraph-properties text:line-number = "41"/></style:style>"#));
+        assert!(!restarts_lines(
+            r#"<style:style style:name="R"><style:paragraph-properties fo:margin-left="1in"/><style:text-properties x="text:line-number=&quot;4&quot;"/></style:style>"#
+        ));
+    }
 
     #[test]
     fn definitions_are_kept_by_name_and_followed() {

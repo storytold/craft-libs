@@ -1156,6 +1156,9 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let mut pages: Vec<(String, SectionProps)> = Vec::new();
     // The columns of the page in force: a continuous section with others is a `text:section`.
     let mut page_cols = Columns::default();
+    w.line_number_start = sections.first().and_then(|(sec, _)| first_line_number(sec));
+    w.first_para = true;
+    w.restarts_kept = w.kept_defs.values().any(|d| super::kept::restarts_lines(d));
     for (k, (sec, range)) in sections.iter().enumerate() {
         let new_page = k == 0 || sec.start != SectionStart::Continuous;
         if new_page {
@@ -1452,6 +1455,13 @@ fn notes_configuration(doc: &Document) -> String {
     s
 }
 
+/// The line number the document's first numbered paragraph starts at (§20.315
+/// `text:line-number`) for the first section `sec`: line numbering is the document's in ODF, so
+/// the start goes on that paragraph. `None` when a reader takes no start from it: no line
+/// numbering, or numbering restarting on each page, which ODF starts at 1 on every page.
+fn first_line_number(sec: &SectionProps) -> Option<u32> {
+    sec.line_numbers.as_ref().filter(|l| l.restart != craft_wordmodel::section::LineNumberRestart::Page).map(|l| l.start.clamp(1, 32_767))
+}
 /// Line numbering (§16.30 `text:linenumbering-configuration`): every how many lines, how far
 /// from the text, restarting on each page or not.
 fn line_numbering_xml(l: &craft_wordmodel::section::LineNumbering) -> String {

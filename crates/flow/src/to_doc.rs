@@ -191,6 +191,9 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
     if p.extra.as_ref().and_then(|x| x.bidi) == Some(true) {
         out.bidi = Some(true);
     }
+    if p.extra.as_ref().and_then(|x| x.suppress_line_numbers) == Some(true) {
+        out.suppress_line_numbers = Some(true);
+    }
     if let Some(x) = p.extra.as_ref().filter(|x| x.drop_cap.is_some_and(|l| l > 1)) {
         (out.drop_cap, out.drop_cap_distance) =
             (x.drop_cap.map(|l| l.min(10)), x.drop_cap_distance.filter(|d| d.is_finite()).map(|d| d.clamp(0.0, 1584.0)));
