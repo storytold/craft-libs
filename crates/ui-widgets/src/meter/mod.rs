@@ -7,21 +7,16 @@
 //! one bar; a stereo meter is two calls.
 //!
 //! ```no_run
-//! use craft_ui_widgets::meter::{LevelMeter, LevelMeterStyle, MeterOrientation, MeterScale, MeterZone, PeakHold, amplitude_to_db};
-//! use craft_ui_widgets::contract::{Looks, Show as _};
-//! use egui::{Color32, Stroke, Ui, vec2};
+//! use craft_ui_widgets::meter::{LevelMeter, MeterOrientation, MeterScale, PeakHold, amplitude_to_db};
+//! use craft_ui_widgets::contract::{Component as _, Looks, Show as _};
+//! use egui::{Ui, vec2};
 //!
 //! let mut looks = Looks::new();
-//! looks.style::<LevelMeter>(|_, _| {
-//!     LevelMeterStyle::new(
-//!         MeterZone::new(Color32::GREEN, Color32::DARK_GREEN),
-//!         MeterZone::new(Color32::YELLOW, Color32::BROWN),
-//!         MeterZone::new(Color32::RED, Color32::DARK_RED),
-//!     )
-//!     .scale(MeterScale::default())
-//!     .boundaries(-18.0, -6.0)
-//!     .rms(Stroke::new(1.0, Color32::WHITE))
-//!     .hold(Stroke::new(1.0, Color32::LIGHT_GRAY))
+//! // Change the range and zone boundaries while keeping the theme's colors, marks and dividers.
+//! looks.style::<LevelMeter>(|cx, key| {
+//!     LevelMeter::style(cx, key)
+//!         .scale(MeterScale::new(-72.0, 0.0).unwrap_or_default())
+//!         .boundaries(-12.0, -6.0)
 //! });
 //! // Pass `looks` to `InstallSpec::looks` before installing the runtime.
 //! // One hold per channel, kept between frames: a 1.5 s hold, then a fall of 20 dB per second.
