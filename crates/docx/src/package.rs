@@ -131,6 +131,11 @@ pub const APP_KEPT: &str = "wordcraft:app.kept";
 /// the file Word saved, not the one WordCraft writes.
 pub const APP_KEPT_PROPS: &[&str] =
     &["Template", "Manager", "Company", "HyperlinkBase", "ScaleCrop", "LinksUpToDate", "SharedDoc", "HyperlinksChanged"];
+/// The forms the file's text has its hyphens (U+00AD, U+2011) in, which the model has one
+/// character for: the hyphens there as characters, a tab, and those there as the elements
+/// `w:softHyphen` and `w:noBreakHyphen`. A save writes a hyphen that is only there as a character
+/// as one, any other as an element. Not a package part: WordCraft's own bookkeeping.
+pub(crate) const HYPHEN_FORMS: &str = "wordcraft:hyphens.forms";
 /// Parts WordCraft doesn't model, carried verbatim: `owner\ttype\tpart` lines (owner `P` for
 /// the package, `D` for the main document), with their bytes and relationships in the
 /// [`EmbeddedManifest`]. Not a package part: WordCraft's own bookkeeping.

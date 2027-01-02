@@ -14,7 +14,7 @@ mod shape_style;
 mod story;
 mod wordart;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use craft_wordmodel::control::{ControlEvent, ControlKind, control_events, pair_events};
@@ -33,7 +33,9 @@ use craft_wordmodel::{
 
 use crate::DocxError;
 use crate::bibliography::{MAX_SOURCES, Seen};
-use crate::package::{ContentTypes, EMBEDDED_PARTS, EmbeddedManifest, MAX_VBA_RELATED, Package, Rels, VBA_PROJECT_PART, VBA_RELATED, rel_is, rt};
+use crate::package::{
+    ContentTypes, EMBEDDED_PARTS, EmbeddedManifest, HYPHEN_FORMS, MAX_VBA_RELATED, Package, Rels, VBA_PROJECT_PART, VBA_RELATED, rel_is, rt,
+};
 use crate::units::{flag, int, on_off, tw, u32_of};
 use crate::xml::El;
 pub(crate) use props::PropCtx;
@@ -112,6 +114,9 @@ pub(crate) struct Reader<'p> {
     story: Arc<str>,
     /// The package's content types, read when first needed.
     content_types: Option<ContentTypes>,
+    /// The hyphens read as characters, and as elements (see [`HYPHEN_FORMS`]).
+    literal_hyphens: BTreeSet<char>,
+    hyphen_elements: BTreeSet<char>,
     /// Parts kept for charts, diagrams and OLE objects (see `embed`).
     embedded: EmbeddedManifest,
     /// What alternative format chunks may still bring in, and how (see [`chunk`]).
@@ -201,6 +206,8 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         main: main.clone(),
         story: main.as_str().into(),
         content_types: None,
+        literal_hyphens: BTreeSet::new(),
+        hyphen_elements: BTreeSet::new(),
         embedded: EmbeddedManifest::default(),
         txbx_links: Vec::new(),
         theme_fills: Default::default(),
@@ -333,6 +340,12 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         if let Some(s) = body.child("w:sectPr") {
             r.doc.last_section = r.read_section(s, &rels);
         }
+    }
+    // Before the glossary, whose own text doesn't say how the document's is written. Elements alone
+    // only matter to the document a chunk is brought into.
+    if !r.literal_hyphens.is_empty() || (r.chunks.nesting > 0 && !r.hyphen_elements.is_empty()) {
+        let forms: String = r.literal_hyphens.iter().chain(&['\t']).chain(&r.hyphen_elements).collect();
+        r.doc.passthrough.insert(HYPHEN_FORMS.into(), Arc::new(forms.into_bytes()));
     }
     // A watermark in the box Word's Design › Watermark gives it for the page keeps no box of its
     // own: it follows the page, as when it was made.

@@ -10,7 +10,7 @@ use craft_wordmodel::{Block, Blocks, Document};
 
 use super::story::StoryCtx;
 use super::{Reader, part_of};
-use crate::package::{ContentTypes, MAX_PART, MAX_TOTAL, Package, Rels, rt};
+use crate::package::{ContentTypes, HYPHEN_FORMS, MAX_PART, MAX_TOTAL, Package, Rels, rt};
 use crate::xml::El;
 
 /// Most chunks brought in from one file (nested documents' chunks included).
@@ -76,6 +76,12 @@ impl Reader<'_> {
             {
                 p.section = None;
             }
+        }
+        if let Some(forms) = doc.passthrough.get(HYPHEN_FORMS) {
+            let forms = String::from_utf8_lossy(forms);
+            let (literal, elements) = forms.split_once('\t').unwrap_or_default();
+            self.literal_hyphens.extend(literal.chars());
+            self.hyphen_elements.extend(elements.chars());
         }
         // `w:matchSrc`: a Word document's content keeps its own styles (other formats' formatting
         // is their own already).

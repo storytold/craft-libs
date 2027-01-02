@@ -7,6 +7,8 @@ use super::{
     BTreeMap, Blocks, CT_WML, Document, DocxError, Flavor, HashMap, MAX_VBA_RELATED, PartRels, VBA_PROJECT_PART, VBA_RELATED, W, WriteOptions,
     Writer, embed, glossary, mail_merge, rt, settings_merge, watermark, xml,
 };
+use craft_wordmodel::para::{NB_HYPHEN, SOFT_HYPHEN};
+
 use crate::package::FONT_TABLE_PART;
 
 /// The parts of the package [`write_as`] zips, in order, `[Content_Types].xml` first: (part name
@@ -46,7 +48,11 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     if regenerate_glossary {
         embeds.drop_glossary = true;
     }
+    let forms = doc.passthrough.get(crate::package::HYPHEN_FORMS).map(|b| String::from_utf8_lossy(b)).unwrap_or_default();
+    let (literal, elements) = forms.split_once('\t').unwrap_or_default();
+    let literal_hyphens = [SOFT_HYPHEN, NB_HYPHEN].into_iter().filter(|c| literal.contains(*c) && !elements.contains(*c)).collect();
     let mut wr = Writer {
+        literal_hyphens,
         eq_number: 0,
         doc,
         media_files: BTreeMap::new(),
