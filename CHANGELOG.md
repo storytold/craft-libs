@@ -1393,6 +1393,23 @@ Each is off, or as before, unless the app sets it.
 - `probe_size` turns a PNG whose orientation is in an `eXIf` chunk after the image data, as `decode` does. It gave the
   stored size.
 
+### craft-metadata, craft-image-codecs: EXIF with only an XResolution keeps its resolution
+
+- `exif_resolution` uses XResolution for both axes when YResolution is absent, so a JPEG, PNG or WebP with such EXIF
+  opens at its resolution. It gave none. A YResolution that is there and not valid still gives none, and XMP still needs
+  both properties.
+- `exif_with_resolution` and `export_exif` write XResolution, YResolution and the unit inch for EXIF that has a valid
+  XResolution and no valid YResolution, also when the resolution stays the same. They changed XResolution only. The tags
+  go into a new IFD0 at the end of the block, so the block gets longer.
+- New `export_exif_in_place` in `craft-metadata` does the same as `export_exif` without making the block longer. A JPEG
+  uses it for EXIF that has no room in its segment for the added tags.
+- EXIF whose XResolution and YResolution point to one shared value gets a new IFD0 when the two axes differ. Both tags
+  read as the vertical value.
+- Resolution tags added to a BigTIFF structure hold their values. They held offsets, which read as another resolution.
+- A resolution below 1/1000 pixel per inch is written as a positive number in EXIF and XMP. It could become 0.
+- `fidelity_warnings` checks the size of a JPEG's EXIF and XMP with the resolution that is written into them. EXIF that
+  had no room for added resolution tags was left out without a warning.
+
 ### craft-host, craft-ui-contract: an app can remove the thumbnails of a closed document
 
 - New `Thumbnails::remove(ctx, salt)`, called as `Thumbnails::<Key>::remove(ctx, salt)`. It frees everything that
