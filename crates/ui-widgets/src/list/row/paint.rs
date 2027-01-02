@@ -388,7 +388,8 @@ impl ListRow<'_> {
         let style = cx.style;
         let rtl = cx.flow.is_rtl();
         let wrapped = self.lines.as_ref().map(|text| {
-            let run = text.run().look(&style.detail).color(cx.resolve(&style.detail.color)).wrap(self.lines_wrap());
+            let ink = if self.lines_readable { &style.reason } else { &style.detail.color };
+            let run = text.run().look(&style.detail).color(cx.resolve(ink)).wrap(self.lines_wrap());
             let layout = draw.layout(&run, self.text_block(label, sizes, lines, 0.0).0.width());
             (run, layout)
         });

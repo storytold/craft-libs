@@ -682,6 +682,10 @@ impl<K> DisplayOrder<K> for Filtered<'_, K> {
         self.source.enabled(self.at[at])
     }
 
+    fn stands(&self, at: usize) -> bool {
+        self.source.stands(self.at[at])
+    }
+
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
         self.source.text(self.at[at])
     }

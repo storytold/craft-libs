@@ -9546,6 +9546,13 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-ui-widgets, craft-behavior: a disabled entry of a Select can give its reason in the open list
+
+- `Select::reasons_in_rows`: the reason of a disabled entry stands under its name, once over neighbours that share it,
+  and the list keys stop on the entry. It is read with its reason, and neither Enter nor a press picks it.
+- `DisplayOrder::stands` and `NavOutline::stands` say where a move can stop. By default that is where `enabled` is true.
+- A chosen option that is grey stands on the selection's fill in that fill's ink, so it can be read.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

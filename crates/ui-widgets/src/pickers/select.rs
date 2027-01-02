@@ -7,15 +7,16 @@
 use super::dress::{RowDress, SelectPicture};
 use super::face::{SelectFace, toggle_on_key};
 use super::hover_preview;
-use super::rows::EntryRows;
+use super::rows::{EntryRows, captioned};
 use super::search;
 use super::words::PickerWords;
 use crate::buttons::IconButton;
+use crate::contract::Accessible as _;
 use crate::contract::overlay::{Popup, Trigger};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, CollectionEvent, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, InBar, LeadOnOpen, LeadSource,
-    MeasureCx, Name, Numeric, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, PopupHandle, PopupKind, Props as _, Remember as _,
-    Role, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, lead_position, step_stop, step_stops,
+    MeasureCx, Name, Numeric, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Politeness, PopupHandle, PopupKind, Props as _,
+    Remember as _, Role, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, lead_position, step_stop, step_stops,
 };
 use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
@@ -29,8 +30,8 @@ use crate::style::{ComponentStyle, Ink, StyleCx, SurfaceKind, SurfaceLook, TextL
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps};
 use craft_behavior::overlay::MinWidth;
 use craft_behavior::{
-    CancelReason, GesturePhase, HitLevel, HitPriority, IconId, Metrics, NavMove, PartKey, Preview, Selection, Sense, TypeAhead, Value, WheelPhase,
-    wheel_step,
+    CancelReason, DisplayOrder as _, GesturePhase, HitLevel, HitPriority, IconId, Metrics, NavMove, PartKey, Preview, Selection, Sense, TypeAhead,
+    Value, WheelPhase, wheel_step,
 };
 use craft_keymap::{Chord, Key};
 use craft_theme::{Flags, Stateful, States};
@@ -234,6 +235,10 @@ pub struct Select<'a, T: Value + 'static> {
     /// Timebase, export Format and frame rate). Without it the list stops at the dropdown's share and scrolls.
     #[prop(flag)]
     lists_every_option: bool,
+    /// In the open list a disabled entry with a reason shows it under its name, once over neighbours that share it,
+    /// and the keys stop on the entry: it is read with its reason, and neither Enter nor a press picks it.
+    #[prop(flag)]
+    reasons_in_rows: bool,
     /// The open list is at least this wide, in points, within the screen; the field's width without it.
     #[prop(quantity = "width of the open list, in points")]
     list_width: Option<f32>,
@@ -362,6 +367,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             no_matches: None,
             search_kept: None,
             lists_every_option: false,
+            reasons_in_rows: false,
             list_width: None,
             placeholder: None,
             unlisted_label: None,
@@ -764,8 +770,14 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup("list");
         let entries = self.entries;
+        let reasons = self.reasons_in_rows;
         let owner_key = cx.resolved.automation_key.map(str::to_owned);
-        let labels: Vec<Label> = entries.iter().map(|entry| cx.env.resolve(entry.label())).collect();
+        let mut labels: Vec<Label> = entries.iter().map(|entry| cx.env.resolve(entry.label())).collect();
+        // empty: the list shows the entries as they are
+        let order = if reasons { captioned(entries, &mut labels, |reason| cx.env.resolve(reason)) } else { Vec::new() };
+        let order = order.as_slice();
+        let why: Vec<Option<Label>> =
+            if reasons { entries.iter().map(|entry| entry.why_disabled().map(|reason| cx.env.resolve(reason))).collect() } else { Vec::new() };
         let shortcuts = super::rows::shortcuts(entries, |text| cx.env.resolve(text));
         let name = cx.label();
         let words = cx.words::<PickerWords>();
@@ -810,7 +822,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 });
             }
             let rows =
-                EntryRows::new(entries, &labels, &shortcuts, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>());
+                EntryRows::new(entries, &labels, &shortcuts, cx.env.get::<crate::list::ChosenOption>(), cx.env.get::<super::PickListHeading>())
+                    // a search shows each row under the heading it has in the whole list, so without captions
+                    .reasons_in_rows(&why, if query.trim().is_empty() { order } else { &[] });
             // A query that matches none of the searched options says so above the kept ones.
             let matcher = craft_i18n::matcher::Matcher::new(&folder, query.trim());
             let none_match = !matcher.is_empty()
@@ -837,7 +851,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             // The reveal is a one-shot request: made on the opening pass and on a wheel step only, it does not fight
             // the keys after; the wheel's entry leads, so Enter picks it, also on the pass that opens the list.
             let options = match wheeled.or(held.filter(|_| Popup::opening(popup, cx))) {
-                Some(at) => options.reveal(at),
+                Some(key) => options.reveal(key),
                 None => options,
             };
             let shown = options
@@ -848,8 +862,10 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 )
                 .show_items(ui, &rows, &mut |at, _| {
                     let row = rows.row(*at, held, dress, picture);
+                    // A caption is no entry and has no key.
+                    let Some(entry) = entries.get(*at) else { return row };
                     // A whole key names the row as it is, as for a menu row; else the entry's key sits under the select's.
-                    match (entries[*at].full_key_text(), owner_key.as_deref(), entries[*at].key_text()) {
+                    match (entry.full_key_text(), owner_key.as_deref(), entry.key_text()) {
                         (Some(whole), _, _) => row.automation_key(std::sync::Arc::<str>::from(whole)),
                         (None, Some(owner), Some(key)) => row.automation_key(crate::runtime::access::part_key(owner, key)),
                         _ => row,
@@ -859,7 +875,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 hovered = shown.shown.iter().find(|row| row.hovered).map(|row| row.key);
             }
             // Where the lead ends the pass, as a row of the unnarrowed list: an entry.
-            let lead = lead_position(ui.ctx(), shown.response.id).filter(|_| query.trim().is_empty());
+            let lead = lead_position(ui.ctx(), shown.response.id).filter(|_| query.trim().is_empty()).map(|at| rows.key(at));
             if let Some(actions) = list_actions.as_mut() {
                 Divider::horizontal().show(ui);
                 acted = (actions.0)(ui, body);
@@ -886,7 +902,12 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         for event in events.into_iter().flatten() {
             match event {
                 CollectionEvent::LeadMoved { key, by, .. } if wheeled.is_none() && (by == LeadSource::Keys || self.preview) => {
-                    if let Some(value) = entries.get(key).and_then(Entry::value).filter(|value| cx.value() != Some(*value)) {
+                    let Some(entry) = entries.get(key) else { continue };
+                    if let Some(reason) = entry.why_disabled().filter(|_| reasons) {
+                        // the row holds no value to read out, so its name and reason are said
+                        let text = format!("{}. {}", labels[key].as_str(), cx.env.resolve(reason).as_str());
+                        cx.announce(text, Politeness::Polite);
+                    } else if let Some(value) = entry.value().filter(|value| entry.is_enabled() && cx.value() != Some(*value)) {
                         cx.propose(value.clone());
                     }
                 }

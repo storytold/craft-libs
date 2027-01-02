@@ -54,6 +54,8 @@ pub struct ListRowStyle {
     /// The detail line, the wrapped lines and, in the row's lead role, the leading text.
     #[style(text)]
     pub detail: TextLook,
+    /// The ink of `lines` that stay readable on a disabled row (`ListRow::lines_readable`).
+    pub reason: Stateful<StyleColor>,
     /// A text cell and a status cell's text.
     #[style(text)]
     pub cell: TextLook,
@@ -279,7 +281,9 @@ pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
     if key.form == RowForm::Option {
         // A radio list's chosen row shows its mark alone, on the rest fill.
         let on = if chosen == ChosenOption::Radio { rest } else { chosen.fill_and_ink(&cx.tokens.color).0 };
-        fill = fill.on(States::new(c(on), c(on), c(on), c(on)));
+        // A grey chosen row keeps the quiet selection, on which its words are read, not the chosen fill.
+        let grey = if chosen == ChosenOption::Radio { rest } else { selected };
+        fill = fill.on(States::new(c(on), c(on), c(on), c(grey)));
     }
     for rule in flag_rules(key.form, cx.env::<CommandHighlight>(), chosen) {
         let rgba = match rule.fill {
@@ -428,7 +432,15 @@ pub(super) fn hued_ink(cx: &StyleCx<'_>, hue: crate::style::Hue, surface: Rgba, 
 /// `row_ink` for a base that is already a style colour (a tone). A disabled row's ink is `text.disabled`, moved to read on
 /// the selection's fill at high contrast.
 pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> Stateful<StyleColor> {
-    paired_ink(cx, form, base, (cx.color(cx.tokens.color.text.disabled), disabled_ink_on_selection(cx, form)), |ink| ink)
+    // The chosen option of a list stands on the selection's fill while it is grey ([`fill_of`]), in that fill's ink:
+    // the grey of a disabled row is not read on it.
+    // A radio list's stays on the rest fill, where the muted shade is read and the disabled one is not.
+    let chosen_grey = match cx.env::<ChosenOption>() {
+        _ if form != RowForm::Option => disabled_ink_on_selection(cx, form),
+        ChosenOption::Radio => cx.color(cx.tokens.color.text.muted),
+        ChosenOption::Selected | ChosenOption::Accent => cx.color(cx.tokens.color.text.on_selected),
+    };
+    paired_ink(cx, form, base, (cx.color(cx.tokens.color.text.disabled), chosen_grey), |ink| ink)
 }
 
 /// `text.disabled` on the fill of a selected row of `form` (`StyleCx::disabled_ink_on`).
