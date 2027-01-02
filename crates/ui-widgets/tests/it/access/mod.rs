@@ -4,9 +4,10 @@ pub(crate) mod rating_value;
 pub(crate) mod scroll_into_view;
 pub(crate) mod step_ends;
 
+use craft_behavior::Mixed;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
-use craft_ui::form::{Field, Help};
+use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, Trigger};
+use craft_ui::form::{Field, Help, SliderField, SliderFieldLayout};
 use craft_ui::menu::{Menu, MenuRow, menu_rows};
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::TextField;
@@ -67,4 +68,25 @@ fn menu_rows_use_the_opener_key_without_keying_the_menu() {
     fixture.click(&opener).settle();
     assert_eq!(fixture.tree().find_key("sort").len(), 1);
     assert_eq!(fixture.tree().find_key("sort.name").len(), 1);
+}
+
+#[trial]
+fn a_slider_field_reports_its_unit_only_for_a_number() {
+    const UNIT: &str = "turns";
+    for (value, enabled, has_unit) in [(Mixed::Same(20.0), true, true), (Mixed::Same(20.0), false, false), (Mixed::Mixed, true, false)] {
+        let mut fixture = Fixture::new(move |ui| {
+            SliderField::new("Size", Bind::given(value), 0.0..=100.0)
+                .layout(SliderFieldLayout::Stacked)
+                .unit(UNIT)
+                .unit_beside(UNIT)
+                .blank_when_disabled()
+                .enabled(enabled)
+                .show(ui);
+        });
+        fixture.settle();
+        let tree = fixture.tree();
+        let field = tree.keys().into_iter().find(|&key| tree.role_of(key) == Some(Role::SPIN_BUTTON)).expect("the number field");
+        assert_eq!(tree.value_of(field).is_some_and(|text| text.contains(UNIT)), has_unit, "reported unit for {value:?}, enabled={enabled}");
+        assert_eq!(fixture.texts().iter().any(|run| run.text == UNIT), has_unit, "visible unit for {value:?}, enabled={enabled}");
+    }
 }

@@ -29,7 +29,8 @@ thread_local! {
     pub(crate) static COVERS_LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The paths [`normalize_bez`] was given on this thread.
     pub(crate) static NORMALIZE_SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The most segments [`sweep_path`] was given at once on this thread.
+    /// The times [`sweep_path`] ran on this thread, and the most segments it was given at once.
+    pub(crate) static SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static MOST_SWEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The input curves [`exact_merge`] tested on this thread.
     static EXACT_MERGE_CURVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1012,6 +1013,15 @@ pub(crate) fn normalize_bez(bp: &BezPath, rule: FillRule) -> Result<Contours, Pa
     normalize_bez_budgeted(bp, rule, crate::budget::MAX_SEGMENT_PAIRS)
 }
 
+/// [`normalize_bez`] for a stroke outline under the non-zero rule. Where the path of the stroke turns
+/// tightly, slivers of its outline are wound the other way than the rest. In grouped sweeps they count as
+/// covered when a strip twice as wide as [`DEFAULT_PRECISION`] holds each of them, and those that lie
+/// together. Within one sweep, a sliver leaves a gap where it cancels another contour. Simplification can
+/// move each side of that gap by [`DEFAULT_PRECISION`].
+pub(crate) fn normalize_stroke_outline(outline: &BezPath) -> Result<Contours, PathOpsError> {
+    normalize_bez_over(outline, FillRule::NonZero, crate::budget::MAX_SEGMENT_PAIRS, 2.0 * DEFAULT_PRECISION)
+}
+
 pub(crate) fn normalize_bez_in_parts(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
     match normalize_bez_budgeted(bp, rule, cap) {
         Err(PathOpsError::TooComplex) if rule == FillRule::NonZero => {
@@ -1028,6 +1038,12 @@ pub(crate) fn normalize_bez_in_parts(bp: &BezPath, rule: FillRule, cap: usize) -
 }
 
 pub(crate) fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
+    normalize_bez_over(bp, rule, cap, 0.0)
+}
+
+/// [`normalize_bez_budgeted`] where an area wound the other way than the rest of `bp` counts as
+/// covered in grouped sweeps when it fits in a strip of width `thinnest`.
+fn normalize_bez_over(bp: &BezPath, rule: FillRule, cap: usize, thinnest: f64) -> Result<Contours, PathOpsError> {
     #[cfg(test)]
     NORMALIZE_SWEEPS.with(|n| n.set(n.get() + 1));
     let eps = eps_for([bp])?;
@@ -1037,7 +1053,7 @@ pub(crate) fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -
     let pairs = crate::budget::pairs_within([&bp], cap).ok_or(PathOpsError::TooComplex)?;
     // Under the other rule the overlaps of two contours are open, so their union is not the area.
     if rule == FillRule::NonZero
-        && let Some(united) = crate::halves::unite_in_halves(&bp, eps, pairs)
+        && let Some(united) = crate::halves::unite_in_halves(&bp, eps, pairs, thinnest)
     {
         return Ok(united);
     }
@@ -1081,6 +1097,8 @@ pub(crate) fn with_failing_passes<T>(passes: std::ops::Range<usize>, call: impl 
 /// What `read` takes from the sweep of `bp`, which [`snap_horizontals`] has snapped, with tolerance
 /// `eps`. As in `Arrangement::sweep`, a panic in the sweep on near-degenerate input becomes an error.
 pub(crate) fn sweep_path<T>(bp: &BezPath, eps: f64, read: impl FnOnce(&Topology<i32>) -> T) -> Result<T, PathOpsError> {
+    #[cfg(test)]
+    SWEEPS.with(|n| n.set(n.get() + 1));
     #[cfg(test)]
     MOST_SWEPT.with(|n| n.set(n.get().max(bp.segments().count())));
     let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<i32>::from_path(bp, eps).map(|top| read(&top))));

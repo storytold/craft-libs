@@ -80,6 +80,11 @@
 //! `require_ffmpeg!` and `require_ffprobe!` macros skip or fail the calling test through `skip`
 //! when a program is missing. It is not built for `wasm32` or ESP-IDF.
 //!
+//! With the `contract` feature, on targets other than `wasm32`, `contract` holds suites for every
+//! command, every writer and every scene of an app that describes itself once: undo steps and
+//! refused parameters, files at the destination of a write, and painted pixels against the
+//! reported bounds.
+//!
 //! With the `corpus` feature, `corpus` (native only) parses pinned-corpus manifests and checks a
 //! corpus folder against them: `corpus::Manifest`, `corpus::verify` and the test gate
 //! `corpus::pinned`, which skips or fails under the rule of `skip`.
@@ -118,6 +123,8 @@
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
 pub mod bin;
+#[cfg(all(feature = "contract", not(target_arch = "wasm32")))]
+pub mod contract;
 #[cfg(all(feature = "corpus", not(target_arch = "wasm32")))]
 pub mod corpus;
 #[cfg(not(target_arch = "wasm32"))]

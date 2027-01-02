@@ -3,9 +3,12 @@
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use craft_design_lint::{AREA_FROM_ORIGIN, TEST_MARKER, UNBOUNDED_CONNECT, UNCHECKED_PALETTE, UNLISTED_PATCH, analyze_tests, check_tests};
+use craft_design_lint::{
+    AREA_FROM_ORIGIN, STALE_HASH, TEST_MARKER, UNBOUNDED_CONNECT, UNCHECKED_PALETTE, UNLISTED_PATCH, analyze_tests, check_tests,
+};
+use craft_testkit::TempDir;
 
 /// The rule and line of every finding in a file that ships.
 fn hits(src: &str) -> Vec<(&'static str, usize)> {
@@ -309,48 +312,153 @@ fn an_area_measured_from_the_origin_is_found() {
     );
 }
 
-struct Tree(PathBuf);
-
-impl Tree {
-    fn new(files: &[(&str, &str)]) -> Self {
-        let root = std::env::temp_dir().join(format!("craft-design-lint-shipped-rules-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for (rel, src) in files {
-            let path = root.join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, src).unwrap();
-        }
-        Self(root)
+/// A workspace with one empty crate and `files`.
+fn workspace_with(files: &[(&str, &str)]) -> TempDir {
+    let workspace = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+        ("crates/x/Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\n"),
+        ("crates/x/src/lib.rs", ""),
+    ];
+    let root = TempDir::new("shipped-rules").unwrap();
+    for (rel, src) in workspace.iter().chain(files) {
+        let path = root.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, src).unwrap();
     }
+    root
 }
 
-impl Drop for Tree {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// All findings in the workspace at `root`: the rule, the path, the line and the message of each.
+fn all_findings(root: &Path) -> Vec<(&'static str, String, usize, String)> {
+    let found = check_tests(root).unwrap().findings.into_iter();
+    found.map(|f| (f.rule, f.path.to_string_lossy().replace('\\', "/"), f.line, f.message)).collect()
 }
 
 #[test]
 fn a_patched_file_that_the_readme_of_a_copy_does_not_name_is_found() {
-    let sources = r#"{ "files": [
-        { "path": "src/a.rs", "source_sha256": "1", "sha256": "2" },
-        { "path": "src/b.rs", "source_sha256": "1", "sha256": "1" }
-    ] }"#;
-    let tree = Tree::new(&[
-        ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
-        ("crates/x/Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\n"),
-        ("crates/x/src/lib.rs", ""),
-        ("vendor/listed/SOURCE.json", sources),
+    let sources = &format!(
+        r#"{{ "files": [
+        {{ "path": "src/a.rs", "source_sha256": "1", "sha256": "{ABC}" }},
+        {{ "path": "src/b.rs", "source_sha256": "{ABC}", "sha256": "{ABC}" }}
+    ] }}"#
+    );
+    let files = [
+        ("vendor/listed/SOURCE.json", sources.as_str()),
         ("vendor/listed/README.craft.md", "# listed\n\nThe patched file is `src/a.rs`.\n"),
+        ("vendor/listed/src/a.rs", "abc"),
+        ("vendor/listed/src/b.rs", "abc"),
         ("vendor/missing/SOURCE.json", sources),
         ("vendor/missing/README.craft.md", "# missing\n\nThe patched file is `src/b.rs`.\n\n## Changes\n\n`src/a.rs`\n"),
+        ("vendor/missing/src/a.rs", "abc"),
+        ("vendor/missing/src/b.rs", "abc"),
         ("vendor/no-list/SOURCE.json", "{}"),
         ("vendor/no-list/README.craft.md", "# no-list\n"),
         ("vendor/no-readme/SOURCE.json", sources),
+        ("vendor/no-readme/src/a.rs", "abc"),
+        ("vendor/no-readme/src/b.rs", "abc"),
         ("vendor/no-sources/README.craft.md", "# no-sources\n"),
-    ]);
-    let report = check_tests(&tree.0).unwrap();
-    let found: Vec<_> = report.findings.iter().map(|f| (f.rule, f.path.to_string_lossy().replace('\\', "/"), f.line)).collect();
-    let expected = [("vendor/missing/README.craft.md", 3), ("vendor/no-list/README.craft.md", 1)];
-    assert_eq!(found, expected.map(|(path, line)| (UNLISTED_PATCH, path.to_owned(), line)));
+    ];
+    let workspace = workspace_with(&files);
+    let found: Vec<_> = all_findings(workspace.path()).into_iter().map(|(rule, path, line, _)| (rule, path, line)).collect();
+    let expected = [(UNLISTED_PATCH, "vendor/missing/README.craft.md", 3), (STALE_HASH, "vendor/no-list/SOURCE.json", 1)];
+    assert_eq!(found, expected.map(|(rule, path, line)| (rule, path.to_owned(), line)));
+}
+
+/// The SHA-256 of `abc`, the first example of FIPS 180.
+const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+/// The SHA-256 of `abc` and a line end of Windows, as `shasum -a 256` gives it.
+const ABC_CRLF: &str = "552bab6864c7a7b69a502ed1854b9245c0e1a30f008aaa0b281da62585fdb025";
+
+/// A workspace with a copy that has this `SOURCE.json`. The copy has `src/a.rs` and `src/b.rs` with the text `abc`, and
+/// `src/crlf.rs` with a line end of Windows after it.
+fn workspace_with_copy(sources: &str) -> TempDir {
+    workspace_with(&[
+        ("vendor/copy/SOURCE.json", sources),
+        ("vendor/copy/src/a.rs", "abc"),
+        ("vendor/copy/src/b.rs", "abc"),
+        ("vendor/copy/src/crlf.rs", "abc\r\n"),
+        ("vendor/other/src/a.rs", "abc"),
+    ])
+}
+
+/// The line and the message of each finding in `workspace`, all of which are of `vendor/stale-hash` in the copy.
+fn stale_in(workspace: &TempDir) -> Vec<(usize, String)> {
+    let of_the_copy = |(rule, path, line, message): (&str, String, usize, String)| {
+        assert_eq!((rule, path.as_str()), (STALE_HASH, "vendor/copy/SOURCE.json"), "{message}");
+        (line, message)
+    };
+    all_findings(workspace.path()).into_iter().map(of_the_copy).collect()
+}
+
+/// The line and the message of each finding in a copy with this `SOURCE.json`.
+fn stale_hashes(sources: &str) -> Vec<(usize, String)> {
+    stale_in(&workspace_with_copy(sources))
+}
+
+#[test]
+fn a_file_of_a_copy_with_another_hash_than_the_recorded_one_is_found() {
+    let entry = |path: &str, hash: &str| format!(r#"{{ "path": "{path}", "source_sha256": "{ABC}", "sha256": "{hash}" }}"#);
+    let sources = |entries: &[String]| format!("{{ \"local_patches\": [{{ \"path\": \"src/b.rs\" }}], \"files\": [\n{}\n] }}", entries.join(",\n"));
+    assert_eq!(stale_hashes(&sources(&[entry("src/a.rs", ABC), entry("src/crlf.rs", ABC_CRLF)])), []);
+
+    let found = stale_hashes(&sources(&[
+        entry("src/crlf.rs", ABC),
+        entry("src/a.rs", ABC),
+        entry("src/gone.rs", ABC),
+        entry("src", ABC),
+        entry("../other/src/a.rs", ABC),
+        r#"{ "path": "src/a.rs.orig", "source_sha256": "1" }"#.to_owned(),
+        entry("src/b.rs", ABC_CRLF),
+        entry("src/a.rs", ABC_CRLF),
+        entry("src/a\\u0000.rs", ABC),
+    ]));
+    let named: Vec<_> = found.iter().map(|(line, message)| (*line, message.split('`').nth(1).unwrap_or_default())).collect();
+    let expected = [
+        (2, "src/crlf.rs"),
+        (4, "src/gone.rs"),
+        (5, "src"),
+        (6, "../other/src/a.rs"),
+        (7, "src/a.rs.orig"),
+        (8, "src/b.rs"),
+        (9, "src/a.rs"),
+        (10, "src/a\0.rs"),
+    ];
+    assert_eq!(named, expected);
+    assert!(found[0].1.contains(ABC_CRLF), "the message gives the hash to record: {}", found[0].1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_a_copy_counts_as_a_file_only_when_it_stays_in_the_copy() {
+    use std::os::unix::fs::symlink;
+
+    let entry = |path: &str| format!(r#"{{ "path": "{path}", "sha256": "{ABC}" }}"#);
+    let entries = ["src/inside.rs", "src/outside.rs", "linked/a.rs"].map(entry).join(",\n");
+    let workspace = workspace_with_copy(&format!("{{ \"files\": [\n{entries}\n] }}"));
+    let copy = workspace.path().join("vendor/copy");
+    symlink("a.rs", copy.join("src/inside.rs")).unwrap();
+    symlink("../../other/src/a.rs", copy.join("src/outside.rs")).unwrap();
+    symlink("../other/src", copy.join("linked")).unwrap();
+    let found = stale_in(&workspace);
+    let named: Vec<_> = found.iter().map(|(line, message)| (*line, message.split('`').nth(1).unwrap_or_default())).collect();
+    assert_eq!(named, [(3, "src/outside.rs"), (4, "linked/a.rs")]);
+
+    // A file that cannot be looked up is an error of the run, and the entry is not called one without a file.
+    std::fs::remove_file(copy.join("src/outside.rs")).unwrap();
+    symlink("outside.rs", copy.join("src/outside.rs")).unwrap();
+    let error = check_tests(workspace.path()).unwrap_err().to_string();
+    assert!(error.contains("outside.rs"), "{error}");
+}
+
+#[test]
+fn a_record_of_a_copy_that_cannot_be_read_is_found() {
+    for sources in ["", "{}", "[]", r#"{ "files": null }"#, r#"{ "files": {} }"#, r#"{ "files": [] }"#] {
+        let lines: Vec<_> = stale_hashes(sources).into_iter().map(|(line, _)| line).collect();
+        assert_eq!(lines, [1], "{sources}");
+    }
+    for entry in ["1", "{}", r#"{ "path": 1 }"#] {
+        let found = stale_hashes(&format!("{{ \"files\": [{entry}, {{ \"path\": \"src/a.rs\", \"sha256\": \"{ABC}\" }}] }}"));
+        assert!(matches!(&found[..], [(1, message)] if message.contains("`path`")), "{entry}: {found:?}");
+    }
 }

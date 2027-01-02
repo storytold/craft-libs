@@ -133,6 +133,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         };
         let mut proposed = self.clone();
         proposed.apply_inner(action, &permissions)?;
+        proposed.open_former_rows(&|p: &P| permissions(p).is_protected());
         proposed.validate()?;
         if to_side_edge && proposed.same_arrangement(self) {
             // A column moved to the edge it stands at keeps its width.

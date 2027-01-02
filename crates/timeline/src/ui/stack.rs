@@ -1792,8 +1792,7 @@ impl Component for TrackRow<'_> {
             self.event.label_menu = cx.part_if_declared(LABEL).map(|result| result.rect);
         }
         // A host button reports every click with its rect; a secondary click, or the Menu key on the focused button,
-        // is a menu request, which the panel turns into the button's menu or the button's own id. The menu request is
-        // read first: a secondary release is a click too.
+        // is a menu request, which the panel turns into the button's menu or the button's own id.
         for (at, action, _) in self.action_cells() {
             let part = ACTION.at(at);
             let Some(rect) = cx.part_if_declared(part).map(|result| result.rect) else { continue };

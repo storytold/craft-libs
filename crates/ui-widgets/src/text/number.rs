@@ -508,6 +508,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     format: Option<NumberFormat<'a>>,
     #[style_key]
     status_zoom: bool,
+    /// The unit the host draws after the field for it ([`Self::host_draws_unit`]).
+    host_unit: Option<Label>,
     /// `Inline` sets the field's content width, role `Label`, not mono, tabular, accent ink, `inline`, arrows from the
     /// end and an Enter that leaves the edit (as a hot number does); `Framed` is the field as before. Named `field_look` because `look` holds the scope's `NumberLook`.
     #[style_key]
@@ -567,6 +569,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// field does so only when the step is a whole number.
     #[prop]
     snap_typed: bool,
+    /// In a whole-only field, report a fractional draft but retain the value typing began with.
+    /// Typed drafts apply on commit only, so a following scrub starts from an accepted value.
+    /// This requires a single value: a mixed binding follows the normal `whole_only` rounding and report policy,
+    /// because its text-start placeholder is not a value that can replace the selection.
+    /// An unchanged fractional spelling is reported too when the field keeps f32 round-trip text.
+    #[prop]
+    reject_fractional_typing: bool,
     /// Keep typed numbers in the draft until the field commits. Scrubbing, sliders and steps still edit as they move.
     #[prop]
     commit_typed: bool,
@@ -914,6 +923,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             desktop_scrub: false,
             format: None,
             status_zoom: false,
+            host_unit: None,
             field_look: super::FieldLook::default(),
             handle_ink: TextInk::Muted,
             presets: None,
@@ -928,6 +938,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup_slider_escape_undoes_step: false,
             popup_slider_focus_stop: false,
             snap_typed: false,
+            reject_fractional_typing: false,
             commit_typed: false,
             live_expressions: false,
             applies_on_commit: false,
@@ -1121,6 +1132,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// The host draws the field's unit after the field, outside its box (`SliderField::unit_beside`): the field draws
+    /// none, as with `UnitPlacement::After`, and still reports the unit with its value to assistive technology. `drawn`
+    /// is the text the host writes: the field reports it when it has no unit of its own.
+    #[must_use]
+    pub(crate) fn host_draws_unit(mut self, drawn: Label) -> Self {
+        self.host_unit = Some(drawn);
+        self.unit_placement(UnitPlacement::After)
+    }
+
     /// Keeps the entire zoom percentage together in an unframed well in the status bar.
     #[must_use]
     pub(super) fn status_zoom(mut self) -> Self {
@@ -1254,7 +1274,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The unit the field shows with its number: the field's own, else the symbol of its unit kind; none when the host
     /// draws it after the field, or when the caller's format writes the whole shown text.
     fn unit_label(&self, units: &Units) -> Option<Label> {
-        if !self.unit_inside() || self.format.is_some() {
+        if self.unit_inside() { self.own_unit(units) } else { None }
+    }
+
+    /// The unit of the field's number wherever it is drawn: the field's own, else the symbol of its unit kind; none
+    /// when the caller's format writes the whole shown text.
+    fn own_unit(&self, units: &Units) -> Option<Label> {
+        if self.format.is_some() {
             return None;
         }
         self.custom_unit().cloned().or_else(|| self.shown_kind().map(|kind| units.symbol(kind).into()))
@@ -1427,6 +1453,17 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// selection does not have.
     fn painted_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
         self.shown_unit(units, value).filter(|_| value.is_some() && !non_finite(value))
+    }
+
+    /// The unit the node reports with its value: the painted one, or the one the host draws after the field for it
+    /// ([`Self::host_draws_unit`]) in every look, beside a number that is not a derived value: the field's own unit,
+    /// else the text the host writes.
+    fn access_unit(&self, cx: &Cx<'_, Self>) -> Option<Label> {
+        let Some(drawn) = &self.host_unit else {
+            return self.painted_unit(&cx.env.units(), cx.value());
+        };
+        let shown = !self.derives(cx.value()) && cx.value().is_some_and(|value| !non_finite(Some(value)));
+        if shown { self.own_unit(&cx.env.units()).or_else(|| Some(drawn.clone())) } else { None }
     }
 
     /// `stored` in the shown unit.
@@ -1614,6 +1651,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             decimals: self.typed_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             shown_places: self.display_max_decimals.max(self.fixed_decimals.filter(|_| self.custom_codec().is_none())),
             whole_only: self.whole_only,
+            reject_fractional_typing: self.reject_fractional_typing,
             refuse_typed_decimal: self.refuse_typed_decimal,
             refuse_typed_letters: self.refuse_typed_letters,
             refuse_every_typed_letter: self.refuse_every_typed_letter,
@@ -2387,7 +2425,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.dialog_step_keys || (self.presets.is_none() && self.popup_slider.is_none());
-        self.options.commit_before_step = self.commit_typed;
+        // Rejection mode also waits to parse the draft until it commits, including valid whole numbers.
+        self.options.commit_before_step = self.commit_typed || (self.whole_only && self.reject_fractional_typing);
         self.options.commit_before_arrow_step = self.step_from_typed;
         self.options.step_parts = STEP_HALVES;
         // A refused letter goes before it reaches the text, so it neither replaces the selection nor moves the caret.
@@ -2627,7 +2666,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let fine_shows = !self.whole_steps && if self.round_trip_f32 { rule.high - rule.low <= 10.0 } else { tenth_shows };
         // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
         // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
-        let refused = self.commit_typed && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
+        let refused = self.options.commit_before_step && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
         // A press on a half steps in the pass it goes down; while it is held the steps due since the last pass
         // repeat, from the press's own start time and the pass's time, so a rerun pass (no time elapsed) steps none.
         for (key, notches) in [(NumberField::STEP_UP, 1), (NumberField::STEP_DOWN, -1)] {
@@ -2708,7 +2747,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         };
         let access_step = self.scalar_access_step;
         access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));
-        if let Some(unit) = self.painted_unit(&cx.env.units(), cx.value()) {
+        if let Some(unit) = self.access_unit(cx) {
             access.unit(cx.env.resolve(&unit).as_str());
         }
         for (key, shown) in [(PRESETS, self.presets.is_some()), (SLIDER, self.popup_slider.is_some())] {

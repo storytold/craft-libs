@@ -768,6 +768,91 @@ fn a_double_click_on_the_empty_strip_asks_for_a_new_document() {
     assert!(!seen.contains(&DocumentTabsEvent::EmptyDoubleClick), "{seen:?}");
 }
 
+/// A component with one part that fills it and takes drags but no clicks.
+#[derive(craft_ui::contract::Component)]
+#[component(unregistered)]
+struct DragOnlyCover {
+    #[common]
+    common: craft_ui::contract::Common,
+}
+
+impl craft_ui::contract::Component for DragOnlyCover {
+    const ROLE: Role = Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: DragOnlyCoverStyleKey) -> Self::Style {
+        Self::Style::default()
+    }
+
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::empty()
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        cx.part(craft_behavior::PartKey::new("handle"), rect).sense(craft_behavior::Sense::DRAG).exact_hit().pointer_only("a test drag handle");
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// A part that only drags and lies over the strip's empty room leaves the strip the click of a press on it. Such a press
+/// and one in the room beside the part are no double click of the room and ask for no new document.
+#[trial]
+fn a_drag_only_part_cannot_start_a_double_click_in_the_empty_strip() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = Rc::clone(&seen);
+    let edge = Rc::new(Cell::new(Pos2::ZERO));
+    let cover_edge = Rc::clone(&edge);
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [DocumentTab::new(0_usize, "One")];
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        let at = out.response.rect.center();
+        cover_edge.set(at);
+        let cover = Rect::from_min_size(at - egui::vec2(0.0, 10.0), egui::vec2(60.0, 20.0));
+        DragOnlyCover { common: craft_ui::contract::Common::new() }.show_at(ui, cover);
+        events.borrow_mut().extend(out.events);
+    });
+    fixture.room(egui::vec2(640.0, 120.0)).settle();
+    let at = edge.get();
+    let (covered, beside) = (at + egui::Vec2::X, at - egui::Vec2::X);
+    let tab = fixture.by_label("One").expect("the tab is visible").rect;
+    assert!(beside.x > tab.right(), "the handle overlaps empty room");
+    fixture.click_at(covered).click_at(beside).settle();
+    assert!(!seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the press on the handle does not start a double click");
+    fixture.advance(1.0).idle(1).click_at(beside).click_at(beside).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the space beside the handle takes a double click");
+}
+
+/// The second press of a double click on the last document tab's close button goes down in the empty room that the
+/// closed tab leaves. It is no double click of that room and asks for no new document.
+#[trial]
+fn a_double_click_on_the_last_tabs_close_button_asks_for_no_new_document() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut names = vec!["One", "Two"];
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs: Vec<_> = names.iter().map(|name| DocumentTab::new(*name, *name)).collect();
+        let out = DocumentTabs::new("Documents", &tabs).selected("One").show(ui);
+        names.retain(|name| !out.events.contains(&DocumentTabsEvent::CloseRequested(*name)));
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(egui::Vec2::new(640.0, 120.0)).settle();
+    let close = fixture.by_label("Close Two").expect("the last tab's close button").center();
+    fixture.click_at(close).click_at(close).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::CloseRequested("Two")), "the first click closes the tab: {:?}", seen.borrow());
+    assert!(!seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the second press is no double click: {:?}", seen.borrow());
+    fixture.advance(1.0).idle(1);
+    fixture.click_at(close).click_at(close).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the closed tab leaves empty room there: {:?}", seen.borrow());
+}
+
 #[trial]
 fn document_tabs_classify_an_empty_context_release_before_a_later_move() {
     use craft_ui::tabs::{DocumentTab, DocumentTabs};
@@ -922,7 +1007,8 @@ fn a_spaced_mark_sits_one_space_after_the_title() {
     assert!((clean_tab.width() - plain_tab.width()).abs() < 0.5, "and no trailing space: {clean_tab:?} against {plain_tab:?}");
 }
 
-/// A middle click on a document tab asks to close it, unless the tab cannot close; it does not show the tab.
+/// A middle click on a document tab asks to close it, unless the tab cannot close; it does not show the tab. One on the
+/// tab's close button asks once, as one on the name does.
 #[trial]
 fn a_middle_click_closes_a_closable_document_tab() {
     use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
@@ -942,6 +1028,11 @@ fn a_middle_click_closes_a_closable_document_tab() {
     middle_click(&mut fixture, "Two");
     assert_eq!(*seen.borrow(), [DocumentTabsEvent::CloseRequested(1)], "the middle-clicked tab closes and is not shown");
     seen.borrow_mut().clear();
+    for (name, document) in [("Close Two", 1), ("Close One", 0)] {
+        middle_click(&mut fixture, name);
+        assert_eq!(*seen.borrow(), [DocumentTabsEvent::CloseRequested(document)], "a middle click on the button {name}");
+        seen.borrow_mut().clear();
+    }
     middle_click(&mut fixture, "Combine");
     assert!(!seen.borrow().iter().any(|event| matches!(event, DocumentTabsEvent::CloseRequested(_))), "{:?}", seen.borrow());
 }

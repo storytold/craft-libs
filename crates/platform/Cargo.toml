@@ -40,8 +40,8 @@ drag-out = ["clipboard", "dep:raw-window-handle"]
 # `drag-out-system`: `SystemDragSource` over the OS, with the clipboard's formats. macOS only so far; elsewhere it adds no
 # dependency to `drag-out`. `SystemClipboard` is `clipboard-system`'s.
 drag-out-system = ["drag-out", "dep:craft-appkit", "dep:craft-tiff"]
-# `open::apple_events`: Apple Events requests (macOS).
-apple-events = ["dep:fmv-macos-events"]
+# `open::apple_events`: Apple Events requests (macOS), through `craft-appkit`'s handlers.
+apple-events = ["dep:craft-appkit"]
 # `watch::FileWatch` hears of changes from the system (ReadDirectoryChangesW, inotify, FSEvents,
 # kqueue) through `notify` instead of looking at every file every 250 ms. On by default: the watcher
 # starts only when an app watches a file, and falls back to polling. Off, it polls.
@@ -112,8 +112,6 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSEnumerator", "NSData", "NSGeometry", "NSURL", "NSUserDefaults", "NSBundle"], optional = true }
 # The TIFF of a copied or dragged bitmap's pixels, which apps that don't read PNG take from the pasteboard.
 craft-tiff = { workspace = true, optional = true }
-# Apple Events behind a safe API, pinned exactly: review the diff before bumping.
-fmv-macos-events = { version = "=0.1.0", optional = true }
 # The screen capture: the display list and pixel bytes through craft-appkit's safe wrappers, the rest of Core
 # Graphics from the objc2 family the AppKit crates use, and the display profile's bytes (`CFData::to_vec`).
 # `craft-appkit` also reads the accessibility setting for a steady caret (`appearance`) and holds the drag source of
