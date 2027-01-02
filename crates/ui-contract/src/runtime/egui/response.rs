@@ -180,6 +180,12 @@ pub(crate) fn press_flags(response: &mut Response, view: PressView) {
     }
 }
 
+/// Clears what a `Response` reports of a press: its click, press and drag flags and the position of the interaction.
+pub(crate) fn clear_press(response: &mut Response) {
+    press_flags(response, PressView::default());
+    response.interact_pointer_pos_or_nan = Pos2::NAN;
+}
+
 /// Rewrites the click flags of the root's `Response` at step 17: egui's fake click on Enter, Space or AccessKit
 /// `Click` is cleared, and set again only when the pipeline activated the component by key or by an AccessKit click on a part. A command-bound
 /// component reports no click on a pass where its command fired, because the command fires instead.

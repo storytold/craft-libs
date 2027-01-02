@@ -2250,9 +2250,11 @@ impl StackDialog for Tool {
 
 /// `shows_modal` reads the open dialogs' modality as it is now: an empty host shows none; a modeless dialog alone is
 /// not modal; a modal opened in this pass counts at once, with no pass run; a startup modal still queued does not;
-/// closing the modal returns it to false; a dialog that turns modal while open counts.
+/// closing the modal returns it to false; a dialog that turns modal while open counts. `open_dialogs` says the same of
+/// each open dialog.
 #[trial]
 fn shows_modal_follows_the_open_dialogs_modality() {
+    let listed = |host: &DialogHost| host.open_dialogs().iter().map(|open| (open.id, open.modeless)).collect::<Vec<_>>();
     let frames = Frames::new();
     let mut host = DialogHost::new();
     assert!(!host.shows_modal(), "an empty host shows no modal");
@@ -2262,10 +2264,12 @@ fn shows_modal_follows_the_open_dialogs_modality() {
     assert!(!host.shows_modal(), "a startup modal still in the queue is not shown");
     host.open(Probe::<1>::new("modal"));
     assert!(host.shows_modal(), "a modal opened this pass counts before any pass runs");
+    assert_eq!(listed(&host), [(dialog_id("tool"), true), (dialog_id("modal"), false)], "the list tells the two apart");
     assert!(host.cancel::<Probe<1>>(&frames.ctx));
     assert!(!host.shows_modal(), "with the modal closed only the modeless dialog is open");
     host.get_mut::<Tool>().expect("the tool is open").modeless = false;
     assert!(host.shows_modal(), "the modality is the dialog's current state");
+    assert_eq!(listed(&host), [(dialog_id("tool"), false)], "the list has the current state too");
 }
 
 /// A dialog with a text field and a number field before any other control, holding `name` and `radius`.
