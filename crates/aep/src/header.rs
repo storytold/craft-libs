@@ -23,7 +23,7 @@ impl Rational {
 
     /// The value as `f64`, `None` for a zero denominator.
     pub fn to_f64(&self) -> Option<f64> {
-        (self.den != 0).then(|| self.num as f64 / self.den as f64)
+        (self.den != 0).then_some(self.num as f64 / self.den as f64)
     }
 
     /// The same value in lowest terms with a positive denominator, `None` for a zero denominator.

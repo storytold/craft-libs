@@ -127,7 +127,7 @@ impl Failure {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(test, windows))]
 impl From<crate::Error> for Failure {
     fn from(error: crate::Error) -> Self {
         Self::not_submitted(error.to_string())

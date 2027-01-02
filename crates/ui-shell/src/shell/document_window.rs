@@ -16,7 +16,7 @@ use crate::sections::{HeaderAction, HeaderStrength, TitleRow};
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::placement::{capped, cascade, monitor_of};
 use craft_behavior::{Metrics, Monitor, Sense};
-use craft_host::target::WindowState;
+use craft_host::target::{Os, WindowState};
 use craft_window::{WindowId, WindowList};
 use egui::{Rect, Response, Ui, Vec2, ViewportId};
 
@@ -24,10 +24,11 @@ use egui::{Rect, Response, Ui, Vec2, ViewportId};
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DocumentWindowStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The offset between cascaded windows (`size.window.cascade`).
-    cascade: f32,
+    pub cascade: f32,
 }
 
 /// What a document window reports: its response, how it was asked to close in this pass, and whether it has OS
@@ -119,27 +120,35 @@ impl<'a> DocumentWindow<'a> {
     }
 
     /// Sizes the window in `viewport` so the body's `canvas` rect becomes `wanted`: at least the fallback layer's
-    /// minimum, at most the work area of its monitor less its frame, about its centre. `None`, with nothing sent,
-    /// where there is no OS window, it is maximised, minimised or full screen, or it has not reported its facts, its
-    /// outer rect (the frame is unknown without it) and monitor.
-    fn wrap(&self, host: &WindowHost, viewport: ViewportId, canvas: Rect, wanted: Vec2) -> Option<Wrapped> {
+    /// minimum, at most the work area of its monitor less its frame, about its centre, and moved from there the least
+    /// that puts it in that work area. `None`, with nothing sent, where there is no OS window, it is maximised,
+    /// minimised or full screen, or it has not reported its facts, its outer rect (the frame is unknown without it) and
+    /// monitor.
+    ///
+    /// `canvas` and `wanted` are in points at the interface zoom `zoom`.
+    fn wrap(&self, host: &WindowHost, viewport: ViewportId, zoom: f32, canvas: Rect, wanted: Vec2) -> Option<Wrapped> {
         if !host.viewports_available() {
             return None;
         }
         let facts = host.facts(viewport).filter(|facts| facts.state == WindowState::Normal)?;
-        let scale = facts.scale?;
         let outer = facts.outer?;
-        let frame = outer.size() - facts.inner.size();
         let monitors = host.monitors();
-        // `capped` converts the monitor's work area to points itself, so `scale` only finds the monitor here.
-        let monitor = monitor_of(&monitors, Rect::from_min_max(outer.min * scale, outer.max * scale))?;
+        let scale = facts.scale?;
+        let mut monitor = host.monitor_showing(&monitors, outer, scale, facts.zoom)?.clone();
+        // The size and the place are both fitted in the window's points, also where the monitor has another scale.
+        monitor.scale = points_scale(host, &monitor, scale);
         let min = match &self.props.mount {
             Mount::Viewport { fallback, .. } => fallback.size_limits.min,
             _ => Vec2::ZERO,
         };
-        let asked = facts.inner.size() - canvas.size() + wanted;
-        let size = capped(asked, monitor, frame, min);
-        host.set_outer(viewport, Rect::from_center_size(outer.center(), size + frame));
+        // `capped` takes the work area in points at zoom 1, so every size here is in those.
+        let inner = facts.inner.size() * facts.zoom;
+        let frame = outer.size() * facts.zoom - inner;
+        let asked = inner + (wanted - canvas.size()) * zoom;
+        let size = capped(asked, &monitor, frame, min * zoom);
+        let (whole, work) = (size + frame, monitor.work_points_at(monitor.scale));
+        let centred = Rect::from_center_size(outer.center() * facts.zoom, whole).min;
+        host.set_outer(viewport, Rect::from_min_size(centred.min(work.max - whole).max(work.min), whole) / zoom);
         // A size the minimum raised still shows the whole document: `Fits`.
         if size.x < asked.x || size.y < asked.y { Some(Wrapped::Capped) } else { Some(Wrapped::Fits) }
     }
@@ -178,14 +187,14 @@ impl<'a> DocumentWindow<'a> {
     }
 
     /// Stands the window at `level` among the windows, in place of an ordinary window's. With
-    /// [`WindowLevel::Palette`] a document window stays above the app's main window while the app is active, as a
-    /// floating document does in the references, drops below a blocking dialog in another window, and hides while the
-    /// main window is minimized.
+    /// [`WindowLevel::Palette`] a document window stays above the app's main window, as a floating document does in the
+    /// references: also under a blocking dialog of the main window, which shows above both, and while another app is
+    /// active, whose windows it does not cover. It hides while the main window is minimized.
     #[must_use]
     pub fn level(mut self, level: WindowLevel) -> Self {
         self.props = match std::mem::take(&mut self.props.mount) {
             Mount::Viewport { fallback, spec } => {
-                let spec = spec.unwrap_or_else(WindowSpec::document).level(level);
+                let spec = spec.unwrap_or_else(WindowSpec::document).level(level).owned(level == WindowLevel::Palette);
                 self.props.mount(Mount::Viewport { fallback, spec: Some(spec) })
             }
             other => self.props.mount(other),
@@ -219,25 +228,48 @@ impl<'a> DocumentWindow<'a> {
 
     /// Where a window of `size` opens when it follows the window at `previous`: one cascade `step` down and across
     /// on the monitor showing most of `previous`; an axis on which that would leave the monitor starts again at the
-    /// monitor's edge. `previous`, `size` and `step` are points of a window whose scale is `scale`. Without
-    /// `monitors` the step is not bounded.
-    pub fn cascade_in(previous: Rect, size: Vec2, monitors: &[Monitor], scale: f32, step: f32) -> Rect {
-        let previous_px = Rect::from_min_max(previous.min * scale, previous.max * scale);
+    /// monitor's edge. `previous`, `size` and `step` are in points of which each is `pixels_per_point` desktop pixels:
+    /// the window's scale times the interface zoom. Without `monitors` the step is not bounded.
+    pub fn cascade_in(previous: Rect, size: Vec2, monitors: &[Monitor], pixels_per_point: f32, step: f32) -> Rect {
+        let previous_px = Rect::from_min_max(previous.min * pixels_per_point, previous.max * pixels_per_point);
         match monitor_of(monitors, previous_px) {
-            Some(monitor) => cascade(previous, size, monitor.points_at(scale), step),
+            Some(monitor) => cascade(previous, size, monitor.points_at(pixels_per_point), step),
             None => Rect::from_min_size(previous.min + Vec2::splat(step), size),
         }
     }
 
     /// [`cascade_in`](DocumentWindow::cascade_in) over the monitors the window host lists. `step` is the
-    /// [`cascade`](DocumentWindowOutput::cascade) a shown window reports.
+    /// [`cascade`](DocumentWindowOutput::cascade) a shown window reports. The scale and the interface zoom are those of
+    /// the window whose top-left corner is `previous`'s, else of the topmost window under the middle of `previous`. On
+    /// macOS, where the points of every window are the desktop's, the scale is that of the monitor. Where the window's
+    /// scale is not known, the step is not bounded.
     pub fn cascaded(ui: &Ui, previous: Rect, size: Vec2, step: f32) -> Rect {
         let host = WindowHost::of(ui.ctx());
-        let scale = host.viewport_at(previous.center()).and_then(|viewport| host.facts(viewport)).and_then(|facts| facts.scale);
-        let monitors = if scale.is_some() { host.monitors() } else { Vec::new() };
-        Self::cascade_in(previous, size, &monitors, scale.unwrap_or(1.0), step)
+        // Each window as it is, also one whose scale is not known: another window's scale is no stand-in for it.
+        let under: Vec<_> = host.viewports_at(previous.center()).into_iter().map(|viewport| host.facts(viewport)).collect();
+        // A window that stays on top can lie over the followed one and have another scale.
+        let followed = under.iter().flatten().find(|facts| {
+            let corner = facts.outer.unwrap_or(facts.inner).min;
+            (corner - previous.min).abs().max_elem() <= SAME_CORNER
+        });
+        let measured = followed.or(under.first().and_then(Option::as_ref)).and_then(|facts| Some((facts.scale?, facts.zoom)));
+        let Some((scale, zoom)) = measured else { return Self::cascade_in(previous, size, &[], 1.0, step) };
+        let monitors = host.monitors();
+        let shown_on = host.monitor_showing(&monitors, previous, scale, zoom);
+        let own = shown_on.map_or(scale, |monitor| points_scale(&host, monitor, scale));
+        Self::cascade_in(previous, size, shown_on.map(std::slice::from_ref).unwrap_or_default(), own * zoom, step)
     }
 }
+
+/// The desktop pixels of a point at zoom 1 of a window that `monitor` shows and whose scale is `scale`. On macOS, where
+/// the points of every window are the desktop's, that is the monitor's scale.
+fn points_scale(host: &WindowHost, monitor: &Monitor, scale: f32) -> f32 {
+    let own = Some(monitor.scale).filter(|own| host.shell().os == Os::Mac && own.is_finite() && *own > 0.0);
+    own.unwrap_or(scale)
+}
+
+/// How far apart, in points, two corners of one window can be: the OS rounds a place to pixels.
+const SAME_CORNER: f32 = 1.0;
 
 /// Whether the window had OS focus in the pass before.
 #[derive(Clone, Copy, Default)]
@@ -275,7 +307,7 @@ impl Component for DocumentWindow<'_> {
             }
         }
         let facts = viewport.and_then(|viewport| host.facts(viewport));
-        let focused = facts.is_some_and(|facts| facts.focused);
+        let focused = viewport.is_some_and(|viewport| host.focused(viewport));
         let placed = self.placed.and_then(|rect| {
             let Some(facts) = facts else { return Some(rect) };
             if facts.state != WindowState::Normal {
@@ -293,7 +325,10 @@ impl Component for DocumentWindow<'_> {
         }
         let body = sub(cx.core.id, "body");
         let ask = std::mem::take(cx.core.memory.shown::<WrapAsk>(body)).0;
-        let wrapped = ask.zip(viewport).and_then(|((canvas, wanted), viewport)| self.wrap(&host, viewport, canvas, wanted));
+        let wrapped = ask.zip(viewport).and_then(|((canvas, wanted), viewport)| {
+            // The body measured the canvas in this pass.
+            self.wrap(&host, viewport, cx.ctx.zoom_factor().max(f32::EPSILON), canvas, wanted)
+        });
         DocumentWindowOutput {
             response: cx.response.clone(),
             close_requested: self.closed,

@@ -660,13 +660,13 @@ pub(crate) fn layer_rect(ctx: &Context, id: Id) -> Option<Rect> {
 
 /// The viewport's safe rect: the room overlays must stay inside, the part of the content rect the user can see on
 /// the monitor and above its taskbar. Without a known monitor size it is the whole content rect. A tracked input
-/// (`Input::Shell`), which the frame's root env observes.
+/// (`Input::SafeRect`), which the frame's root env observes.
 pub(crate) fn safe_rect(ctx: &Context) -> Rect {
-    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Shell);
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::SafeRect);
     safe_rect_raw(ctx)
 }
 
-/// `safe_rect` without noting the read: for the root env, which moves `Input::Shell` by it.
+/// `safe_rect` without noting the read: for the root env, which moves `Input::SafeRect` by it.
 pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     let content = ctx.content_rect();
     let (size, inner, state) = ctx.input(|input| {
@@ -684,6 +684,7 @@ pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     {
         return visible;
     }
+
     craft_window::desktop::visible_part(content, size, inner, state)
 }
 
@@ -770,16 +771,39 @@ pub(crate) fn layer_shapes(ctx: &Context, layer: LayerId, by: Vec2) -> Vec<egui:
     shapes
 }
 
+/// What the layers above `layer` have painted in this pass, in screen space, bottom first and without the ghost layer.
+pub(crate) fn shapes_above(ctx: &Context, layer: LayerId) -> Vec<egui::epaint::ClippedShape> {
+    let order = area_order(ctx);
+    // A layer that first showed in this pass stands at the end, whatever its tier.
+    let higher = order.iter().skip_while(|listed| **listed != layer).skip(1).copied();
+    let above: Vec<LayerId> = higher.filter(|listed| listed.order >= layer.order && *listed != ghost_layer()).collect();
+    // `layer_shapes` paints a transformed descendant with its parent.
+    let nested: Vec<LayerId> = std::iter::once(&layer).chain(&above).flat_map(|parent| transformed_descendants(ctx, *parent)).collect();
+    above.into_iter().filter(|above| !nested.contains(above)).flat_map(|above| layer_shapes(ctx, above, Vec2::ZERO)).collect()
+}
+
+/// The four areas around `rect`, which do not overlap: all above it, all below it, and what is left and right of it.
+fn bands_around(rect: Rect) -> [Rect; 4] {
+    [
+        Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY), Pos2::new(f32::INFINITY, rect.min.y)),
+        Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.max.y), Pos2::new(f32::INFINITY, f32::INFINITY)),
+        Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.min.y), Pos2::new(rect.min.x, rect.max.y)),
+        Rect::from_min_max(Pos2::new(rect.max.x, rect.min.y), Pos2::new(f32::INFINITY, rect.max.y)),
+    ]
+}
+
+/// The parts of `rect` that lie outside every one of `covers`; none where they cover it all.
+pub(crate) fn parts_outside(rect: Rect, covers: &[Rect]) -> Vec<Rect> {
+    covers.iter().fold(vec![rect], |parts, cover| {
+        let outside = |part: Rect| bands_around(*cover).map(|band| part.intersect(band)).into_iter().filter(|part| part.is_positive());
+        parts.into_iter().flat_map(outside).collect()
+    })
+}
+
 /// Keeps only the paint outside the screen-space `rect` on `layer` and its transformed descendants.
 pub(crate) fn clip_layer_out(ctx: &Context, layer: LayerId, rect: Rect) {
     for layer in std::iter::once(layer).chain(transformed_descendants(ctx, layer)) {
-        let rect = layer_to_screen(ctx, layer).inverse() * rect;
-        let bands = [
-            Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY), Pos2::new(f32::INFINITY, rect.min.y)),
-            Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.max.y), Pos2::new(f32::INFINITY, f32::INFINITY)),
-            Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.min.y), Pos2::new(rect.min.x, rect.max.y)),
-            Rect::from_min_max(Pos2::new(rect.max.x, rect.min.y), Pos2::new(f32::INFINITY, rect.max.y)),
-        ];
+        let bands = bands_around(layer_to_screen(ctx, layer).inverse() * rect);
         ctx.graphics_mut(|layers| {
             let Some(list) = layers.get_mut(layer) else { return };
             let original = std::mem::take(list);

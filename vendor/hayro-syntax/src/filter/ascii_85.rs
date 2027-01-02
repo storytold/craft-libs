@@ -6,11 +6,17 @@ use alloc::vec::Vec;
 
 /// PdfCraft patch: `limit` is the most bytes produced (see `filter::decode_limit`); each `z` costs
 /// one input byte and yields four, so a Flate stream of them would outgrow the budget.
+#[cfg(test)]
 pub(crate) fn decode(data: &[u8], limit: usize) -> Option<Vec<u8>> {
-    decode_controlled(data, limit, None)
+    decode_controlled(data, limit, None, &mut false)
 }
 
-pub(crate) fn decode_controlled(data: &[u8], limit: usize, control: Option<&crate::cancel::Control>) -> Option<Vec<u8>> {
+pub(crate) fn decode_controlled(
+    data: &[u8],
+    limit: usize,
+    control: Option<&crate::cancel::Control>,
+    cut: &mut bool,
+) -> Option<Vec<u8>> {
     const POW_85: [u32; 5] = [52200625, 614125, 7225, 85, 1];
 
     let mut reader = Reader::new(data);
@@ -64,52 +70,76 @@ pub(crate) fn decode_controlled(data: &[u8], limit: usize, control: Option<&crat
 
     let mut decoded = Vec::with_capacity((data.len() * 4 / 5).min(limit));
     let mut group = Vec::with_capacity(5);
-
     loop {
-        if decoded.len() >= limit {
-            decoded.truncate(limit);
-            warn!("ascii85 stream stopped at its decode limit of {limit} bytes");
-
-            return Some(decoded);
-        }
-
-        let Some(b) = read_byte() else {
-            crate::cancel::check(control)?;
-            // Be lenient and accept what we have (see PDFBOX-5910).
-            flush_group(&mut group, &mut decoded)?;
-            decoded.truncate(limit);
-
-            return Some(decoded);
-        };
-
-        match b {
-            b'!'..=b'u' => {
+        let byte = read_byte();
+        let end = match byte {
+            Some(b @ b'!'..=b'u') => {
                 group.push(b);
-
                 if group.len() == 5 {
-                    flush_group(&mut group, &mut decoded)?;
+                    flush_group(&mut group, &mut decoded).map(|()| false)
+                } else {
+                    Some(false)
                 }
             }
-            b'z' => {
-                flush_group(&mut group, &mut decoded)?;
+            Some(b'z') => flush_group(&mut group, &mut decoded).map(|()| {
                 decoded.extend_from_slice(&[0, 0, 0, 0]);
+                false
+            }),
+            // Accept a missing '>' or end marker (see PDFBOX-5910).
+            Some(b'~') => flush_group(&mut group, &mut decoded).map(|()| true),
+            None => {
+                crate::cancel::check(control)?;
+                flush_group(&mut group, &mut decoded).map(|()| true)
             }
-            b'~' => {
-                // Technically requires a '>', but there is a PDF where it isn't
-                // appended and decodes fine in other viewers.
-                flush_group(&mut group, &mut decoded)?;
-                decoded.truncate(limit);
-
-                return Some(decoded);
+            _ => None, // Invalid character.
+        };
+        // Craft patch (cut images): use ordinary group validation at the limit. Keep the prefix
+        // when the first group beyond it is invalid.
+        match end {
+            Some(false) if decoded.len() <= limit => {}
+            // Craft patch (cut images): an explicit end makes any missing suffix irrelevant.
+            Some(true) if byte == Some(b'~') => {
+                *cut = false;
+                break;
             }
-            _ => return None, // Invalid character.
+            None if decoded.len() < limit => return None,
+            _ => break,
         }
     }
+    if decoded.len() > limit {
+        *cut = true;
+        decoded.truncate(limit);
+        warn!("ascii85 stream stopped at its decode limit of {limit} bytes");
+    }
+    Some(decoded)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    use super::{decode, decode_controlled};
+
+    /// Craft patch (cut images): output is cut only when the data holds more bytes than the limit.
+    #[test]
+    fn only_a_limit_that_leaves_bytes_out_cuts() {
+        for (data, limit, expected) in [
+            (b"zz~>".as_slice(), 4, true),
+            (b"zz~>", 7, true),
+            (b"zz ~>", 8, false),
+            (b"zz", 8, false),
+            (b"z!!~>", 4, true),
+            (b"z!~>", 4, false),
+            (b"zuu~>", 4, false),
+            (b"z!", 4, false),
+            (b"!!!!~>", 2, true),
+            (b"!!!!", 2, true),
+            (b"!!!!~>", 3, false),
+        ] {
+            let mut cut = false;
+            let decoded = decode_controlled(data, limit, None, &mut cut).unwrap();
+            assert_eq!(cut, expected, "{data:?} at {limit}");
+            assert_eq!(decoded.len(), limit);
+        }
+    }
 
     #[test]
     fn output_stops_at_the_limit() {

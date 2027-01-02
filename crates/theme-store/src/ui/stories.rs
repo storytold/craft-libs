@@ -65,7 +65,8 @@ fn theme_chips_sequencer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let themes = builtins();
     RadioGroup::new("Theme", data.bind("sequencer", Some(themes[0].id.clone())))
         .show(ui, |ui, _| {
-            Row::new().show(ui, |ui, _| {
+            // The chips keep one width in this look, so a size step that makes them wider than the room wraps the row.
+            Row::new().wrap(true).show(ui, |ui, _| {
                 for theme in themes.iter().take(3) {
                     ThemeChip::new(theme, true).look(ThemeChipLook::Sequencer).can_favorite(false).id_salt(theme.id.as_str()).show(ui);
                 }

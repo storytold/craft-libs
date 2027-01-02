@@ -366,6 +366,39 @@ fn automation_edits_the_row_it_selects() {
     assert!(refused.is_some_and(|set| set.is_err()), "an id the list has no row for is refused");
 }
 
+/// A list whose last field is refused leaves the selected row, each row's own settings, the ticks and the empty path as
+/// they were; the same list without that field applies.
+#[trial]
+fn a_refused_list_leaves_every_rows_settings_and_the_path() {
+    let (host, fixture) = dialog(true);
+    let set = |list: &[(String, serde_json::Value)]| {
+        host.borrow_mut().get_mut::<HostedExportAs>().expect("the dialog is open").set_json_fields(fixture.ctx(), list)
+    };
+    let shown = || StackDialog::json_fields(host.borrow().get::<HostedExportAs>().expect("the dialog is open")).expect("the form's fields");
+    let before = (held(&host), shown());
+    assert_eq!(before.1.get("path"), Some(&serde_json::Value::Null), "the dialog opens without a path");
+
+    let mut list: Vec<(String, serde_json::Value)> = [
+        ("row", serde_json::json!("small")),
+        ("format", serde_json::json!("tif")),
+        ("ticked", serde_json::json!(["fill"])),
+        ("path", serde_json::json!("/tmp/poster")),
+        ("noSuchField", serde_json::json!(1)),
+    ]
+    .into_iter()
+    .map(|(field, value)| (field.to_owned(), value))
+    .collect();
+    assert!(set(&list).is_err(), "the unknown field refuses the list");
+    assert_eq!((held(&host), shown()), before, "the refused list changes no row and leaves no path");
+
+    list.pop();
+    assert_eq!(set(&list), Ok(()), "every other field is taken");
+    let after = shown();
+    for (field, value) in &list {
+        assert_eq!(after.get(field), Some(value), "{field}");
+    }
+}
+
 /// Alt-Reset puts the settings the SELECTED ROW opened with back into that row: its own format and its own size, not
 /// the settings the dialog as a whole opened with. The other rows keep their own.
 #[trial]

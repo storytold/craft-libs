@@ -3,7 +3,7 @@
 //! elsewhere (a menu bar, the palette) both reach the focused field through the same command route.
 
 use craft_behavior::EditPolicy;
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, MemoProps, MemoView, Show as _};
 use craft_ui::runtime::commands::{EditCommands, FireSource, fire};
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::runtime::windows::root_close_requested;
@@ -100,6 +100,37 @@ fn a_right_click_opens_the_edit_menu_and_its_cut_cuts_the_selection() {
     assert_eq!(*rig.text.borrow(), "", "and takes it out of the field");
     assert!(!rig.menu_open(), "the pick closes the menu");
     assert!(rig.focus_in_the_field(), "the focus is back in the field");
+}
+
+/// A panel that is a memoized view, with a text field in it.
+#[derive(MemoProps)]
+struct Panel<'a> {
+    text: Bind<'a, String>,
+}
+
+/// A field in a memoized view that settled opens its edit menu too (photocraft#28447): the menu shows from the pass
+/// after the release, in which nothing else runs the view.
+#[trial]
+fn a_right_click_opens_the_edit_menu_of_a_field_in_a_memoized_view() {
+    let mut text = "hello".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let panel = Panel { text: Bind::bound(&mut text) };
+        let _ = MemoView::new("panel", panel, |panel: &mut Panel<'_>, ui: &mut egui::Ui| {
+            TextField::new("Name", panel.text.reborrowed()).show(ui);
+        })
+        .show(ui);
+    });
+    fixture.settle();
+    let at = fixture.by_label("Name").expect("the text field").center();
+    fixture.click_at(at);
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.settle();
+    for down in [true, false] {
+        fixture.frame(vec![pointer::secondary(at, down)]);
+    }
+    fixture.settle();
+    assert!(fixture.by_label("Select All").is_some(), "the edit menu opens");
 }
 
 #[trial]

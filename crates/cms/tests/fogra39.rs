@@ -325,6 +325,7 @@ fn fitted(p: &[Patch]) -> Fitted {
 #[test]
 fn regen_coated_fogra39() {
     if std::env::var_os("CRAFT_CMS_REGEN_PROFILES").is_none() {
+        eprintln!("SKIPPED: set CRAFT_CMS_REGEN_PROFILES to write the profile");
         return;
     }
     let t = std::time::Instant::now();

@@ -733,6 +733,7 @@ impl SilkEncoder {
             }
         } else {
             let mut lo = g0;
+            #[expect(clippy::while_float, reason = "`lo` starts at MIN_O or above and rises by 1 to MAX_O")]
             while lo + 1.0 <= MAX_O {
                 if probe(lo + 1.0) {
                     bracket = Some((Some(lo), lo + 1.0));

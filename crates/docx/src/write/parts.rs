@@ -29,12 +29,30 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     } else {
         doc
     };
+    let txbx_links: HashMap<u32, (u32, u32)> = doc
+        .text_box_chains()
+        .iter()
+        .enumerate()
+        .flat_map(|(n, c)| c.iter().enumerate().map(move |(seq, id)| (*id, (n as u32 + 1, seq as u32))))
+        .collect();
+    let mut embeds = embed::EmbedWriter::new(doc);
+    // The glossary: kept verbatim while its entries are as read and its parts were kept, else
+    // written from the model (before the notes: references its entries hold are collected too).
+    // When the privacy settings ask for changes, its kept parts are written without the names and
+    // dates of its tracked changes and comments (#3692), or from the model if they can't be.
+    let (names, dates) = (doc.settings.remove_personal_info, doc.settings.remove_date_time);
+    let regenerate_glossary =
+        glossary::edited(doc) || (!doc.glossary.is_empty() && !embeds.kept_glossary()) || ((names || dates) && !embeds.scrub_glossary(names, dates));
+    if regenerate_glossary {
+        embeds.drop_glossary = true;
+    }
     let mut wr = Writer {
         eq_number: 0,
         doc,
         media_files: BTreeMap::new(),
         bookmarks: HashMap::new(),
         ids: super::AnnotationIds::new(doc),
+        comment_replies: super::CommentReplyAnchors::new(doc, &txbx_links, regenerate_glossary),
         open_moves: Vec::new(),
         // Fresh drawing ids start past the shapes' own (connectors refer to those).
         docpr: doc.next_shape_id().saturating_sub(1),
@@ -62,13 +80,8 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         used_media: Default::default(),
         boxes: craft_wordmodel::BoxBudget::default(),
         written_boxes: std::collections::HashSet::new(),
-        embeds: embed::EmbedWriter::new(doc),
-        txbx_links: doc
-            .text_box_chains()
-            .iter()
-            .enumerate()
-            .flat_map(|(n, c)| c.iter().enumerate().map(move |(seq, id)| (*id, (n as u32 + 1, seq as u32))))
-            .collect(),
+        embeds,
+        txbx_links,
         box_del: None,
         group_del: None,
     };
@@ -124,16 +137,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         );
     }
 
-    // The glossary: kept verbatim while its entries are as read and its parts were kept, else
-    // written from the model (before the notes: references its entries hold are collected too).
-    // When the privacy settings ask for changes, its kept parts are written without the names and
-    // dates of its tracked changes and comments (#3692), or from the model if they can't be.
-    let (names, dates) = (doc.settings.remove_personal_info, doc.settings.remove_date_time);
-    if glossary::edited(doc)
-        || (!doc.glossary.is_empty() && !wr.embeds.kept_glossary())
-        || ((names || dates) && !wr.embeds.scrub_glossary(names, dates))
-    {
-        wr.embeds.drop_glossary = true;
+    if wr.embeds.drop_glossary {
         wr.glossary(&mut entries, &mut overrides, &mut rels);
     }
 
@@ -148,7 +152,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         push_part(&mut entries, &mut overrides, "word/numbering.xml", numbering_xml(doc), &format!("{CT_WML}numbering+xml"), PartRels::default());
     }
     rels.add(rt::SETTINGS, "settings.xml", false);
-    let (settings, settings_rels) = write_settings(doc, &wr, options)?;
+    let (settings, settings_rels) = write_settings(doc, &mut wr, options)?;
     push_part(&mut entries, &mut overrides, "word/settings.xml", settings, &format!("{CT_WML}settings+xml"), settings_rels);
     rels.add(rt::THEME, "theme/theme1.xml", false);
     push_part(
@@ -284,7 +288,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     Ok(entries)
 }
 
-fn write_settings(doc: &Document, wr: &Writer<'_>, options: WriteOptions) -> Result<(Vec<u8>, PartRels), DocxError> {
+fn write_settings(doc: &Document, wr: &mut Writer<'_>, options: WriteOptions) -> Result<(Vec<u8>, PartRels), DocxError> {
     // The attached template is an external relationship of the settings part (§17.15.1.6).
     let template = doc.settings.attached_template.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let template_relationships = || {
@@ -293,7 +297,7 @@ fn write_settings(doc: &Document, wr: &Writer<'_>, options: WriteOptions) -> Res
         (rels, id)
     };
     let (mut settings_rels, template_rel) = template_relationships();
-    let mail_merge = match mail_merge::write(doc, &mut settings_rels) {
+    let mail_merge = match mail_merge::write(doc, &mut settings_rels, &mut wr.embeds) {
         Ok(merge) => merge,
         Err(DocxError::MailMerge(_)) if options.discard_unusable_mail_merge => {
             // Discard any partial source relationships and retain the template.

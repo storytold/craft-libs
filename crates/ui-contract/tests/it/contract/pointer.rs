@@ -2,7 +2,8 @@
 
 use craft_behavior::{PressPhase, Sense};
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
-use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::runtime::commands::FireSource;
+use craft_ui::testing::pointer::{middle, moved, press, release, secondary};
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::{Panel, Probe, Seen};
 use egui::{Pos2, Rect, Ui, Vec2};
@@ -14,6 +15,293 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
 
 fn releases(seen: &Seen) -> usize {
     seen.press.iter().filter(|phase| matches!(phase, PressPhase::Release { .. })).count()
+}
+
+/// What a grip read of one press: its start, twice whether it is the second press of a double click, whether the grip
+/// alone takes it, and whether a shape that only hovers lies on top there.
+struct GripPressRead {
+    start: craft_behavior::PressStart,
+    double: [bool; 2],
+    own: bool,
+    under_hover: bool,
+}
+
+/// A grip that records the ownership and two double-click readings of each press it receives.
+#[derive(craft_ui::contract::Component)]
+#[component(unregistered)]
+struct DoublePressGrip<'a> {
+    #[common]
+    common: craft_ui::contract::Common,
+    reads: &'a RefCell<Vec<GripPressRead>>,
+}
+
+impl craft_ui::contract::Component for DoublePressGrip<'_> {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: DoublePressGripStyleKey) -> Self::Style {
+        Self::Style::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        cx.part(GRIP_PART, rect).sense(Sense::DRAG).exact_hit().pointer_only("a test grip");
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        use craft_ui::contract::Pointer as _;
+        let press = &cx.part(GRIP_PART).press;
+        if let PressPhase::Down { start, .. } = press.phase {
+            let read = || craft_ui::runtime::pointer::double_pressed_on(&cx.core.ctx, cx.id, press);
+            self.reads.borrow_mut().push(GripPressRead {
+                start,
+                double: [read(), read()],
+                own: cx.press_is_own(press),
+                under_hover: cx.press_under_hover(press),
+            });
+        }
+        cx.response.clone()
+    }
+}
+
+/// A handle that asks twice in a pass whether its press is the second one of a double click, as a measuring run and the
+/// real run do, gets the same answer both times.
+#[trial]
+fn rereading_a_down_in_one_pass_keeps_its_double_press_result() {
+    let mut frames = Frames::new();
+    let reads = RefCell::new(Vec::new());
+    let grip = rect(20.0, 20.0, 80.0, 30.0);
+    let mut show = |ui: &mut Ui| {
+        DoublePressGrip { common: craft_ui::contract::Common::new(), reads: &reads }.show_at(ui, grip);
+    };
+    frames.idle(2, &mut show);
+    for _ in 0..2 {
+        craft_ui::testing::pointer::click(&mut frames, grip.center(), &mut show);
+    }
+    let answers: Vec<_> = reads.borrow().iter().map(|read| read.double).collect();
+    assert_eq!(answers, [[false, false], [true, true]], "both reads report the result of the same press");
+}
+
+/// A press that comes in one frame with the release before it reports its `Down` in the next frame. It keeps the run of
+/// clicks it went down in when the secondary button starts a new run in that next frame: the second press of a double
+/// click stays one, and a press after the secondary one does not follow the press before it.
+#[trial]
+fn a_press_reported_late_keeps_its_click_run_after_a_secondary_press() {
+    let grip = rect(20.0, 20.0, 80.0, 30.0);
+    let at = grip.center();
+    // The pause between the first and the second primary press, and whether each of the three primary presses is the second
+    // one of a double click. The pause before the secondary press always ends the run.
+    for (pause, expected) in [(0.0, [false, true, false]), (0.5, [false, false, false])] {
+        let mut frames = Frames::new();
+        let reads = RefCell::new(Vec::new());
+        let mut show = |ui: &mut Ui| {
+            DoublePressGrip { common: craft_ui::contract::Common::new(), reads: &reads }.show_at(ui, grip);
+        };
+        frames.idle(2, &mut show);
+        frames.frame(vec![moved(at)], &mut show);
+        frames.frame(vec![press(at)], &mut show);
+        frames.advance(pause);
+        frames.frame(vec![release(at), press(at)], &mut show);
+        assert_eq!(reads.borrow().len(), 1, "the first release defers the second Down");
+        frames.advance(0.5);
+        frames.frame(vec![secondary(at, true)], &mut show);
+        assert_eq!(reads.borrow().len(), 2, "the frame of the secondary press reports the second Down");
+        frames.frame(vec![secondary(at, false)], &mut show);
+        frames.frame(vec![release(at)], &mut show);
+        frames.frame(vec![press(at)], &mut show);
+        let reads = reads.borrow();
+        assert_eq!(reads.last().map(|read| read.start.clicks), Some(2), "the last press follows the secondary one in its run");
+        let doubles: Vec<_> = reads.iter().map(|read| read.double).collect();
+        assert_eq!(doubles, expected.map(|double| [double; 2]), "after a pause of {pause} s");
+    }
+}
+
+/// Two handles side by side. Of each press it records the handle, and whether the press is the second of a double click
+/// on that handle alone and on the two as one object.
+#[derive(craft_ui::contract::Component)]
+#[component(unregistered)]
+struct TwoHandles<'a> {
+    #[common]
+    common: craft_ui::contract::Common,
+    reads: &'a RefCell<Vec<(u64, bool, bool)>>,
+}
+
+const HANDLE: craft_behavior::PartKey = craft_behavior::PartKey::new("handle");
+
+impl craft_ui::contract::Component for TwoHandles<'_> {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: TwoHandlesStyleKey) -> Self::Style {
+        Self::Style::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        let (first, second) = rect.split_left_right_at_fraction(0.5);
+        for (at, half) in [(0, first), (1, second)] {
+            cx.part(HANDLE.at(at), half).sense(Sense::DRAG).exact_hit().pointer_only("a test handle");
+        }
+    }
+
+    fn update(&mut self, cx: &mut craft_ui::contract::Cx<'_, Self>) {
+        use craft_ui::contract::Pointer as _;
+        for at in [0, 1] {
+            let (alone, as_one) = (cx.part_double_pressed(HANDLE.at(at)), cx.part_double_pressed_as(HANDLE.at(at), HANDLE.at(0)));
+            if matches!(cx.part(HANDLE.at(at)).press.phase, PressPhase::Down { .. }) {
+                self.reads.borrow_mut().push((at, alone, as_one));
+            }
+        }
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// Presses on two handles that lie within the reach of one double click: a press on the second handle right after one on
+/// the first is no double click on the second, and is one on an object that both handles belong to. The next press on
+/// the second handle is a double click on it. A secondary press between two primary ones ends the run of both.
+#[trial]
+fn a_double_click_on_a_part_has_both_presses_on_that_part() {
+    use craft_ui::testing::pointer::click;
+    let mut frames = Frames::new();
+    let reads = RefCell::new(Vec::new());
+    let area = rect(20.0, 20.0, 80.0, 30.0);
+    let mut show = |ui: &mut Ui| {
+        TwoHandles { common: craft_ui::contract::Common::new(), reads: &reads }.show_at(ui, area);
+    };
+    frames.idle(2, &mut show);
+    let (first, second) = (area.center() - Vec2::X, area.center() + Vec2::X);
+    for at in [first, second, second] {
+        click(&mut frames, at, &mut show);
+    }
+    assert_eq!(reads.take(), [(0, false, false), (1, false, true), (1, true, true)], "first, second and second handle");
+
+    frames.advance(1.0);
+    click(&mut frames, first, &mut show);
+    frames.frame(vec![secondary(first, true)], &mut show);
+    frames.frame(vec![secondary(first, false)], &mut show);
+    click(&mut frames, first, &mut show);
+    // The handle gets the two primary presses, and the secondary one as a press of its own where it takes one.
+    let doubles: Vec<_> = reads.take().into_iter().filter(|(_, alone, _)| *alone).collect();
+    assert_eq!(doubles, [], "a secondary press between them leaves no double click");
+}
+
+/// In a zoomed and shifted body a grip reads its presses in the body's own coordinates. Whether a press is the grip's
+/// alone and whether a control covers the grip there go by the press's place in the window: a click on a disabled
+/// control over the grip and one on the grip beside it are no double click, and an enabled control over the grip takes
+/// the click of a press.
+#[trial]
+fn a_grip_checks_press_ownership_and_hover_in_a_transformed_body() {
+    use craft_behavior::CanvasTransform;
+    use craft_ui::contract::{ContainerProps, Sizing, TooltipSpec};
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::testing::pointer::click;
+    use craft_ui_test_kit::body::Slab;
+
+    let mut frames = Frames::new();
+    let reads = RefCell::new(Vec::new());
+    let seen = RefCell::new(Seen::default());
+    let points = Cell::new(None);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, rect(20.0, 20.0, 450.0, 240.0), |ui| {
+            let transform = CanvasTransform::new(1.5, Vec2::new(90.0, 25.0));
+            let props = ContainerProps::new().sizing(Sizing::Fill).arena(true).transform(transform);
+            Slab::new(props).show(ui, |ui, _| {
+                let grip = Rect::from_min_size(ui.cursor().min + Vec2::new(20.0, 12.0), Vec2::new(80.0, 30.0));
+                DoublePressGrip { common: craft_ui::contract::Common::new(), reads: &reads }.show_at(ui, grip);
+                let (cover, _) = grip.split_left_right_at_fraction(0.5);
+                let (_, button) = grip.split_left_right_at_fraction(0.75);
+                Probe::new(&seen).enabled(false).tooltip(TooltipSpec::new("Collapse").disabled_text("Pick a panel first")).show_at(ui, cover);
+                // Members of one arena share its presses, so the control that takes the click is in an arena of its own.
+                Panel::new().arena(true).id_salt("click cover").show_at(ui, button, |ui, _| {
+                    Probe::new(&seen).show_at(ui, button);
+                });
+                if let Some(to_viewport) = ui.ctx().layer_transform_to_global(ui.layer_id()) {
+                    let edge = to_viewport * cover.right_center();
+                    points.set(Some((edge - Vec2::X, edge + Vec2::X, to_viewport.inverse() * (edge - Vec2::X), to_viewport * button.center())));
+                }
+            });
+        });
+    };
+    frames.idle(2, &mut show);
+    let (covered, beside, local, on_button) = points.get().expect("the body has a viewport transform");
+    click(&mut frames, covered, &mut show);
+    click(&mut frames, beside, &mut show);
+    {
+        let reads = reads.borrow();
+        assert_eq!(reads.len(), 2, "the grip receives both presses");
+        assert!(reads[0].start.origin.distance(local) < 0.5, "the grip reads its press in body coordinates");
+        assert_eq!(reads[1].start.clicks, 2, "the presses are in the same click run");
+        assert_eq!(reads[1].double, [false; 2], "the press under the control does not start a double click");
+        assert!(reads[0].own && reads[0].under_hover, "the press under the disabled control belongs to the grip");
+        assert!(reads[1].own && !reads[1].under_hover, "the uncovered grip owns its press with no hover above it");
+    }
+    reads.borrow_mut().clear();
+    frames.advance(1.0);
+    click(&mut frames, beside, &mut show);
+    click(&mut frames, beside, &mut show);
+    assert_eq!(reads.borrow().last().map(|read| read.double), Some([true; 2]), "the uncovered grip takes a double press");
+
+    reads.borrow_mut().clear();
+    click(&mut frames, on_button, &mut show);
+    let reads = reads.borrow();
+    assert_eq!(reads.len(), 1, "the grip receives the press under the enabled control");
+    assert!(!reads[0].own, "the enabled control shares the press with the grip");
+}
+
+/// A press that comes in one frame with the release before it reports its `Down` in the next frame. It still goes by its
+/// own place in the window there, also when the secondary button goes down in that next frame.
+#[trial]
+fn a_deferred_primary_press_keeps_its_viewport_position_after_a_secondary_press() {
+    use craft_behavior::CanvasTransform;
+    use craft_ui::contract::{ContainerProps, Sizing, TooltipSpec};
+    use craft_ui::testing::layout::in_region;
+    use craft_ui_test_kit::body::Slab;
+
+    let mut frames = Frames::new();
+    let reads = RefCell::new(Vec::new());
+    let seen = RefCell::new(Seen::default());
+    let edge = Cell::new(None);
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, rect(20.0, 20.0, 450.0, 240.0), |ui| {
+            let transform = CanvasTransform::new(1.5, Vec2::new(90.0, 25.0));
+            let props = ContainerProps::new().sizing(Sizing::Fill).arena(true).transform(transform);
+            Slab::new(props).show(ui, |ui, _| {
+                let grip = Rect::from_min_size(ui.cursor().min + Vec2::new(20.0, 12.0), Vec2::new(80.0, 30.0));
+                DoublePressGrip { common: craft_ui::contract::Common::new(), reads: &reads }.show_at(ui, grip);
+                let (cover, _) = grip.split_left_right_at_fraction(0.5);
+                Probe::new(&seen).enabled(false).tooltip(TooltipSpec::new("Collapse").disabled_text("Pick a panel first")).show_at(ui, cover);
+                if let Some(to_viewport) = ui.ctx().layer_transform_to_global(ui.layer_id()) {
+                    edge.set(Some(to_viewport * cover.right_center()));
+                }
+            });
+        });
+    };
+    frames.idle(2, &mut show);
+    let edge = edge.get().expect("the body has a viewport transform");
+    let (covered, beside) = (edge - Vec2::X, edge + Vec2::X);
+    frames.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    frames.frame(vec![moved(beside)], &mut show);
+    frames.frame(vec![press(beside)], &mut show);
+    frames.frame(vec![release(beside), moved(covered), press(covered)], &mut show);
+    assert_eq!(reads.borrow().len(), 1, "the first release defers the second Down");
+    frames.frame(vec![secondary(covered, true)], &mut show);
+
+    let reads = reads.borrow();
+    let [_, second] = reads.as_slice() else { panic!("the grip receives both primary presses") };
+    assert_eq!(second.start.clicks, 2, "the primary presses are in the same click run");
+    assert!(second.under_hover, "the second primary press went down under the disabled control");
+    assert_eq!(second.double, [false; 2], "the disabled control blocks the grip's double press");
 }
 
 /// A tool on a canvas: press, drag, then release in a frame egui discards and repeats.
@@ -172,4 +460,72 @@ fn a_dragged_part_no_longer_declared_still_reads_its_release() {
     let seen = seen.borrow();
     assert!(seen.iter().any(|phase| matches!(phase, PressPhase::Release { .. })), "the release reached the part: {seen:?}");
     assert!(!matches!(seen.last(), Some(PressPhase::Drag { .. })), "the press ended: {seen:?}");
+}
+
+/// What a click did to a part: where the part's activation came from, and whether the part was asked for its menu.
+type ClickResult = (Option<FireSource>, bool);
+
+/// A leaf whose one part takes the clicks of every button, and which records what each click did to the part.
+#[derive(craft_ui::contract::Component)]
+struct ClickedPart<'a> {
+    #[common]
+    common: craft_ui::contract::Common,
+    seen: &'a RefCell<Vec<ClickResult>>,
+}
+
+const CLICKED_PART: craft_behavior::PartKey = craft_behavior::PartKey::new("clicked");
+
+impl craft_ui::contract::Component for ClickedPart<'_> {
+    const ROLE: craft_ui::contract::Role = craft_ui::contract::Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: ClickedPartStyleKey) -> Self::Style {
+        craft_ui_test_kit::contract::PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        cx.part(CLICKED_PART, rect).sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::MIDDLE_CLICK).pointer_only("a test button");
+    }
+
+    fn update(&mut self, cx: &mut craft_ui::contract::Cx<'_, Self>) {
+        let did = (cx.part_activated(CLICKED_PART), cx.part_context_menu(CLICKED_PART).is_some());
+        if did != (None, false) {
+            self.seen.borrow_mut().push(did);
+        }
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// Of a part that takes the clicks of every button, a primary or a middle click is an activation by the pointer, and a
+/// secondary click asks for the part's menu and activates nothing.
+#[trial]
+fn a_secondary_click_on_a_part_asks_for_its_menu_and_activates_nothing() {
+    type Button = fn(Pos2, bool) -> egui::Event;
+    let mut frames = Frames::new();
+    let seen = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        ClickedPart { common: craft_ui::contract::Common::new(), seen: &seen }.id_salt("clicked").show_at(ui, rect(10.0, 10.0, 40.0, 20.0));
+    };
+    let at = Pos2::new(20.0, 20.0);
+    let buttons: [(&str, Button, ClickResult); 3] = [
+        ("primary", |at, down| if down { press(at) } else { release(at) }, (Some(FireSource::Pointer), false)),
+        ("secondary", secondary, (None, true)),
+        ("middle", middle, (Some(FireSource::Pointer), false)),
+    ];
+    frames.frame(vec![], &mut show);
+    for (name, button, expected) in buttons {
+        frames.frame(vec![moved(at)], &mut show);
+        frames.frame(vec![button(at, true)], &mut show);
+        frames.frame(vec![button(at, false)], &mut show);
+        frames.frame(vec![], &mut show);
+        assert_eq!(seen.take(), [expected], "what a click of the {name} button did");
+    }
 }

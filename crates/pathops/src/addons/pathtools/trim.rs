@@ -3,7 +3,7 @@
 //! of its stretches removed ([`without_spans`]).
 
 use craft_geom::{Anchor, AnchorKind, SubPath};
-use kurbo::{ParamCurve, Point};
+use kurbo::{CubicBez, ParamCurve, Point};
 
 /// A parameter this close to a segment's end is its anchor.
 const END: f64 = 1e-6;
@@ -90,6 +90,12 @@ pub fn span_at(sp: &SubPath, stretches: &[Span], seg: usize, t: f64) -> Option<u
     stretches.iter().position(on).or_else(|| (!sp.closed && u >= nf).then(|| stretches.len().checked_sub(1)).flatten())
 }
 
+/// The part of `c` from `t0` to `t1`. All of it is `c` itself, bit for bit: the formula for a part rounds the
+/// handles, and overflows when they are very far away.
+pub(crate) fn part(c: &CubicBez, t0: f64, t1: f64) -> CubicBez {
+    if t0 <= 0.0 && t1 >= 1.0 { *c } else { c.subsegment(t0..t1) }
+}
+
 /// The stretch `(from, to)` of `sp` as an open subpath of its own: the anchors it runs through keep
 /// their kind and handles, and its ends are corners. Empty when the stretch has no length, or starts
 /// past twice the segment count (a closed subpath's stretch can run past its end once).
@@ -100,25 +106,26 @@ pub fn slice(sp: &SubPath, (from, to): Span) -> SubPath {
         return SubPath::new(anchors, false);
     }
     let to = to.min(from + n as f64);
-    let mut i = from.floor() as usize;
-    while (i as f64) < to {
+    for i in from.floor() as usize..to.ceil() as usize {
         let (t0, t1) = ((from - i as f64).max(0.0), (to - i as f64).min(1.0));
         let seg = i % n;
-        i += 1;
         if t1 <= t0 {
             continue;
         }
         let whole = sp.segment(seg);
-        let c = if t0 <= 0.0 && t1 >= 1.0 { whole } else { whole.subsegment(t0..t1) };
-        let (h1, h2) = if sp.segment_is_line(seg) { (c.p0, c.p3) } else { (c.p1, c.p2) };
+        let c = part(&whole, t0, t1);
+        // At its ends, the formula of a curve can overflow on the way to the anchor's point.
+        let p0 = if t0 <= 0.0 { whole.p0 } else { sp.segment_point(seg, t0) };
+        let p3 = if t1 >= 1.0 { whole.p3 } else { sp.segment_point(seg, t1) };
+        let (h1, h2) = if sp.segment_is_line(seg) { (p0, p3) } else { (c.p1, c.p2) };
         match anchors.last_mut() {
             Some(a) => a.h_out = h1,
-            None => anchors.push(Anchor { p: c.p0, h_in: c.p0, h_out: h1, kind: AnchorKind::Corner }),
+            None => anchors.push(Anchor { p: p0, h_in: p0, h_out: h1, kind: AnchorKind::Corner }),
         }
         // An anchor the stretch runs through keeps its kind.
-        let through = t1 >= 1.0 && (i as f64) < to;
+        let through = t1 >= 1.0 && ((i + 1) as f64) < to;
         let kind = if through { sp.anchors.get((seg + 1) % sp.anchors.len()).map_or(AnchorKind::Corner, |a| a.kind) } else { AnchorKind::Corner };
-        anchors.push(Anchor { p: c.p3, h_in: h2, h_out: c.p3, kind });
+        anchors.push(Anchor { p: p3, h_in: h2, h_out: p3, kind });
     }
     SubPath::new(anchors, false)
 }

@@ -25,3 +25,45 @@ fn malformed_keys_panic() {
     let bad = || SaveKey::new("place.");
     assert!(std::panic::catch_unwind(AssertUnwindSafe(bad)).is_err());
 }
+
+/// The first `key` is another closure than the one that panics, and `run` calls `bad` only where the panic is caught.
+#[test]
+fn only_caught_calls_make_malformed_keys() {
+    let key = || SaveKey::new("craft_dialogs.export");
+    assert_eq!(key(), KEY);
+    let key = || SaveKey::new("export");
+    assert!(std::panic::catch_unwind(key).is_err());
+    let bad = || SaveKey::new("place");
+    let run = || bad();
+    assert!(std::panic::catch_unwind(run).is_err());
+    assert!(std::panic::catch_unwind(bad).is_err());
+    if let Some(bad) = callback {
+        bad();
+    }
+    match other {
+        Some(bad) => bad(),
+        None => {}
+    }
+    let bad = || SaveKey::new("place");
+    if let Some(Callbacks { bad: other }) = callbacks {
+        assert!(std::panic::catch_unwind(bad).is_err());
+        other();
+    }
+    let bad = || SaveKey::new("place");
+    let bad = AssertUnwindSafe(bad);
+    assert!(std::panic::catch_unwind(bad).is_err());
+}
+
+impl Rig {
+    fn expects_a_prefix(&self) -> bool {
+        let bad = || SaveKey::new("place");
+        std::panic::catch_unwind(bad).is_err()
+    }
+}
+
+trait Prefixed {
+    fn expects_a_prefix(&self) -> bool {
+        let bad = || SaveKey::new("place");
+        std::panic::catch_unwind(bad).is_err()
+    }
+}

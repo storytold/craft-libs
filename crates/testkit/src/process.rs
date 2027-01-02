@@ -4,12 +4,13 @@
 //! and standard error at the same time, each on its own thread, under [`RunLimits`]. When a stream
 //! passes `max_output_bytes`, when `timeout` passes, or when reading fails, `run` attempts to kill
 //! the child and gives it up to 2 seconds to exit. If reaping fails or that bound passes,
-//! `run` returns [`RunError::Unreaped`] with the original error. It also waits up to 2 seconds for
-//! the pipe readers to finish.
+//! `run` returns [`RunError::Unreaped`] with the original error, and on Unix a background thread
+//! waits for the child, so it does not stay a zombie once it exits. `run` also waits up to 2 seconds
+//! for the pipe readers to finish.
 //! On Unix, readers still blocked after that stop and close their ends of the pipes.
 //!
-//! On Unix the child leads its own process group, and the whole group is signaled, including any
-//! process it started that still holds the output pipes. A successful run waits until both output
+//! On Unix the child leads its own process group. A failed run signals the whole group, including
+//! any process the child started that still holds the output pipes. A successful run waits until both output
 //! pipes close and then for the direct child's exit status, so a descendant that keeps a pipe open
 //! holds the run until the timeout, or without end when `timeout` is `None`. It leaves the other members of the child's group running. On
 //! Windows the child and its descendants run in a Job Object: a failed run attempts to terminate
@@ -27,7 +28,7 @@ use std::process::{ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio}
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 #[cfg(unix)]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -119,13 +120,24 @@ pub(crate) struct Observed {
     /// Whether every pending pipe reader had stopped when a failed run returned, including readers
     /// stopped after the grace period.
     pub(crate) readers_stopped: bool,
-    #[cfg(all(test, windows))]
+    /// Called when both pipes have closed, before the run looks for the child's exit.
+    #[cfg(test)]
     before_wait_for_exit: Option<fn(&mut Child)>,
+    /// Replaces the pause between two looks for the child's exit.
+    #[cfg(test)]
+    exit_pause: Option<fn(Duration)>,
     #[cfg(all(test, unix))]
     wait_readers: Option<WaitReaders>,
     #[cfg(test)]
     reap: Option<fn(&mut Child) -> io::Result<()>>,
+    /// The thread that waits for a child the run could not reap.
+    #[cfg(all(test, unix))]
+    late_reaper: Option<LateReaper>,
 }
+
+/// The thread that waits for an unreaped child. It ends with the child's exit status.
+#[cfg(unix)]
+type LateReaper = std::thread::JoinHandle<io::Result<ExitStatus>>;
 
 /// A replacement for [`wait_readers`] that a test installs to control the reader waits.
 #[cfg(all(test, unix))]
@@ -145,6 +157,10 @@ const READER_STOP: Duration = Duration::from_millis(500);
 /// How often a Unix pipe reader checks whether it was asked to stop.
 #[cfg(unix)]
 const READER_POLL_MS: i64 = 20;
+
+/// How many background threads may wait for unreaped children in one process.
+#[cfg(unix)]
+const MAX_LATE_REAPERS: usize = 64;
 
 /// How many pipe readers may be alive in one process on Windows.
 #[cfg(windows)]
@@ -275,12 +291,76 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = spawn(cmd).map_err(RunError::Start)?;
+    let result = collect(&mut child, limits, stdout_slot, stderr_slot, seen);
+    #[cfg(unix)]
+    if matches!(result, Err(RunError::Unreaped { .. })) {
+        // Without a thread the child stays unreaped, which the error already says.
+        let reaper = reap_later(child);
+        #[cfg(test)]
+        {
+            seen.late_reaper = reaper;
+        }
+        #[cfg(not(test))]
+        drop(reaper);
+    }
+    result
+}
+
+/// Wait for `child` on a background thread until it exits. Nothing else reaps a child that is
+/// dropped before it exits, so it would stay a zombie until this process ends. The thread blocks in
+/// the wait and does not hold up the caller. It ends when the child does. `None` means that
+/// [`MAX_LATE_REAPERS`] threads already wait or that the thread could not be started.
+#[cfg(unix)]
+fn reap_later(mut child: Child) -> Option<LateReaper> {
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+    // A child that could not be killed must not block on a pipe that nobody reads.
+    drop(take_pipes(&mut child));
+    let slot = ReaperSlot::reserve(&LIVE, MAX_LATE_REAPERS)?;
+    let wait = move || {
+        let status = child.wait();
+        drop(slot);
+        status
+    };
+    std::thread::Builder::new().name("craft-testkit-process-reaper".to_owned()).spawn(wait).ok()
+}
+
+/// One live background reaper, counted until it is dropped.
+#[cfg(unix)]
+struct ReaperSlot(&'static AtomicUsize);
+
+#[cfg(unix)]
+impl ReaperSlot {
+    /// Count one more reaper in `live`, unless `max` are alive.
+    fn reserve(live: &'static AtomicUsize, max: usize) -> Option<Self> {
+        Self::reserve_with(live, max, || {})
+    }
+
+    /// Like `reserve`, calling `looked` after each look at the count and before the count is raised.
+    /// A refused reservation never raises it, so it cannot take the place of a reaper that fits.
+    fn reserve_with(live: &'static AtomicUsize, max: usize, mut looked: impl FnMut()) -> Option<Self> {
+        let raise = |count: usize| {
+            looked();
+            (count < max).then(|| count + 1)
+        };
+        live.try_update(Ordering::AcqRel, Ordering::Acquire, raise).ok().map(|_| Self(live))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReaperSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Read the output of a child that has just started and wait for its exit, under `limits`.
+fn collect(child: &mut Child, limits: RunLimits, stdout_slot: Slot, stderr_slot: Slot, seen: &mut Observed) -> Result<Output, RunError> {
     seen.pid = Some(child.id());
     // The timeout counts from the start of the child, not from the start of `spawn`'s retries.
     let deadline = match limits.timeout.map(|timeout| Instant::now().checked_add(timeout).ok_or(timeout)) {
         Some(Err(timeout)) => {
             let original = RunError::InvalidTimeout(timeout);
-            return Err(match kill_and_reap(&mut child, seen) {
+            return Err(match kill_and_reap(child, seen) {
                 Ok(()) => original,
                 Err(source) => RunError::Unreaped { original: Box::new(original), source },
             });
@@ -290,16 +370,16 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
     };
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
-    let (stdout_pipe, stderr_pipe) = take_pipes(&mut child);
+    let (stdout_pipe, stderr_pipe) = take_pipes(child);
     #[cfg(unix)]
     let readers = Readers { rx: &rx, stop: &stop };
     #[cfg(not(unix))]
     let readers = Readers { rx: &rx };
     if let Err(source) = spawn_reader(stdout_slot, stdout_pipe, Stream::Stdout, limits.max_output_bytes, tx.clone(), &stop) {
-        return abort(&mut child, &readers, 0, seen, RunError::ReaderThread(source));
+        return abort(child, &readers, 0, seen, RunError::ReaderThread(source));
     }
     if let Err(source) = spawn_reader(stderr_slot, stderr_pipe, Stream::Stderr, limits.max_output_bytes, tx, &stop) {
-        return abort(&mut child, &readers, 1, seen, RunError::ReaderThread(source));
+        return abort(child, &readers, 1, seen, RunError::ReaderThread(source));
     }
     let timeout = || RunError::Timeout(limits.timeout.unwrap_or_default());
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
@@ -313,23 +393,23 @@ pub(crate) fn run(mut cmd: Command, limits: RunLimits, seen: &mut Observed) -> R
             Ok((Stream::Stdout, Ok(bytes))) => stdout = bytes,
             Ok((Stream::Stderr, Ok(bytes))) => stderr = bytes,
             Ok((stream, Err(ReadFail::Limit))) => {
-                return abort(&mut child, &readers, pending, seen, RunError::OutputLimit { stream, limit: limits.max_output_bytes });
+                return abort(child, &readers, pending, seen, RunError::OutputLimit { stream, limit: limits.max_output_bytes });
             }
-            Ok((_, Err(ReadFail::Io(source)))) => return abort(&mut child, &readers, pending, seen, RunError::Read(source)),
-            Err(RecvTimeoutError::Timeout) => return abort(&mut child, &readers, pending, seen, timeout()),
+            Ok((_, Err(ReadFail::Io(source)))) => return abort(child, &readers, pending, seen, RunError::Read(source)),
+            Err(RecvTimeoutError::Timeout) => return abort(child, &readers, pending, seen, timeout()),
             Err(RecvTimeoutError::Disconnected) => {
                 let source = io::Error::other("a pipe reader stopped without a result");
-                return abort(&mut child, &readers, 0, seen, RunError::Read(source));
+                return abort(child, &readers, 0, seen, RunError::Read(source));
             }
         }
     }
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     if let Some(before_wait) = seen.before_wait_for_exit {
-        before_wait(&mut child);
+        before_wait(child);
     }
-    let status = match wait_for_exit(&mut child, deadline) {
+    let status = match wait_for_exit(child, deadline, seen) {
         Ok(status) => status,
-        Err(e) => return abort(&mut child, &readers, 0, seen, e.map_or_else(timeout, RunError::Read)),
+        Err(e) => return abort(child, &readers, 0, seen, e.map_or_else(timeout, RunError::Read)),
     };
     Ok(Output { status, stdout, stderr })
 }
@@ -581,8 +661,11 @@ fn child_exit(child: &mut Child) -> io::Result<Option<ExitStatus>> {
 
 /// Wait for a child whose pipes have closed. Past `deadline` the error is `None`; a failed exit
 /// check returns its error. The caller handles cleanup.
-fn wait_for_exit(child: &mut Child, deadline: Option<Instant>) -> Result<ExitStatus, Option<io::Error>> {
-    wait_for_exit_with_clock(child, deadline, Instant::now, child_exit, std::thread::sleep)
+fn wait_for_exit(child: &mut Child, deadline: Option<Instant>, _seen: &Observed) -> Result<ExitStatus, Option<io::Error>> {
+    let pause: fn(Duration) = std::thread::sleep;
+    #[cfg(test)]
+    let pause = _seen.exit_pause.unwrap_or(pause);
+    wait_for_exit_with_clock(child, deadline, Instant::now, child_exit, pause)
 }
 
 /// The deadline is checked before each look at the child. An exit seen after a clock sample that
@@ -645,6 +728,22 @@ mod tests {
         }
         drop(held);
         waiter.join().unwrap().expect("a run waits for the slots instead of being refused");
+    }
+
+    /// For a run whose child leaves a descendant running. The direct child has exited before the run
+    /// first looks for its exit, so the run must see that exit at once. A run that finds no exit
+    /// then is waiting for the descendant, and fails the test instead of pausing.
+    fn only_the_direct_child_is_waited_for() -> Observed {
+        Observed {
+            before_wait_for_exit: Some(|child| {
+                #[cfg(windows)]
+                let child = child.inner_mut();
+                let status = child.wait().unwrap();
+                assert!(status.success(), "the direct child failed before run waited for it: {status:?}");
+            }),
+            exit_pause: Some(|_| panic!("the direct child has exited, but run still waits")),
+            ..Observed::default()
+        }
     }
 
     /// Run `script` with the platform's Unix shell.
@@ -815,6 +914,95 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_was_not_reaped_in_time_is_reaped_in_the_background() {
+        use rustix::process::{Pid, Signal, kill_process};
+        use std::os::unix::process::ExitStatusExt;
+        use std::sync::atomic::AtomicI32;
+
+        /// The process id of the stopped child, or 0 when there is none to kill.
+        static STOPPED: AtomicI32 = AtomicI32::new(0);
+
+        /// Kills the stopped child when dropped, so a failed test does not leave it behind.
+        struct KillStopped;
+
+        impl Drop for KillStopped {
+            fn drop(&mut self) {
+                if let Some(pid) = Pid::from_raw(STOPPED.swap(0, Ordering::AcqRel)) {
+                    let _ = kill_process(pid, Signal::KILL);
+                }
+            }
+        }
+
+        let stopped = KillStopped;
+        // The child stays alive until this test kills it, so a run that waits for it never returns.
+        // The deadline only turns that hang into a failure.
+        let (got, reaper) = crate::deadline::with_deadline(Duration::from_secs(120), "a run whose child was not reaped", || {
+            let mut seen = Observed {
+                // Leave the child alone and report that it did not exit in time.
+                reap: Some(|child| {
+                    STOPPED.store(Pid::from_child(child).as_raw_nonzero().get(), Ordering::Release);
+                    Err(io::Error::from(io::ErrorKind::TimedOut))
+                }),
+                ..Observed::default()
+            };
+            let limits = RunLimits { max_output_bytes: 1, ..LIMITS };
+            // The shell stops itself, so only the kill ends it. It closes standard error first, so
+            // the run does not wait for that pipe.
+            let got = run(sh("exec 2>&-; printf 12345; kill -STOP $$"), limits, &mut seen);
+            (got, seen.late_reaper)
+        });
+        assert!(matches!(got, Err(RunError::Unreaped { .. })), "{got:?}");
+        let reaper = reaper.expect("a thread must wait for the unreaped child");
+        assert!(!reaper.is_finished(), "the thread must still wait while the child is alive");
+        drop(stopped);
+        let status = reaper.join().unwrap().expect("the child must be reaped");
+        assert_eq!(status.signal(), Some(rustix::process::Signal::KILL.as_raw()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn background_reapers_stop_at_the_limit_until_one_ends() {
+        static LIVE: AtomicUsize = AtomicUsize::new(0);
+        let first = ReaperSlot::reserve(&LIVE, 2).expect("the first reaper fits");
+        let _second = ReaperSlot::reserve(&LIVE, 2).expect("the second reaper fits");
+        assert!(ReaperSlot::reserve(&LIVE, 2).is_none(), "a reaper past the limit must be refused");
+        drop(first);
+        assert!(ReaperSlot::reserve(&LIVE, 2).is_some(), "the slot of an ended reaper must be reusable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_background_reaper_does_not_take_the_place_of_one_that_fits() {
+        static LIVE: AtomicUsize = AtomicUsize::new(0);
+        let mut first = ReaperSlot::reserve(&LIVE, 2);
+        let _second = ReaperSlot::reserve(&LIVE, 2).expect("the second reaper fits");
+        let mut next = None;
+        // While one caller is being refused, a reaper ends and another caller asks for its place.
+        let refused = ReaperSlot::reserve_with(&LIVE, 2, || {
+            drop(first.take());
+            next = ReaperSlot::reserve(&LIVE, 2);
+        });
+        assert!(refused.is_none(), "the caller that saw the limit must be refused");
+        assert!(next.is_some(), "the refused caller must not count against the limit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_background_reapers_cannot_both_take_the_last_place() {
+        static LIVE: AtomicUsize = AtomicUsize::new(0);
+        let mut other = None;
+        // Both callers see the last place free, and the other one takes it first.
+        let late = ReaperSlot::reserve_with(&LIVE, 1, || {
+            if other.is_none() {
+                other = ReaperSlot::reserve(&LIVE, 1);
+            }
+        });
+        assert!(other.is_some(), "the caller that came first must get the place");
+        assert!(late.is_none(), "the place must not be given twice");
+    }
+
     #[test]
     fn a_child_that_exits_during_the_reap_grace_is_reaped_after_the_deadline() {
         use std::cell::Cell;
@@ -967,8 +1155,8 @@ mod tests {
              while [ ! -f ready ]; do :; done; \
              read ready < ready; [ \"$ready\" = ready ] || exit 2; printf 'ready\\n'",
         );
-        let mut seen = Observed::default();
-        // The bound only ends a run that waits on the descendant, which holds `held` open until
+        let mut seen = only_the_direct_child_is_waited_for();
+        // The bound only ends a run whose pipes stay open. The descendant holds `held` open until
         // this test drops it; such a run is a failure, not a hang.
         let limits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(60)) };
         let got = run(command, limits, &mut seen);
@@ -994,7 +1182,7 @@ mod tests {
         let mut command = Command::new(&powershell);
         command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
         command.env("CRAFT_TEST_PROCESS_POWERSHELL", &powershell);
-        let got = run(command, LIMITS, &mut Observed::default());
+        let got = run(command, LIMITS, &mut only_the_direct_child_is_waited_for());
         let out = got.unwrap();
         assert!(out.status.success(), "{out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started");
@@ -1043,15 +1231,10 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
         command.env("CRAFT_TEST_PROCESS_PORT", port.to_string());
         command.env("CRAFT_TEST_PROCESS_POWERSHELL", &powershell);
         let running = std::thread::spawn(move || {
-            let mut seen = Observed {
-                before_wait_for_exit: Some(|child| {
-                    // The descendant stays blocked on the socket while the direct child exits.
-                    let status = child.inner_mut().wait().unwrap();
-                    assert!(status.success(), "the direct child failed before run waited for it: {status:?}");
-                }),
-                ..Observed::default()
-            };
-            // A run that waits on the descendant ends at this timeout with an error instead of hanging.
+            // The descendant stays blocked on the socket while the direct child exits, so a run that
+            // waits on the whole job fails at its first look. The timeout only ends a run whose
+            // descendant never connects.
+            let mut seen = only_the_direct_child_is_waited_for();
             run(command, RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(120)) }, &mut seen)
         });
         // The run's own timeout ends the run thread when the descendant never connects, so this loop stops either
@@ -1094,6 +1277,7 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
 
     #[cfg(windows)]
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test keeps the copy to hear from the descendant")]
     fn windows_descendants_release_the_output_pipes_after_abort() {
         use std::io::Write;
         use std::net::TcpListener;

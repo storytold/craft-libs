@@ -126,7 +126,7 @@ pub enum BrushSectionEvent<K> {
         /// The new state.
         on: bool,
     },
-    /// The "Brushes" link row was clicked: open the Brushes panel.
+    /// The "Brushes" link row was clicked: show the Brushes panel, or hide it if it shows.
     OpenLink,
 }
 
@@ -284,7 +284,10 @@ impl<K: Clone + Eq> ItemSource<Slot<K>> for Rows<'_, K> {
 ///   have no AccessKit node. The link row has the brush icon.
 /// - **Pointer.** A click on a pane row reports `Select` and, if its box is clear, `Enable { on: true }`; the box
 ///   toggles only the flag; the lock toggles only the lock; a click on a switch row toggles it (`Switch`). A press on the row (not its lock)
-///   shows the box pressed.
+///   shows the box pressed. A secondary click on a pane row's label does what a click on it does (`Select`, and
+///   `Enable { on: true }` if its box is clear); on a box, a lock, a switch row or an unavailable row, and from the
+///   context-menu key, it reports nothing. A secondary press and release on different rows or columns is no click: it
+///   turns no section on.
 /// - **Keys.** One Tab stop. The list's own keys (Up, Down, Home, End, Page Up and Page Down) move the lead; onto a
 ///   pane row it also reports `Select`. Space toggles the lead's box or switch, Shift+Space its lock; Enter selects a
 ///   pane row and turns it on.
@@ -293,6 +296,8 @@ impl<K: Clone + Eq> ItemSource<Slot<K>> for Rows<'_, K> {
 ///   stored states and disabled; the lead skips it, a click does nothing and it reports no events.
 /// - **AccessKit.** A table named by the label; a pane row's box is a check box "Enable {name}", its lock a button
 ///   named "Lock: {name}"; a switch row has one check box.
+/// - **Tooltips.** A lock's says what a click does and names its section; the link row's says that it shows or hides
+///   the Brushes panel.
 /// - **RTL.** Mirrors: the box at the reading start, the lock at the reading end.
 #[must_use = "show the list with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
@@ -350,7 +355,10 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
             let out = table.show_items(ui, &rows, &mut |key, icx| match key {
                 Slot::Gap(_) => ListRow::spacer(),
                 Slot::Rule => ListRow::separator(),
-                Slot::Link => ListRow::new(words.brushes.clone()).cells(icx.cells()).icon(IconSpec::svg(IconId::new("brush"))),
+                Slot::Link => ListRow::new(words.brushes.clone())
+                    .cells(icx.cells())
+                    .icon(IconSpec::svg(IconId::new("brush")))
+                    .tooltip(words.brushes_tip.clone()),
                 Slot::Section(key) => {
                     let Some(section) = rows.section(key) else { return ListRow::spacer() };
                     let mut row = ListRow::new(Label::from(section.name.clone()))
@@ -368,7 +376,8 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
                         },
                     }
                     if let Some(locked) = section.locked {
-                        let tip = if locked { words.unlock_tip.clone() } else { words.lock_tip.clone() };
+                        let tip = if locked { &words.unlock_tip } else { &words.lock_tip };
+                        let tip = tip.fill(&[("name", &section.name)]);
                         row = row.toggle(ToggleCell::lock(LOCK, locked).name(lock_name.clone()).tooltip(tip).always_visible());
                     }
                     row.cells(icx.cells())
@@ -453,6 +462,16 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
                         }
                     }
                 },
+                // A secondary click on a pane row's label acts as a click on it: the press selected the row, which opens
+                // its page, and the release turns a section that is off on. On its box or lock, on a switch row, from the
+                // context-menu key and after a drift onto another row or column it does nothing.
+                CollectionEvent::ContextMenu(request)
+                    if request.click && request.column.as_ref().is_none_or(|column| *column != CHECK && *column != LOCK) =>
+                {
+                    if let Some(section) = rows.available(&request.key).filter(|section| section.kind == BrushSectionKind::Pane && section.is_off()) {
+                        events.push(BrushSectionEvent::Enable { key: section.key.clone(), on: true });
+                    }
+                }
                 _ => {}
             }
         }

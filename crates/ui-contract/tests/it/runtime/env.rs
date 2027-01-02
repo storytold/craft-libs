@@ -82,6 +82,22 @@ fn scopes_merge_by_the_table_and_follow_the_ui_tree() {
 }
 
 /// The pointer reach is the theme's hit target, read the same from a scope and from the context outside any `Ui`.
+/// A scope with a salt has other ids under another parent; one with a scope id has that id under every parent, with or
+/// without a salt beside it.
+#[trial]
+fn a_scope_id_holds_under_every_parent_and_wins_over_the_salt() {
+    let (salt, own) = (egui::Id::unique("salt"), egui::Id::unique("own"));
+    let shown = |ui: &mut egui::Ui, id_salt: Option<egui::Id>, scope_id: Option<egui::Id>| {
+        with_env(ui, |o| (o.id_salt, o.scope_id) = (id_salt, scope_id), |ui| ui.scope_id())
+    };
+    Frames::new().frame(vec![], |ui| {
+        let outer = shown(ui, Some(salt), None);
+        scoped(ui, |child| assert_ne!(shown(child, Some(salt), None), outer, "a salted id derives from the parent's"));
+        assert_eq!(shown(ui, None, Some(own)), own);
+        scoped(ui, |child| assert_eq!(shown(child, Some(salt), Some(own)), own, "the scope id wins over the salt"));
+    });
+}
+
 #[trial]
 fn the_hit_reach_is_one_read_in_a_scope_and_from_the_context() {
     let mut frames = Frames::new();
@@ -90,6 +106,47 @@ fn the_hit_reach_is_one_read_in_a_scope_and_from_the_context() {
         assert!(reach > 0.0);
         assert_eq!(Env::root_hit_reach(ui.ctx()), reach);
     });
+}
+
+#[trial]
+fn resize_invalidates_window_bounds_but_keeps_independent_focus_and_frame_readers() {
+    use craft_host::target::{Os, WindowChrome};
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::layer_room;
+    use craft_ui::runtime::windows::WindowHost;
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs};
+    use craft_window::policy::Frame;
+    use egui::{Event, Rect, pos2, vec2};
+
+    let mut fixture = Fixture::new(|ui| {
+        let host = WindowHost::of(ui.ctx());
+        let focused = host.focused(host.current());
+        let native = host.frame() == Frame::Native;
+        let width = layer_room(ui.ctx()).width();
+        in_region(ui, Rect::from_min_size(pos2(20.0, 20.0), vec2(160.0, 100.0)), |ui| {
+            let window = MemoView::new("window", (), |_, ui| {
+                let _ = ui.allocate_space(vec2(50.0, 24.0));
+                let host = WindowHost::of(ui.ctx());
+                (host.focused(host.current()), host.frame() == Frame::Native)
+            })
+            .show(ui);
+            let room = MemoView::new("room", (), |_, ui| {
+                let _ = ui.allocate_space(vec2(50.0, 24.0));
+                layer_room(ui.ctx()).width()
+            })
+            .show(ui);
+            assert_eq!(window, Some((focused, native)), "a focus or frame change reaches its reader");
+            assert_eq!(room, Some(width), "a popup always sees its current placement bounds");
+        });
+    });
+    fixture.os(Os::Windows).chrome(WindowChrome::Native).window(vec2(640.0, 400.0)).settle();
+    fixture.window(vec2(520.0, 400.0)).frame(vec![]);
+    let runs: Vec<_> = last_frame_memo_runs(fixture.ctx()).into_iter().map(|(_, _, run)| run).collect();
+    assert_eq!(runs, [MemoRun::Replayed, MemoRun::Ran], "only the reader of the available width runs");
+
+    fixture.frame(vec![Event::WindowFocused(false)]).frame(vec![Event::WindowFocused(true)]);
+    fixture.chrome(WindowChrome::Integrated).frame(vec![]);
 }
 
 #[trial]
@@ -445,6 +502,39 @@ fn geometry_tracking_preserves_the_pre_run_props_key() {
             );
             assert_eq!(shown, Some(32.0 + f32::from(props)));
         });
+    }
+}
+
+/// A view that stops reading a scoped value takes the read out of the record of the view around it in the same run, so
+/// the outer view's next replay adds what its real run would.
+#[trial]
+fn a_nested_view_that_stops_reading_geometry_leaves_the_outer_record() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::contract::overlay::PopupRegion;
+    use craft_ui::testing::{MemoRun, audit_replays, last_frame_memo_runs};
+    use egui::{Ui, Vec2};
+
+    fn inner(reads: &mut bool, ui: &mut Ui) {
+        let _ = ui.allocate_space(Vec2::new(12.0, 10.0));
+        if *reads {
+            let _ = Env::of(ui).get::<PopupRegion>();
+        }
+    }
+
+    fn outer(reads: &mut (bool, ()), ui: &mut Ui) {
+        let _ = MemoView::new("inner", reads.0, inner).show(ui);
+    }
+
+    let mut frames = Frames::new();
+    audit_replays(&frames.ctx, true);
+    for reads in [true, false, true] {
+        for _ in 0..3 {
+            frames.frame(vec![], |ui| {
+                let _ = MemoView::new("outer", (reads, ()), outer).show(ui);
+            });
+        }
+        let runs = last_frame_memo_runs(&frames.ctx);
+        assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "the views settled, so the audit compared them: {runs:?}");
     }
 }
 

@@ -64,7 +64,7 @@ impl<'a> ShortcutsPage<'a> {
         let say = Say::of(ui);
         let mut env = Env { keymap, sets: None, options, tabs: None, text: &say, holds: None, key: automation_key, under_sets: None };
         state.report_edits();
-        state.begin(&mut env);
+        state.begin_shown(&mut env);
         let env = &mut env;
         let shown = Stack::new().fill().show(ui, |ui, cx| {
             // `appeared` holds through every pass of the frame the page comes back in; ending a recording is the same

@@ -32,6 +32,15 @@ pub trait SettingsFiles: Send + Sync {
     /// Renames a damaged file aside and returns the new path
     /// ([`move_aside`](crate::recovery::move_aside)'s naming).
     fn move_aside(&self, path: &Path) -> io::Result<PathBuf>;
+    /// Replaces the damaged file at `path` by `text` and returns the path of a copy of the damaged file, named as
+    /// [`move_aside`](Self::move_aside) names it. The files of this crate keep the damaged file at `path` until the
+    /// new one takes its place, also when the write fails, so the next start still finds it and reads the backup. The
+    /// default moves the file aside and then writes, so a write that fails leaves no file at `path`.
+    fn replace_damaged(&self, path: &Path, text: &str) -> io::Result<PathBuf> {
+        let moved = self.move_aside(path)?;
+        self.write(path, text)?;
+        Ok(moved)
+    }
     /// Writes the backup beside `path` ([`write_backup`](crate::recovery::write_backup)'s rules).
     fn write_backup(&self, path: &Path, text: &str) -> io::Result<()>;
     /// Makes sure the folder exists before the store checks it. Files that have no folders
@@ -81,17 +90,7 @@ impl SettingsFiles for DiskFiles {
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
-        use std::io::Write as _;
-        let options = craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private);
-        let written = options.atomic_write_with(path, |file| {
-            restrict_permissions(file)?;
-            file.write_all(text.as_bytes())
-        });
-        // The new settings are in place, so the store's baseline follows them.
-        match written {
-            Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
-            written => written,
-        }
+        write_private(path, text.as_bytes())
     }
 
     fn create_dir(&self, dir: &Path) -> io::Result<()> {
@@ -100,6 +99,20 @@ impl SettingsFiles for DiskFiles {
 
     fn move_aside(&self, path: &Path) -> io::Result<PathBuf> {
         crate::recovery::move_aside(path)
+    }
+
+    fn replace_damaged(&self, path: &Path, text: &str) -> io::Result<PathBuf> {
+        let damaged = self.read_bytes(path)?.ok_or(io::ErrorKind::NotFound)?;
+        let copy = crate::recovery::aside_path(path)?;
+        write_private(&copy, &damaged)?;
+        if let Err(e) = self.write(path, text) {
+            // The damaged file is still in place, and each try makes a copy.
+            if let Err(left) = std::fs::remove_file(&copy) {
+                log::warn!("settings: a copy of the damaged file stays after a failed save: {left}");
+            }
+            return Err(e);
+        }
+        Ok(copy)
     }
 
     fn write_backup(&self, path: &Path, text: &str) -> io::Result<()> {
@@ -116,7 +129,7 @@ impl SettingsFiles for DiskFiles {
     fn lock(&self, path: &Path) -> Option<Box<dyn Any + Send>> {
         let name = path.file_name().map_or_else(|| "config.toml".into(), |n| n.to_string_lossy().into_owned());
         let lock = path.with_file_name(format!(".{name}.lock"));
-        let file = match open_disk_file(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &lock) {
+        let file = match craft_atomic::open_lock_file(&lock) {
             Ok(file) => file,
             Err(e) => {
                 log::warn!("settings: cannot open {}, saving without it: {e}", lock.display());
@@ -134,6 +147,22 @@ impl SettingsFiles for DiskFiles {
                 }
             }
         }
+    }
+}
+
+/// Writes `bytes` to `path` atomically; a new file is owner-only.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    let options = craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private);
+    let written = options.atomic_write_with(path, |file| {
+        restrict_permissions(file)?;
+        file.write_all(bytes)
+    });
+    // The new settings are in place, so the store's baseline follows them.
+    match written {
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => Ok(()),
+        written => written,
     }
 }
 

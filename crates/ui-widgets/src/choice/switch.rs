@@ -6,8 +6,8 @@ use crate::contract::{
     Animate as _, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Role, Styled as _, spec,
 };
 
-use crate::display::lamp::{lamp_face_unlit, lamp_mark};
-use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle};
+use crate::display::lamp::{LampInks, lamp_face_unlit, lamp_mark};
+use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle, grown, held};
 use craft_behavior::{Flow, Metrics, Sense};
 use craft_theme::{Stateful, States};
 use egui::{CornerRadius, Rect, Stroke, Vec2};
@@ -21,30 +21,41 @@ const LENGTH_IN_HEIGHTS: f32 = 2.0;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwitchStyle {
+    /// The least size, and the padding around the track.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The track.
-    track: SurfaceLook,
+    pub focus: FocusLook,
+    /// The track. Full corners are round, whatever the height.
+    pub track: SurfaceLook,
     /// The thumb: a round knob surface, with its outline and shadow.
-    thumb: Stateful<SurfaceStyle>,
-    width: f32,
-    height: f32,
+    pub thumb: Stateful<SurfaceStyle>,
+    /// The track's length, at least its height: twice the control's icon side.
+    pub width: f32,
+    /// The track's height: the control's icon side.
+    pub height: f32,
     /// Between the track's edge and the thumb.
-    inset: f32,
-    /// The side of the square the lamp look measures, its hit area.
-    lamp_square: f32,
-    /// The side of the lamp face inside that square.
-    lamp_face: f32,
-    /// The side of the square the field lamp measures and fills.
-    field_lamp: f32,
-    /// The colour the lamp look lights in.
-    lamp_tone: Stateful<StyleColor>,
+    pub inset: f32,
+    /// The side of the square the lamp look measures, its hit area: `size.control.sm`.
+    pub lamp_square: f32,
+    /// The side of the lamp face inside that square: `size.icon.sm`. The square grows with a larger one.
+    pub lamp_face: f32,
+    /// The side of the square the field lamp measures and fills, at most as high as its rect: a control's height.
+    pub field_lamp: f32,
+    /// The colour the lamp look lights in: `accent.indicator`.
+    pub lamp_tone: Stateful<StyleColor>,
     /// The lamp's face while off: the accent's soft tint, so an unlit lamp still reads as the accent's lamp.
-    lamp_unlit: StyleColor,
-    /// The dash inside an enabled lamp when off.
-    lamp_mark: StyleColor,
+    pub lamp_unlit: StyleColor,
+    /// The dash inside an enabled lamp when off, made to stand out on `lamp_unlit`: change the two together.
+    pub lamp_mark: StyleColor,
+}
+
+impl SwitchStyle {
+    /// The size of the track, never shorter than it is high.
+    fn track_size(&self) -> Vec2 {
+        Vec2::new(self.width.max(self.height), self.height)
+    }
 }
 
 /// How a switch is drawn.
@@ -103,11 +114,9 @@ impl Component for Switch<'_> {
     fn style(cx: &StyleCx<'_>, _: SwitchStyleKey) -> SwitchStyle {
         let control = cx.control();
         let colors = &cx.tokens.color;
-        let radius = CornerRadius::same((control.icon / 2.0).round() as u8);
+        let radius = super::round();
         let knob = SurfaceStyle { radius: CornerRadius::same(u8::MAX), ..cx.surface(SurfaceKind::Knob) };
-        let states = |knob: SurfaceStyle| {
-            States::new(knob, knob, knob, knob.disabled(cx.color(colors.state.disabled_fill).egui(), cx.color(colors.line.divider).egui()))
-        };
+        let states = |knob: SurfaceStyle| States::new(knob, knob, knob, cx.disabled_surface(&knob, colors.line.divider));
         // Under the bare well the knob is the panel's colour: ringed in the muted ink on the dark track while off, flat
         // on the lit track while on.
         let (track, thumb) = if cx.env::<super::ChoiceLook>() == super::ChoiceLook::Well {
@@ -137,9 +146,9 @@ impl Component for Switch<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         match self.look {
-            SwitchLook::Lamp => Vec2::splat(cx.style.lamp_square),
+            SwitchLook::Lamp => Vec2::splat(cx.style.lamp_square.max(grown(cx.style.lamp_face, cx.tokens.size.icon.sm))),
             SwitchLook::FieldLamp => Vec2::splat(cx.style.field_lamp),
-            SwitchLook::Track => Vec2::new(cx.style.width, cx.style.height),
+            SwitchLook::Track => cx.style.track_size(),
         }
     }
 
@@ -162,25 +171,33 @@ impl Component for Switch<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
         let on = cx.value().copied().unwrap_or(false);
+        if cx.enabled_changed() {
+            cx.jump("on", if cx.mixed { MIXED_AT } else { f32::from(u8::from(on)) });
+        }
         let at = if cx.mixed { MIXED_AT } else { cx.anim_bool("on", on, spec::CHECK) };
         if self.look.is_lamp() {
             // The face sits in the middle of the square the switch measures, which stays its hit area. A field lamp
             // fills its square at the start of the field column, however wide a filling cell makes its rect.
+            let area = cx.content_rect;
             let face = if self.look == SwitchLook::FieldLamp {
-                let side = style.field_lamp.min(cx.rect.height());
-                let start = Flow::new(cx.rect, cx.flow.is_rtl()).span(0.0, side);
+                let side = style.field_lamp.min(area.height());
+                let start = Flow::new(area, cx.flow.is_rtl()).span(0.0, side);
                 Rect::from_center_size(start.center(), Vec2::splat(side))
             } else {
-                Rect::from_center_size(cx.rect.center(), Vec2::splat(style.lamp_face))
+                // A host's cell of a fixed size, as a timeline's track header has, does not grow with the lamp.
+                let own = ui.with_style(cx.resolved.variant, |scx| scx.tokens.size.icon.sm);
+                Rect::from_center_size(area.center(), Vec2::splat(held(style.lamp_face, own, area.size().min_elem())))
             };
             let mark = (cx.resolved.enabled && !cx.mixed).then_some(style.lamp_mark);
-            lamp_face_unlit(&ui.draw(), face, at, cx.resolve(&style.lamp_tone), style.lamp_unlit, cx.state().t, mark);
+            let draw = ui.draw();
+            let inks = LampInks { mark, disabled: draw.disabled_ink() };
+            lamp_face_unlit(&draw, face, at, cx.resolve(&style.lamp_tone), style.lamp_unlit, cx.state(), inks);
             return;
         }
-        let track = Rect::from_center_size(cx.rect.center(), Vec2::new(style.width, style.height));
+        let track = Rect::from_center_size(cx.content_rect.center(), style.track_size());
         let draw = ui.draw();
-        draw.surface_look(track, &style.track, cx.state());
-        let slot = Flow::new(track, cx.flow.is_rtl()).span(at * (style.width - style.height), style.height);
+        draw.surface_look(track, &super::rounded(&style.track, style.height), cx.state());
+        let slot = Flow::new(track, cx.flow.is_rtl()).span(at * (track.width() - style.height), style.height);
         let size = style.height - style.inset * 2.0;
         ui.draw().surface_styled(Rect::from_center_size(slot.center(), Vec2::splat(size)), &cx.resolve(&style.thumb));
     }

@@ -67,9 +67,11 @@ impl FontCandidates for Files {
     }
 }
 
-/// A file under this process's temp folder.
+/// A file in a temp folder of its own: trials run side by side, and one must not rewrite a file another is reading.
 fn write(name: &str, bytes: &[u8]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("craft-on-demand-{}", std::process::id()));
+    static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+    let folder = FOLDERS.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("craft-on-demand-{}", std::process::id())).join(folder.to_string());
     std::fs::create_dir_all(&dir).expect("create the temp folder");
     let path = dir.join(name);
     std::fs::write(&path, bytes).expect("write a test font");
@@ -1211,6 +1213,9 @@ fn variable_on_demand_candidates_and_regional_faces_are_checked_at_registration_
     let expanding = super::synthetic_variable_wght_ttf("VarExpand", 'ع', 0, 500);
     assert_eq!(SystemCandidates.covers(&collapsing, 'ع'), None, "outline collapsed at registration weight must not cover");
     assert_eq!(SystemCandidates.covers(&expanding, 'ع'), Some(0), "outline drawable at registration weight must cover");
+    // A face whose weight axis has its minimum above its maximum is registered at its default.
+    let backward = [&collapsing, &expanding].map(|font| SystemCandidates.covers(&super::with_backward_axis(font), 'ع'));
+    assert_eq!(backward, [Some(0), None], "the outline at the default decides");
 
     let collapse_path = write("var-collapse.ttf", &collapsing);
     let expand_path = write("var-expand.ttf", &expanding);

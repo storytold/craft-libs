@@ -95,6 +95,47 @@ impl DisplayOrder<usize> for Count {
 
 impl ItemSource<usize> for Count {}
 
+/// Rows of which some are disabled and some are section headers.
+#[non_exhaustive]
+pub struct Marked {
+    /// How many rows there are.
+    pub len: usize,
+    /// The positions of the disabled rows.
+    pub disabled: Vec<usize>,
+    /// The positions of the section headers.
+    pub headers: Vec<usize>,
+    /// Whether a move stops on a section header.
+    pub stops: bool,
+}
+
+impl DisplayOrder<usize> for Marked {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.len).then_some(*key)
+    }
+
+    fn is_section(&self, at: usize) -> bool {
+        self.headers.contains(&at)
+    }
+
+    fn section_stop(&self, at: usize) -> bool {
+        self.stops && self.headers.contains(&at)
+    }
+
+    fn enabled(&self, at: usize) -> bool {
+        !self.disabled.contains(&at)
+    }
+}
+
+impl ItemSource<usize> for Marked {}
+
 /// What an item reports.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -128,11 +169,12 @@ pub struct Row {
     common: Common,
     seen: Option<&'static Cell<Rect>>,
     scroll_owner: Option<&'static Cell<Option<Id>>>,
+    toggles: Option<fn(&egui::Context, Id, Rect)>,
 }
 
 impl Row {
     pub fn new() -> Self {
-        Row { common: Common::new(), seen: None, scroll_owner: None }
+        Row { common: Common::new(), seen: None, scroll_owner: None, toggles: None }
     }
 
     /// The row records its rect in `seen` each run.
@@ -145,6 +187,11 @@ impl Row {
         self.scroll_owner = Some(owner);
         self
     }
+
+    pub fn record_toggles(mut self, record: fn(&egui::Context, Id, Rect)) -> Self {
+        self.toggles = Some(record);
+        self
+    }
 }
 
 impl Component for Row {
@@ -154,6 +201,12 @@ impl Component for Row {
 
     fn style(_: &StyleCx<'_>, _: RowStyleKey) -> PlainStyle {
         PlainStyle::min(Vec2::new(10.0, 10.0))
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        if let Some(record) = self.toggles {
+            record(cx.ui.ctx(), cx.resolved.id, rect);
+        }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -182,6 +235,7 @@ pub struct List<'a> {
     selection: Option<Bind<'a, Selection<usize>>>,
     scroll: Option<Bind<'a, ScrollPos>>,
     tree: bool,
+    nested_only: bool,
     sized: bool,
     on_empty: Option<&'a Cell<Rect>>,
     drops: Vec<DropKind<'a, usize>>,
@@ -197,6 +251,7 @@ impl<'a> List<'a> {
             selection: None,
             scroll: None,
             tree: false,
+            nested_only: false,
             sized: false,
             on_empty: None,
             drops: Vec::new(),
@@ -225,6 +280,12 @@ impl<'a> List<'a> {
     /// Takes the drops of `kind` from drags that did not start in the list.
     pub fn takes_drop(mut self, kind: DropKind<'a, usize>) -> Self {
         self.drops.push(kind);
+        self
+    }
+
+    /// A drag of another source selects the unselected row it rests on.
+    pub fn select_under_drag(mut self) -> Self {
+        self.items = self.items.select_under_drag(true);
         self
     }
 
@@ -295,6 +356,24 @@ impl<'a> List<'a> {
     /// Reordering may land inside the groups of a tree.
     pub fn reorder_into_groups(mut self) -> Self {
         self.items = self.items.reorder(craft_ui::contract::ReorderRule::new().into_groups());
+        self
+    }
+
+    /// Reordering into the groups of a tree, where a drag with Alt held copies.
+    pub fn copy_into_groups(mut self) -> Self {
+        self.items = self.items.reorder(craft_ui::contract::ReorderRule::new().into_groups().copy_with(craft_behavior::CopyKeys::Alt));
+        self
+    }
+
+    /// Reordering between the siblings of the grabbed row, where a drag with Alt held copies.
+    pub fn copy_among_siblings(mut self) -> Self {
+        self.items = self.items.reorder(craft_ui::contract::ReorderRule::new().siblings_only().copy_with(craft_behavior::CopyKeys::Alt));
+        self
+    }
+
+    /// No dragged row may lie at the top level.
+    pub fn nested_only(mut self, on: bool) -> Self {
+        self.nested_only = on;
         self
     }
 
@@ -377,6 +456,10 @@ impl Collection for List<'_> {
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
         let layout = if self.sized { SpanLayout::sized(source, width, ROW_H) } else { SpanLayout::new(source, width, ROW_H) };
         if self.tree { layout.tree() } else { layout }
+    }
+
+    fn top_level_takes(&self, _: &ListDrag<usize>) -> bool {
+        !self.nested_only
     }
 
     fn drops(&self) -> &[DropKind<'_, usize>] {

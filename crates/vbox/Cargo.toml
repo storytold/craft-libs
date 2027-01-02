@@ -1,0 +1,15 @@
+[package]
+name = "craft-vbox"
+description = "Parser for cold VirtualBox .vbox machine definitions and disk snapshot trees"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-xml = { workspace = true }
+thiserror = { workspace = true }
