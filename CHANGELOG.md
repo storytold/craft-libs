@@ -5518,6 +5518,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `Profiles::export` returned an error for the same case and now returns `Ok`.
 - So does `write_connection`: the error made an app stop its agent server after the connection file was published.
 
+### craft-midi: polyphonic aftertouch is no longer read as a bank select
+
+- `source_timed::read` leaves out polyphonic aftertouch and says how many messages in a warning, as `read_legacy` does.
+  Each message came in as a Bank Select to bank 0 on the first channel at tick 0, which `write` then put in the file.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
