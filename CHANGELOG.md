@@ -25,7 +25,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `StrokeEditorOutput::event_fields` names the field of each event. An app that reads `field` for every event of a pass
   uses `event_fields` instead.
 - In the Tabs dialog, a cleared position stays cleared when a typed number only passes it. Before, the first digits of a
-  longer number could set it again.
+  longer number could set it again. `TabStopsDialog::normalize` drops every cleared position that a stop holds, also
+  after several calls of `edit_position`.
 - The crop bar, free transform, the pins of Puppet Warp, the Columns dialog and the lists above keep a change that the app
   makes during an edit, also of a value that the edited control does not show. Before, the end of the edit put back the
   values from before the change.

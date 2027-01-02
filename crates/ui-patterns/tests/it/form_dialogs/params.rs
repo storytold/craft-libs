@@ -23,7 +23,7 @@ use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::NumberLook;
 use craft_ui::value_drag::{Slider, SliderScale};
-use egui::{Color32, Key, Modifiers, Rect, Shape, Vec2};
+use egui::{Color32, Event, Key, Modifiers, Rect, Shape, Vec2};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -4233,6 +4233,35 @@ fn escape_in_a_row_keeps_a_linked_value_that_the_app_set_back() {
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     let held = (values.borrow().text("row").map(str::to_owned), values.borrow().text("linked").map(str::to_owned));
     assert_eq!(held, (Some("a".to_owned()), Some("for typed".to_owned())));
+}
+
+/// A change rule that sets `linked` as [`link_from_row`] does while `row` has five letters or fewer.
+fn link_from_short_row(fields: &mut DialogFields) {
+    if fields.text("row").is_some_and(|row| row.len() <= 5) {
+        link_from_row(fields);
+    }
+}
+
+/// The app changes the value that a row's change rule wrote, in a pass whose own edit does not run the rule on it, and
+/// sets it back before the next pass. Escape keeps the value that the app set last.
+#[trial]
+fn escape_in_a_row_keeps_a_linked_value_that_the_app_set_back_after_a_pass_with_an_edit() {
+    let start = DialogFields::from_pairs([("row", FieldValue::Text("a".to_owned())), ("linked", FieldValue::Text("old".to_owned()))]);
+    let values = Rc::new(RefCell::new(start));
+    let (mut fixture, _) = logged_rows(vec![Param::new("row", "Row", ParamKind::text("a")).on_change(link_from_short_row)], &values, false);
+    let held = || (values.borrow().text("row").map(str::to_owned), values.borrow().text("linked").map(str::to_owned));
+    let is = |row: &str, linked: &str| (Some(row.to_owned()), Some(linked.to_owned()));
+    let field = fixture.by_label("Row").expect("the text row");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("typed").settle();
+    assert_eq!(held(), is("typed", "for typed"), "the rule runs");
+    values.borrow_mut().set("linked", FieldValue::Text("from the app".to_owned()));
+    fixture.frame(vec![Event::Text("!".to_owned())]);
+    assert_eq!(held(), is("typed!", "from the app"), "the rule leaves the value of the app");
+    values.borrow_mut().set("linked", FieldValue::Text("for typed".to_owned()));
+    fixture.settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(held(), is("a", "for typed"));
 }
 
 fn newer_linked_value_stays(types_on: bool) {

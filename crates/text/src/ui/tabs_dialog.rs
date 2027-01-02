@@ -199,12 +199,18 @@ impl TabStopsDialog {
     }
 
     /// Position order after in-place edits, merging stops within [`SAME_POSITION`] (the edited
-    /// row wins), the selection kept on its stop. A cleared position that the edited stop ends on is no longer cleared.
+    /// row wins), the selection kept on its stop. A cleared position that a stop ends on is no longer cleared.
     pub fn normalize(&mut self) {
-        let Some(edited) = self.edited.take() else { return };
-        if let Some(landed) = self.stops.get(edited).map(|stop| stop.position) {
-            self.cleared.retain(|gone| (gone - landed).abs() >= SAME_POSITION);
+        if let Some(edited) = self.edited.take() {
+            self.order_and_merge(edited);
         }
+        let stops = &self.stops;
+        self.cleared.retain(|gone| !stops.iter().any(|stop| (stop.position - gone).abs() < SAME_POSITION));
+    }
+
+    /// Puts the stops in position order and merges those within [`SAME_POSITION`]; the row `edited` wins over a row that
+    /// it meets.
+    fn order_and_merge(&mut self, edited: usize) {
         let followed = self.selected.and_then(|at| self.stops.get(at)).copied();
         let mut kept: Vec<(usize, TabStop)> = Vec::with_capacity(self.stops.len());
         for (at, stop) in self.stops.iter().enumerate() {
@@ -377,7 +383,6 @@ impl TabStopsDialog {
                 self.draft = None;
                 self.to_edit = false;
                 self.normalize();
-                self.cleared.retain(|gone| !self.stops.iter().any(|stop| (stop.position - gone).abs() < SAME_POSITION));
             }
             "default_interval" => {
                 if !Self::interval_range().contains(&fields.default_interval) {

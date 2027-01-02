@@ -22,6 +22,7 @@ use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKin
 use craft_ui::primitives::Revision;
 use craft_ui::primitives::textures::{FakeThumbSource, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft_ui::runtime::requests::{PathKind, PathRequest};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::value_drag::SliderScale;
 use egui::{Color32, ColorImage, Key, Modifiers, Vec2};
@@ -271,6 +272,34 @@ fn escape_in_the_filter_list_puts_the_settings_and_the_history_back() {
     assert_eq!(*rig.workspace.borrow().session(), defaults, "Undo takes back the edit of the settings");
     rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
     assert_eq!(*rig.workspace.borrow().session(), defaults, "and there is no step before it");
+}
+
+/// The open Filter list applies the filter from before it again, with its default settings. Escape puts back the settings
+/// from before the list, unless the app changes the settings of the layer before the next pass shows them: then it keeps
+/// those.
+#[trial]
+fn escape_in_the_filter_list_keeps_settings_that_the_app_sets_before_the_next_pass() {
+    for (from_app, left) in [(None, 31.0), (Some(12.0), 12.0)] {
+        let mut rig = rig(FilterGallerySession::new("sponge", &Catalog), true);
+        let defaults = rig.workspace.borrow().session().clone();
+        let layer = defaults.effects[0].id;
+        let set_size = |rig: &Rig, size| rig.workspace.borrow_mut().set_layer_fields(layer, [("size".to_owned(), FieldValue::Number(size))]);
+        assert!(set_size(&rig, 31.0), "the layer takes the size");
+        rig.fixture.settle();
+        open_filter_list(&mut rig);
+        rig.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(filters(rig.workspace.borrow().session()), ["cutout"], "the arrow key applies another filter");
+        rig.fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE)]);
+        assert_eq!(*rig.workspace.borrow().session(), defaults, "the list applies the first filter with its defaults");
+        if let Some(size) = from_app {
+            assert!(set_size(&rig, size), "the layer takes the size of the app");
+        }
+        rig.fixture.settle();
+        rig.fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let workspace = rig.workspace.borrow();
+        let effect = &workspace.session().effects[0];
+        assert_eq!((effect.filter.as_str(), effect.fields.number("size")), ("sponge", Some(left)), "the app sets {from_app:?}");
+    }
 }
 
 /// A filter put back need not be in the catalog, keeps the eye and the identity of the layer, and changes nothing twice.

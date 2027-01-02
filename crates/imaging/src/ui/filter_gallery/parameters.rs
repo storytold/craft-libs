@@ -11,7 +11,7 @@ use craft_ui::runtime::requests::{ColorRequest, PathRequest};
 use craft_ui::style::TypeRole;
 use egui::{Response, Ui};
 
-use super::catalog::FilterIndex;
+use super::catalog::{FilterIndex, GalleryFilter};
 use super::session::{EffectChange, EffectLayer, LayerId};
 use super::words::FilterGalleryWords;
 
@@ -41,7 +41,7 @@ struct HeldEffect {
     fields: DialogFields,
     /// Whether the list has applied a filter.
     applied: bool,
-    /// The settings that the list's last filter gave, once a pass has shown them.
+    /// The settings that the held filter starts with, when the list applied it again last.
     left: Option<DialogFields>,
 }
 
@@ -55,15 +55,16 @@ impl HeldEffect {
         if effect.filter != self.filter {
             return;
         }
-        if !self.applied {
+        if *self.left.as_ref().unwrap_or(&self.fields) != effect.fields {
             self.fields.clone_from(&effect.fields);
-            return;
+            (self.applied, self.left) = (false, None);
         }
-        let left = self.left.get_or_insert_with(|| effect.fields.clone());
-        if *left != effect.fields {
-            self.fields.clone_from(&effect.fields);
-            self.applied = false;
-        }
+    }
+
+    /// Notes that the list applied `filter`, whose settings start at `defaults`.
+    fn apply(&mut self, filter: &str, defaults: Option<DialogFields>) {
+        self.applied = true;
+        self.left = defaults.filter(|_| filter == self.filter);
     }
 }
 
@@ -130,7 +131,7 @@ impl<'a> EffectParameters<'a> {
                 if *key != effect.filter {
                     change = Some(EffectChange::set_filter(at, key.clone()));
                     if let Some(held) = held {
-                        (held.applied, held.left) = (true, None);
+                        held.apply(key, index.filter(key).map(GalleryFilter::defaults));
                     }
                 }
             } else if let Some(key) = picked.landed() {

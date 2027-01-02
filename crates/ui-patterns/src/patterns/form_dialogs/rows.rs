@@ -426,10 +426,14 @@ impl<'a> ParamRows<'a> {
                     _ => None,
                 };
                 pass.begin(&filled, state, cx.keep::<Memo>().clone());
-                // Where a change rule took a value away, the row's default written above is still what the rule left.
+                // Where a change rule took a value away, the row's default written above is still what the rule left. Any
+                // other difference is a change by something else, which a cancel keeps.
                 for (key, kept) in pass.memo.linked.values_mut().flat_map(|linked| &mut linked.keys) {
+                    let now = slot(&filled, key);
                     if kept.left == (None, false) && slot(&before, key) == kept.left {
-                        kept.left = slot(&filled, key);
+                        kept.left = now;
+                    } else {
+                        kept.take_in(now);
                     }
                 }
                 let scope = Env::of(ui);
@@ -562,6 +566,15 @@ struct Linked {
 struct LinkedKey {
     start: Slot,
     left: Slot,
+}
+
+impl LinkedKey {
+    /// Takes in `now`, what the key holds: when something else wrote it since the rule, a cancel leaves it there.
+    fn take_in(&mut self, now: Slot) {
+        if self.left != now {
+            *self = Self { start: now.clone(), left: now };
+        }
+    }
 }
 
 /// What a form holds under one key: a value or none, and the mixed mark.
@@ -1692,10 +1705,7 @@ impl<'p> Pass<'p> {
     fn take_in(&mut self, ui: &Ui, line: &Line<'_>, control: Id) {
         let Some(linked) = self.memo.linked.get_mut(&control) else { return };
         for (key, kept) in &mut linked.keys {
-            let now = slot(&self.work, key);
-            if kept.left != now {
-                *kept = LinkedKey { start: now.clone(), left: now };
-            }
+            kept.take_in(slot(&self.work, key));
         }
         let mut row = RowValues { key: line.key.to_owned(), fields: self.work.clone() };
         apply_edit(ui.ctx(), control, &EditEvents::<FieldValue>::new(), &mut row, RowValues::merged, |_, _| {});
