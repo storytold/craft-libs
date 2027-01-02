@@ -152,17 +152,16 @@ fn edit_intents_in(v: &mut dyn ValueSteps<'_>, input: Input, escape: EscapeEdit)
 }
 
 /// A second press of a double click went down on the component's root (`Some(None)`) or one of its value parts
-/// (`Some(Some(part))`) this pass (10.2).
+/// (`Some(Some(part))`) this pass (10.2), after a first one there (`CxCore::presses_on`).
 fn double_click(core: &CxCore<'_>) -> Option<Option<PartRef>> {
-    if core.press.double_pressed() && !super::label::scrub_press_blocked(core, core.press) {
+    if core.presses_on(None) >= 2 && !super::label::scrub_press_blocked(core, core.press) {
         return Some(None);
     }
-    core.value_parts
-        .iter()
-        .find(|key| {
-            core.results.get(key).is_some_and(|result| result.press.double_pressed() && !super::label::scrub_press_blocked(core, result.press))
-        })
-        .map(|&(key, index)| Some(PartRef { key, index }))
+    core.value_parts.iter().map(|&(key, index)| PartRef { key, index }).find_map(|part| {
+        let double = core.presses_on(Some(part)) >= 2
+            && core.results.get(&(part.key, part.index)).is_some_and(|result| !super::label::scrub_press_blocked(core, result.press));
+        double.then_some(Some(part))
+    })
 }
 
 /// Whether this pass releases the secondary button over the component, its text part included (a widget of its own

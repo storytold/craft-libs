@@ -76,6 +76,17 @@ pub(crate) fn is_directory_record(name: &[u8], host: u8, external_attributes: u3
         || (matches!(host, 0 | 10 | 14) && external_attributes & 0x10 != 0)
 }
 
+/// Whether `file` is empty and has no compressed data, not even the two bytes of an empty DEFLATE stream.
+///
+/// Some writers mark an empty file or folder as deflated and store nothing for it. There is nothing to
+/// unpack, and a decoder would report a stream that is cut off. An empty entry that is encrypted or uses a
+/// method other than stored and DEFLATE is not such an entry.
+pub(crate) fn zip_file_has_no_data<R: std::io::Read + ?Sized>(file: &zip::read::ZipFile<'_, R>) -> bool {
+    !file.encrypted()
+        && matches!(file.compression(), zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated)
+        && (file.size(), file.compressed_size(), file.crc32()) == (0, 0, 0)
+}
+
 /// [`is_directory_record`] for an entry of a parsed archive.
 pub(crate) fn zip_file_is_dir<R: std::io::Read + ?Sized>(file: &zip::read::ZipFile<'_, R>) -> bool {
     let host = match file.system() {

@@ -479,7 +479,7 @@ impl Component for RangeSlider<'_> {
                             cx.propose(next);
                         }
                         cx.commit();
-                    } else if click && start.clicks < 2 && self.form == RangeSliderForm::Thumbs {
+                    } else if click && cx.part_presses(key) < 2 && self.form == RangeSliderForm::Thumbs {
                         // A press on the track moves the nearer thumb there; a click on a thumb or the span between
                         // them changes nothing, and one on the span focuses the nearer thumb.
                         let from = Self::current(cx);

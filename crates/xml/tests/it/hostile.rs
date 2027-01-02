@@ -487,7 +487,7 @@ fn attributes_are_bounded_over_the_whole_tree() {
     let one_over = format!("<r a=\"\">{}</r>", el.repeat(ATTRS));
     assert_eq!(opts.parse(one_over.as_bytes()), Err(Error::TooManyAttrsTotal(ATTRS * ATTRS)));
     // the default stops a document that is nothing but attributes (millions of them: nightly only)
-    if craft_testkit::hostile::divisor() == 1 {
+    if craft_testkit::hostile::full_run("a document of 4,096,000 attributes") {
         let el = format!("<c{}/>", " a=\"\"".repeat(1024));
         let hostile = format!("<r>{}</r>", el.repeat(4000));
         assert_eq!(parse(hostile.as_bytes()), Err(Error::TooManyAttrsTotal(4_000_000)));

@@ -996,7 +996,9 @@ impl GripPress<'_> {
             let held = cx.press_slot::<GripDrag>().take_if(|held| held.index == n);
             return held.map(|held| EditEvent::cancel(held.id, PressCancel::Disabled.into(), Some(Mixed::Same(held.rest)))).into_iter().collect();
         }
-        let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return Vec::new() };
+        if press.phase.start().is_none_or(|start| start.button != PointerButton::Primary) {
+            return Vec::new();
+        }
         match press.phase {
             PressPhase::DragStart { .. } => {
                 let id = next_gesture_id(&cx.response.ctx);
@@ -1021,7 +1023,7 @@ impl GripPress<'_> {
                 .map(|held| EditEvent::commit(held.id, Mixed::Same(held.rest), held.now))
                 .into_iter()
                 .collect(),
-            PressPhase::Release { click: true, .. } if start.clicks >= 2 => {
+            PressPhase::Release { click: true, .. } if cx.part_presses(GRIP.at(n as u64)) >= 2 => {
                 let reset = self.reset.clamp(0.0, 1.0);
                 if reset == self.value { Vec::new() } else { vec![EditEvent::set(Mixed::Same(self.value), reset, self.label, None)] }
             }
