@@ -7,7 +7,7 @@ use crate::contract::{Container, ContainerProps};
 use crate::runtime::egui::areas;
 use crate::runtime::memory::sub;
 use crate::runtime::pointer;
-use craft_behavior::{Cursor, CursorPriority, PartRef, PointerButton, PressPhase, PressState};
+use craft_behavior::{Cursor, CursorPriority, PartRef, PointerButton, PressPhase, PressStart, PressState};
 use egui::{Pos2, Ui};
 
 /// Whether the second press of a double click went down on the container's move band in this pass.
@@ -161,11 +161,11 @@ impl BodyHooks<'_> {
         let ctx = core.ctx.clone();
         // When the first release and second press share a frame, the press machine reports Down a pass
         // later. Its own origin still identifies the press even when the current frame has only a release.
-        let own = |origin: Pos2| {
-            let under = pointer::under_at(&ctx, origin, pointer::pass_pointer(&ctx).press_targets);
+        let own = |start: PressStart| {
+            let under = pointer::under_at(&ctx, pointer::press_viewport_origin(&ctx, start), pointer::targets_of(&ctx, start));
             under.press.click.is_none_or(|(_, root)| root == core.id)
         };
-        let double = matches!(band.press.phase, PressPhase::Down { start, .. } if own(pointer::press_viewport_origin(&ctx, start))) && {
+        let double = matches!(band.press.phase, PressPhase::Down { start, .. } if own(start)) && {
             // The bands that move an OS window are one target, the window: a title bar's own, the room a tab strip in the
             // bar leaves empty (`windows::follow_band`) and the strips a modal shows over the drag areas it covers.
             let target = moved_window(props, &ctx, core.id, &core.env).map_or(core.id, |viewport| viewport.0);

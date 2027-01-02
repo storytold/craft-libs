@@ -282,6 +282,8 @@ struct Seen {
     selection: Selection<KeyframeId>,
     changes: Vec<SelectionChange<KeyframeId>>,
     deltas: Vec<Tick>,
+    /// The keys the lane showed as selected when it reported each of `deltas`.
+    moved: Vec<Vec<KeyframeId>>,
     gesture: Vec<EditEvent<Tick>>,
     deleted: bool,
     double_clicked: Option<KeyframeId>,
@@ -334,6 +336,7 @@ fn lane_in(bounds: Option<TimeRange>, playhead: Option<Tick>) -> (Fixture, Rc<Re
             seen.gesture.extend(out.delta.clone());
             if let Some(&delta) = out.delta.as_ref().and_then(EditEvent::value) {
                 seen.deltas.push(delta);
+                seen.moved.push(selection.items.clone());
             }
             seen.deleted |= out.delete;
             seen.double_clicked = seen.double_clicked.or(out.double_clicked);
@@ -419,6 +422,38 @@ fn every_arrow_press_of_a_frame_steps_or_moves_a_lanes_keys() {
     fixture.hold(Modifiers::SHIFT);
     fixture.frame(presses(Key::ArrowRight, Modifiers::SHIFT, 3)).settle();
     assert_eq!(seen.borrow().deltas, vec![FrameRate::FPS_24.tick_of(3)], "three presses with Shift are one move of three frames");
+}
+
+/// Right and Shift+Right in the frame that moves the focus to a lane act one after the other: the first selects the next
+/// key, and the second moves that key. Tab moves the focus, or a request made before the frame.
+#[trial]
+fn arrows_in_the_frame_that_focuses_a_lane_select_a_key_and_move_it() {
+    use craft_ui::runtime::focus::{self, FocusTarget};
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::key_press;
+    let tap = |key: Key, mods: Modifiers| vec![key_press(key, mods), key_release(key, mods)];
+    for by_tab in [true, false] {
+        let (mut fixture, seen) = lane_in(None, None);
+        let first = key_at(&fixture, 1.0);
+        fixture.click(&first).settle();
+        let lane = fixture.focused().expect("the click focuses the lane");
+        fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+        assert!(fixture.focused().is_some_and(|stop| stop != lane), "Shift+Tab focuses the timeline around the lane");
+        assert_eq!(seen.borrow().selection.items, vec![KeyframeId::new(1)], "the first key is still selected");
+        let mut events = Vec::new();
+        if by_tab {
+            events.extend(tap(Key::Tab, Modifiers::NONE));
+        } else {
+            assert!(focus::request(fixture.ctx(), FocusTarget::Id(lane)));
+        }
+        events.extend(tap(Key::ArrowRight, Modifiers::NONE));
+        events.extend(tap(Key::ArrowRight, Modifiers::SHIFT));
+        fixture.frame(events).settle();
+        assert_eq!(fixture.focused(), Some(lane), "by Tab: {by_tab}");
+        assert_eq!(seen.borrow().selection.items, vec![KeyframeId::new(2)], "by Tab: {by_tab}");
+        assert_eq!(seen.borrow().moved, vec![vec![KeyframeId::new(2)]], "the selected key moves, by Tab: {by_tab}");
+        assert_eq!(seen.borrow().deltas, vec![FrameRate::FPS_24.tick_of(1)], "by Tab: {by_tab}");
+    }
 }
 
 /// A lane on its own resolves its marquee: a sweep over two keys selects them, as the lane's own output.

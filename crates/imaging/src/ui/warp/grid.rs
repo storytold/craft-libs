@@ -220,7 +220,16 @@ impl Slot {
 #[derive(Default)]
 struct Report {
     edit: Option<WarpEdit>,
+    edits: Vec<WarpEdit>,
     picked: Option<usize>,
+}
+
+impl Report {
+    /// Notes `edit` as the next edit of the pass.
+    fn note(&mut self, edit: WarpEdit) {
+        self.edits.push(edit);
+        self.edit = Some(edit);
+    }
 }
 
 /// The mesh of a warp over a canvas: patch boundaries, anchors and their handles, dragged by the
@@ -431,7 +440,7 @@ impl<'a> WarpGrid<'a> {
                     _ => self.apply(&held.mesh, &edit),
                 };
                 cx.propose(moved);
-                self.report.edit = Some(edit);
+                self.report.note(edit);
             }
             PressPhase::Release { start, pos, click, .. } if start.button == PointerButton::Primary => {
                 let slot = cx.memory::<Slot>();
@@ -464,7 +473,7 @@ impl<'a> WarpGrid<'a> {
                         if let Some(at) = mesh.split_at(self.preset, self.bounds, self.split, held.quick, view.to_doc(pos)) {
                             let edit = at.edit();
                             cx.set(self.apply(mesh, &edit));
-                            self.report.edit = Some(edit);
+                            self.report.note(edit);
                         }
                     }
                     _ if held.began => cx.commit(),
@@ -555,8 +564,8 @@ impl<'a> WarpGrid<'a> {
         {
             cx.memory::<Slot>().toggle_anchor(index);
         }
-        // The rule takes the arrows one after the other, and the edit names the sum of those that changed the mesh.
-        let (mut moved, mut total) = (None, craft_behavior::kurbo::Vec2::ZERO);
+        // The rule takes the arrows one after the other. `edits` names each one that changed the mesh, and `edit` their sum.
+        let (mut moved, mut total, mut steps) = (None, craft_behavior::kurbo::Vec2::ZERO, Vec::new());
         while let Some((direction, mods)) = cx.intents().take_nudge() {
             let by = space.view.unmap_vec(direction) * if mods.shift { NUDGE_FAR } else { NUDGE };
             if by == craft_behavior::kurbo::Vec2::ZERO {
@@ -569,10 +578,12 @@ impl<'a> WarpGrid<'a> {
             if next != *previous {
                 moved = Some(next);
                 total += by;
+                steps.push(WarpEdit::Point { index, by });
             }
         }
         if let Some(moved) = moved.filter(|moved| moved != mesh) {
             cx.set(moved);
+            self.report.edits.append(&mut steps);
             self.report.edit = Some(WarpEdit::Point { index, by: total });
         }
         if let Some(tool) = self.split
@@ -587,7 +598,7 @@ impl<'a> WarpGrid<'a> {
             let edit = WarpEdit::Split { split: tool, column, row, u: 0.5, v: 0.5, thirds };
             cx.memory::<Slot>().selected_anchors.clear();
             cx.set(self.apply(mesh, &edit));
-            self.report.edit = Some(edit);
+            self.report.note(edit);
         }
     }
 }
@@ -599,8 +610,13 @@ pub struct WarpGridOutput {
     /// The edit of the mesh: a drag is one `Begin` to `Commit`; a nudge or a split is a `Set`.
     pub mesh: EditResponse<WarpMesh>,
     /// The edit the mesh last received this pass, as the pointer or the keys meant it. Several arrow presses of one frame
-    /// are one edit by their sum. A rule that limits each edit has run for each of them, so `mesh` has the result.
+    /// are one edit by their sum; `edits` has each of them.
     pub edit: Option<WarpEdit>,
+    /// Every edit the mesh received this pass, in order. Each arrow press that changed the mesh is a [`WarpEdit::Point`] of
+    /// its own, so the [`rule`](WarpGrid::rule) applied to them one after the other gives the mesh in `mesh`, also when it
+    /// limits a single press. A drag is one edit of the mesh at its press. A `Point` on a selected anchor moves the whole
+    /// selection, as [`WarpRule::new`] describes. Empty when `edit` is `None`.
+    pub edits: Vec<WarpEdit>,
     /// The control point the keys act on, picked by the pointer or the Page keys.
     pub picked: Option<usize>,
 }
@@ -836,6 +852,6 @@ impl Component for WarpGrid<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> WarpGridOutput {
-        WarpGridOutput { mesh: cx.edit_response(), edit: self.report.edit, picked: self.report.picked }
+        WarpGridOutput { mesh: cx.edit_response(), edit: self.report.edit, edits: self.report.edits, picked: self.report.picked }
     }
 }

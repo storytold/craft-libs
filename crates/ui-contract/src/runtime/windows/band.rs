@@ -86,7 +86,7 @@ pub fn follow_band(ctx: &Context, press: &PressState, hovered: bool) {
     }
     let PressPhase::Down { start, .. } = press.phase else { return };
     // The part takes drags only. Where the click of the press goes to another root, the press is that root's.
-    let under = pointer::under_at(ctx, pointer::press_viewport_origin(ctx, start), pointer::pass_pointer(ctx).press_targets).press;
+    let under = pointer::under_at(ctx, pointer::press_viewport_origin(ctx, start), pointer::targets_of(ctx, start)).press;
     let band = under.drag.map(|(_, root)| root);
     if under.click.is_some_and(|(_, root)| band != Some(root)) {
         return;

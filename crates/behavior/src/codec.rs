@@ -708,19 +708,13 @@ impl NumberCodec {
         if self.zoom {
             return self.read_zoom(trimmed).map(|(number, note)| (Some(number), note));
         }
-        // Without an edit-start operand the reader already treats a leading `+` as a unary sign. Take that
-        // path directly rather than retrying each shorter suffix, and leave signed shares as absolute amounts.
-        let absolute_plus = (self.plus || self.absolute_plus) && trimmed.starts_with('+');
-        // A strict codec reads a share by the same rule as any other text: "12.345%" under a decimal comma is no share.
-        if self.share
-            && !absolute_plus
-            && !self.holds_other_mark(trimmed)
-            && let Some(share_of_start) = self.reader.share(trimmed)
-        {
+        if let Some(share_of_start) = self.start_share(trimmed) {
             return start.map(|start| (Some(start * share_of_start), ParseNote::default())).ok_or(NotAValue);
         }
+        // Without an edit-start operand the reader already treats a leading `+` as a unary sign. Take that
+        // path directly rather than retrying each shorter suffix, and leave signed shares as absolute amounts.
         // The reader's own `leading_plus_absolute` makes the plus a sign too, which a second reader cannot see.
-        let signed = absolute_plus || (self.reader.leading_plus_is_absolute() && trimmed.starts_with('+'));
+        let signed = self.reads_plus_as_sign() && trimmed.starts_with('+');
         let start = if signed { None } else { start };
         let read = if self.strict {
             match self.reader.read_tagged_strict(trimmed, start) {
@@ -901,6 +895,29 @@ impl NumberCodec {
     /// starts with a sign that is the number's, not a relative edit.
     pub fn writes_sign(&self) -> bool {
         self.plus
+    }
+
+    /// Whether a leading `+` is the number's sign, not a relative edit: with [`explicit_plus`](Self::explicit_plus),
+    /// [`absolute_plus`](Self::absolute_plus), or [`leading_plus_absolute`](Self::leading_plus_absolute) set on the
+    /// codec or on its reader.
+    pub fn reads_plus_as_sign(&self) -> bool {
+        self.plus || self.absolute_plus || self.reader.leading_plus_is_absolute()
+    }
+
+    /// Whether the codec reads `text` as a share of the value the edit started from
+    /// ([`share_of_start`](Self::share_of_start)).
+    pub fn reads_share_of_start(&self, text: &str) -> bool {
+        self.primary.is_none() && !self.zoom && self.start_share(text.trim()).is_some()
+    }
+
+    /// The share of the start value that `trimmed` writes, in a codec that reads shares. A strict codec reads a share
+    /// by the same rule as any other text: "12.345%" under a decimal comma is no share.
+    fn start_share(&self, trimmed: &str) -> Option<f64> {
+        let signed = (self.plus || self.absolute_plus) && trimmed.starts_with('+');
+        if !self.share || signed || self.holds_other_mark(trimmed) {
+            return None;
+        }
+        self.reader.share(trimmed)
     }
 }
 

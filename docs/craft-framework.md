@@ -1489,6 +1489,7 @@ Installed fonts: discovery on every platform, family and style lookup, shared lo
 | `scan` | Face records from font files | exists |
 | `suitcase` | Classic suitcase font files | exists |
 | `system` | The platform's font service | exists |
+| `work` | The running scans, checks and watches, which `Catalog::stop` and `app::stop` end before the process ends | exists |
 
 #### craft-font-manager
 

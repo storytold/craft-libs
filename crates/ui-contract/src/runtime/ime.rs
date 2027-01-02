@@ -72,6 +72,9 @@ struct Engine {
     typed_end: Option<String>,
     /// The number of subsequent frames that can still ignore a matching commit.
     typed_end_frames: u8,
+    /// A commit among `edits`, or taken from them, enters text that is also in egui's input as typed text
+    /// (`take_typed_twice`).
+    typed_twice: bool,
     preedit: String,
     /// The marked text of the composition that the queued `EditorInput::EndComposition` ends.
     ended: String,
@@ -226,6 +229,15 @@ impl Engine {
             self.leaving = Some((old, std::mem::take(&mut self.preedit)));
             self.interrupt(old);
         }
+        // The input hook read the frame for the text stop the focus was on (`next`). Another owner gets the typed text
+        // and no copy of it from the commit that ends the old owner's composition.
+        if self.owner.is_some() || self.next != owner {
+            for (raw, _) in &mut self.queue {
+                if let os::Raw::Commit { text, typed: true, .. } = raw {
+                    text.clear();
+                }
+            }
+        }
         self.composing = false;
         self.typed_end = None;
         self.edits.clear();
@@ -270,14 +282,15 @@ impl Engine {
                 os::Raw::DeleteSurroundingBytes { before, after } => {
                     self.edits.push((EditorInput::delete_surrounding_bytes(before, after), place));
                 }
-                os::Raw::Commit { text, waited } => {
+                os::Raw::Commit { text, waited, typed } => {
                     self.preedit.clear();
                     // An empty commit with nothing marked inserts nothing, so it replaces no selection either, and
                     // ends no composition whose confirming key needs the guard.
-                    let typed = self.typed_end.take().is_some_and(|typed| typed == text);
-                    if (text.is_empty() || typed) && !marked {
+                    let entered = self.typed_end.take().is_some_and(|typed| typed == text);
+                    if (text.is_empty() || entered) && !marked {
                         continue;
                     }
+                    self.typed_twice |= typed && !text.is_empty();
                     // The frame after a commit that waited is this one: `held_guards` guarded its keys already.
                     if !waited {
                         self.guard = GUARD_FRAMES;
@@ -483,6 +496,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         with(ctx, viewport, |engine| engine.part_keys(events, history));
     }
     with(ctx, viewport, |engine| {
+        engine.typed_twice = false;
         engine.before_hook = (engine.host.is_some_and(|host| host.composing), engine.cleared);
         // A repeated pass of the frame the clear arrived in is not the next frame, and input that waits is still of the
         // frame it arrived in.
@@ -790,7 +804,8 @@ pub(crate) fn split_behind(ctx: &Context, viewport: ViewportId, place: usize) ->
 /// a paste or a key that deletes.
 ///
 /// The end of a composition that ran when the event arrived, with no text or with `typed`, is no edit of its own: the host
-/// sent the composed text as typed text. A commit of `typed` there is emptied, so the text enters once.
+/// sent the composed text as typed text. A commit of `typed` there is marked as such (`os::Raw::Commit`): it enters the
+/// text, and the field takes the typed copy out of its input (`take_typed_twice`), so the text enters once.
 pub(crate) fn split_after_typed(ctx: &Context, viewport: ViewportId, place: usize, typed: &str) -> Option<InputSplit> {
     with(ctx, viewport, |engine| {
         let start = engine.queue.partition_point(|(_, at)| *at <= place);
@@ -818,11 +833,17 @@ pub(crate) fn split_after_typed(ctx: &Context, viewport: ViewportId, place: usiz
             follow_marked(&mut composing, &mut cleared, raw);
             edits.then(|| InputSplit { place: *at, ime: behind[..index].iter().filter(|(_, other)| other == at).count() })
         });
-        if let Some((os::Raw::Commit { text, .. }, _)) = repeated.and_then(|index| engine.queue.get_mut(start + index)) {
-            text.clear();
+        if let Some((os::Raw::Commit { typed, .. }, _)) = repeated.and_then(|index| engine.queue.get_mut(start + index)) {
+            *typed = true;
         }
         edit
     })
+}
+
+/// Whether a commit that `owner` took in this pass enters text that is also in egui's input as typed text. Asked once: the
+/// owner takes that typed text out of the input.
+pub(crate) fn take_typed_twice(ctx: &Context, owner: Id) -> bool {
+    current(ctx, |engine| engine.owner == Some(owner) && std::mem::take(&mut engine.typed_twice))
 }
 
 /// Takes the queued edits of `owner` from before `place` among the frame's events, for a replacement of its text there.

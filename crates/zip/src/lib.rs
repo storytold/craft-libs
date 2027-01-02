@@ -36,9 +36,9 @@ mod write;
 
 pub use archive::{Archive, Limits};
 pub use entry::{has_traversal_component, has_traversal_component_bytes, sanitize_path};
-#[cfg(any(test, feature = "test-support"))]
-pub use guard::zip64_entry_count_sample;
 pub use guard::{check_entry_count, check_entry_count_seekable};
+#[cfg(any(test, feature = "test-support"))]
+pub use guard::{deflated_entry_without_data_sample, zip64_entry_count_sample};
 pub use metadata_reader::{Indexing, MetadataReader};
 pub use seekable::{EntryReader, InspectError, OfferedEntry, SeekableArchive, SeekableLimits, VerifySink, inspect_seekable};
 pub use write::{Compression, Writer};

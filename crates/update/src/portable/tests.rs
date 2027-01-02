@@ -116,6 +116,24 @@ fn stale_junction_record_cannot_remove_files_after_retargeting() {
     assert_eq!(std::fs::read(foreign_root.join("photocraft.exe")).unwrap(), b"foreign program");
 }
 
+/// Some writers mark an empty file as deflated and store nothing for it, not even an empty DEFLATE stream.
+#[trial]
+fn an_empty_file_without_data_is_unpacked() {
+    let dir = tempfile::tempdir().unwrap();
+    let unpack = |folder: &str, crc| {
+        let zip = dir.path().join(format!("{folder}.zip"));
+        std::fs::write(&zip, craft_zip::deflated_entry_without_data_sample("data/empty.txt", crc)).unwrap();
+        let output = dir.path().join(folder);
+        std::fs::create_dir(&output).unwrap();
+        extract(std::fs::File::open(&zip).unwrap(), &output)
+    };
+    let empty = Path::new("data").join("empty.txt");
+    assert_eq!(unpack("valid", 0), Ok((vec![empty.clone()], vec![empty.clone()])));
+    assert_eq!(std::fs::read(dir.path().join("valid").join(&empty)).unwrap(), b"");
+    // A checksum that is not the one of no bytes.
+    assert!(unpack("damaged", 1).is_err());
+}
+
 /// ZIP 9 strips a drive prefix from enclosed paths; the original name must still be rejected.
 #[trial]
 fn rejects_drive_prefixed_names_before_writing_files() {
