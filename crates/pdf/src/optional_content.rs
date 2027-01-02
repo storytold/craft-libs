@@ -32,6 +32,13 @@
 //! also recommends another category and joins one of its own, and a state of
 //! [`OutputState::WhenVisible`] takes it out of every application for that event.
 //!
+//! A visibility change writes the `/ViewState` a layer has only when a View application of the
+//! default configuration lists the layer. A view state that only a Print or Export application, or
+//! an alternate configuration, reads stays as it is, so the layer prints as before. Where a View
+//! and a Print application both read it, printing follows the new visibility. An export state alone
+//! is refused with [`LayerError::PrintFollowsExport`] when a Print application with `/Export` in its
+//! `/Category` would then print the layer by another rule (always, never, or only while visible).
+//!
 //! Where they differ, by design (each has a test):
 //! - The renderer evaluates content membership (`/OC`, `/OCMD`, `/P`); this module reads and
 //!   writes groups, and an `/OCMD` is never one, even when `/OCGs` lists it.
@@ -45,7 +52,7 @@
 //!   edit never writes a stream back as a dictionary: it returns [`LayerError::Damaged`] and leaves
 //!   the document as it was. When `/OCProperties` or `/D` is a stream, every edit but a rename is
 //!   refused. When `/Usage` or the category in it is a stream, so is one that writes a state there:
-//!   the print or export state, or the visibility of a layer that has a view state. Both hold even
+//!   the print or export state, or the visibility of a layer whose view state is written. Both hold even
 //!   if the property is already as asked, except that a layer that shows as asked already has no
 //!   view state to write, so its visibility is not refused. A usage application that is a stream
 //!   refuses only an edit that would change the stream. When its `/OCGs` is a reference, the list is
@@ -85,7 +92,9 @@
 //! up to 8,388,608 again. A number, a reference or a dictionary key is one value. The text of a
 //! name, a string or a key is one more for every 32 bytes or part of them. An object is counted
 //! each time it is copied: several usage applications may name one shared object, and each gets its
-//! own copy. A value inside an object is counted once, with that object.
+//! own copy. A value inside an object is counted once, with that object. The `/Category`
+//! of each View application that a visibility change searches for its layers counts the same, and so
+//! does the `/OCGs` of one that may have View among its categories.
 //! A name an edit writes counts the same, once for each layer it is written to, as does the new group of
 //! [`add_layer`].
 //!
@@ -95,7 +104,7 @@
 //! `/Event`, `/Category`) behind a longer chain is skipped as the renderer skips it, and a
 //! `/OCProperties` or `/OCGs` behind one lists no layers.
 //!
-//! An edit also scans the file once for shared references. That scan has its own limits, and when
+//! An edit other than a rename also scans the file once for shared references. That scan has its own limits, and when
 //! it reaches one every object counts as shared. Not counted: what opening the file took, and the
 //! one search of the file for where its streams end, which a damaged stream starts.
 //!
@@ -191,6 +200,12 @@ pub enum LayerError {
     OutputBeyondReaders(&'static str),
     #[error("the edit would move another layer's view state past the usage applications readers read, which may change whether it shows")]
     ViewBeyondReaders,
+    /// The layer would print under another rule: always, never, or only while it is visible. This
+    /// holds even when the layer, as it shows now, would print the same.
+    #[error(
+        "the document prints the layer by its export state, so changing the export state alone would change when it prints; set its print state in the same edit"
+    )]
+    PrintFollowsExport,
     #[error("the document's layer data takes more reading or copying than one call may do")]
     TooMuchWork,
     #[error("the document's objects are damaged: {0}")]

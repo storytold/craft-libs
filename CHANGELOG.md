@@ -12,6 +12,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   call. What a call loads, keeps and copies is limited by size, so a small file made of huge objects is refused, and a
   failed edit leaves the document as it was. An object that cannot be read counts toward the same limit and reads as
   null. Before, an app that edited layers wrote this itself.
+- Changing a layer's visibility writes its view state only when a View usage application of the default configuration
+  reads it, so a view state that only printing uses stays as it is. An export state that would change when a layer
+  prints (always, never, or only while visible) is refused with `LayerError::PrintFollowsExport`; set the print state in
+  the same edit.
 - The module docs list what it reads the same way the renderer does (the default configuration's lists and the View
   usage state) and what differs; a test draws each case and compares. The two are separate code, not one
   implementation.
