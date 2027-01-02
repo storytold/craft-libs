@@ -18,8 +18,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the deletion and Enter arrive in the same frame, and after Escape. Before, they kept the typed number. These are the
   fields of Export As, Save for Web, Save PDF, Image Size, New Guide, New Guide Layout, the shape size and slice
   dialogs, Tabs, Save Images, the new plane of Vanishing Point, the full window zoom of Content-Aware Fill, `FillBar`,
-  `ConstraintFields`, `PreviewZoom`, `PrintPanel` and `TableProperties`. In the line width of `AnnotationToolbar`, the votes of a voting session and the numbers of `ConditionBuilder`, only the
-  deletion in the same frame as Enter kept the typed number.
+  `ConstraintFields`, `PreviewZoom`, `PrintPanel` and `TableProperties`. In the line width of
+  `AnnotationToolbar`, the votes of a voting session and the numbers of `ConditionBuilder`, only the deletion in the
+  same frame as Enter kept the typed number.
 - A field of `CurveEditor` in percent gives a point its own level back when the typed number is deleted. Before, the
   point moved to the level that the rounded percent stands for.
 - The Opacity of `StrokeEditor` gives back exactly the opacity from before the typing.
