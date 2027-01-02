@@ -59,6 +59,16 @@ impl<K: Clone + PartialEq> MarqueeSelect<K> {
         self.origin = origin;
     }
 
+    /// The fixed corner.
+    pub fn origin(&self) -> Pos2 {
+        self.origin
+    }
+
+    /// The free corner.
+    pub fn pos(&self) -> Pos2 {
+        self.pos
+    }
+
     /// The mode the drag runs in.
     pub fn mode(&self) -> MarqueeMode {
         self.mode

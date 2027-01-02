@@ -20,7 +20,7 @@ use craft_ui::buttons::{Button, IconButton, SwitchTones, ToggleButton};
 use craft_ui::contract::{DragPreview, OsFiles, Props as _, Role, Show as _};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::with_env;
-use craft_ui::testing::pointer::{middle, moved, secondary, wheel};
+use craft_ui::testing::pointer::{middle, moved, press, release, secondary, wheel};
 use craft_ui::testing::{Fixture, Frames, Target, trial};
 use egui::{CursorIcon, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 
@@ -2739,4 +2739,196 @@ fn a_shift_click_still_adds_to_the_selection() {
         let clip = keyed_target(&panel.fixture, &format!("timeline.clip.{}", id.0));
         assert_eq!(tree.toggled_of(clip.node), Some(craft_behavior::Mixed::Same(panel.selection().contains(&id))), "{id:?}");
     }
+}
+
+/// Frames a held drag runs at an edge before a trial gives up on the scrolling it waits for.
+const SCROLL_FRAMES: usize = 600;
+
+/// A panel zoomed in far enough that 30 s run past its edge, with clip 3 out of sight to the right.
+fn long_panel() -> Panel {
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.cull = true;
+        sequence.view = TimeView::new(Tick::ZERO, 100.0);
+        sequence.clips.push((ClipId(3), V1, span(20.0, 22.0)));
+    });
+    panel
+}
+
+/// Holds the pointer at `at` until `done`, for at most [`SCROLL_FRAMES`].
+fn hold_until(panel: &mut Panel, at: Pos2, done: impl Fn(&Sequence) -> bool) {
+    for frame in 0..SCROLL_FRAMES {
+        if done(&panel.sequence.borrow()) {
+            return;
+        }
+        // A real hand trembles: the pointer reports, a hair apart.
+        panel.fixture.frame(vec![moved(at + Vec2::new(0.0, (frame % 2) as f32 * 0.5))]);
+    }
+}
+
+fn start_seconds(sequence: &Sequence) -> f64 {
+    sequence.view.start.seconds()
+}
+
+#[trial]
+fn a_marquee_held_at_the_right_edge_scrolls_time_and_keeps_what_left_the_view() {
+    let mut panel = long_panel();
+    let from = panel.at(V1, 1.0) - Vec2::new(0.0, MARQUEE_RISE);
+    let row = panel.shown_row(V1).rect;
+    let edge = Pos2::new(row.right() - 4.0, row.center().y + MARQUEE_RISE);
+    panel.fixture.drag_hold_at(from, edge - from);
+    hold_until(&mut panel, edge, |sequence| start_seconds(sequence) > 16.0);
+    assert!(start_seconds(&panel.sequence.borrow()) > 16.0, "the view scrolls while the pointer is at the edge");
+    assert_eq!(panel.selection(), vec![ClipId(1), ClipId(3)], "clip 1 left the view and stays swept, clip 3 came into it");
+    panel.fixture.release_at(edge);
+    assert_eq!(panel.selection(), vec![ClipId(1), ClipId(3)], "the release keeps them");
+}
+
+#[trial]
+fn a_marquee_held_at_the_top_of_the_video_pane_scrolls_the_tracks() {
+    const TOP: TrackId = TrackId(20);
+    let mut tracks: Vec<(TrackId, TrackKind, &str)> = vec![(TOP, TrackKind::Video, "V9")];
+    let names = ["V8", "V7", "V6", "V5", "V4", "V3", "V2"];
+    tracks.extend(names.iter().enumerate().map(|(n, name)| (TrackId(30 + n as u64), TrackKind::Video, *name)));
+    tracks.extend([(V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")]);
+    let mut panel = panel_with(named(&tracks), None);
+    // A video editor's panel: its video pane's scroll counts from the divider.
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+    panel.set(|sequence| {
+        sequence.scroll = Some([0.0, 0.0]);
+        sequence.clips.push((ClipId(3), TOP, span(CLIP_START_SECONDS, 6.0)));
+    });
+    assert!(panel.sequence.borrow().rows.iter().all(|row| row.track != TOP), "premise: the top track starts out of view");
+    let from = panel.at(V1, 1.0) + Vec2::new(0.0, MARQUEE_RISE);
+    // Just inside the top of the video pane, which the tracks' area starts with.
+    let top = keyed_target(&panel.fixture, "timeline.tracks").rect.top();
+    let edge = Pos2::new(panel.at(V1, 4.0).x, top + 4.0);
+    panel.fixture.drag_hold_at(from, edge - from);
+    hold_until(&mut panel, edge, |sequence| sequence.selection.contains(&ClipId(3)));
+    assert_eq!(panel.selection(), vec![ClipId(1), ClipId(3)], "from V1 to the top track, through the rows that scrolled");
+    panel.fixture.release_at(edge);
+    assert_eq!(panel.selection(), vec![ClipId(1), ClipId(3)]);
+}
+
+#[trial]
+fn escape_after_a_marquee_scrolled_restores_the_selection() {
+    let mut panel = long_panel();
+    let from = panel.at(V1, 1.0) - Vec2::new(0.0, MARQUEE_RISE);
+    let row = panel.shown_row(V1).rect;
+    let edge = Pos2::new(row.right() - 4.0, row.center().y + MARQUEE_RISE);
+    panel.fixture.drag_hold_at(from, edge - from);
+    hold_until(&mut panel, edge, |sequence| start_seconds(sequence) > 16.0);
+    panel.fixture.key(Key::Escape, Modifiers::NONE);
+    panel.fixture.release_at(edge);
+    assert_eq!(panel.selection(), Vec::<ClipId>::new());
+}
+
+#[trial]
+fn a_clip_drag_held_at_the_right_edge_scrolls_time_and_carries_the_clip() {
+    let mut panel = long_panel();
+    let from = panel.at(V1, 3.0);
+    let row = panel.shown_row(V1).rect;
+    let edge = Pos2::new(row.right() - 4.0, row.center().y);
+    panel.fixture.drag_hold_at(from, edge - from);
+    hold_until(&mut panel, edge, |sequence| start_seconds(sequence) > 12.0);
+    assert!(start_seconds(&panel.sequence.borrow()) > 12.0, "the view scrolls while a clip is held at the edge");
+    panel.fixture.release_at(edge);
+    let (delta, _) = committed_shift(&panel).expect("the drag commits a move");
+    assert!(delta > secs(12.0), "the clip goes where the view went: {:?}", delta.seconds());
+}
+
+/// A marquee dragged straight down covers no time, yet it crosses the clip at that time; the host gives only what the
+/// asked range holds.
+#[trial]
+fn a_marquee_straight_down_picks_the_clip_it_crosses() {
+    // Several places: the rounding of one may leave the marquee a hair wide.
+    for right in 0..12 {
+        let mut panel = long_panel();
+        panel.fixture.settle();
+        let from = panel.at(V2, 3.0).round() + Vec2::new(right as f32, 0.0);
+        let to = Pos2::new(from.x, panel.at(V1, 3.0).y);
+        panel.fixture.drag_at(from, to - from);
+        assert_eq!(panel.selection(), vec![ClipId(1)], "{right} points on");
+    }
+}
+
+/// A marquee whose only movement arrives with its release picks the rows between its corners, not only the last one.
+#[trial]
+fn a_marquee_swept_in_one_frame_picks_the_rows_it_crosses() {
+    let mut panel = long_panel();
+    let from = panel.at(V2, 1.0);
+    let below = panel.shown_row(V1).rect;
+    let to = Pos2::new(panel.at(V1, 4.0).x, panel.shown_row(A1).rect.center().y);
+    assert!(below.top() > from.y && below.bottom() < to.y, "premise: V1 lies between the corners");
+    panel.fixture.frame(vec![moved(from)]);
+    panel.fixture.frame(vec![press(from)]);
+    panel.fixture.frame(vec![moved(to), release(to)]);
+    panel.fixture.settle();
+    assert!(panel.selection().contains(&ClipId(1)), "{:?}", panel.selection());
+}
+
+/// A marquee whose first movement came with its release keeps both its corners when the pointer has gone on by the pass
+/// that ends it.
+#[trial]
+fn a_marquee_swept_in_one_frame_keeps_its_corner_when_the_pointer_goes_on() {
+    let mut panel = long_panel();
+    panel.set(|sequence| sequence.clips.extend([(ClipId(4), V2, span(2.0, 3.0)), (ClipId(5), A1, span(2.0, 3.0))]));
+    let from = panel.at(V2, 1.0);
+    let to = Pos2::new(panel.at(V1, 4.0).x, panel.shown_row(A1).rect.center().y);
+    let back = Pos2::new(to.x, panel.at(V1, 4.0).y);
+    panel.fixture.frame(vec![moved(from)]);
+    panel.fixture.frame(vec![press(from)]);
+    panel.fixture.frame(vec![moved(to), release(to), moved(back)]);
+    panel.fixture.settle();
+    let picked = panel.selection();
+    assert!(picked.contains(&ClipId(4)) && picked.contains(&ClipId(1)), "{picked:?}");
+    assert!(picked.contains(&ClipId(5)), "it ends on A1, where it was released: {picked:?}");
+}
+
+#[trial]
+fn a_marquee_away_from_the_edges_scrolls_nothing() {
+    let mut panel = long_panel();
+    let from = panel.at(V1, 1.0) - Vec2::new(0.0, MARQUEE_RISE);
+    let over = panel.at(V1, 4.0) + Vec2::new(0.0, MARQUEE_RISE);
+    panel.fixture.drag_hold_at(from, over - from);
+    hold_until(&mut panel, over, |sequence| start_seconds(sequence) > 0.0);
+    assert_eq!(panel.sequence.borrow().view.start, Tick::ZERO);
+    assert_eq!(panel.selection(), vec![ClipId(1)]);
+}
+
+/// A Shift drag keeps the clip's time, so the time under it stays still as well.
+#[trial]
+fn a_shift_drag_held_at_the_right_edge_does_not_scroll_time() {
+    let mut panel = long_panel();
+    let from = panel.at(V1, 3.0);
+    let row = panel.shown_row(V1).rect;
+    let edge = Pos2::new(row.right() - 4.0, row.center().y);
+    panel.fixture.hold(Modifiers::SHIFT);
+    panel.fixture.drag_hold_at(from, edge - from);
+    for frame in 0..30 {
+        panel.fixture.frame(vec![moved(edge + Vec2::new(0.0, (frame % 2) as f32 * 0.5))]);
+    }
+    assert_eq!(panel.sequence.borrow().view.start, Tick::ZERO);
+    panel.fixture.release_at(edge);
+    panel.fixture.hold(Modifiers::NONE);
+}
+
+/// Escape ends a marquee with its corner: the next one begins where it is pressed, not where the cancelled one did.
+#[trial]
+fn a_marquee_after_a_cancelled_one_begins_at_its_own_press() {
+    let mut panel = long_panel();
+    let first = panel.at(V1, 1.0) - Vec2::new(0.0, MARQUEE_RISE);
+    let over = panel.at(V1, 4.0) + Vec2::new(0.0, MARQUEE_RISE);
+    panel.fixture.drag_hold_at(first, over - first);
+    assert_eq!(panel.selection(), vec![ClipId(1)], "premise: the first marquee runs and crosses clip 1");
+    panel.fixture.key(Key::Escape, Modifiers::NONE);
+    panel.fixture.release_at(over);
+    assert_eq!(panel.selection(), Vec::<ClipId>::new(), "premise: Escape took it back");
+    // Right of clip 1: from its own press the next marquee crosses nothing, from the first one's corner clip 1.
+    let second = panel.at(V1, 7.0) - Vec2::new(0.0, MARQUEE_RISE);
+    let to = panel.at(V1, 8.0) + Vec2::new(0.0, MARQUEE_RISE);
+    panel.fixture.drag_hold_at(second, to - second);
+    assert_eq!(panel.selection(), Vec::<ClipId>::new(), "while it runs");
+    panel.fixture.release_at(to);
+    assert_eq!(panel.selection(), Vec::<ClipId>::new(), "and at its release");
 }
