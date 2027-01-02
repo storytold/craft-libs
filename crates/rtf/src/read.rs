@@ -107,11 +107,16 @@ struct Reader {
     ansicpg: u16,
     deff: i32,
     fonts: HashMap<i32, String>,
+    /// Each font's code page; 0 for one that named a charset with no page of its own (the
+    /// ANSI charset), meaning the document's page wherever it is selected.
     font_cps: HashMap<i32, u16>,
     font_cur: i32,
     font_cp_cur: Option<u16>,
     /// The font table entry being read named its code page with `\cpg`.
     font_cpg_named: bool,
+    /// The entry named a charset or code page at all, including `\fcharset0`, whose page is
+    /// the document's (storytold/wordcraft#6198).
+    font_cp_named: bool,
     font_name: String,
     /// Where the text of a destination that keeps none goes.
     scrap: String,
@@ -208,9 +213,15 @@ impl Reader {
     /// symbol default font's page does not apply to text in a font selected with `\f`.
     fn code_page(&self) -> u16 {
         let document = if self.ansicpg == 0 { 1252 } else { self.ansicpg };
+        // A font table entry's name is read in the entry's own named page (the document's
+        // for the ANSI charset), never a symbol page.
+        if self.st.dest == Dest::FontTbl && self.font_cp_named {
+            return self.font_cp_cur.filter(|&cp| cp != SYMBOL_CODE_PAGE).unwrap_or(document);
+        }
         let body = self.st.dest == Dest::Body;
-        let current = self.st.cp.filter(|&cp| cp != SYMBOL_CODE_PAGE || body);
-        let default = self.font_cps.get(&self.deff).copied().filter(|&cp| cp != SYMBOL_CODE_PAGE || (body && !self.st.font_set));
+        let resolve = |cp: u16| if cp == 0 { document } else { cp };
+        let current = self.st.cp.filter(|&cp| cp != SYMBOL_CODE_PAGE || body).map(resolve);
+        let default = self.font_cps.get(&self.deff).copied().filter(|&cp| cp != SYMBOL_CODE_PAGE || (body && !self.st.font_set)).map(resolve);
         current.or(default).unwrap_or(document)
     }
 
@@ -270,7 +281,12 @@ impl Reader {
             return;
         }
         self.fonts.insert(self.font_cur, name.to_string());
-        if let Some(cp) = cp {
+        // A font that named a charset or page reads at that page; the ANSI charset names
+        // none of its own, so it takes the document's page wherever it is selected (kept as
+        // 0, no real page, and resolved when read: a later `\ansicpg` still applies). A font
+        // that named neither keeps no entry and falls back to the default font's page.
+        let named = cp.or_else(|| self.font_cp_named.then_some(0));
+        if let Some(cp) = named {
             self.font_cps.insert(self.font_cur, cp);
         }
     }
@@ -378,12 +394,19 @@ impl Reader {
                 "f" => {
                     self.font_cur = pv;
                     self.font_cpg_named = false;
+                    self.font_cp_named = false;
                 }
-                "fcharset" if !self.font_cpg_named => self.font_cp_cur = charset_code_page(pv),
+                "fcharset" => {
+                    self.font_cp_named = true;
+                    if !self.font_cpg_named {
+                        self.font_cp_cur = charset_code_page(pv);
+                    }
+                }
                 "cpg" => {
                     if let Some(cp) = u16::try_from(pv).ok().filter(|cp| is_text_code_page(*cp)) {
                         self.font_cp_cur = Some(cp);
                         self.font_cpg_named = true;
+                        self.font_cp_named = true;
                     }
                 }
                 _ => {}

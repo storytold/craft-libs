@@ -740,6 +740,35 @@ fn code_pages_from_ansicpg_and_font_charsets() {
     assert_eq!(texts(&f), ["Normal:ø ¢ ¢ ¢"]);
 }
 
+/// storytold/wordcraft#6198: an explicitly selected ANSI font (`\fcharset0`) in a Windows-1252
+/// document whose default font is Cyrillic reads in the document's page, not the default
+/// font's, and so does its name in the font table. An explicit `\cpg` wins over `\fcharset`
+/// in either order.
+#[test]
+fn an_ansi_font_reads_in_the_document_code_page() {
+    let f = parse(br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset204 Arial CYR;}{\f1\fcharset0 Caf\'e9 Sans;}}\f1 caf\'e9\par}").unwrap();
+    assert_eq!(texts(&f), ["Normal:café"]);
+    let font = match &f.blocks[0] {
+        FBlock::Para(p) => p.inlines.iter().find_map(|i| match i {
+            Inline::Text(t, fmt) if t.trim() == "café" => fmt.font.clone(),
+            _ => None,
+        }),
+        FBlock::Table(_) => None,
+    };
+    assert_eq!(font.as_deref(), Some("Café Sans"));
+    // The default font's page still applies before any `\f`, and after `\plain`.
+    let f = parse(br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset204 Arial CYR;}{\f1\fcharset0 Arial;}}\'e9 \f1\'e9 \plain\'e9\par}").unwrap();
+    assert_eq!(texts(&f), ["Normal:й é й"]);
+    // The document page is taken where the font is selected, not where its entry was read: a
+    // later `\ansicpg` change applies to the selected ANSI font too.
+    let f = parse(br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset0 Arial;}}\f0\'e9\ansicpg1251\'e9\par}").unwrap();
+    assert_eq!(texts(&f), ["Normal:éй"]);
+    let f =
+        parse(br"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset0\cpg1251 A;}{\f1\cpg1251\fcharset0 B;}{\f2\fcharset204\cpg1253 C;}{\f3\cpg1253\fcharset204 D;}}\f0 \'c4 \f1 \'c4 \f2 \'c4 \f3 \'c4\par}")
+            .unwrap();
+    assert_eq!(texts(&f), ["Normal:Д Д Δ Δ"]);
+}
+
 /// #1653: the East Asian code pages (932 Shift-JIS, 936 GBK, 949 UHC, 950 Big5) decode their
 /// bytes as a run, so a lead byte and its trail byte decode together, escaped or raw.
 #[test]
