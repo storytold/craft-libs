@@ -1,9 +1,12 @@
 //! Ogg Vorbis through `Decoder`, `decode` and `probe`: packet by packet with the native decoder,
 //! timed by the pages' granule positions (Vorbis I §A.2), seekable, and with a damaged packet
-//! concealed without moving the audio after it.
+//! concealed without moving the audio after it. Vorbis in MP4 through `TrackDecoder`.
 
 use craft_audio::vorbis::decoder::{Decoder as PacketDecoder, decode_ogg};
-use craft_audio::{AudioBuffer, ChannelLayout, CodecId, Container, DecodeOptions, Decoder, OggVorbisOptions, decode, encode_ogg_vorbis, probe};
+use craft_audio::{
+    AudioBuffer, ChannelLayout, CodecId, CodecParams, Container, DecodeOptions, Decoder, LOOKAHEAD_PACKETS, OggVorbisOptions, TrackDecoder, decode,
+    encode_ogg_vorbis, probe,
+};
 use craft_media::ogg::PageWriter;
 
 /// Vorbis order (§4.3.9) to WAV order for six channels: output channel → stream channel.
@@ -385,4 +388,51 @@ fn a_raised_first_granule_before_the_last_page_is_damage() {
     let (info, buf) = decode(&file, None).expect("decode");
     assert_eq!((info.frames, info.damaged), (p.last_granule as u64, 1));
     assert_eq!(buf.channels, clean);
+}
+
+/// Every packet through a `TrackDecoder` made from `params`, each packet's audio on its own.
+fn track_decode(params: &CodecParams, packets: &[Vec<u8>]) -> Vec<Vec<Vec<f32>>> {
+    let lookahead: Vec<&[u8]> = packets.iter().take(LOOKAHEAD_PACKETS).map(Vec::as_slice).collect();
+    let mut dec = TrackDecoder::new(params, &lookahead).expect("a decoder for the track");
+    packets.iter().map(|p| dec.decode(p).expect("the packet decodes").channels).collect()
+}
+
+/// Vorbis in MP4 (`mp4a` + `esds` object type 0xDD, as ffmpeg writes it) is a Vorbis track whose
+/// `extradata` is the Ogg stream's laced headers, and `TrackDecoder` decodes each of its packets to
+/// what the same packet decodes to from Ogg. The file decoder does not model the first packet's
+/// timing in MP4, so it may decline the file, but never returns other audio than the Ogg file's.
+#[test]
+fn vorbis_in_mp4_decodes_as_the_same_stream_in_ogg() {
+    let Some(ffmpeg) = craft_media_testkit::ffmpeg() else { return };
+    let ogg = encode(48_000, 2, 40_000, 4.0);
+    let dir = craft_media_testkit::fixture_subdir("vorbis_mp4");
+    let (ogg_path, mp4_path) = (dir.join("ours.ogg"), dir.join("ours.mp4"));
+    std::fs::write(&ogg_path, &ogg).expect("write the Ogg file");
+    // ffmpeg copies the packets as they are; it writes Vorbis in MP4 only when told to.
+    let out = std::process::Command::new(&ffmpeg)
+        .args(["-v", "error", "-y", "-nostdin", "-i"])
+        .arg(&ogg_path)
+        .args(["-c:a", "copy", "-strict", "-2"])
+        .arg(&mp4_path)
+        .output()
+        .expect("run ffmpeg");
+    assert!(out.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&out.stderr));
+    let mp4 = std::fs::read(&mp4_path).expect("read the MP4 file");
+
+    let file = craft_media::ogg::open(&ogg[..]).expect("open the Ogg file");
+    let ogg_params = file.streams[0].codec_params();
+    let ogg_packets: Vec<Vec<u8>> = (0..file.streams[0].packets.len()).map(|i| file.read_packet(&ogg[..], 0, i).expect("packet")).collect();
+
+    let file = craft_media::isobmff::open(&mp4[..]).expect("open the MP4 file");
+    let track = file.track_of_kind(craft_media::isobmff::TrackKind::Audio).expect("an audio track");
+    let params = file.tracks[track].codec_params();
+    assert_eq!((params.codec, &params.extradata), (CodecId::Vorbis, &ogg_params.extradata));
+    let packets: Vec<Vec<u8>> = (0..file.tracks[track].samples.len()).map(|i| file.read_sample(&mp4[..], track, i).expect("sample")).collect();
+    let decoded = track_decode(&params, &packets);
+    assert!(decoded.iter().flatten().any(|c| !c.is_empty()), "the track decodes to audio");
+    assert_eq!(decoded, track_decode(&ogg_params, &ogg_packets));
+
+    if let Ok((_, buf)) = decode(&mp4, Some("mp4")) {
+        assert_eq!(buf.channels, decode(&ogg, Some("ogg")).expect("decode the Ogg file").1.channels);
+    }
 }

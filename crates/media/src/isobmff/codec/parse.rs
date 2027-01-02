@@ -238,7 +238,7 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
         let bitrate = get(b"btrt").and_then(|p| parse_btrt(p).ok());
         let codec = match f {
             b"mp4a" => match get(b"esds") {
-                Some(p) => parse_esds(p)?,
+                Some(p) => parse_esds(p)?.unwrap_or_else(unknown),
                 None => unknown(),
             },
             b".mp3" | b".mp2" => CodecConfig::Mp3,
@@ -389,7 +389,15 @@ fn descriptor(c: &mut Cur) -> Result<(u8, usize)> {
     Ok((tag, len))
 }
 
-fn parse_esds(p: &[u8]) -> Result<CodecConfig> {
+/// The codec an `esds` names by its `DecoderConfigDescriptor`'s object type (ISO/IEC 14496-1):
+/// AAC for MPEG-4 audio (0x40) and the MPEG-2 AAC profiles (0x66 to 0x68), MPEG-1/2 audio for
+/// 0x69 and 0x6B, and Vorbis for 0xDD, the type ffmpeg writes Vorbis under with its three headers
+/// Xiph-laced as the decoder-specific info. Any other type is AAC only when its decoder-specific
+/// info reads as an AAC AudioSpecificConfig (AAC Main, LC, SSR or LTP, or SBR or PS first, at a
+/// known sampling frequency): ffmpeg plays an `mp4a` entry of a type it does not know as AAC, so
+/// such a file keeps playing. `None` otherwise, as for DTS (0xA9), which ffmpeg writes with no
+/// decoder-specific info.
+fn parse_esds(p: &[u8]) -> Result<Option<CodecConfig>> {
     let mut c = Cur::labeled(p, "esds");
     c.full_header()?;
     let (tag, len) = descriptor(&mut c)?;
@@ -422,24 +430,30 @@ fn parse_esds(p: &[u8]) -> Result<CodecConfig> {
         let buffer_size = d.u24()?;
         let max_bitrate = d.u32()?;
         let avg_bitrate = d.u32()?;
-        let mut asc = Vec::new();
+        let mut dsi = Vec::new();
         while d.remaining() > 0 {
             let (t, l) = descriptor(&mut d)?;
             let b = d.bytes(l.min(d.remaining()))?;
             if t == 5 {
-                asc = b.to_vec();
+                dsi = b.to_vec();
                 break;
             }
         }
+        let aac = |dsi| {
+            let mut a = AacConfig::from_asc(dsi);
+            a.max_bitrate = max_bitrate;
+            a.avg_bitrate = avg_bitrate;
+            a.buffer_size = buffer_size;
+            a
+        };
         return Ok(match oti {
-            0x69 | 0x6B => CodecConfig::Mp3,
-            _ => {
-                let mut a = AacConfig::from_asc(asc);
-                a.max_bitrate = max_bitrate;
-                a.avg_bitrate = avg_bitrate;
-                a.buffer_size = buffer_size;
-                CodecConfig::Aac(a)
+            0x40 | 0x66..=0x68 => Some(CodecConfig::Aac(aac(dsi))),
+            0x69 | 0x6B => Some(CodecConfig::Mp3),
+            0xDD => {
+                let headers = crate::xiph_unlace(&dsi).filter(|h| h.len() == 3).map(|h| h.into_iter().map(<[u8]>::to_vec).collect());
+                Some(CodecConfig::Vorbis { headers: headers.unwrap_or_default() })
             }
+            _ => Some(aac(dsi)).filter(|a| matches!(a.object_type, 1..=5 | 29) && a.sample_rate > 0).map(CodecConfig::Aac),
         });
     }
     Err(Error::Invalid("esds without DecoderConfigDescriptor".into()))

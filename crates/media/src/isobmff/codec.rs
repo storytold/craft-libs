@@ -76,6 +76,13 @@ pub enum CodecConfig {
     /// III, but these name no layer: ffmpeg stores MP2 as `mp4a` + 0x6B. Each frame header has it,
     /// and [`crate::isobmff::Track::codec_params`] reports the layer the first frame names.
     Mp3,
+    /// Vorbis (`mp4a` + `esds` object type 0xDD, which ffmpeg writes): the identification,
+    /// comment and setup headers, split from the Xiph-laced decoder-specific info. Empty when that
+    /// is not three Xiph-laced packets.
+    Vorbis {
+        #[allow(missing_docs)]
+        headers: Vec<Vec<u8>>,
+    },
     #[allow(missing_docs)]
     Pcm(PcmConfig),
     /// ALAC magic cookie (ALACSpecificConfig, 24 bytes, optionally followed by a channel layout).
@@ -122,6 +129,7 @@ impl CodecConfig {
             CodecConfig::Jpeg { .. } => CodecId::Mjpeg,
             CodecConfig::Aac(_) => CodecId::Aac,
             CodecConfig::Mp3 => CodecId::Mp3,
+            CodecConfig::Vorbis { .. } => CodecId::Vorbis,
             CodecConfig::Pcm(_) => CodecId::Pcm,
             CodecConfig::Alac { .. } => CodecId::Alac,
             CodecConfig::Opus(_) => CodecId::Opus,
@@ -136,8 +144,8 @@ impl CodecConfig {
     }
 
     /// The codec configuration in Matroska's `CodecPrivate` form (see [`crate::CodecParams`]):
-    /// the `OpusHead` built from `dOps`, `fLaC` + the `dfLa` metadata blocks, the other records
-    /// as stored.
+    /// the `OpusHead` built from `dOps`, `fLaC` + the `dfLa` metadata blocks, the Vorbis headers
+    /// Xiph-laced, the other records as stored.
     pub fn extradata(&self) -> Vec<u8> {
         match self {
             CodecConfig::Avc(c) => c.to_bytes(),
@@ -146,6 +154,7 @@ impl CodecConfig {
             CodecConfig::Vp9(c) => c.to_bytes(),
             CodecConfig::Apv(c) => c.record_bytes(),
             CodecConfig::Aac(a) => a.asc.clone(),
+            CodecConfig::Vorbis { headers } => crate::xiph_lace(headers).unwrap_or_default(),
             CodecConfig::Alac { cookie } => cookie.clone(),
             CodecConfig::Opus(o) => o.opus_head(),
             CodecConfig::Flac(f) => [b"fLaC".as_slice(), &f.metadata_blocks].concat(),
@@ -169,6 +178,7 @@ impl CodecConfig {
             CodecConfig::Cinepak { .. } => "cinepak",
             CodecConfig::Aac(_) => "aac",
             CodecConfig::Mp3 => "mp3",
+            CodecConfig::Vorbis { .. } => "vorbis",
             CodecConfig::Pcm(_) => "pcm",
             CodecConfig::Alac { .. } => "alac",
             CodecConfig::Opus(_) => "opus",
@@ -635,6 +645,86 @@ mod tests {
         let mut e = SampleEntry::prores(FourCc(*b"apch"), 64, 64);
         e.video.as_mut().unwrap().log_transfer_function = Some("a".repeat(255));
         assert!(e.write(&mut BoxBuf::new(), true).is_ok());
+    }
+
+    /// An `mp4a` sample entry (stereo, 48 kHz, 16-bit) whose `esds` names object type `oti` and
+    /// holds `dsi` as its decoder-specific info.
+    fn mp4a_entry(oti: u8, dsi: &[u8]) -> Vec<u8> {
+        let mut b = BoxBuf::new();
+        let m = b.start(b"mp4a");
+        b.zeros(6);
+        b.u16(1); // data_reference_index
+        b.zeros(8); // version, revision, vendor
+        b.u16(2);
+        b.u16(16);
+        b.zeros(4); // compression ID, packet size
+        b.u32(48_000 << 16);
+        b.leaf(b"esds", &write::esds_payload(oti, dsi, 0, 0, 0));
+        b.end(m);
+        b.buf
+    }
+
+    /// Identification, comment and setup headers; the setup header is longer than one 255-byte
+    /// step of a Xiph size run.
+    fn vorbis_headers() -> Vec<Vec<u8>> {
+        vec![[b"\x01vorbis".as_slice(), &[0; 23]].concat(), b"\x03vorbis comment".to_vec(), [b"\x05vorbis".as_slice(), &[0x55; 600]].concat()]
+    }
+
+    /// The `esds` object type names the codec: MPEG-4 audio and the MPEG-2 AAC profiles are AAC
+    /// with the decoder-specific info, if any, as their AudioSpecificConfig, MPEG-1/2 audio is MPEG
+    /// audio, and the type ffmpeg writes Vorbis under is Vorbis, its three headers Xiph-laced again
+    /// as `extradata`. Any other type is unknown, and written back as it was read, unless its
+    /// decoder-specific info is an AAC AudioSpecificConfig.
+    #[test]
+    fn esds_object_types_name_their_codec() {
+        let asc = [0x11, 0x90];
+        for oti in [0x40, 0x66, 0x67, 0x68] {
+            for dsi in [&asc[..], &[]] {
+                let e = read_entry(&mp4a_entry(oti, dsi), b"soun", false);
+                let CodecConfig::Aac(a) = &e.codec else { panic!("{oti:#x}: {:?}", e.codec) };
+                assert_eq!((&a.asc[..], e.codec.codec_id(), e.codec.extradata()), (dsi, CodecId::Aac, dsi.to_vec()), "{oti:#x}");
+            }
+        }
+        for oti in [0x69, 0x6B] {
+            assert_eq!(read_entry(&mp4a_entry(oti, &[]), b"soun", false).codec, CodecConfig::Mp3, "{oti:#x}");
+        }
+        let headers = vorbis_headers();
+        let laced = crate::xiph_lace(&headers).unwrap();
+        let e = read_entry(&mp4a_entry(0xDD, &laced), b"soun", false);
+        assert_eq!(e.codec, CodecConfig::Vorbis { headers });
+        assert_eq!((e.codec.codec_id(), e.codec.extradata()), (CodecId::Vorbis, laced.clone()));
+        // The types of AC-3, DTS (which ffmpeg writes with no decoder-specific info) and QCELP, the
+        // forbidden type and "none specified". Neither the Vorbis headers nor an object type of 0
+        // or a sampling frequency index of 13 is an AAC AudioSpecificConfig.
+        for oti in [0xA5, 0xA9, 0xE1, 0x00, 0xFF] {
+            for dsi in [&[][..], &laced, &[0x01, 0x90], &[0x16, 0x90]] {
+                let bytes = mp4a_entry(oti, dsi);
+                let e = read_entry(&bytes, b"soun", false);
+                assert!(matches!(&e.codec, CodecConfig::Unknown { fourcc, .. } if *fourcc == b"mp4a"), "{oti:#x}: {:?}", e.codec);
+                assert_eq!(e.codec.codec_id(), CodecId::Unknown, "{oti:#x}");
+                let mut out = BoxBuf::new();
+                e.write(&mut out, false).unwrap();
+                assert_eq!(out.buf, bytes, "{oti:#x} written back");
+            }
+            // ffmpeg plays an `mp4a` entry of a type it does not know as AAC.
+            let e = read_entry(&mp4a_entry(oti, &asc), b"soun", false);
+            assert!(matches!(&e.codec, CodecConfig::Aac(a) if a.asc == asc), "{oti:#x}: {:?}", e.codec);
+        }
+    }
+
+    /// Vorbis decoder-specific info that is not three Xiph-laced packets reads as Vorbis without
+    /// headers, so a decoder reports the missing headers rather than an AAC configuration error.
+    #[test]
+    fn vorbis_without_three_laced_headers_has_none() {
+        let headers = vorbis_headers();
+        let laced = crate::xiph_lace(&headers).unwrap();
+        let two = crate::xiph_lace(&headers[..2]).unwrap();
+        let four = crate::xiph_lace(&[headers.clone(), vec![vec![9]]].concat()).unwrap();
+        for dsi in [&[][..], &laced[..3], &two, &four] {
+            let e = read_entry(&mp4a_entry(0xDD, dsi), b"soun", false);
+            assert_eq!(e.codec, CodecConfig::Vorbis { headers: Vec::new() }, "{} bytes", dsi.len());
+            assert_eq!((e.codec.codec_id(), e.codec.extradata()), (CodecId::Vorbis, Vec::new()));
+        }
     }
 
     /// An empty, oversized, non-UTF-8 or NUL-holding `logs` box, or two of them, reads as unknown.

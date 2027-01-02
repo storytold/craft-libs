@@ -49,6 +49,9 @@ pub fn fixture_specs() -> Vec<(&'static str, Vec<&'static str>)> {
                 ],
             ]),
         ),
+        // ffmpeg's own Vorbis encoder, as `vorbis.mkv`: its MP4 muxer writes the `mp4a` + `esds`
+        // entry whichever encoder made the stream.
+        ("vorbis.mp4", cat(&[A, &["-t", "2", "-ac", "2", "-c:a", "vorbis", "-strict", "-2"]])),
         (
             "tmcd_2997df.mov",
             vec!["-f", "lavfi", "-i", "testsrc2=size=160x120:rate=30000/1001", "-t", "1", "-c:v", "mjpeg", "-timecode", "01:00:00;00"],
