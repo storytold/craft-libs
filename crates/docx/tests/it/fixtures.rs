@@ -5780,3 +5780,14 @@ fn a_tracked_cell_merge_round_trips() {
         assert_eq!(back.revisions[b.rev as usize].author, "Reviewer");
     }
 }
+
+/// Word writes an emoji as `w16se:symEx` in an `mc:Choice`, with the character itself in the `mc:Fallback`. We don't read
+/// `symEx`, so the character is read from the fallback instead of being dropped.
+#[test]
+fn an_emoji_word_wrote_is_read() {
+    let body = r#"<w:p><w:r><w:t xml:space="preserve">a </w:t></w:r><w:r>
+        <mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+        <mc:Choice Requires="w16se" xmlns:w16se="http://schemas.microsoft.com/office/word/2015/wordml/symex"><w16se:symEx w16se:font="Segoe UI Emoji" w16se:char="1F60A"/></mc:Choice>
+        <mc:Fallback><w:t>😊</w:t></mc:Fallback></mc:AlternateContent></w:r><w:r><w:t xml:space="preserve"> b</w:t></w:r></w:p>"#;
+    assert_eq!(read_body(body).body[0].as_para().unwrap().plain_text(), "a 😊 b");
+}
