@@ -12,6 +12,8 @@
 //! - `adjust-transform` (position in percent of frame height, FCP y-up, counter-clockwise
 //!   rotation), `adjust-blend` (opacity), `adjust-volume` (dB) and their keyframes are mapped;
 //!   constant speed, reverse and freeze frames use a two-point `timeMap`.
+//! - Multicam edits reference a nested sequence for each selected angle. Connected master audio
+//!   remains on its own lane in the parent sequence.
 //! - Markers on primary-storyline elements become sequence markers; markers on connected clips stay
 //!   clip markers. Transitions are supported on the primary storyline (and read from secondary
 //!   storylines); transitions elsewhere are reported.
@@ -54,21 +56,27 @@ pub(crate) fn parse_time(s: &str) -> Option<Tick> {
         return None;
     }
     if let Some((a, b)) = s.split_once('/') {
-        let a: i128 = a.trim().parse().ok()?;
-        let b: i128 = b.trim().parse().ok()?;
+        let mut n = a.trim().parse::<i128>().ok()?.checked_mul(i128::from(TICKS_PER_SECOND))?;
+        let mut b: i128 = b.trim().parse().ok()?;
         if b == 0 {
             return None;
         }
-        let n = a * TICKS_PER_SECOND as i128;
+        if b < 0 {
+            n = n.checked_neg()?;
+            b = b.checked_neg()?;
+        }
         // Exact for every broadcast rate; round to the nearest tick otherwise.
         let q = n.div_euclid(b);
         let r = n.rem_euclid(b);
-        return Some(Tick((if 2 * r >= b.abs() { q + 1 } else { q }) as i64));
+        let rounded = if r >= b / 2 + b % 2 { q.checked_add(1)? } else { q };
+        return i64::try_from(rounded).ok().map(Tick);
     }
     if let Ok(i) = s.parse::<i64>() {
-        return Some(Tick(i * TICKS_PER_SECOND));
+        return i.checked_mul(TICKS_PER_SECOND).map(Tick);
     }
-    s.parse::<f64>().ok().map(Tick::from_seconds_f64)
+    let seconds: f64 = s.parse().ok()?;
+    let ticks = (seconds * TICKS_PER_SECOND as f64).round();
+    (ticks >= i64::MIN as f64 && ticks < -(i64::MIN as f64)).then_some(Tick(ticks as i64))
 }
 
 /// Format ticks as an FCPXML rational time, frame-based at `rate` when the value is on a frame.
@@ -137,6 +145,16 @@ const MAX_REIMPORTS: usize = 4096;
 // reachability work, not just one walk, and refuse reuse when safety cannot be established.
 const MAX_CACHE_EDGES: usize = 1_000_000;
 
+/// Resource identity includes the angle only for multicam media.
+type MediaKey<'a> = (&'a str, Option<&'a str>);
+
+struct ClipSources<'a> {
+    video: Option<ItemId>,
+    video_adjustments: Option<Node<'a>>,
+    audio: Option<(ItemId, bool)>, // item and whether audio placement awaits a resource rebuild
+    origin: Tick,
+}
+
 struct Imp<'a, 'c, 'r> {
     b: Builder<'c>,
     opts: &'a ImportOptions<'a>,
@@ -145,15 +163,16 @@ struct Imp<'a, 'c, 'r> {
     formats: HashMap<String, (FrameRate, u32, u32)>,
     asset_nodes: HashMap<String, Node<'a>>,
     assets: HashMap<String, Asset>,
-    media_nodes: HashMap<String, Node<'a>>,
-    media_items: HashMap<String, ItemId>,
-    media_active: HashSet<String>,
+    media_nodes: HashMap<&'a str, Node<'a>>,
+    multicam_angles: HashMap<&'a str, HashMap<&'a str, Node<'a>>>,
+    media_items: HashMap<MediaKey<'a>, ItemId>,
+    media_active: HashSet<MediaKey<'a>>,
     pending_audio: HashMap<ItemId, Vec<PendingAudio<'a>>>,
     audio_replay: HashMap<ItemId, AudioReplay<'a>>,
     depth_hits: usize,
     // Depths at which a cached resource was truncated. A retry may improve neither limit
     // at the expense of the other, and reuses the same item so earlier references stay valid.
-    media_truncated_at: HashMap<String, (usize, usize)>,
+    media_truncated_at: HashMap<MediaKey<'a>, (usize, usize)>,
     reimports_left: usize,
     cache_edges_left: usize,
     depth: usize,
@@ -305,6 +324,7 @@ pub fn import_with_report_limit(text: &str, opts: &ImportOptions, report: &mut R
         asset_nodes: HashMap::new(),
         assets: HashMap::new(),
         media_nodes: HashMap::new(),
+        multicam_angles: HashMap::new(),
         media_items: HashMap::new(),
         media_active: HashSet::new(),
         pending_audio: HashMap::new(),
@@ -339,7 +359,7 @@ pub fn import_with_report_limit(text: &str, opts: &ImportOptions, report: &mut R
                     imp.asset_nodes.insert(id.into(), r);
                 }
                 "media" => {
-                    imp.media_nodes.insert(id.into(), r);
+                    imp.media_nodes.insert(id, r);
                 }
                 "effect" => {
                     imp.effects.insert(id.into(), r.attribute("name").unwrap_or("").to_string());
@@ -724,24 +744,22 @@ impl<'a> Imp<'a, '_, '_> {
         Some(new_audio)
     }
 
-    /// Nested sequence from a `<media>` resource.
-    fn media(&mut self, id: &str) -> Option<ItemId> {
-        // Check before the cache: a truncated resource may already have an item while it
-        // is being rebuilt, but a back-edge must never turn that item into a self-cycle.
-        if self.media_active.contains(id) {
+    /// Import a compound sequence or a selected angle through the same guarded resource cache.
+    fn media_sequence(&mut self, key: MediaKey<'a>, source: Node<'a>, spine: Option<Node<'a>>, name: &str) -> Option<ItemId> {
+        let id = key.0;
+        // A truncated resource can already have an item while it is being rebuilt.
+        if self.media_active.contains(&key) {
             self.report.warn_limited(self.report_limit, format!("recursive FCPXML media resource {id:?} ignored"));
             return None;
         }
         let depth = self.media_active.len();
         let mut again = None;
-        if let Some(i) = self.media_items.get(id).copied() {
-            // Imported with a nested one cut off: import it again (into the same item) where that
-            // one now fits.
+        if let Some(i) = self.media_items.get(&key).copied() {
+            // Retry a truncated resource at a shallower depth, keeping its item ID.
             let shallower = self
                 .media_truncated_at
-                .get(id)
-                .is_some_and(|&(media, xml)| depth <= media && self.depth <= xml && (depth < media || self.depth < xml))
-                && !self.media_active.contains(id);
+                .get(&key)
+                .is_some_and(|&(media, xml)| depth <= media && self.depth <= xml && (depth < media || self.depth < xml));
             if !shallower || self.reimports_left == 0 {
                 if self.cache_reaches_active(i) {
                     self.depth_hits += 1;
@@ -756,32 +774,116 @@ impl<'a> Imp<'a, '_, '_> {
             self.reimports_left -= 1;
             again = Some(i);
         }
-        let n = *self.media_nodes.get(id)?;
-        let s = child(n, "sequence")?;
-        // The active set is the current nesting chain: a long acyclic chain of compound clips
-        // would otherwise recurse once per resource.
         if depth >= MAX_MEDIA_DEPTH {
             self.depth_hits += 1;
             self.report.warn_limited(self.report_limit, format!("FCPXML media resource {id:?} is nested too deeply; imported as a gap"));
             return None;
         }
-        self.media_active.insert(id.into());
-        // Mark the resource before descending: a compound clip can reference itself through a
-        // ref-clip before a completed sequence is available to cache.
-        let name = n.attribute("name").unwrap_or("Compound Clip").to_string();
+        self.media_active.insert(key);
         let hits_before = self.depth_hits;
-        let item = self.sequence(s, &name, None, again);
-        self.media_active.remove(id);
-        self.media_items.insert(id.into(), item);
+        let item = self.sequence_from_storyline(source, spine, name, None, again);
+        self.media_active.remove(&key);
+        self.media_items.insert(key, item);
         if self.depth_hits > hits_before {
-            self.media_truncated_at.insert(id.into(), (depth, self.depth));
+            self.media_truncated_at.insert(key, (depth, self.depth));
         } else {
-            self.media_truncated_at.remove(id);
+            self.media_truncated_at.remove(&key);
         }
         Some(item)
     }
 
+    fn multicam_sources(&mut self, el: Node<'a>, lane: i32) -> Option<ClipSources<'a>> {
+        let Some(id) = el.attribute("ref") else {
+            self.report.warn_limited(self.report_limit, "FCPXML mc-clip has no media reference; clip was skipped");
+            return None;
+        };
+        let Some(mc) = self.media_nodes.get(id).and_then(|n| child(*n, "multicam")) else {
+            self.report.warn_limited(self.report_limit, format!("FCPXML multicam media {id:?} was not found; clip was skipped"));
+            return None;
+        };
+        let angles = self.multicam_angles.entry(id).or_insert_with(|| {
+            let mut angles = HashMap::new();
+            for angle in children(mc, "mc-angle") {
+                let Some(angle_id) = angle.attribute("angleID").filter(|id| !id.is_empty()) else {
+                    self.report.warn_limited(self.report_limit, "FCPXML mc-angle without angleID was skipped");
+                    continue;
+                };
+                if angles.len() == MAX_IMPORTED_TRACKS {
+                    self.report.warn_limited(self.report_limit, "FCPXML multicam exceeds the supported angle count; remaining angles were skipped");
+                    break;
+                }
+                match angles.entry(angle_id) {
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(angle);
+                    }
+                    std::collections::hash_map::Entry::Occupied(_) => {
+                        self.report.warn_limited(self.report_limit, format!("FCPXML duplicate angleID {angle_id:?} was skipped"));
+                    }
+                }
+            }
+            angles
+        });
+
+        if child(el, "mc-source").is_none() {
+            self.report.warn_limited(self.report_limit, "FCPXML mc-clip has no angle selection; clip was skipped");
+            return None;
+        }
+        let src_enable = el.attribute("srcEnable").unwrap_or("all");
+        let mut selected = [None, None];
+        for (index, wanted) in ["video", "audio"].into_iter().enumerate() {
+            if (index == 0 && lane < 0) || (src_enable != "all" && src_enable != wanted) {
+                continue;
+            }
+            let source = children(el, "mc-source")
+                .find(|source| matches!(source.attribute("srcEnable"), None | Some("all")) || source.attribute("srcEnable") == Some(wanted));
+            let Some(source) = source else { continue };
+            let angle_id = source.attribute("angleID");
+            if let Some((angle_id, angle)) = angle_id.and_then(|id| angles.get(id).map(|&angle| (id, angle))) {
+                selected[index] = Some((angle_id, angle, source));
+            } else {
+                let label = angle_id.unwrap_or("(missing)");
+                self.report.warn_limited(self.report_limit, format!("FCPXML mc-clip has unknown {wanted} angleID {label}; {wanted} was skipped"));
+            }
+        }
+        let [video, audio] = selected.map(|angle| {
+            angle.and_then(|(angle_id, angle, source)| {
+                let key = (id, Some(angle_id));
+                let name = angle.attribute("name").unwrap_or(angle_id);
+                self.media_sequence(key, mc, Some(angle), name).map(|item| (key, item, source))
+            })
+        });
+        // A shallower import may rebuild this angle in place. Keep the earlier cut's reference.
+        let video = video.filter(|(key, item, _)| {
+            self.media_truncated_at.contains_key(key) || self.b.p.sequence(*item).is_some_and(|s| s.video_tracks.iter().any(|t| !t.items.is_empty()))
+        });
+        let audio = audio.and_then(|(key, item, _)| self.nested_audio(key, item).map(|deferred| (item, deferred)));
+        if audio.is_some() && (el.attribute("audioStart").is_some() || el.attribute("audioDuration").is_some()) {
+            self.report.warn_limited(self.report_limit, "FCPXML mc-clip split audio range is not supported; audio uses the clip range");
+        }
+        Some(ClipSources {
+            video: video.map(|(_, item, _)| item),
+            video_adjustments: video.map(|(_, _, source)| source),
+            audio,
+            origin: attr_time(mc, "tcStart").unwrap_or(Tick::ZERO),
+        })
+    }
+
+    /// Whether a nested audio reference is playable now or should be replayed after rebuilding.
+    fn nested_audio(&self, key: MediaKey<'a>, item: ItemId) -> Option<bool> {
+        if self.b.p.sequence(item).is_some_and(|s| s.audio_tracks.iter().any(|t| !t.items.is_empty())) {
+            Some(false)
+        } else if self.media_truncated_at.contains_key(&key) || self.pending_audio.contains_key(&item) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
     fn sequence(&mut self, s: Node<'a>, name: &str, bin: Option<BinId>, reuse: Option<ItemId>) -> ItemId {
+        self.sequence_from_storyline(s, child(s, "spine"), name, bin, reuse)
+    }
+
+    fn sequence_from_storyline(&mut self, s: Node<'a>, spine: Option<Node<'a>>, name: &str, bin: Option<BinId>, reuse: Option<ItemId>) -> ItemId {
         let (rate, w, h) = s.attribute("format").and_then(|f| self.formats.get(f)).copied().unwrap_or((FrameRate::default(), 1920, 1080));
         let df = s.attribute("tcFormat") == Some("DF");
         let mut settings = settings_for(rate, w, h, df);
@@ -798,7 +900,7 @@ impl<'a> Imp<'a, '_, '_> {
         let ctx = Ctx { sequence: id, seq_rate: rate, frame: (w, h) };
         self.b.ensure_tracks(&mut seq, TrackKind::Video, 1);
         self.b.ensure_tracks(&mut seq, TrackKind::Audio, 1);
-        if let Some(spine) = child(s, "spine") {
+        if let Some(spine) = spine {
             // Sequence time origin is tcStart.
             self.storyline(&mut seq, &ctx, spine, -tc_start, 0, true);
         }
@@ -917,6 +1019,9 @@ impl<'a> Imp<'a, '_, '_> {
     fn element_inner(&mut self, seq: &mut Sequence, ctx: &Ctx, el: Node<'a>, t0: Tick, lane: i32, primary: bool) -> (Tick, Option<ClipId>) {
         let tag = el.name();
         let dur = attr_time(el, "duration").unwrap_or(Tick::ZERO);
+        if tag == "mc-clip" && dur <= Tick::ZERO {
+            self.report.warn_limited(self.report_limit, "FCPXML mc-clip has invalid or missing duration; clip was skipped");
+        }
         let local_start = attr_time(el, "start").unwrap_or(Tick::ZERO);
         let mut vclip = None;
         let mut placed: Vec<(TrackKind, ClipId)> = Vec::new();
@@ -953,14 +1058,17 @@ impl<'a> Imp<'a, '_, '_> {
                 })
             }
             "ref-clip" => el.attribute("ref").and_then(|r| {
-                let item = self.media(r)?;
+                let node = *self.media_nodes.get(r)?;
+                let source = child(node, "sequence")?;
+                let name = node.attribute("name").unwrap_or("Compound Clip");
+                let item = self.media_sequence((r, None), source, child(source, "spine"), name)?;
                 let tc = self.b.p.sequence(item).map(|s| s.settings.frame_rate.tick_of(s.start_timecode)).unwrap_or(Tick::ZERO);
-                let has_audio = self.b.p.sequence(item).is_some_and(|s| s.audio_tracks.iter().any(|t| !t.items.is_empty()));
-                incomplete_audio = !has_audio && (self.media_truncated_at.contains_key(r) || self.pending_audio.contains_key(&item));
-                Some((item, tc, true, has_audio))
+                let audio = self.nested_audio((r, None), item);
+                incomplete_audio = audio == Some(true);
+                Some((item, tc, true, audio == Some(false)))
             }),
-            "gap" => None,
-            "title" | "audio" | "sync-clip" | "mc-clip" | "live-drawing" => {
+            "gap" | "mc-clip" => None,
+            "title" | "audio" | "sync-clip" | "live-drawing" => {
                 self.report.warn_limited(self.report_limit, format!("FCPXML <{tag}> elements are not supported and were skipped"));
                 None
             }
@@ -973,20 +1081,24 @@ impl<'a> Imp<'a, '_, '_> {
             );
             (1.0, false, false, local_start)
         });
-        if let Some((item, origin, has_v, has_a)) = media
+        let src_enable = el.attribute("srcEnable").unwrap_or("all");
+        let sources = if tag == "mc-clip" && dur > Tick::ZERO {
+            self.multicam_sources(el, lane)
+        } else {
+            media.map(|(item, origin, has_video, has_audio)| ClipSources {
+                video: (has_video && src_enable != "audio" && lane >= 0).then_some(item),
+                video_adjustments: None,
+                audio: ((has_audio || incomplete_audio) && src_enable != "video").then_some((item, incomplete_audio)),
+                origin,
+            })
+        };
+        if let Some(ClipSources { video, video_adjustments, audio, origin }) = sources
             && dur > Tick::ZERO
         {
             let src_in = src_base - origin;
-            let src_enable = el.attribute("srcEnable").unwrap_or("all");
-            let want_v = has_v && src_enable != "audio" && lane >= 0;
-            let want_a = has_a && src_enable != "video";
-            let defer_audio = incomplete_audio && src_enable != "video";
-            let link = if want_v && want_a { Some(self.b.link_id()) } else { None };
-            for (kind, want) in [(TrackKind::Video, want_v), (TrackKind::Audio, want_a)] {
-                let deferred = kind == TrackKind::Audio && defer_audio;
-                if !want && !deferred {
-                    continue;
-                }
+            let link = if video.is_some() && audio.is_some_and(|(_, deferred)| !deferred) { Some(self.b.link_id()) } else { None };
+            for (kind, source) in [(TrackKind::Video, video.map(|item| (item, false))), (TrackKind::Audio, audio)] {
+                let Some((item, deferred)) = source else { continue };
                 let mut ti = self.b.clip(item, kind, &name, t0, dur, src_in.max(Tick::ZERO));
                 ti.speed = speed;
                 ti.reverse = reverse;
@@ -998,7 +1110,13 @@ impl<'a> Imp<'a, '_, '_> {
                 if let Some(l) = el.attribute("label").and_then(Label::from_name) {
                     ti.label = l;
                 }
-                self.adjustments(&mut ti, el, LocalTiming { local_start, src_in, speed }, ctx, kind, deferred);
+                let timing = LocalTiming { local_start, src_in, speed };
+                self.adjustments(&mut ti, el, timing, ctx, kind, deferred);
+                if kind == TrackKind::Video
+                    && let Some(source) = video_adjustments
+                {
+                    self.adjustments(&mut ti, source, timing, ctx, kind, false);
+                }
                 if !primary || kind == TrackKind::Audio {
                     ti.markers = self.markers(el, local_start, src_in, speed, ctx.seq_rate);
                 }
@@ -1472,6 +1590,17 @@ impl Exp<'_, '_> {
             }
         }
         let merged_audio: std::collections::HashSet<_> = merged.values().copied().collect();
+        let mut linked_video_sources = HashMap::<_, HashSet<_>>::new();
+        for clip in seq.video_tracks.iter().flat_map(|track| &track.items) {
+            if let Some(link) = clip.link {
+                linked_video_sources.entry(link).or_default().insert(clip.item);
+            }
+        }
+        if seq.audio_tracks.iter().flat_map(|track| &track.items).any(|clip| {
+            clip.link.and_then(|link| linked_video_sources.get(&link)).is_some_and(|sources| sources.len() > 1 || !sources.contains(&clip.item))
+        }) {
+            self.report.warn_limited(self.report_limit, "FCPXML export cannot preserve links between linked clips from different sources");
+        }
         if seq.all_tracks().skip(1).any(|t| !t.transitions.is_empty()) {
             self.report.warn_limited(self.report_limit, "FCPXML export keeps transitions on V1 only; transitions on other tracks were dropped");
         }
@@ -1903,6 +2032,7 @@ pub(crate) mod tests {
             asset_nodes: HashMap::new(),
             assets: HashMap::new(),
             media_nodes: HashMap::new(),
+            multicam_angles: HashMap::new(),
             media_items: HashMap::new(),
             media_active: HashSet::new(),
             pending_audio: HashMap::new(),

@@ -1328,3 +1328,207 @@ fn a_time_map_too_slow_to_tell_from_zero_is_a_freeze() {
         assert!(clip.speed > 0.0, "{value}: speed {}", clip.speed);
     }
 }
+
+/// Original synthetic XML, adapted from Jack Blair's FilmCraft #4014 regression.
+const MULTICAM_EDITS: &str = r#"<fcpxml version="1.10"><resources>
+  <format id="f" frameDuration="1001/30000s" width="320" height="180"/>
+  <asset id="a" name="Camera A" hasVideo="1" src="a.mov" start="100s" duration="8s"/>
+  <asset id="b1" name="Camera B first" hasVideo="1" src="b1.mov" duration="3s"/>
+  <asset id="b2" name="Camera B second" hasVideo="1" src="b2.mov" duration="4s"/>
+  <asset id="mix" name="Master mix" hasAudio="1" src="mix.wav" duration="8s"/>
+  <media id="m" name="Multicam source"><multicam format="f" tcStart="10s">
+    <mc-angle angleID="a" name="A"><asset-clip ref="a" offset="10s" start="100s" duration="8s"/></mc-angle>
+    <mc-angle angleID="b" name="B">
+      <gap offset="10s" duration="1s"/>
+      <asset-clip ref="b1" offset="11s" duration="3s"/>
+      <asset-clip ref="b2" offset="14s" duration="4s"/>
+    </mc-angle>
+    <mc-angle angleID="mix" name="Mix"><asset-clip ref="mix" offset="10s" duration="8s"/></mc-angle>
+  </multicam></media>
+</resources><project name="Edited cuts"><sequence format="f" tcStart="20s"><spine>
+  <mc-clip ref="m" offset="20s" start="10s" duration="2s" srcEnable="video">
+    <mc-source angleID="a" srcEnable="video"/>
+    <asset-clip ref="mix" lane="-1" offset="10s" duration="8s" srcEnable="audio"/>
+  </mc-clip>
+  <mc-clip ref="m" offset="22s" start="12s" duration="3s" srcEnable="video">
+    <mc-source angleID="b" srcEnable="video"/>
+  </mc-clip>
+  <mc-clip ref="m" offset="25s" start="15s" duration="3s" srcEnable="video">
+    <mc-source angleID="a" srcEnable="video"/>
+  </mc-clip>
+</spine></sequence></project></fcpxml>"#;
+
+fn sec(seconds: i64) -> Tick {
+    Tick(seconds * TICKS_PER_SECOND)
+}
+
+#[trial]
+fn multicam_keeps_selected_cuts_segment_offsets_and_continuous_connected_audio() {
+    let (imported, report) = import(MULTICAM_EDITS.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.entries.is_empty(), "{report}");
+    let project = &imported.project;
+    let timeline = project.sequence(only_seq(&imported)).unwrap();
+    let cuts = &timeline.video_tracks[0].items;
+    assert_eq!(cuts.len(), 3);
+    for (cut, (start, duration)) in cuts.iter().zip([(0, 2), (2, 3), (5, 3)]) {
+        assert_eq!((cut.start, cut.duration, cut.source_in), (sec(start), sec(duration), sec(start)));
+    }
+    assert_eq!(cuts[0].item, cuts[2].item, "repeated cuts reuse their selected angle");
+    assert_ne!(cuts[0].item, cuts[1].item);
+    let a = &project.sequence(cuts[0].item).unwrap().video_tracks[0].items;
+    assert_eq!(a.len(), 1);
+    assert_eq!(project.item(a[0].item).unwrap().name, "Camera A");
+    assert_eq!(a[0].source_in, Tick::ZERO);
+    let b = &project.sequence(cuts[1].item).unwrap().video_tracks[0].items;
+    assert_eq!(b.len(), 2);
+    assert_eq!((b[0].start, b[0].end(), b[1].start), (sec(1), sec(4), sec(4)));
+    assert_eq!(project.item(b[0].item).unwrap().name, "Camera B first");
+    assert_eq!(project.item(b[1].item).unwrap().name, "Camera B second");
+    let audio: Vec<_> = timeline.audio_tracks.iter().flat_map(|track| &track.items).collect();
+    assert_eq!(audio.len(), 1);
+    assert_eq!((audio[0].start, audio[0].duration, audio[0].source_in), (Tick::ZERO, sec(8), Tick::ZERO));
+    assert_eq!(project.item(audio[0].item).unwrap().name, "Master mix");
+    assert_eq!(audio[0].link, None);
+}
+
+#[trial]
+fn multicam_unknown_angle_leaves_its_gap_and_keeps_connected_audio() {
+    let xml = MULTICAM_EDITS.replacen(r#"angleID="a" srcEnable="video""#, r#"angleID="unknown" srcEnable="video""#, 1);
+    let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.mentions("unknown video angleID"), "{report}");
+    let timeline = imported.project.sequence(only_seq(&imported)).unwrap();
+    assert_eq!(timeline.video_tracks[0].items.iter().map(|cut| cut.start).collect::<Vec<_>>(), [sec(2), sec(5)]);
+    let audio = &timeline.audio_tracks[0].items;
+    assert_eq!(audio.len(), 1);
+    assert_eq!((audio[0].start, audio[0].duration), (Tick::ZERO, sec(8)));
+}
+
+#[trial]
+fn multicam_can_select_audio_from_a_different_angle() {
+    let xml = MULTICAM_EDITS.replace(
+        r#"duration="3s" srcEnable="video">
+    <mc-source angleID="b" srcEnable="video"/>"#,
+        r#"duration="3s">
+    <mc-source angleID="b" srcEnable="video"/>
+    <mc-source angleID="mix" srcEnable="audio"/>"#,
+    );
+    let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.entries.is_empty(), "{report}");
+    let project = &imported.project;
+    let timeline = project.sequence(only_seq(&imported)).unwrap();
+    let picture = &timeline.video_tracks[0].items[1];
+    let sound = &timeline.audio_tracks[1].items[0];
+    assert_ne!(picture.item, sound.item);
+    assert!(picture.link.is_some());
+    assert_eq!(picture.link, sound.link);
+    assert_eq!(sound.source_in, picture.source_in);
+    let mix = &project.sequence(sound.item).unwrap().audio_tracks[0].items[0];
+    assert_eq!(project.item(mix.item).unwrap().name, "Master mix");
+}
+
+#[trial]
+fn multicam_invalid_duration_does_not_drop_connected_master() {
+    for invalid in ["1/0s", "170141183460469231731687303715884105727/1s"] {
+        let xml = MULTICAM_EDITS.replacen(r#"duration="2s" srcEnable="video""#, &format!(r#"duration="{invalid}" srcEnable="video""#), 1);
+        let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+        assert!(report.mentions("invalid or missing duration"), "{report}");
+        let timeline = imported.project.sequence(only_seq(&imported)).unwrap();
+        assert_eq!(timeline.video_tracks[0].items.iter().map(|cut| cut.start).collect::<Vec<_>>(), [sec(2), sec(5)]);
+        let audio = &timeline.audio_tracks[0].items;
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].duration, sec(8));
+    }
+}
+
+#[trial]
+fn multicam_cut_offsets_keep_fractional_frame_precision() {
+    let xml = MULTICAM_EDITS.replace(r#"offset="22s" start="12s" duration="3s""#, r#"offset="661001/30000s" start="361001/30000s" duration="2s""#);
+    let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.entries.is_empty(), "{report}");
+    let timeline = imported.project.sequence(only_seq(&imported)).unwrap();
+    let cut = &timeline.video_tracks[0].items[1];
+    let expected = sec(2) + FrameRate::new(30000, 1001).frame_duration();
+    assert_eq!((cut.start, cut.source_in), (expected, expected));
+}
+
+#[trial]
+fn multicam_selected_source_adjustments_apply_to_only_that_cut() {
+    let xml = MULTICAM_EDITS.replacen(
+        r#"<mc-source angleID="a" srcEnable="video"/>"#,
+        r#"<mc-source angleID="a" srcEnable="video"><adjust-transform scale="2 2"/><adjust-blend amount="0.5"/></mc-source>"#,
+        1,
+    );
+    let (imp, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.entries.is_empty(), "{report}");
+    let timeline = imp.project.sequence(only_seq(&imp)).unwrap();
+    let cuts = &timeline.video_tracks[0].items;
+    assert_eq!(cuts[0].item, cuts[2].item);
+    let scale = |i: usize| &cuts[i].effect("motion").unwrap().param("scale").unwrap().value;
+    assert_eq!(*scale(0), ParamValue::Float(200.0));
+    assert_eq!(*scale(2), ParamValue::Float(100.0));
+    assert_eq!(cuts[0].effect("opacity").unwrap().param("opacity").unwrap().value, ParamValue::Float(50.0));
+}
+
+#[trial]
+fn multicam_reports_unsupported_split_audio_range() {
+    let xml = MULTICAM_EDITS.replacen(
+        r#"duration="3s" srcEnable="video">
+    <mc-source angleID="b" srcEnable="video"/>"#,
+        r#"duration="3s" audioStart="11s" audioDuration="4s">
+    <mc-source angleID="b" srcEnable="video"/>
+    <mc-source angleID="mix" srcEnable="audio"/>"#,
+        1,
+    );
+    let (imp, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.mentions("split audio range"), "{report}");
+    let seq = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert_eq!(seq.audio_tracks[0].items[0].duration, sec(8));
+    let audio = &seq.audio_tracks[1].items[0];
+    assert_eq!((audio.start, audio.duration, audio.source_in), (sec(2), sec(3), sec(2)));
+}
+
+#[trial]
+fn multicam_preserves_earlier_picture_reference_when_angle_recovers() {
+    let mut media = String::new();
+    for i in 0..62 {
+        media.push_str(&format!(
+            r#"<media id="d{i}" name="D{i}"><sequence><spine><ref-clip ref="d{}" duration="1s"/></spine></sequence></media>"#,
+            i + 1
+        ));
+    }
+    let cut = r#"<mc-clip ref="m" duration="1s" srcEnable="video"><mc-source angleID="a" srcEnable="video"/></mc-clip>"#;
+    let xml = format!(
+        r#"<fcpxml version="1.10"><resources>
+        <asset id="picture" hasVideo="1" src="angle.mov" duration="1s"/>
+        <media id="m"><multicam><mc-angle angleID="a"><asset-clip ref="picture" duration="1s"/></mc-angle></multicam></media>
+        {media}<media id="d62" name="D62"><sequence><spine>{cut}</spine></sequence></media>
+        </resources><project><sequence><spine><ref-clip ref="d0" duration="1s"/></spine></sequence></project>
+        <project><sequence><spine>{cut}</spine></sequence></project></fcpxml>"#
+    );
+    let (imp, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.mentions("nested too deeply"), "{report}");
+    let (_, earlier) = deferred_audio_sequence(&imp.project, "D62");
+    let last = imp.project.sequence(imp.sequences[1]).unwrap();
+    let recovered = last.video_tracks[0].items[0].item;
+    assert_eq!(imp.project.sequence(recovered).unwrap().video_tracks[0].items.len(), 1);
+    assert_eq!(earlier.video_tracks[0].items[0].item, recovered);
+}
+
+#[trial]
+fn multicam_export_reports_split_source_link_loss() {
+    let xml = MULTICAM_EDITS.replace(
+        r#"duration="3s" srcEnable="video">
+    <mc-source angleID="b" srcEnable="video"/>"#,
+        r#"duration="3s">
+    <mc-source angleID="b" srcEnable="video"/>
+    <mc-source angleID="mix" srcEnable="audio"/>"#,
+    );
+    let (imp, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.entries.is_empty(), "{report}");
+    let (xml, report) = export(&imp.project, only_seq(&imp), Format::Fcpxml, &xopts()).unwrap();
+    assert!(report.mentions("linked clips from different sources"), "{report}");
+    let (copy, _) = import(&xml, Format::Fcpxml, None).unwrap();
+    let seq = copy.project.sequence(only_seq(&copy)).unwrap();
+    assert_eq!(seq.video_tracks[0].items.len(), 3);
+    assert_eq!(seq.audio_tracks.iter().flat_map(|t| &t.items).count(), 2);
+}
