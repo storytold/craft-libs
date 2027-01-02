@@ -296,6 +296,8 @@ pub struct SelectMaskWorkspace {
     mask_view: MaskViewState,
     tool: SelectMaskTool,
     last_used: Tracked<LastUsed<SelectMaskTool>>,
+    /// The W key group spans two separate buttons.
+    last_w: SelectMaskTool,
     slots: Tracked<Vec<ToolSlot<SelectMaskTool>>>,
     options: SelectMaskToolOptions,
     canvas: SelectMaskCanvas,
@@ -353,6 +355,7 @@ impl SelectMaskWorkspace {
             view: FullWindowView::new(),
             tool: SelectMaskTool::Quick,
             last_used: Tracked::new(LastUsed::default()),
+            last_w: SelectMaskTool::Quick,
             slots: Tracked::new(SelectMaskTool::slots()),
             options: SelectMaskToolOptions::default(),
             canvas,
@@ -557,6 +560,15 @@ impl SelectMaskWorkspace {
                     if let Some(tool) = command.tool() {
                         // A tool key's release picks nothing.
                         if fired.phase == FirePhase::Release {
+                            continue;
+                        }
+                        if matches!(tool, SelectMaskTool::Quick | SelectMaskTool::Object) && fired.cycle {
+                            let next = match work.tool {
+                                SelectMaskTool::Quick => SelectMaskTool::Object,
+                                SelectMaskTool::Object => SelectMaskTool::Quick,
+                                _ => work.last_w,
+                            };
+                            work.pick(Some(&ctx), next);
                             continue;
                         }
                         let slot = work.slots.iter().find(|slot| slot.tools.iter().any(|entry| entry.id == tool));
@@ -880,6 +892,9 @@ impl SelectMaskWorkspace {
 
     /// Switches to `tool`, cancelling the old tool's gesture and dropping an open polygon first.
     fn pick(&mut self, ctx: Option<&Context>, tool: SelectMaskTool) {
+        if matches!(tool, SelectMaskTool::Quick | SelectMaskTool::Object) {
+            self.last_w = tool;
+        }
         if tool != self.tool {
             self.cancel_gesture(ctx, CancelReason::Removed);
             self.canvas.drop_polygon();

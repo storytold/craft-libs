@@ -130,16 +130,17 @@ impl SelectMaskTool {
         !matches!(self, SelectMaskTool::Hand | SelectMaskTool::Zoom)
     }
 
-    /// The strip: slot W (Quick Selection, Object Selection), R, B, slot L (Lasso, Polygonal
-    /// Lasso; `ending_group`), H, Z. Each tool runs its command, which gives its label, icon and letter.
+    /// Quick Selection, Refine Edge, Brush, Object Selection, the Lasso pair, Hand and Zoom.
+    /// Quick and Object share a keyboard shortcut but each has its own button.
     pub fn slots() -> Vec<ToolSlot<SelectMaskTool>> {
         // pc: crates/ui-egui/src/dialogs/select_mask_ui.rs:1845-1868 (the strip, the shared L
         // slot with its corner triangle and menu), :101 `icon`.
         let tools = |tools: &[SelectMaskTool]| tools.iter().map(|tool| RailTool::new(*tool, SelectMaskCommands::of(*tool))).collect::<Vec<_>>();
         vec![
-            ToolSlot::new(0, tools(&[SelectMaskTool::Quick, SelectMaskTool::Object])),
+            ToolSlot::new(0, tools(&[SelectMaskTool::Quick])),
             ToolSlot::new(1, tools(&[SelectMaskTool::RefineEdge])),
             ToolSlot::new(2, tools(&[SelectMaskTool::Brush])),
+            ToolSlot::new(6, tools(&[SelectMaskTool::Object])),
             ToolSlot::ending_group(3, tools(&[SelectMaskTool::Lasso, SelectMaskTool::PolygonalLasso])),
             ToolSlot::new(4, tools(&[SelectMaskTool::Hand])),
             ToolSlot::new(5, tools(&[SelectMaskTool::Zoom])),
