@@ -1,4 +1,4 @@
-//! Whisper end-to-end on real speech, when the weights are on this machine.
+//! Whisper and Parakeet end-to-end on real speech, when the weights are on this machine.
 //!
 //! Never downloads. Looks for the model in `$CRAFT_ASR_MODELS_DIR/<id>/`, then
 //! `<repo>/target/models/<id>/` (put a model there by hand, or point `CRAFT_ASR_MODELS_DIR` at
@@ -6,7 +6,8 @@
 //! `<repo>/target/fixtures/speech/<folder>/<name>.f32`, one folder deep (mono 16 kHz
 //! little-endian f32), with the
 //! reference text in `<name>.txt`. Without either the test skips with a `SKIPPED:` line, or fails
-//! when `CRAFT_ASR_SPEECH_REQUIRED=1` (set it on a runner that provides both).
+//! when `CRAFT_ASR_SPEECH_REQUIRED=1` (set it on a runner that provides the samples and Whisper
+//! tiny); the Parakeet test has its own `CRAFT_ASR_PARAKEET_REQUIRED=1`.
 #![cfg(feature = "candle")]
 
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ use craft_testkit::skip::skip;
 
 /// Set to `1` where the weights and speech samples are provided, so their absence fails the test.
 const REQUIRED_VAR: &str = "CRAFT_ASR_SPEECH_REQUIRED";
+/// The same for the 2.5 GB Parakeet weights, so a runner with only Whisper still passes.
+const PARAKEET_REQUIRED_VAR: &str = "CRAFT_ASR_PARAKEET_REQUIRED";
 
 fn model_dir(id: &str) -> Option<PathBuf> {
     let m = models::find(id)?;
@@ -137,4 +140,36 @@ fn streaming_and_whole_file_transcription_agree() {
     );
     assert!(apart.rate() < 0.05, "streaming and whole-file transcripts differ by {:.1}%", apart.rate() * 100.0);
     assert!((edits as f64) < 0.25 * words as f64, "streaming WER {edits}/{words}");
+}
+
+#[test]
+fn parakeet_transcribes_speech_with_word_times() {
+    let Some(dir) = model_dir(craft_asr::PARAKEET_TDT_V3_ID) else {
+        skip("parakeet-tdt-0.6b-v3 weights not found (see the test's module docs)", PARAKEET_REQUIRED_VAR);
+        return;
+    };
+    let samples = samples();
+    if samples.is_empty() {
+        skip("no speech samples in target/fixtures/speech", PARAKEET_REQUIRED_VAR);
+        return;
+    }
+    let m = craft_asr::transcribe::parakeet::Parakeet::load(&dir, craft_asr::PARAKEET_TDT_V3_ID).unwrap();
+    let opts = Options { diarize: false, ..Default::default() };
+    let mut total = WordErrorCounts::default();
+    for (p, reference) in samples.iter().take(8) {
+        let audio = read_f32(p);
+        let t = m.transcribe(&audio, &opts, &mut |_, _| true).unwrap();
+        let hyp = t.text();
+        let counts = word_error_counts(reference, &hyp);
+        total.edits += counts.edits;
+        total.reference_words += counts.reference_words;
+        let end = craft_asr::transcribe::sample_tick(audio.len() as i64);
+        t.check().unwrap();
+        assert!(t.words.iter().all(|x| x.start < x.end && x.end <= end), "{}", p.display());
+    }
+    let words = total.reference_words;
+    assert!(words > 0, "the speech samples' reference texts have no words, so the WER would read 0%");
+    let wer = total.rate();
+    eprintln!("parakeet-tdt-0.6b-v3 WER {:.1}% over {words} words", wer * 100.0);
+    assert!(wer < 0.15, "WER {wer}");
 }

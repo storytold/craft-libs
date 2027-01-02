@@ -459,22 +459,28 @@ pub(crate) fn asset(assets: &mut HashMap<String, Vec<u8>>, name: &str) -> Result
     assets.remove(name).ok_or_else(|| AsrError::provider(format!("the model manifest has no {name}")))
 }
 
+/// Read one manifest file once into a buffer bounded by its recorded size, then check that
+/// buffer's exact length and SHA-256 against the manifest entry.
+pub(crate) fn verified_file(dir: &Path, file: &crate::manifest::ModelFile) -> Result<Vec<u8>, AsrError> {
+    let name = file.safe_name().ok_or_else(|| AsrError::provider(format!("unsafe model file name `{}`", file.name)))?;
+    let path = dir.join(name);
+    let bytes = bounded_read(&path, file.bytes)?;
+    if bytes.len() as u64 != file.bytes {
+        return Err(AsrError::provider(format!("{} is not the size the manifest records", path.display())));
+    }
+    if sha256_hex(&bytes) != file.sha256.to_ascii_lowercase() {
+        return Err(AsrError::provider(format!("{} is not the file the manifest records", path.display())));
+    }
+    Ok(bytes)
+}
+
 /// Read every manifest file once into a buffer bounded by its recorded size, then check that
 /// buffer's exact length and SHA-256 against the manifest entry. These are the bytes that get
 /// parsed, so a file replaced after the read cannot slip unverified contents in.
 pub(crate) fn verified_assets(dir: &Path, manifest: &ModelManifest) -> Result<HashMap<String, Vec<u8>>, AsrError> {
     let mut assets = HashMap::with_capacity(manifest.files.len());
     for file in &manifest.files {
-        let name = file.safe_name().ok_or_else(|| AsrError::provider(format!("unsafe model file name `{}`", file.name)))?;
-        let path = dir.join(name);
-        let bytes = bounded_read(&path, file.bytes)?;
-        if bytes.len() as u64 != file.bytes {
-            return Err(AsrError::provider(format!("{} is not the size the manifest records", path.display())));
-        }
-        if sha256_hex(&bytes) != file.sha256.to_ascii_lowercase() {
-            return Err(AsrError::provider(format!("{} is not the file the manifest records", path.display())));
-        }
-        assets.insert(file.name.clone(), bytes);
+        assets.insert(file.name.clone(), verified_file(dir, file)?);
     }
     Ok(assets)
 }
