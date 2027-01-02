@@ -9,6 +9,8 @@ use std::collections::HashMap;
 
 use craft_xml::{El, Local, Node, value};
 
+use super::read::MAX_CACHE_POINTS;
+
 /// The cache of a data source (`c:val`, `c:yVal`, `c:cat`): under its `reference` child
 /// (`numRef/numCache`, `strRef/strCache`), or the `literal` child itself (`numLit`, `strLit`).
 /// `None` when there is neither, or the reference has no cache.
@@ -38,8 +40,9 @@ pub fn set_points(cache: &mut El, values: &[Option<String>]) -> Option<()> {
     let prefix = cache.prefix().to_string();
     // By index: searching the old points for each new one is quadratic. The index is a number, read
     // as the chart reader does: `00` is the point `0`, no readable index is 0, and the last of two wins.
+    // The reader stops after `MAX_CACHE_POINTS` points, so a later duplicate must not win here.
     let mut old: HashMap<usize, El> = HashMap::new();
-    for pt in cache.children(Local("pt")) {
+    for pt in cache.children(Local("pt")).take(MAX_CACHE_POINTS) {
         let idx = pt.attr_local("idx").and_then(value::to_u32_lossy).unwrap_or(0);
         old.insert(idx as usize, pt.clone());
     }
@@ -159,6 +162,19 @@ mod tests {
             "<c:numCache><c:ptCount val=\"1\"/><c:pt idx=\"0\" formatCode=\"0%\"><c:v>1</c:v></c:pt>",
             "<c:pt idx=\"00\" formatCode=\"0.0\"><c:v>2</c:v></c:pt></c:numCache>"
         ));
+        set_points(&mut cache, &texts(&[Some("5")])).unwrap();
+        let formats: Vec<_> = cache.children(Local("pt")).map(|pt| pt.attr("formatCode")).collect();
+        assert_eq!(formats, [Some("0.0")]);
+    }
+
+    #[test]
+    fn a_duplicate_past_the_reader_limit_does_not_win() {
+        let mut xml = String::from("<c:numCache><c:ptCount val=\"1\"/><c:pt idx=\"0\" formatCode=\"0.0\"/>");
+        for idx in 1..MAX_CACHE_POINTS {
+            xml.push_str(&format!("<c:pt idx=\"{idx}\"/>"));
+        }
+        xml.push_str("<c:pt idx=\"0\" formatCode=\"0%\"/></c:numCache>");
+        let mut cache = el(&xml);
         set_points(&mut cache, &texts(&[Some("5")])).unwrap();
         let formats: Vec<_> = cache.children(Local("pt")).map(|pt| pt.attr("formatCode")).collect();
         assert_eq!(formats, [Some("0.0")]);
