@@ -1,6 +1,7 @@
 //! `runtime::windows`: the input hook per viewport, window info per viewport, the press release after an OS resize
-//! (H4), the raise of a modal's window and the keyboard it takes from a window it blocks, the mount of a full-window
-//! container (in a window of its own, or in a full-screen or Wayland-maximized main window), the size of a
+//! (H4), the raise of a modal's window and the keyboard it takes from a window it blocks, that a modeless window at
+//! the normal level is not re-raised when the main window gains the focus, the mount of a full-window container (in a
+//! window of its own, or in a full-screen or Wayland-maximized main window), the size of a
 //! content-sized window, the app id of child windows, a palette's level under a modal and its visibility while the main
 //! window is minimized, injected keys across a focus loss, non-finite injected points, a repeated injected press, the
 //! window that has the keys, a wheel with no known pointer, the wheel over a container's body in a window of its own,
@@ -4229,6 +4230,55 @@ fn a_blocking_modal_is_raised_when_the_main_window_gains_focus() {
     assert!(!raised(&frame()), "the main window stays unfocused: the dialog's window is not raised");
     windows.root_info(focus(true));
     assert!(raised(&frame()), "the main window gained focus: the dialog's window is raised");
+}
+
+/// A modeless dialog window at the normal level stays where the window stack puts it when the main window gains the
+/// focus: no re-raise, no focus request, no level change (designcraft#5136). Every re-raise arbiter gates on an
+/// app-modal layer — `focus_blocking_modal` and the raise machine of `follow_activity` (runtime/windows.rs) act on the
+/// modal `blocking_modal` names, which `Overlay::blocks_window` (runtime/overlay.rs) sets only for `Rank::is_modal`
+/// layers, and `raise_appeared` (runtime/windows/viewport.rs) waits for a hide and re-appearance that a shown
+/// normal-level window never has — so none of them fires for this window; `end_raises_under` (runtime/windows.rs) only
+/// reorders the app's own model of the focused window and sends no command. The opposite guarantee, an app-modal dialog
+/// raised when the main window gains the focus, is locked in by L-17 above
+/// (`a_blocking_modal_is_raised_when_the_main_window_gains_focus`) on the same focus-change mechanics, for a window
+/// opened with egui itself and for a mounted app-modal viewport; this trial locks in the modeless half, so a change to
+/// either arbiter must consciously update one of the two.
+#[trial]
+fn a_modeless_normal_level_window_is_not_raised_when_the_main_window_gains_focus() {
+    let windows = Windows::new();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            // A modeless fallback (`Overlay::floating` is a `Rank::Window` layer) in a dialog window at the normal level.
+            Palette::new("modeless", Some(WindowSpec::dialog())).show(ui, |_, _| {});
+        })
+    };
+    let mut out = None;
+    for _ in 0..4 {
+        out = Some(frame());
+    }
+    let out = out.expect("the frames ran");
+    let (modeless, builder) = builder_titled(&out, "modeless");
+    assert_eq!(builder.window_level, Some(egui::WindowLevel::Normal), "the window opens at the normal level");
+    assert_eq!(builder.modal, Some(false), "the window is not OS-modal");
+    // The user turns to the main window: it gains the focus, and the modeless window loses it.
+    windows.root_info(focus(true));
+    windows.child_info(focus(false));
+    let raised = |out: &Out| {
+        out.commands.iter().any(|(id, command)| {
+            *id == modeless
+                && matches!(
+                    command,
+                    ViewportCommand::Focus
+                        | ViewportCommand::Minimized(false)
+                        | ViewportCommand::WindowLevel(_)
+                        | ViewportCommand::RequestUserAttention(_)
+                )
+        })
+    };
+    let outs: Vec<Out> = (0..8).map(|_| frame()).collect();
+    assert!(!outs.iter().any(raised), "the modeless window is not re-raised when the main window gains the focus");
 }
 
 /// A modal window that opens over a modal in another window comes first in the app's modal stack: the screen picker's
