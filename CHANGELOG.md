@@ -11,12 +11,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   list.
 - The focus goes back to the control that had it, or to none, once the list is closed and the field holds no typed text.
   A shortcut pressed after a pick runs as before. A press that takes the focus for another control keeps it there, and a
-  field that had the focus before the press keeps it.
+  field that had the focus before the press keeps it. A click into the field's own text, or a request for it, makes the
+  focus the field's.
 - A text stop that keeps its focus from presses in the panel (`KeyUse::holds_drafts`) keeps it here too, and the list gets
   no keys then. New `KeyUse::lends_held` exempts a field that holds its draft only while its own list is open, as a
   `FontPicker` does.
-- New `PartBuilder::borrows_focus`, for other parts that open a dropdown, and `Cx::give_back_focus`, for a draft that the
-  list put in the field and nobody typed.
+- New `PartBuilder::borrows_focus`, for other parts that open a dropdown, and `Cx::set_draft_typed`, which says
+  whether the draft in the field is typed text or one that the list put there.
 - A popover with such a field in it does not close when the field gives the focus back: for `Dismiss::focus_left`, a
   borrowed focus counts as where its lender is. A dialog, popover, panel or menu bar that takes the focus meanwhile gives
   it back to the lender, or to the field while that holds typed text. A text field that lends its focus applies its typed

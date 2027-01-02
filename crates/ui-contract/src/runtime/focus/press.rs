@@ -123,6 +123,15 @@ impl State {
                 self.arrived = Some((0, stop.stop.key(), FocusOrigin::Press));
             }
         }
+        // A press into a field that has the focus on loan makes the focus its own. Its arrow and its steppers leave the
+        // focus alone, and the loan as it is.
+        let into = on_focused && winner.is_none_or(|winner| classify_press(Some(winner.sense)) == PressFocus::Take);
+        if into
+            && let Some(stop) = self.stop_of_focus()
+            && self.keep_borrowed(&stop)
+        {
+            self.arrived = Some((0, stop.stop.key(), FocusOrigin::Press));
+        }
         let text_rec = self.stop_of_focus().filter(|stop| stop.stop.text);
         let text_stop = text_rec.as_ref().map(|stop| stop.stop.id);
         let held = !on_focused && text_rec.as_ref().is_some_and(|stop| stop.stop.keys.holds_drafts) && (at.over_focus || self.press.holds(&at.under));

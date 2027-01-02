@@ -57,8 +57,9 @@ impl PartBuilder<'_> {
     /// A press on the part that opens the popup gives the component the key focus while the popup is open, for a part
     /// whose press leaves the focus where it is (`Sense::KEEP_FOCUS`) and whose popup takes its keys from the focused
     /// component (`Overlay::dropdown`): the arrow of a field that opens a list. The focus goes back to the stop that had
-    /// it, or to none, once the popup is closed and the component holds no typed text (`Cx::give_back_focus`). A
-    /// component that had the focus keeps it. Follows `toggles` or `toggles_at`.
+    /// it, or to none, once the popup is closed and the component holds no typed text (`Cx::set_draft_typed`). A
+    /// component that had the focus keeps it, and a click into it or a request for it makes the focus its own. Follows
+    /// `toggles` or `toggles_at`.
     pub fn borrows_focus(self) -> Self {
         let toggle = self.declared.toggles.as_mut();
         debug_assert!(toggle.is_some(), "`borrows_focus` follows `toggles` or `toggles_at`");

@@ -1894,7 +1894,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     if let Some(Slot::Action(at)) = chosen {
         picker.action = Some(*at);
         end_preview(picker, cx);
-        cx.give_back_focus();
+        cx.set_draft_typed(false);
         popup.close(cx);
     } else if let Some(Slot::Host { row, .. }) = chosen
         && !matches!(row.kind, HostFontKind::Notice)
@@ -1905,7 +1905,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         if drafting {
             cx.set_draft(None);
         }
-        cx.give_back_focus();
+        cx.set_draft_typed(false);
         popup.close(cx);
     } else if let Some((family, style)) = chosen.and_then(Slot::pick) {
         picker.picked = Some(family.to_owned());
@@ -1938,7 +1938,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         if drafting {
             cx.set_draft(None);
         }
-        cx.give_back_focus();
+        cx.set_draft_typed(false);
         popup.close(cx);
     }
 }

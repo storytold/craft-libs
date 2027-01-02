@@ -4308,3 +4308,26 @@ fn a_pick_after_a_query_ends_the_loan() {
     assert_eq!(fx.focused_stop(), None, "the focus is back where it was");
     assert_eq!((seen.borrow().family.as_str(), seen.borrow().picks.len()), ("Inter", 1), "one pick, and the letter went elsewhere");
 }
+
+/// A click into the picker's name while its list is open by the arrow, or an app's request for the picker, makes the focus
+/// its own: it stays there once the list is closed.
+#[trial]
+fn a_picker_entered_during_the_loan_keeps_the_focus() {
+    for by_click in [true, false] {
+        let (mut fx, seen) = rig(catalog_of(&[INTER_REGULAR, INTER_SEMIBOLD]), Vec::new());
+        let id = seen.borrow().id.expect("the picker ran");
+        let arrow = fx.part_rect(id, PartKey::new("chevron")).expect("the arrow");
+        fx.click_at(arrow.center()).settle();
+        assert_eq!(fx.focused_stop().map(|(stop, _)| stop), Some(id), "by a click {by_click}: the field has the focus on loan");
+        if by_click {
+            fx.click_at(arrow.center() - egui::vec2(60.0, 0.0)).settle();
+        } else {
+            request(fx.ctx(), FocusTarget::Id(id));
+            fx.settle();
+        }
+        if fx.by_label("Inter").is_some() {
+            fx.key(Key::Escape, Modifiers::NONE).settle();
+        }
+        assert_eq!(fx.focused_stop().map(|(stop, _)| stop), Some(id), "by a click {by_click}: the focus stays");
+    }
+}

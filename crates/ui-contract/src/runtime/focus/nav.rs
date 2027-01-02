@@ -472,6 +472,10 @@ impl State {
     /// [`enter_stop`](Self::enter_stop) with the stop the focus came from, when it is not the stop focus is on: the Tab
     /// source a recovery moves the focus on from.
     fn enter_stop_from(&mut self, rec: StopRec, origin: FocusOrigin, source: Option<&StopRec>) -> Vec<Act> {
+        // What took the focus from a borrower gives it back on loan; every other move onto the borrower is for itself.
+        if !matches!(origin, FocusOrigin::Returned | FocusOrigin::Removal) {
+            self.keep_borrowed(&rec);
+        }
         match source {
             Some(from) => self.note_entry_from(&rec, from),
             // The focus given back enters nothing: the scopes around the stop keep the openers they had, not the menu
@@ -505,7 +509,7 @@ impl State {
 
     /// The focus moved to the stop `to`, or with `None` to an app's own widget: an opener it left hands no Tab over
     /// (`tab_into`), also where the focus comes back to it before the scope it opened closes in this pass.
-    fn leave_openers(&mut self, to: Option<StopKey>) {
+    pub(super) fn leave_openers(&mut self, to: Option<StopKey>) {
         self.tab_into = self.tab_into.filter(|(_, opener)| Some(*opener) == to);
         let scopes = &self.scopes;
         let left = self.open.iter().map(|(scope, _)| *scope).filter(|scope| scopes.get(scope).is_some_and(|rec| rec.opener != to));
@@ -516,7 +520,7 @@ impl State {
     /// entry of its own (`Roving::row_stops`) or is a row of a grid (`Roving::grid`): every focus move (Tab, an arrow, a press, a request) comes through
     /// `enter_stop_from`, so Tab comes back to the row there. Last pass's registrations place the stop, else the running
     /// pass's (a stop a request awaited).
-    fn note_row(&mut self, rec: &StopRec) {
+    pub(super) fn note_row(&mut self, rec: &StopRec) {
         let Some(at) = rec.stop.group else { return };
         let row = [self.last(), self.this()].into_iter().find_map(|lists| {
             let group = lists.group(lists.outermost(at))?;

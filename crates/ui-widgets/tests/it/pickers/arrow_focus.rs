@@ -5,14 +5,14 @@ use super::combo_list::list_open;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, PartKey};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Show as _, ShowContainer as _, Tracked, bind_tracked};
 use craft_ui::pickers::ComboBox;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::focus::{FocusPolicy, FocusTarget, Initial, give_back_bar, request, take_for_bar};
 use craft_ui::testing::focus::{AccessActionKind, key_release, pop_scope, push_scope};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::pointer::{moved, press, release};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
 use craft_ui::text::{NumberField, NumberPick, TextField, ZoomField};
 use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect};
 use std::cell::RefCell;
@@ -210,7 +210,7 @@ impl Scene {
 /// A way to close the list, what it leaves in the field that held "Arial".
 type Close = (&'static str, fn(&mut Scene), &'static str);
 
-const CLOSES: [Close; 6] = [
+const CLOSES: [Close; 7] = [
     ("a click on a row", |scene| scene.click_text("Georgia"), "Georgia"),
     (
         "the keys and Enter",
@@ -221,6 +221,14 @@ const CLOSES: [Close; 6] = [
         "Georgia",
     ),
     ("Escape", |scene| scene.key(Key::Escape), "Arial"),
+    (
+        "the keys and Escape",
+        |scene| {
+            scene.key(Key::ArrowUp);
+            scene.key(Key::Escape);
+        },
+        "Arial",
+    ),
     ("a click beside it", |scene| scene.click(EMPTY), "Arial"),
     ("the arrow again", |scene| scene.click_arrow(FONT, "chevron"), "Arial"),
     (
@@ -309,6 +317,133 @@ fn typed_text_keeps_the_loan_until_it_ends() {
             assert_eq!((scene.font().as_str(), scene.focused()), (font, Some(LENDER)), "{end:?} ends the typing and the loan");
             assert_eq!(scene.held.borrow().popover, in_popover, "{end:?} is the field's, and the popover stays open");
         }
+    }
+}
+
+/// The list's Escape puts typed text back that its keys had replaced, and the field is typed in again: the next Escape
+/// drops the text and ends the loan.
+#[trial]
+fn typed_text_the_lists_escape_puts_back_keeps_the_loan() {
+    for lender in [None, Some(LENDER)] {
+        let mut scene = Scene::new(false);
+        scene.focus(lender);
+        scene.click_arrow(FONT, "chevron");
+        scene.fixture.key(Key::A, Modifiers::COMMAND).settle();
+        scene.type_text("G");
+        scene.key(Key::ArrowDown);
+        scene.key(Key::Escape);
+        assert!(!list_open(&mut scene.fixture), "{lender:?}: the Escape closes the list");
+        assert_eq!((scene.font().as_str(), scene.focused()), ("G", Some(FONT)), "{lender:?}: the field holds the typed text");
+        scene.key(Key::Escape);
+        assert_eq!((scene.font().as_str(), scene.focused()), ("Arial", lender), "{lender:?}: the typing is over");
+    }
+}
+
+/// A way to put the focus on a field: its name, and how it goes to the scene's control of that index and label.
+type Entering = (&'static str, fn(&mut Scene, usize, &str));
+
+const ENTERS: [Entering; 3] = [
+    ("a click into it", |scene, _, label| scene.click_text(label)),
+    ("a request", |scene, of, _| {
+        request(scene.fixture.ctx(), FocusTarget::Id(scene.id(of)));
+        scene.fixture.settle();
+    }),
+    ("an assistive technology's focus", |scene, _, label| {
+        let field = scene.fixture.by_label(label).expect("the field's node");
+        scene.fixture.access(AccessActionKind::Focus, &field).settle();
+    }),
+];
+
+/// The user or the app puts the focus on the field while it has it on loan: it is the field's own then, and stays there
+/// once the list is closed, with text typed in it or without.
+#[trial]
+fn a_field_entered_during_the_loan_keeps_the_focus() {
+    let mut wrong = Vec::new();
+    for (how, enter) in ENTERS {
+        for (of, part, label) in [(FONT, "chevron", "Font"), (SIZE, "presets", "Size")] {
+            for (lender, typed) in [(None, false), (Some(LENDER), false), (Some(LENDER), true)] {
+                let what = format!("{how}, {label}, {lender:?}, typed {typed}");
+                let mut scene = Scene::new(false);
+                scene.focus(lender);
+                scene.click_arrow(of, part);
+                assert_eq!(scene.focused(), Some(of), "{what}: the field has the focus");
+                if typed {
+                    scene.type_text("9");
+                }
+                enter(&mut scene, of, label);
+                if list_open(&mut scene.fixture) {
+                    scene.key(Key::Escape);
+                }
+                assert!(!list_open(&mut scene.fixture), "{what}: the list is closed");
+                if scene.focused() != Some(of) {
+                    wrong.push(format!("{what}: {:?}", scene.focused()));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The font that the view of [`a_field_in_a_settled_view_keeps_its_typed_text`] edits.
+#[derive(MemoProps)]
+struct FontView<'a> {
+    value: Bind<'a, String>,
+}
+
+/// A field in a view that has settled, so the framework adds its last run again instead of running it, holds its typed
+/// text over such frames too: the focus stays in it, and what takes the focus gives it back to it. Text the list's keys
+/// put in gives the focus back to the lender there as well.
+#[trial]
+fn a_field_in_a_settled_view_keeps_its_typed_text() {
+    for (hold, typed) in [("xyz", true), ("G", true), ("", false)] {
+        let value = Rc::new(RefCell::new(Tracked::new("Arial".to_owned())));
+        let state = Rc::new(RefCell::new((None::<bool>, [Id::NULL; 2])));
+        let (held, shown) = (Rc::clone(&value), Rc::clone(&state));
+        let mut fixture = Fixture::new(move |ui| {
+            let (bar, ids) = &mut *shown.borrow_mut();
+            let button = Button::new("Lender").show(ui);
+            ids[0] = button.id;
+            match bar.take() {
+                Some(true) => take_for_bar(ui.ctx(), button.id, FocusTarget::Id(button.id)),
+                Some(false) => {
+                    give_back_bar(ui.ctx());
+                }
+                None => {}
+            }
+            ids[1] = TextField::new("Note", Bind::bound(&mut String::new())).show(ui).response.id;
+            let mut value = held.borrow_mut();
+            MemoView::new("font", FontView { value: bind_tracked!(value) }, |props, ui| {
+                let options = FAMILIES.map(|family| Entry::new(family.to_owned(), family));
+                ComboBox::new("Font", props.value.reborrowed(), &options).show(ui);
+            })
+            .show(ui);
+        });
+        fixture.settle();
+        let note = state.borrow().1[1];
+        request(fixture.ctx(), FocusTarget::Id(note));
+        fixture.settle();
+        let arrow = fixture.by_label("Options").expect("the arrow's node").center();
+        fixture.click_at(arrow).settle();
+        let field = fixture.focused_stop().expect("the field has the focus on loan");
+        assert_ne!(field.0, note, "{hold:?}");
+        if typed {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(hold).settle();
+        } else {
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        }
+        fixture.frame(vec![moved(EMPTY)]);
+        for _ in 0..8 {
+            fixture.frame(Vec::new());
+        }
+        let replays = last_frame_memo_runs(fixture.ctx()).iter().any(|(_, _, run)| *run == MemoRun::Replayed);
+        assert!(replays, "{hold:?}: the view has settled");
+        assert_eq!(fixture.focused_stop(), Some(field), "{hold:?}: the field is still typed in");
+        for takes in [true, false] {
+            state.borrow_mut().0 = Some(takes);
+            fixture.settle();
+        }
+        let back = if typed { field.0 } else { note };
+        assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(back), "{hold:?}: after the bar");
     }
 }
 

@@ -11,7 +11,7 @@ mod press;
 #[doc(hidden)]
 pub mod registration;
 
-pub(crate) use loan::{give_back, lend, lender, note_popup, on_loan, resting_stop};
+pub(crate) use loan::{lend, lender, note_popup, on_loan, resting_stop, set_draft_typed};
 pub(crate) use nav::{enter_row, field_left_by, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
 pub(crate) use registration::{Group, Stop};
@@ -1935,8 +1935,9 @@ pub(crate) fn commit_pending_in(ctx: &Context, viewport: ViewportId) -> bool {
 }
 
 /// Records that the text part of `id`, focused or under its open edit menu, holds typed text not yet committed, for
-/// `draft_held_in` until the next pass.
+/// `draft_held_in` until the next pass. A replay of the run that noted it notes it again.
 pub(crate) fn note_draft(ctx: &Context, id: Id) {
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| note_draft(ctx, id));
     with(ctx, |state| state.drafts.push(id));
 }
 

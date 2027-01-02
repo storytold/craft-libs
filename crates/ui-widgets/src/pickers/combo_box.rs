@@ -280,7 +280,7 @@ impl Component for ComboBox<'_> {
             }
         }
         if by_keys {
-            cx.give_back_focus();
+            cx.set_draft_typed(false);
         }
         if list.is_open(cx) {
             return;
@@ -360,7 +360,7 @@ impl Component for ComboBox<'_> {
             typing.draft = draft;
             self.end_preview(cx);
             cx.set(value.clone());
-            cx.give_back_focus();
+            cx.set_draft_typed(false);
             popup.close(cx);
         } else if let Some(text) = keyed_to.and_then(|key| options.get(key)).and_then(Entry::value) {
             let draft = cx.text(&text_key()).and_then(|outcome| outcome.draft.clone());
@@ -394,6 +394,7 @@ impl Component for ComboBox<'_> {
         match ui.closing(popup) {
             Some(CloseReason::Escape) => {
                 if let Some(keyed) = cx.memory::<Typing>().keyed.take() {
+                    cx.set_draft_typed(keyed.before.is_some());
                     cx.set_draft(keyed.before);
                 }
             }
