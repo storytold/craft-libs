@@ -468,7 +468,11 @@ impl SignaturePadDialog {
         {
             self.pick = None;
             let source = match picked {
-                Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => None,
+                Picked::Cancelled | Picked::Unavailable(_) | Picked::Downloaded(_) => None,
+                Picked::Failed(_) => {
+                    self.error = Some(PickError::Unreadable);
+                    None
+                }
                 Picked::Contents(files) => files.into_iter().next().map(|(_, bytes)| Source::Bytes(bytes)),
                 Picked::Paths(paths) => paths.into_iter().next().map(Source::Path),
                 Picked::Saved { path, .. } => Some(Source::Path(path)),
