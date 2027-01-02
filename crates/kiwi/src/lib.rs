@@ -20,6 +20,9 @@ pub const DEFAULT_MAX_VALUES: usize = 20_000_000;
 /// What [`KiwiError`] says when a message holds more values than its budget: the message may be
 /// sound, and decode within a larger one.
 pub const TOO_MANY_VALUES: &str = "message: too many values";
+/// What [`KiwiError`] says when the fields [`Schema::decode_message_without_fields`] leaves out
+/// hold more values than it reads past for the size of the message, which may be sound.
+pub const TOO_MANY_SKIPPED_VALUES: &str = "message: skipped fields hold too many values for its size";
 /// Most definitions in a schema, and fields in one definition.
 pub const MAX_DEFS: usize = 10_000;
 pub const MAX_FIELDS: usize = 10_000;
@@ -385,8 +388,9 @@ impl Schema {
 }
 
 /// Values read past in skipped fields for each byte of the message. A value takes a byte or more
-/// and a struct counts one besides its fields, so real files stay well under; only structs without
-/// fields, which take no bytes, get past it.
+/// and a struct counts one besides its fields, so real files stay well under. Structs without
+/// fields, which take no bytes, or nested with little else in them get past it, even in a sound
+/// message.
 const PASSED_VALUES_PER_BYTE: usize = 4;
 
 struct Decoder<'s, 'b> {
@@ -416,7 +420,7 @@ impl<'s> Decoder<'s, '_> {
     }
 
     fn pass(&mut self, n: usize) -> Result<(), KiwiError> {
-        self.passes = self.passes.checked_sub(n).ok_or_else(|| KiwiError("message: skipped fields hold too many values for its size".into()))?;
+        self.passes = self.passes.checked_sub(n).ok_or_else(|| KiwiError(TOO_MANY_SKIPPED_VALUES.into()))?;
         Ok(())
     }
 

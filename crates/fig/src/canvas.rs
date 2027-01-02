@@ -84,7 +84,8 @@ pub const UNREAD_FIELDS: [(Option<&str>, &str); 14] = [
 ];
 
 /// The message of a file, without its [`UNREAD_FIELDS`], within `budget` values kept
-/// ([`value_budget`]). Past it the error is [`Error::Oversized`]: the file may be sound.
+/// ([`value_budget`]). Past it, or when the unread fields hold too many values for the size of the
+/// message, the error is [`Error::Oversized`]: the file may be sound.
 pub fn decode_without_unread_fields<'s>(schema: &'s Schema, message: &[u8], budget: usize) -> Result<Kv<'s>, Error> {
     let root = schema.find("Message").ok_or_else(|| corrupt("the schema has no Message definition"))?;
     let unread = |def: &craft_kiwi::Def, field: &craft_kiwi::Field| {
@@ -93,6 +94,8 @@ pub fn decode_without_unread_fields<'s>(schema: &'s Schema, message: &[u8], budg
     schema.decode_message_without_fields(root, message, budget, unread).map_err(|e| {
         if e.0 == craft_kiwi::TOO_MANY_VALUES {
             Error::Oversized(format!("it holds more than the limit of {budget} values"))
+        } else if e.0 == craft_kiwi::TOO_MANY_SKIPPED_VALUES {
+            Error::Oversized("its unread fields hold more values than the limit for its size".into())
         } else {
             corrupt(e.to_string())
         }

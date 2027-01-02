@@ -269,6 +269,18 @@ fn a_file_larger_than_the_limits_is_not_called_damaged() {
 }
 
 #[test]
+fn a_sound_message_past_the_limit_of_skipped_values_is_not_called_damaged() {
+    // Structs of one field nested in an unread one: many values in a single byte.
+    let depth = 16;
+    let nested = (1..depth).map(|i| format!("struct S{i} S{} inner\n", i - 1)).collect::<String>();
+    let sc = Schema::parse(&format!("struct S0 bool leaf\n{nested}message Message S{} editInfo", depth - 1)).unwrap();
+    let msg = [1, 1, 0];
+    assert!(sc.decode_message(sc.find("Message").unwrap(), &msg).is_ok());
+    let e = decode_without_unread_fields(&sc, &msg, 1_000).unwrap_err();
+    assert!(matches!(e, Error::Oversized(_)), "{e}");
+}
+
+#[test]
 fn a_zlib_chunk_that_also_reads_as_a_longer_raw_one_opens() {
     // One stored block of 0x06FE zeros, with its padding bits set. Read as raw deflate, the zlib
     // header starts a stored block too, of 0xF901 bytes: it takes the rest of the chunk, which is
