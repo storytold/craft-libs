@@ -25,6 +25,9 @@ impl Writer<'_> {
             return;
         }
         let del = self.is_del(props);
+        // Any result but literal text has one formatting, which can come from only part of a mixed
+        // one: its ordinary characters must not go out as symbols in that font.
+        let sym_font = props.sym_font.as_deref().filter(|f| crate::is_literal_text(instr, form) && !f.trim().is_empty());
         self.rev_open(w, props);
         self.field_start(w, field, props);
         if !result.is_empty() {
@@ -47,7 +50,21 @@ impl Writer<'_> {
                         flush(w, &mut buf);
                         w.empty("w:br", &[]);
                     }
+                    '\u{000C}' | '\u{000E}' => {
+                        flush(w, &mut buf);
+                        w.empty("w:br", &[("w:type", if c == '\u{000C}' { "page" } else { "column" })]);
+                    }
                     c if (c as u32) < 0x20 || c == craft_wordmodel::para::OBJ => {}
+                    // A symbol font's character before the hyphens: U+2011 and U+00AD in one
+                    // are that font's, and the hyphen elements have no font of their own.
+                    c if (0x20..=0xFFFF).contains(&u32::from(c)) && sym_font.is_some() => {
+                        flush(w, &mut buf);
+                        w.empty("w:sym", &[("w:font", sym_font.unwrap_or_default()), ("w:char", &format!("{:04X}", u32::from(c)))]);
+                    }
+                    '\u{2011}' | '\u{00AD}' => {
+                        flush(w, &mut buf);
+                        w.empty(if c == '\u{2011}' { "w:noBreakHyphen" } else { "w:softHyphen" }, &[]);
+                    }
                     c => buf.push(c),
                 }
             }
