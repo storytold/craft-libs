@@ -17,7 +17,7 @@ use egui::{Color32, Response, Ui};
 use super::Demosaic;
 use super::mixer;
 use super::words::RawDevelopWords;
-use crate::raw::{RawDevelopSettings, VignetteStyle};
+use crate::raw::{MAX_CURVE_POINTS, RawDevelopSettings, VignetteStyle};
 use crate::ui::curve::{Curve, CurveEditor, ToneRamp};
 
 /// What the control column reports.
@@ -247,7 +247,7 @@ impl<'p> Rows<'p> {
     /// The Curve section's editor over the point curve.
     fn curve(&mut self, ui: &mut Ui, label: &Label) {
         let curve = curve_of(&self.base.point_curve);
-        let shown = CurveEditor::new(label.clone(), Bind::given(curve)).levels(LEVELS as u32).show(ui);
+        let shown = CurveEditor::new(label.clone(), Bind::given(curve)).levels(LEVELS as u32).max_points(MAX_CURVE_POINTS).show(ui);
         self.pass.edit.extend(lift(shown.edit.events, self.base, &|settings: &mut RawDevelopSettings, curve: Curve| {
             settings.point_curve = points_of(&curve);
         }));

@@ -28,8 +28,9 @@ pub enum VignetteStyle {
     HighlightPriority,
 }
 
-/// Most points a point curve accepts from commands and the control channel.
-pub const MAX_CURVE_POINTS: usize = 16;
+/// Most points a point curve accepts from commands and the control channel, and the most the RAW Develop window's curve
+/// takes.
+pub const MAX_CURVE_POINTS: usize = 20;
 
 /// The demosaic algorithm a raw is opened with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -219,7 +220,7 @@ impl Default for RawDevelopSettings {
     }
 }
 
-/// Checks a point curve from untrusted input: empty (linear) or 2..=16 finite points in 0..=255 with inputs
+/// Checks a point curve from untrusted input: empty (linear) or 2..=20 finite points in 0..=255 with inputs
 /// increasing by at least one level. Deserialization stays lenient: earlier editors saved curves this rejects, and the
 /// develop sorts and de-duplicates them, so stored Smart Filters keep rendering.
 pub fn validate_curve(points: &[[f32; 2]]) -> Result<(), String> {
