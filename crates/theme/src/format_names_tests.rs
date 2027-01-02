@@ -85,6 +85,7 @@ fn format_names_are_fixed_for_the_schema_version() {
         }
         std::fs::create_dir_all(std::path::Path::new(&list).parent().unwrap()).unwrap();
         std::fs::write(&list, text).unwrap();
+        eprintln!("SKIPPED: FORMAT_NAMES is set, so the list was written and not compared");
         return;
     }
     panic!("new names are not in {list}: {new:?}. Run `FORMAT_NAMES=write cl test craft-theme -- format_names` to add them");

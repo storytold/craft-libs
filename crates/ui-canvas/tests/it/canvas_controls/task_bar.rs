@@ -8,14 +8,15 @@ use craft_behavior::overlay::{Align, Side};
 use craft_ui::bars::BarEdge;
 use craft_ui::buttons::Button;
 use craft_ui::canvas_controls::{TaskBar, TaskBarDismiss, TaskBarGrip, TaskBarHang, TaskBarPlace};
-use craft_ui::contract::{Bind, Show as _};
-use craft_ui::menu::PanelRow;
+use craft_ui::contract::{Bind, Entry, Show as _};
+use craft_ui::menu::{GroupItem, PanelRow};
 use craft_ui::runtime::commands::{CommandRef, EditCommands};
 use craft_ui::testing::canvas_story::{StoryDocument, on_canvas, on_canvas_view};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Vec2};
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 const SLACK: f32 = 1.5;
@@ -395,6 +396,43 @@ fn the_more_menu_lists_the_hosts_rows_after_its_own_and_runs_them() {
     let arrange = fixture.by_label("Arrange").expect("the submenu row");
     fixture.click(&arrange).settle();
     assert!(fixture.by_label("Cut").is_some(), "the submenu opens");
+}
+
+/// Whether a bar refuses `row` as a row of its More menu, as a debug build does with a dock row.
+fn refuses(row: PanelRow) -> bool {
+    let anchor = frame(DocVec::ZERO);
+    let taken = catch_unwind(AssertUnwindSafe(|| {
+        let _ = TaskBar::fixed("Crop", &anchor).more_rows(vec![row]);
+    }));
+    match taken {
+        Ok(()) => false,
+        Err(panic) => {
+            let text = panic.downcast_ref::<&str>().copied().unwrap_or_default();
+            assert!(text.contains("no dock rows"), "another panic than the refusal: {text:?}");
+            true
+        }
+    }
+}
+
+/// A debug build refuses a dock row in the More menu however it is wrapped, and takes a command row in the same wraps.
+#[trial]
+fn the_more_menu_refuses_a_dock_row_in_any_wrap_and_takes_a_command_row() {
+    type Wrap = fn(PanelRow) -> PanelRow;
+    let wraps: [(&str, Wrap); 8] = [
+        ("bare", |row| row),
+        ("keyed", |row| PanelRow::keyed("part", row)),
+        ("tinted", |row| PanelRow::tinted(craft_theme::Rgba::rgb(190, 60, 60), row)),
+        ("hidden", PanelRow::hidden),
+        ("keyed, tinted and hidden", |row| PanelRow::keyed("part", PanelRow::tinted(craft_theme::Rgba::rgb(190, 60, 60), PanelRow::hidden(row)))),
+        ("keyed in a submenu", |row| PanelRow::Submenu("More".into(), vec![PanelRow::Separator, PanelRow::keyed("part", row)])),
+        ("in a keyed submenu", |row| PanelRow::keyed("part", PanelRow::Submenu("More".into(), vec![row]))),
+        ("in a hidden disabled submenu", |row| PanelRow::hidden(PanelRow::SubmenuEnabled("More".into(), false, vec![row]))),
+    ];
+    for (name, wrap) in wraps {
+        let dock_row = PanelRow::Item(Entry::new(GroupItem::AutoCollapse, "Auto-Collapse"));
+        assert_eq!(refuses(wrap(dock_row)), cfg!(debug_assertions), "a dock row, {name}");
+        assert!(!refuses(wrap(PanelRow::Command(CommandRef::from(EditCommands::Undo)))), "a command row, {name}");
+    }
 }
 
 #[trial]

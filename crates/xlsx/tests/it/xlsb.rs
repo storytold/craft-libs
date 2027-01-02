@@ -355,8 +355,8 @@ fn two_sheets(one: &[u8], two: &[u8]) -> Vec<u8> {
 fn more_than_a_million_cells_open() {
     // storytold/gridcraft#2126: a million cells over the workbook was a quarter of what `.xls` allows.
     assert!(Limits::default().binary_cells > 1_000_000);
-    // Reading that many cells: nightly only.
-    if craft_testkit::hostile::divisor() > 1 {
+    // Nightly only.
+    if !craft_testkit::hostile::full_run("a workbook of 1,000,001 cells") {
         return;
     }
     let wb = read(&file(&worksheet(&bool_cells(1_000_001, 16), &[]))).unwrap();

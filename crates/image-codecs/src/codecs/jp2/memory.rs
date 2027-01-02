@@ -1,16 +1,16 @@
-//! The memory `hayro-jpeg2000` takes for the structure of a codestream, apart from its samples.
+//! The memory `hayro-jpeg2000` takes for a codestream, apart from the planes of its image.
 //!
 //! A header of about a hundred bytes sets the number of tiles, precincts, code blocks and layers, and
 //! the decoder allocates records for all of them without a limit of its own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most components the decoder can count.
 pub(super) const MAX_COMPONENTS: u64 = 255;
 // The sizes of the decoder's records with 64-bit pointers, in bytes.
-const TILE: u64 = 72;
+const TILE: u64 = 96;
 /// A component's parameters, without its precinct sizes and quantization step sizes.
-const COMPONENT: u64 = 112;
+const COMPONENT: u64 = 88;
 const PRECINCT_SIZE: u64 = 2;
 const STEP_SIZE: u64 = 4;
 /// A resolution level: three subbands and the decomposition that joins them.
@@ -22,6 +22,13 @@ const PRECINCT: u64 = 48 + 2 * TAG_TREE_NODE + 24;
 const CODE_BLOCK: u64 = 48 + 2 * 3 * TAG_TREE_NODE;
 const LAYER: u64 = 24;
 const SEGMENT: u64 = 24;
+/// What a progression order change takes in each tile for itself.
+const CHANGE: u64 = 384;
+/// A packet in the list of a progression order change, or among those that earlier changes gave.
+const LISTED_PACKET: u64 = 48;
+/// For each byte of packed packet headers: the copies of the byte, and the list of headers, which has an
+/// entry of 24 bytes for the 4 bytes that give the length of a header.
+const PACKED_HEADER_BYTE: u64 = 1 + GROWTH + GROWTH * 24 / 4;
 
 /// The most coding passes, and so the most segments, that the decoder reads for a code block.
 const MAX_PASSES: u64 = 94;
@@ -33,17 +40,33 @@ const GROWTH: u64 = 2;
 /// was read into, which grew.
 const HEADER_COPIES: u64 = 1 + GROWTH;
 
-/// Estimates the bytes the decoder allocates for the tiles, precincts, code blocks, layers and
-/// segments of `stream`, a codestream that starts with its SOC and SIZ markers.
-///
-/// Coding lists count once at their largest size across tiles, using the finest component. The
-/// main header is sized for the largest tile and used as the default. Resolution levels and
-/// quantization steps take the maximum across all headers. The estimate excludes tile-part data.
+/// What a codestream takes in the decoder beside the planes of its image.
+pub(super) struct Needs {
+    /// An estimate of the bytes of the records for tiles, precincts, code blocks, layers, segments and
+    /// progression order changes.
+    ///
+    /// Coding lists count once at their largest size across tiles, using the finest component. The
+    /// main header is sized for the largest tile and used as the default. Resolution levels and
+    /// quantization steps take the maximum across all headers. A progression order change counts for
+    /// every packet of each tile that it applies to, because the decoder goes through all of them for
+    /// each change. The changes of the main header apply to the tiles that have none in their own
+    /// headers. The estimate excludes tile-part data.
+    pub(super) records: u64,
+    /// The samples that the three buffers for a component of a tile have room for: before the wavelet
+    /// transform, after it, and at the resolution level below. The last two have one more row and one
+    /// more column. The first two can grow for a larger tile, and the output can also grow for a
+    /// larger component in the same tile.
+    pub(super) tile_buffers: [u64; 3],
+    /// Whether the data ends before a tile part does. The decoder leaves such a part incomplete.
+    pub(super) cut: bool,
+}
+
+/// Measures `stream`, a codestream that starts with its SOC and SIZ markers.
 ///
 /// `None` when SIZ cannot be read, or when a tile or a precinct ends past the 32-bit reference grid:
 /// the decoder computes those ends in 32 bits, and one that wraps gives billions of samples or code
 /// blocks.
-pub(super) fn coding_bytes(stream: &[u8]) -> Option<u64> {
+pub(super) fn needs(stream: &[u8]) -> Option<Needs> {
     // SOC, SIZ, Lsiz and Rsiz (2 bytes each), then the grid's fields (4 bytes each), Csiz (2), and
     // Ssiz, XRsiz and YRsiz (1 byte each) for each component.
     let mut siz = Reader(stream);
@@ -80,7 +103,38 @@ pub(super) fn coding_bytes(stream: &[u8]) -> Option<u64> {
         (largest(Coding::layer_entries), LAYER),
         (largest(Coding::segments).min(file_segments), SEGMENT),
     ];
-    Some(lists.iter().fold(tile_bytes, |total, &(count, size)| total.saturating_add(count.saturating_mul(GROWTH * size))))
+    let lists = lists.iter().fold(tile_bytes, |total, &(count, size)| total.saturating_add(count.saturating_mul(GROWTH * size)));
+    let listed = |changes: u64, coding: &Coding| {
+        if changes == 0 {
+            return 0;
+        }
+        let packets = coding.precincts.saturating_mul(coding.layers).saturating_mul(components);
+        (changes + 1).saturating_mul(packets.saturating_mul(LISTED_PACKET).saturating_add(CHANGE))
+    };
+    let in_main = most.changes.get(&None).copied().unwrap_or(0);
+    // The tiles with parameters or changes of their own.
+    let own: BTreeSet<u16> = most.tiles.keys().copied().chain(most.changes.keys().flatten().copied()).collect();
+    let others = tiles.saturating_sub(own.len() as u64);
+    let changes = own.iter().fold(listed(in_main, &most.main).saturating_mul(others), |total, tile| {
+        let changes = most.changes.get(&Some(*tile)).copied().filter(|&changes| changes > 0).unwrap_or(in_main);
+        total.saturating_add(listed(changes, most.tiles.get(tile).unwrap_or(&most.main)))
+    });
+    let packed_headers = most.packed_headers * PACKED_HEADER_BYTE;
+    let (width, height) = (x.largest().length, y.largest().length);
+    let padded = |halving: u32| (u64::from(width.div_ceil(halving)) + 1).saturating_mul(u64::from(height.div_ceil(halving)) + 1);
+    let image = u64::from((x.end - x.start).div_ceil(x.step)) * u64::from((y.end - y.start).div_ceil(y.step));
+    let samples = u64::from(width) * u64::from(height);
+    let grown = samples.saturating_mul(GROWTH).min(image);
+    let [_, first_x, first_y] = *steps.first()?;
+    let first = x.first_samples(first_x).checked_mul(y.first_samples(first_y))?;
+    // Without decomposition levels the samples are copied to the buffer after the transform. Its room can
+    // double when a later component or tile has more samples than the first one.
+    let copied = if samples > first { (samples - 1).saturating_mul(GROWTH) } else { 0 };
+    Some(Needs {
+        records: lists.saturating_add(changes).saturating_add(packed_headers),
+        tile_buffers: [grown, copied.max(padded(1)), padded(2)],
+        cut: most.cut,
+    })
 }
 
 /// The samples of a component of a tile along one axis.
@@ -126,6 +180,12 @@ impl Axis {
         let end = self.end.min(start + self.tile);
         let length = end.checked_sub(start.max(self.start))?.div_ceil(self.step);
         Some(Span { length, end: end.div_ceil(self.step) })
+    }
+
+    /// The samples in the first tile of a component with the sampling step `step`, which is not 0.
+    fn first_samples(&self, step: u8) -> u64 {
+        let (start, end) = (self.offset.max(self.start), self.end.min(self.offset.saturating_add(self.tile)));
+        end.div_ceil(step.into()).saturating_sub(start.div_ceil(step.into())).into()
     }
 
     /// A tile as long as any and as far as any.
@@ -177,6 +237,13 @@ struct Counts {
     main: Coding,
     /// The tiles whose tile-part headers have coding parameters, by tile index.
     tiles: BTreeMap<u16, Coding>,
+    /// The number of progression order changes in the headers of each tile, or in the main header
+    /// (`None`).
+    changes: BTreeMap<Option<u16>, u64>,
+    /// The bytes of packed packet headers in the main header.
+    packed_headers: u64,
+    /// Whether the data ends before a tile part does.
+    cut: bool,
 }
 
 impl Counts {
@@ -201,7 +268,9 @@ impl Counts {
             let left = reader.0.len();
             // Psot counts from the SOT marker, and 0 means the rest of the data.
             let length = if length == 0 { left } else { length.checked_sub(12)? };
-            loop {
+            self.cut = length > left;
+            // A header can take the whole tile part and have no SOD marker.
+            while left - reader.0.len() < length {
                 match reader.peek_marker()? {
                     SOD => {
                         reader.skip(2)?;
@@ -220,7 +289,7 @@ impl Counts {
     }
 
     /// Reads a marker segment of the main header or, with a tile index, of a tile-part header, and
-    /// moves as far as the decoder does, which ignores the length of a COD or COC segment.
+    /// moves as far as the decoder does, which ignores the length of a COD, COC or RGN segment.
     fn read_segment(&mut self, reader: &mut Reader<'_>, tile: Option<u16>) -> Option<()> {
         /// The decoder refuses more layers.
         const MAX_LAYERS: u16 = 32;
@@ -273,6 +342,20 @@ impl Counts {
                 };
                 self.steps = self.steps.max(steps.into());
                 reader.skip(usize::from(steps) * size)
+            }
+            // RGN: Lrgn (2), Crgn (1 with at most 255 components), Srgn (1), SPrgn (1).
+            0x5e => reader.skip(5),
+            // POC: Lpoc (2), then 7 bytes for each change with at most 255 components.
+            0x5f => {
+                let length = reader.u16()?.checked_sub(2)?;
+                *self.changes.entry(tile).or_default() += u64::from(length / 7);
+                reader.skip(length.into())
+            }
+            // PPM: Lppm (2), Zppm (1), then the packed packet headers.
+            0x60 => {
+                let length = reader.u16()?.checked_sub(2)?;
+                self.packed_headers += u64::from(length);
+                reader.skip(length.into())
             }
             // These have no segment.
             0x30..=0x3f => Some(()),

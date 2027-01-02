@@ -37,11 +37,18 @@ impl ShaperRules {
         let tags = ScriptTags::from_unicode(script);
         // A font with these tables is shaped with them and without the rules of a script. With a GSUB
         // table too, that holds for horizontal type only.
-        let state_tables = font.morx().is_ok() || font.mort().is_ok();
+        let morx = || font.morx().is_ok_and(|t| is_used(t.chains().iter().flatten().map(|chain| chain.n_subtables())));
+        let mort = || font.mort().is_ok_and(|t| is_used(t.chains().iter().flatten().map(|chain| u32::from(chain.n_subtables()))));
+        let state_tables = morx() || mort();
         if script == HEBREW {
             let gsub = || font.gsub().is_ok_and(|t| names_mark(t.script_list(), t.feature_list(), &tags));
             let gpos = || font.gpos().is_ok_and(|t| names_mark(t.script_list(), t.feature_list(), &tags));
-            return Self { hebrew_forms: !state_tables && !gsub() && !gpos(), ..Self::default() };
+            // The shaper places Hebrew marks by a GPOS table that names the Hebrew script itself. A kerx
+            // table is used instead of it in a font without a GSUB table.
+            let chosen = font.gpos().ok().and_then(|t| t.script_list().ok()?.select(&tags)).map(|s| s.tag.to_be_bytes());
+            let kerx = || font.kerx().is_ok_and(|t| is_used([t.n_tables()]));
+            let is_placed = chosen.is_some_and(|tag| &tag == b"hebr") && (font.gsub().is_ok() || !kerx());
+            return Self { hebrew_forms: !state_tables && !(is_placed && (gsub() || gpos())), ..Self::default() };
         }
         let gsub = font.gsub().ok();
         let chosen = gsub.as_ref().and_then(|t| t.script_list().ok()?.select(&tags)).map(|s| s.tag.to_be_bytes());
@@ -69,6 +76,12 @@ fn script_with_rules(c: char) -> Option<Tag> {
         '\u{05D0}'..='\u{05EA}' | '\u{FB1D}'..='\u{FB4E}' => Some(HEBREW),
         _ => None,
     }
+}
+
+/// Does the shaper use a morx, mort or kerx table with these numbers of subtables? It ignores a table with more than
+/// 1024 of them.
+fn is_used(subtables: impl IntoIterator<Item = u32>) -> bool {
+    subtables.into_iter().try_fold(0u32, |sum, count| sum.checked_add(count).filter(|&sum| sum <= 1024)).is_some()
 }
 
 /// Does a language of the script chosen for `tags` have the `mark` feature?

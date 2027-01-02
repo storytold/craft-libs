@@ -1829,7 +1829,8 @@ impl<'a> ClipLane<'a> {
                 if result.press.phase.is_press() {
                     pressing = Some((Some(clip), result.press));
                 }
-                if result.press.double_pressed() {
+                // The edges are the clip's: the first click can select the clip, which brings them out under the pointer.
+                if cx.part_double_pressed_as(key.at(clip.0), CLIP.at(clip.0)) {
                     // A double click on an edge opens its edit point, unless the press grabs the clip there.
                     let picks = key != CLIP && self.tool.picks() && !result.press.mods.shift;
                     events.open_edit_point = if picks { self.geometry(axis, lane, look).edit_point(&result.press) } else { None };
@@ -1937,7 +1938,7 @@ impl<'a> ClipLane<'a> {
     ) -> Option<EditEvent<ClipHandleEdit>> {
         let handles = clip.handles?;
         let label: Arc<str> = Arc::from(clip.name);
-        if handle == Handle::Gain && press.double_pressed() {
+        if handle == Handle::Gain && cx.part_double_pressed(handle.key().at(clip.id.0)) {
             return Some(EditEvent::set(Mixed::Same(handle.rest(handles, false)), ClipHandleEdit::GainReset, label, None));
         }
         if let PressPhase::DragStart { start, .. } = press.phase {
@@ -2015,7 +2016,7 @@ impl<'a> ClipLane<'a> {
                 && let Some(press) = cx.part_if_declared(CLIP.at(clip.0)).map(|result| result.press)
                 && let PressPhase::Release { start, click: true, .. } = press.phase
                 && start.button == PointerButton::Primary
-                && start.clicks < 2
+                && cx.part_presses(CLIP.at(clip.0)) < 2
             {
                 events.line = Some((owner, value_line.add_at(axis, start.origin)));
             }

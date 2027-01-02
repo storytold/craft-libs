@@ -446,7 +446,7 @@ mod tests {
             }
         }
         // The largest page, 2^28 pixels, takes seconds to encode and decode: nightly only.
-        if craft_testkit::hostile::divisor() > 1 {
+        if !craft_testkit::hostile::full_run("the largest page, of 2^28 pixels") {
             return;
         }
         // One black pixel, so a page that came back blank wouldn't pass.
