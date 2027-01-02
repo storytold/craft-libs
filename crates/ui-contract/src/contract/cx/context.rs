@@ -443,9 +443,9 @@ impl<C: Component> Cx<'_, C> {
     /// it goes no further, and it is the component's context request of the pass, made at `part`, as a secondary click
     /// on the part is: a context opener on the component opens. A part that is not declared is never asked.
     ///
-    /// A secondary press on the part while the primary button is down on any part asks as well, where it comes up, and
-    /// the primary press goes on. It is the component's context request only where it comes up on the part in sight. A
-    /// component that is disabled by then is not asked this way.
+    /// A secondary press on the part while the primary button is down on any part asks as well, where it comes up, before
+    /// or after the primary button does, and the primary press goes on. It is the component's context request only where
+    /// it comes up on the part in sight. A component that is disabled by then is not asked this way.
     ///
     /// While enabled, the component's node and its parts that take context requests offer the context menu action.
     /// Only the parts sensing `Sense::CONTEXT_CLICK` take secondary presses. Gaps between them may belong to a

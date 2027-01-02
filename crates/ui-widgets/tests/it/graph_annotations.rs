@@ -231,7 +231,7 @@ fn a_backdrop_drag_and_grip_drag_report_one_gesture_each() {
 }
 
 /// A secondary click on the backdrop while the primary button is down, on a note or on the backdrop itself, asks once for
-/// the backdrop's menu at the click.
+/// the backdrop's menu at the click. A secondary press that moves past slop is no click and asks for none.
 #[trial]
 fn a_secondary_click_during_a_primary_press_asks_for_the_annotations_menu() {
     let seen = Rc::new(RefCell::new(Seen::default()));
@@ -252,6 +252,16 @@ fn a_secondary_click_during_a_primary_press_asks_for_the_annotations_menu() {
         assert!(
             matches!(menus.as_slice(), [(AnnotationKey::Backdrop(0), menu)] if menu.distance(at) < 0.5),
             "the primary button is down on {name}: {menus:?}, the click was at {at:?}"
+        );
+
+        let away = at + egui::vec2(40.0, 0.0);
+        fixture.advance(1.0).frame(vec![pointer::moved(held)]).frame(vec![pointer::press(held)]);
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::moved(away)]);
+        fixture.frame(vec![pointer::secondary(away, false)]).frame(vec![pointer::release(away)]).settle();
+        let events = std::mem::take(&mut seen.borrow_mut().events);
+        assert!(
+            !events.iter().any(|event| matches!(event, AnnotationEvent::ContextMenu { .. })),
+            "a secondary drag while the primary button is down on {name}"
         );
     }
 }

@@ -6,7 +6,7 @@
 //! `CanvasOutput::space`.
 
 use super::{CoveredEdges, EaseToken, PasteboardColor};
-use crate::contract::{Component, Cx, Pointer as _};
+use crate::contract::{Component, Cx};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
 use crate::runtime::memory::{sub, with_session};

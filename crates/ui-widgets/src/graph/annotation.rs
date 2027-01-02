@@ -550,7 +550,7 @@ impl<'a> Layers<'a> {
             }
             _ => {}
         }
-        if let Some(at) = press.context {
+        if let Some(at) = press.context.filter(|_| press.context_is_click()) {
             events.push(AnnotationEvent::ContextMenu { key, at: menu_at(at) });
         }
     }
