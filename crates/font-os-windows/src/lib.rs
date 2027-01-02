@@ -59,13 +59,20 @@ pub fn broadcast_font_change() {
 /// while it stays listed and its files exist; with `refresh` every face is asked for anew. Empty
 /// when DirectWrite or GDI fails, and on other systems.
 pub fn gdi_font_files(refresh: bool) -> Vec<PathBuf> {
+    gdi_font_files_while(refresh, &|| true)
+}
+
+/// [`gdi_font_files`], with `go_on` asked before each family and each face. Once it says no, no further font is asked
+/// for and the result is empty. `go_on` must not call this function or [`gdi_font_files`]: the remembered files are
+/// locked while it is asked, so the call would never return.
+pub fn gdi_font_files_while(refresh: bool, go_on: &dyn Fn() -> bool) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
-        gdi::gdi_font_files(refresh)
+        gdi::gdi_font_files(refresh, go_on)
     }
     #[cfg(not(windows))]
     {
-        let _ = refresh;
+        let _ = (refresh, go_on);
         Vec::new()
     }
 }
@@ -75,13 +82,19 @@ pub fn gdi_font_files(refresh: bool) -> Vec<PathBuf> {
 /// face and opens no font file. With `check` DirectWrite first looks for fonts added or removed since its last look.
 /// `None` when DirectWrite gives no such list, as before Windows 10, and on other systems.
 pub fn directwrite_font_files(check: bool) -> Option<Vec<PathBuf>> {
+    directwrite_font_files_while(check, &|| true)
+}
+
+/// [`directwrite_font_files`], with `go_on` asked before each font. Once it says no, no further font is asked for and
+/// the list is empty.
+pub fn directwrite_font_files_while(check: bool, go_on: &dyn Fn() -> bool) -> Option<Vec<PathBuf>> {
     #[cfg(windows)]
     {
-        directwrite::font_files(check)
+        directwrite::font_files(check, go_on)
     }
     #[cfg(not(windows))]
     {
-        let _ = check;
+        let _ = (check, go_on);
         None
     }
 }

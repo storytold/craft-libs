@@ -87,28 +87,30 @@ mod imp {
     /// are followed, as fontique and the catalog's scan follow them; a folder reached again
     /// through a link is walked once.
     fn store_files(dir: &Path) -> Vec<PathBuf> {
-        StoreWalk::of(dir, |path| collection_faces(path) <= MAX_COLLECTION_FACES)
+        StoreWalk::of(dir, |path| collection_faces(path) <= MAX_COLLECTION_FACES, &|| true)
     }
 
     /// The font files under the font store `dir`, found as [`store_files`] finds files, collections
     /// of any size included: the files with a font file's extension, which are not opened, and the
-    /// other files that start with a font header.
+    /// other files that start with a font header. It stops before the next entry once `go_on` says no.
     #[cfg(any(windows, test))]
-    fn store_fonts(dir: &Path) -> Vec<PathBuf> {
-        StoreWalk::of(dir, |path| crate::is_font_file(path) || has_font_header(path))
+    fn store_fonts(dir: &Path, go_on: &dyn Fn() -> bool) -> Vec<PathBuf> {
+        StoreWalk::of(dir, |path| crate::is_font_file(path) || has_font_header(path), go_on)
     }
 
-    struct StoreWalk {
+    struct StoreWalk<'a> {
         /// Whether a regular file is taken.
         takes: fn(&Path) -> bool,
+        /// Asked before each entry. Once it says no the walk ends.
+        go_on: &'a dyn Fn() -> bool,
         files: Vec<PathBuf>,
         entries: usize,
         seen_dirs: HashSet<PathBuf>,
     }
 
-    impl StoreWalk {
-        fn of(dir: &Path, takes: fn(&Path) -> bool) -> Vec<PathBuf> {
-            let mut walk = Self { takes, files: Vec::new(), entries: 0, seen_dirs: HashSet::new() };
+    impl<'a> StoreWalk<'a> {
+        fn of(dir: &Path, takes: fn(&Path) -> bool, go_on: &'a dyn Fn() -> bool) -> Vec<PathBuf> {
+            let mut walk = Self { takes, go_on, files: Vec::new(), entries: 0, seen_dirs: HashSet::new() };
             walk.dir(dir, 0);
             walk.files
         }
@@ -120,7 +122,7 @@ mod imp {
             let Ok(rd) = std::fs::read_dir(dir) else { return };
             for entry in rd.flatten() {
                 self.entries += 1;
-                if self.entries > MAX_STORE_ENTRIES || self.files.len() >= MAX_STORE_FILES {
+                if !(self.go_on)() || self.entries > MAX_STORE_ENTRIES || self.files.len() >= MAX_STORE_FILES {
                     return;
                 }
                 if depth == 0 && is_store_working_folder(&entry.file_name()) {
@@ -158,7 +160,7 @@ mod imp {
             Some(shared) if !refresh => shared,
             slot => {
                 #[cfg(target_os = "macos")]
-                let loaded = loaded_files();
+                let loaded = loaded_files(&|| true);
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 let fontconfig = craft_font_os_fontconfig::font_files();
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -206,16 +208,19 @@ mod imp {
         with(true, |_| ());
     }
 
-    pub fn list_fonts(refresh: bool) -> super::Listed {
+    pub fn list_fonts(refresh: bool, go_on: &dyn Fn() -> bool) -> super::Listed {
         // Both from one build of the collection, which can be older than this call.
         #[cfg(target_os = "macos")]
-        let (mut files, loaded) = with(refresh, |s| (family_files(&mut s.collection), s.loaded.clone()));
+        let (mut files, loaded) = with(refresh, |s| (family_files(&mut s.collection, go_on), s.loaded.clone()));
         // Fonts a font service loads with GDI from its own folders, which DirectWrite's collection
         // doesn't always hold. Read before DirectWrite so a change between the two reads is seen next time.
         #[cfg(windows)]
-        let loaded = craft_font_os_windows::gdi_font_files(refresh);
+        let loaded = craft_font_os_windows::gdi_font_files_while(refresh, go_on);
+        if !go_on() {
+            return super::Listed::default();
+        }
         #[cfg(not(target_os = "macos"))]
-        let mut files = service_files(refresh);
+        let mut files = service_files(refresh, go_on);
         #[cfg(not(any(target_os = "macos", windows)))]
         let loaded = Vec::new();
         #[cfg(windows)]
@@ -225,11 +230,13 @@ mod imp {
         super::Listed { files, loaded }
     }
 
-    pub fn loaded_files() -> Vec<PathBuf> {
+    pub fn loaded_files(go_on: &dyn Fn() -> bool) -> Vec<PathBuf> {
+        #[cfg(not(windows))]
+        let _ = go_on;
         #[cfg(target_os = "macos")]
         let mut files = craft_appkit::fonts::available_font_files();
         #[cfg(windows)]
-        let mut files = craft_font_os_windows::gdi_font_files(false);
+        let mut files = craft_font_os_windows::gdi_font_files_while(false, go_on);
         #[cfg(not(any(target_os = "macos", windows)))]
         let mut files = Vec::new();
         files.sort();
@@ -239,38 +246,43 @@ mod imp {
 
     /// The files of the shared collection's fonts.
     #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "macos", windows)))]
-    fn service_files(refresh: bool) -> Vec<PathBuf> {
-        with(refresh, |s| family_files(&mut s.collection))
+    fn service_files(refresh: bool, go_on: &dyn Fn() -> bool) -> Vec<PathBuf> {
+        with(refresh, |s| family_files(&mut s.collection, go_on))
     }
 
     /// The files of DirectWrite's system fonts and of the font store's. This builds no collection,
     /// and with `refresh` builds the shared one anew only when there is one. Without DirectWrite's
     /// list, the files of the shared collection's fonts.
     #[cfg(windows)]
-    fn service_files(refresh: bool) -> Vec<PathBuf> {
-        let Some(mut files) = directwrite_files(refresh) else { return with(refresh, |s| family_files(&mut s.collection)) };
+    fn service_files(refresh: bool, go_on: &dyn Fn() -> bool) -> Vec<PathBuf> {
+        let listed = directwrite_files(refresh, go_on);
+        // Before anything builds a collection, which doesn't stop early.
+        if !go_on() {
+            return Vec::new();
+        }
+        let Some(mut files) = listed else { return with(refresh, |s| family_files(&mut s.collection, go_on)) };
         if refresh && generation() > 0 {
             with(true, |_| ());
         }
         if let Some(store) = font_store_dir(&FontEnv::from_process()).filter(|d| d.is_dir()) {
-            files.extend(store_fonts(&store));
+            files.extend(store_fonts(&store, go_on));
         }
         files
     }
 
     #[cfg(windows)]
-    fn directwrite_files(refresh: bool) -> Option<Vec<PathBuf>> {
+    fn directwrite_files(refresh: bool, go_on: &dyn Fn() -> bool) -> Option<Vec<PathBuf>> {
         #[cfg(test)]
         if LIST_FAILS.get() {
             return None;
         }
-        craft_font_os_windows::directwrite_font_files(refresh)
+        craft_font_os_windows::directwrite_font_files_while(refresh, go_on)
     }
 
     /// The files of fontconfig's fonts and of the font store's, listed once for each build of the
     /// shared collection. Without fontconfig, the files of the shared collection's fonts.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn service_files(refresh: bool) -> Vec<PathBuf> {
+    fn service_files(refresh: bool, _go_on: &dyn Fn() -> bool) -> Vec<PathBuf> {
         with(refresh, |s| s.files.clone())
     }
 
@@ -284,7 +296,8 @@ mod imp {
                 files.extend(store_files.into_iter().filter(|f| has_font_header(f)));
                 files
             }
-            None => family_files(collection),
+            // The whole list: it is kept with the collection.
+            None => family_files(collection, &|| true),
         }
     }
 
@@ -305,11 +318,14 @@ mod imp {
 
     /// The files of the collection's fonts, looked up one family at a time. With fontconfig each
     /// lookup of a system family sorts all the installed fonts, so the time grows with the families
-    /// times the fonts.
-    fn family_files(collection: &mut Collection) -> Vec<PathBuf> {
+    /// times the fonts. It stops before the next family once `go_on` says no.
+    fn family_files(collection: &mut Collection, go_on: &dyn Fn() -> bool) -> Vec<PathBuf> {
         let names: Vec<String> = collection.family_names().map(str::to_owned).collect();
         let mut files = Vec::new();
         for name in &names {
+            if !go_on() {
+                break;
+            }
             #[cfg(test)]
             FAMILY_LOOKUPS.set(FAMILY_LOOKUPS.get() + 1);
             let Some(family) = collection.family_by_name(name) else { continue };
@@ -356,7 +372,27 @@ mod imp {
 
         #[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
         fn font_files(refresh: bool) -> Vec<PathBuf> {
-            list_fonts(refresh).files
+            list_fonts(refresh, &|| true).files
+        }
+
+        /// A list that is told to stop looks up no further family, and the next one is whole.
+        #[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
+        #[test]
+        fn a_stopped_list_looks_up_no_further_family() {
+            let root = crate::tests::temp("stopped-list");
+            let _remove = crate::tests::RemoveOnDrop(root.clone());
+            let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
+            for name in ["StopAa", "StopBb", "StopCc"] {
+                std::fs::write(root.join(format!("{name}.ttf")), test_font(name)).unwrap();
+            }
+            load_store(&mut collection, &root);
+            let asked = std::cell::Cell::new(0);
+            let once = || {
+                asked.set(asked.get() + 1);
+                asked.get() == 1
+            };
+            assert_eq!(family_files(&mut collection, &once).len(), 1);
+            assert_eq!(family_files(&mut collection, &|| true).len(), 3);
         }
 
         /// DirectWrite lists the installed fonts, by their files' full paths.
@@ -417,8 +453,8 @@ mod imp {
                 assert_eq!((FAMILY_LOOKUPS.get(), generation()), (0, 0), "refresh {refresh}");
             }
 
-            let files: HashSet<PathBuf> = service_files(false).into_iter().collect();
-            let by_family: HashSet<PathBuf> = family_files(&mut collection()).into_iter().collect();
+            let files: HashSet<PathBuf> = service_files(false, &|| true).into_iter().collect();
+            let by_family: HashSet<PathBuf> = family_files(&mut collection(), &|| true).into_iter().collect();
             assert!(by_family.len() > stored.len(), "{by_family:?}");
             let missing: Vec<_> = by_family.difference(&files).collect();
             assert!(missing.is_empty(), "{missing:?}");
@@ -432,7 +468,7 @@ mod imp {
             assert_eq!(generation(), 2);
 
             LIST_FAILS.set(true);
-            let fallback: HashSet<PathBuf> = service_files(false).into_iter().collect();
+            let fallback: HashSet<PathBuf> = service_files(false, &|| true).into_iter().collect();
             assert_eq!(fallback, by_family);
         }
 
@@ -765,7 +801,7 @@ mod imp {
             let dir = std::env::temp_dir().join(format!("craft-font-catalog-store-fonts-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let _remove = crate::tests::RemoveOnDrop(dir.clone());
-            assert_eq!(store_fonts(&dir), Vec::<PathBuf>::new(), "a store that is gone");
+            assert_eq!(store_fonts(&dir, &|| true), Vec::<PathBuf>::new(), "a store that is gone");
             let family = dir.join("source/family");
             std::fs::create_dir_all(family.join("Folder.ttf")).unwrap();
             std::fs::create_dir_all(dir.join(".staging")).unwrap();
@@ -784,11 +820,24 @@ mod imp {
                 expected.extend(listed.then(|| dir.join(file)));
             }
             let before = STORE_FILES_OPENED.get();
-            let mut files = store_fonts(&dir);
+            let mut files = store_fonts(&dir, &|| true);
             files.sort();
             expected.sort();
             assert_eq!(files, expected);
             assert_eq!(STORE_FILES_OPENED.get() - before, 3, "30112, LICENSE and short");
+
+            // Told to stop before the second entry of a folder with two fonts.
+            let pair = dir.join("pair");
+            std::fs::create_dir_all(&pair).unwrap();
+            for name in ["One.ttf", "Two.ttf"] {
+                std::fs::write(pair.join(name), b"\0\x01\0\0 a font").unwrap();
+            }
+            let asked = std::cell::Cell::new(0);
+            let once = || {
+                asked.set(asked.get() + 1);
+                asked.get() == 1
+            };
+            assert_eq!((store_fonts(&pair, &once).len(), asked.get()), (1, 2));
         }
 
         /// The font service gets no font of a removal backup or an unfinished install.
@@ -841,11 +890,11 @@ mod imp {
 mod imp {
     use std::path::PathBuf;
 
-    pub fn list_fonts(_refresh: bool) -> super::Listed {
+    pub fn list_fonts(_refresh: bool, _go_on: &dyn Fn() -> bool) -> super::Listed {
         super::Listed::default()
     }
 
-    pub fn loaded_files() -> Vec<PathBuf> {
+    pub fn loaded_files(_go_on: &dyn Fn() -> bool) -> Vec<PathBuf> {
         Vec::new()
     }
 
@@ -886,16 +935,18 @@ pub(crate) struct Listed {
     pub(crate) loaded: Vec<std::path::PathBuf>,
 }
 
-/// The font files the platform's font service lists, enumerating again first with `refresh`.
-pub(crate) fn list_fonts(refresh: bool) -> Listed {
-    imp::list_fonts(refresh)
+/// The font files the platform's font service lists, enumerating again first with `refresh`. `go_on` is asked before
+/// each font on Windows and each family on macOS. Once it says no the list ends early: don't use it then.
+pub(crate) fn list_fonts(refresh: bool, go_on: &dyn Fn() -> bool) -> Listed {
+    imp::list_fonts(refresh, go_on)
 }
 
 /// The files of the fonts the system has available now, from CoreText on macOS and GDI on Windows, the fonts a program
 /// loaded for the session without installing them included. Unlike [`list_fonts`] it builds no collection. Empty on
-/// other systems, where fontconfig finds every font in a folder, and without the `system` feature.
-pub(crate) fn loaded_files() -> Vec<std::path::PathBuf> {
-    imp::loaded_files()
+/// other systems, where fontconfig finds every font in a folder, and without the `system` feature. `go_on` is asked
+/// before each font on Windows. Once it says no the list is empty.
+pub(crate) fn loaded_files(go_on: &dyn Fn() -> bool) -> Vec<std::path::PathBuf> {
+    imp::loaded_files(go_on)
 }
 
 /// The families the platform's font service lists for `generic`, most preferred first; none

@@ -19,6 +19,8 @@
 //! if let Some((face, Match::Exact)) = catalog.resolve("Source Serif 4", "Bold Italic") {
 //!     let data = catalog.load(&face);
 //! }
+//! // Before `main` returns.
+//! catalog.stop(std::time::Duration::from_secs(2));
 //! ```
 
 pub mod app;
@@ -49,6 +51,7 @@ mod suitcase;
 pub mod system;
 mod visual_order;
 mod watch;
+mod work;
 
 pub use catalog::{
     Catalog, Changes, FontData, FontFileError, Limits, Lister, LoadedFace, Match, is_private_family, open_font_file, read_faces, read_single_face,
@@ -78,7 +81,7 @@ pub use watch::Watch;
 /// repeats. For an app that scans the folders with its own catalog; a [`Catalog`] reads these
 /// itself. `refresh` asks the font service again instead of reusing its last list.
 pub fn listed_font_files(refresh: bool) -> Vec<std::path::PathBuf> {
-    let mut files = system::list_fonts(refresh).files;
+    let mut files = system::list_fonts(refresh, &|| true).files;
     files.extend(registry::registered_font_files());
     files.sort();
     files.dedup();

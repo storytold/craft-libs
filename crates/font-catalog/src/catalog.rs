@@ -14,6 +14,7 @@ use crate::env::is_store_working_folder;
 use crate::saved::{self, SavedList};
 use crate::scan::{self, Face, FaceInfo, IndexedStamp, Source, norm, style_italic, style_weight, style_width};
 use crate::watch::{self, Notice, Watch, WatchedFolders};
+use crate::work::{Work, Working};
 use crate::{FaceData, FontEnv, Os, font_dirs, font_store_dir};
 
 #[cfg(test)]
@@ -589,13 +590,25 @@ impl ScanState {
             self.list = ListState { dir: Some(dir.to_path_buf()), saved, reads: std::mem::take(&mut self.list.reads), unsaved: true, digest };
         }
         let found = in_parallel(walked, |file| {
+            if walk.work.is_stopped() {
+                return None;
+            }
+            #[cfg(test)]
+            saved::recalling();
             let meta = std::fs::metadata(&file.path).ok().filter(std::fs::Metadata::is_file)?;
-            Some((saved::Identity::of(&file.path, &meta), meta))
+            // Looked up here, where a stopped scan ends early: for a file without a font's extension it asks the file
+            // system again.
+            let listed = self.list.saved.as_ref().is_some_and(|saved| saved.has(&file.path)) && walk.is_scanned(file).unwrap_or(false);
+            Some((saved::Identity::of(&file.path, &meta), meta, listed))
         });
+        // A stopped pass says nothing of the files it left out, so what is remembered stays.
+        if walk.work.is_stopped() {
+            return false;
+        }
         let mut reads = HashMap::new();
         for (file, found) in walked.iter().zip(found) {
             let path = &file.path;
-            let Some((identity, meta)) = found else { continue };
+            let Some((identity, meta, listed)) = found else { continue };
             let Entry::Vacant(read) = reads.entry(path.clone()) else { continue };
             let remembered = self.files.get(path).is_some_and(|cached| identity.is_version(cached.len, cached.modified));
             if let Some(earlier) = self.list.reads.remove(path).filter(|_| remembered) {
@@ -606,8 +619,7 @@ impl ScanState {
             // Also what a scan without the list read: which file that was is not known.
             recalled |= self.files.remove(path).is_some();
             read.insert(ReadAs { identity, settled: identity.settled_by(scan) });
-            let scanned = || walk.is_scanned(file).unwrap_or(false);
-            let record = self.list.saved.as_mut().filter(|_| scanned()).and_then(|saved| saved.take(path));
+            let record = self.list.saved.as_mut().filter(|_| listed).and_then(|saved| saved.take(path));
             if let Some(record) = record.filter(|record| record.identity == identity) {
                 read_from_list(&mut self.files, walk, file, &meta, record);
                 reads.insert(path.clone(), ReadAs { identity, settled: true });
@@ -679,11 +691,11 @@ struct Named {
 }
 
 impl Named {
-    /// Asks the listers, then the complete ones.
-    fn by(listers: &[Lister], complete_listers: &[Lister]) -> Self {
-        let mut files: Vec<PathBuf> = listers.iter().flat_map(|lister| lister()).collect();
+    /// Asks the listers, then the complete ones. Once `go_on` says no it asks no further one: don't use the result then.
+    fn by(listers: &[Lister], complete_listers: &[Lister], go_on: &dyn Fn() -> bool) -> Self {
+        let mut files: Vec<PathBuf> = listers.iter().take_while(|_| go_on()).flat_map(|lister| lister()).collect();
         let others = files.len();
-        files.extend(complete_listers.iter().flat_map(|lister| lister()));
+        files.extend(complete_listers.iter().take_while(|_| go_on()).flat_map(|lister| lister()));
         Self { complete: files.len() > others, files }
     }
 
@@ -808,6 +820,8 @@ pub struct Catalog {
     on_scan_failure: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     /// The watches to tell of each scan and of new app folders ([`Catalog::watch`]).
     watches: Mutex<Vec<(Weak<()>, Sender<Notice>)>>,
+    /// The scans, change checks and watches that run, for [`Catalog::stop`].
+    work: Arc<Work>,
 }
 
 /// One file's shared bytes while any face of it is loaded, with the file's size and modification time when it was
@@ -1133,6 +1147,7 @@ impl Catalog {
             on_ready: Mutex::new(Vec::new()),
             on_scan_failure: Mutex::new(Vec::new()),
             watches: Mutex::new(Vec::new()),
+            work: Arc::default(),
         }
     }
 
@@ -1291,11 +1306,20 @@ impl Catalog {
         self: &Arc<Self>,
         spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
     ) -> Option<std::thread::JoinHandle<()>> {
-        if self.ready.get().is_some() || self.scanning.swap(true, Ordering::AcqRel) {
+        if self.ready.get().is_some() {
+            return None;
+        }
+        // Counted before the thread starts, so that `stop` also waits for one that has not run yet.
+        let work = self.begin_work()?;
+        if self.scanning.swap(true, Ordering::AcqRel) {
             return None;
         }
         let me = Arc::clone(self);
-        match spawn(Box::new(move || me.background_scan())) {
+        let scan = move || {
+            let _work = work;
+            me.background_scan();
+        };
+        match spawn(Box::new(scan)) {
             Ok(thread) => Some(thread),
             // No thread will ever start here, so waiting for one would leave the catalog unready for good.
             Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
@@ -1308,6 +1332,35 @@ impl Catalog {
                 None
             }
         }
+    }
+
+    /// For the end of the process: tells the running scans, change checks and watches ([`Catalog::watch`]) of this
+    /// catalog to stop, and waits at most `limit` for them to end. Returns whether all have ended. Call it before
+    /// `main` returns, once nothing lays out text any more. When a process ends on Windows, the system ends its other
+    /// threads where they are, also in the middle of a call of the font service, and then runs the end code of each
+    /// library.
+    ///
+    /// A scan stops between two fonts and keeps nothing it read: the catalog has the faces of the last finished scan and
+    /// the added ones, and the saved font list stays as it was. One that has read all its files finishes. A single call
+    /// of the font service or of a lister is not interrupted, and neither is [`crate::app::AppFonts::on_change`], which is
+    /// what `limit` is for: with `false`, a thread can still be inside one of them when the process ends. From then on
+    /// the catalog starts no scan and no watch, a lookup doesn't scan, and the change checks give `false`.
+    ///
+    /// Don't call it from a lister or from a function that the catalog calls after a change or a scan: it would wait for
+    /// its own end until `limit`.
+    pub fn stop(&self, limit: Duration) -> bool {
+        self.work.stop();
+        self.tell_watches(|| Notice::Stop);
+        self.work.wait(limit)
+    }
+
+    /// Counts work that [`Catalog::stop`] waits for until the result is dropped. `None` once the catalog was stopped.
+    pub(crate) fn begin_work(&self) -> Option<Working> {
+        self.work.begin()
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.work.is_stopped()
     }
 
     /// Runs `f` once the initial background scan is ready (immediately if already ready).
@@ -1379,15 +1432,24 @@ impl Catalog {
     }
 
     fn ensure(&self) {
-        let mut first = false;
-        self.ready.get_or_init(|| {
-            first = true;
-            self.scan_now(false);
-        });
-        if first {
+        if !self.is_ready() {
+            let _work = self.begin_work();
+            self.scan_first();
+        }
+    }
+
+    /// Runs the first scan and saves its list, unless it has run. Returns whether this call ran it. The catalog is
+    /// ready afterwards, also when the scan was stopped.
+    fn scan_first(&self) -> bool {
+        let mut finished = None;
+        self.ready.get_or_init(|| finished = Some(self.scan_now(false)));
+        if finished.is_some() {
             self.drain_on_ready();
+        }
+        if finished == Some(true) {
             self.save_list();
         }
+        finished.is_some()
     }
 
     /// The files that the last scan couldn't read whole, which the saved font list leaves out.
@@ -1426,17 +1488,10 @@ impl Catalog {
     /// number of faces cataloged: the faces [`Catalog::faces`] lists, added faces included, each
     /// face once however many files have it ([`Catalog::versions`]).
     pub fn rescan(&self) -> usize {
-        let mut first = false;
-        self.ready.get_or_init(|| {
-            first = true;
-            self.scan_now(false);
-        });
-        if first {
-            self.drain_on_ready();
-        } else {
-            self.scan_now(true);
+        let _work = self.begin_work();
+        if !self.scan_first() && self.scan_now(true) {
+            self.save_list();
         }
-        self.save_list();
         self.snapshot().faces.len()
     }
 
@@ -1460,20 +1515,16 @@ impl Catalog {
     /// It doesn't ask the font service, so it doesn't see a font that a font manager turns on or off without installing
     /// it: [`Catalog::font_services_changed`] does.
     pub fn installed_fonts_changed(&self) -> bool {
-        if !self.is_ready() {
-            return false;
-        }
+        let Some(_work) = self.begin_work().filter(|_| self.is_ready()) else { return false };
         let stamp = lock(&self.stamp);
-        if stamp.app_dirs != self.read_config().app_dirs {
-            return true;
-        }
-        if stamp.dirs.iter().any(|(p, t)| modified(p) != *t) {
-            return true;
-        }
-        if stamp.files.iter().any(|(p, s)| FileStamp::now(p) != Some(*s)) {
-            return true;
-        }
-        self.read_config().registry && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files()
+        let go_on = || !self.is_stopped();
+        let registered_others =
+            || self.read_config().registry && self.env.os == Os::Windows && stamp.registered != crate::registry::registered_font_files();
+        let changed = stamp.app_dirs != self.read_config().app_dirs
+            || stamp.dirs.iter().take_while(|_| go_on()).any(|(p, t)| modified(p) != *t)
+            || stamp.files.iter().take_while(|_| go_on()).any(|(p, s)| FileStamp::now(p) != Some(*s))
+            || go_on() && registered_others();
+        changed && go_on()
     }
 
     /// Whether the font service or a lister ([`Catalog::with_lister`], [`Catalog::with_complete_lister`]) names other
@@ -1483,19 +1534,23 @@ impl Catalog {
     /// folders, which [`Catalog::installed_fonts_changed`] compares. It waits for a running scan. `false` before the
     /// first scan.
     pub fn font_services_changed(&self) -> bool {
-        if !self.is_ready() {
-            return false;
-        }
+        let Some(_work) = self.begin_work().filter(|_| self.is_ready()) else { return false };
         // Held so that no scan asks the listers meanwhile: one can keep what it named for the next.
         let _scan = lock(&self.scan);
+        let go_on = || !self.is_stopped();
+        // The catalog can have been stopped while this waited for a scan.
+        if !go_on() {
+            return false;
+        }
         let (service, listers, complete_listers) = {
             let c = self.read_config();
             (c.font_service, c.listers.clone(), c.complete_listers.clone())
         };
-        let loaded = if service { crate::system::loaded_files() } else { Vec::new() };
-        let listed = Named::by(&listers, &complete_listers).sorted();
+        let loaded = if service { crate::system::loaded_files(&go_on) } else { Vec::new() };
+        let listed = Named::by(&listers, &complete_listers, &go_on).sorted();
         let stamp = lock(&self.stamp);
-        stamp.loaded != loaded || stamp.listed != listed
+        // A stopped check has no whole list to compare.
+        go_on() && (stamp.loaded != loaded || stamp.listed != listed)
     }
 
     /// Whether a notice of the system's font service can tell something: scans ask the service, a lister or the
@@ -1538,7 +1593,7 @@ impl Catalog {
     /// costs far less than [`Catalog::installed_fonts_changed`] and can be polled often.
     /// `false` before the first scan.
     pub fn store_changed(&self) -> bool {
-        self.is_ready() && lock(&self.stamp).store_dirs.iter().any(|(p, t)| modified(p) != *t)
+        self.is_ready() && !self.is_stopped() && lock(&self.stamp).store_dirs.iter().any(|(p, t)| modified(p) != *t)
     }
 
     /// Watch for fonts installed, removed, turned on or turned off, on a background thread: when
@@ -2127,8 +2182,14 @@ impl Catalog {
         Arc::clone(&lock(&self.scanned))
     }
 
-    fn scan_now(&self, refresh: bool) {
+    /// Returns whether the scan finished. One that [`Catalog::stop`] stopped changes nothing that lookups and the saved
+    /// font list use.
+    fn scan_now(&self, refresh: bool) -> bool {
+        let go_on = || !self.is_stopped();
         let mut state = lock(&self.scan);
+        if !go_on() {
+            return false;
+        }
         let (app_dirs, held_app_dirs, confinement, listers, complete_listers, service, registry) = {
             let c = self.read_config();
             (
@@ -2150,7 +2211,7 @@ impl Catalog {
         let mut registered = Vec::new();
         let mut loaded = Vec::new();
         if service {
-            let listed = crate::system::list_fonts(refresh);
+            let listed = crate::system::list_fonts(refresh, &go_on);
             named.extend(listed.files);
             loaded = listed.loaded;
         }
@@ -2158,12 +2219,13 @@ impl Catalog {
             registered = crate::registry::registered_font_files();
             named.extend(registered.iter().cloned());
         }
-        let by_listers = Named::by(&listers, &complete_listers);
+        let by_listers = Named::by(&listers, &complete_listers, &go_on);
         let hide_unnamed = by_listers.complete;
         named.extend(by_listers.files.iter().cloned());
 
         let store = roots.iter().find(|(_, source)| *source == Source::Store).map(|(dir, _)| dir.clone());
         let mut walk = Walk::new(ignore_case, store);
+        walk.work = Arc::clone(&self.work);
         walk.confinement = confinement;
         // By path as well as by source: an app folder inside a system folder walked first has its files found as system
         // files.
@@ -2185,6 +2247,9 @@ impl Catalog {
         });
         let mut parents = HashSet::new();
         for file in named {
+            if !go_on() {
+                return false;
+            }
             if file.is_dir() {
                 let key = walk.key(&file);
                 walk.named_roots.push(key);
@@ -2216,15 +2281,29 @@ impl Catalog {
             read = state.recall(dir, &walk, &walked);
             walk.keeps_list = true;
         }
-        let looks = in_parallel(&walked, |file| walk.look_at(file, state.files.get(&file.path), hide_unnamed));
+        let mut looks = in_parallel(&walked, |file| go_on().then(|| walk.look_at(file, state.files.get(&file.path), hide_unnamed)).flatten());
+        // Looked at again, now that no other thread has files open: a file that couldn't be opened (the process may have
+        // been out of file handles).
+        for (file, look) in walked.iter().zip(&mut looks) {
+            if let Some(look) = look.as_mut().filter(|look| go_on() && matches!(look.found, Faces::Failed { .. })) {
+                match walk.look_at(file, state.files.get(&file.path), hide_unnamed) {
+                    Some(again) => *look = again,
+                    None => look.found = Faces::None,
+                }
+            }
+        }
+        // A stopped walk or look leaves files out. From here on the scan finishes, also when it is told to stop: a file
+        // that the loop below leaves out would count as removed.
+        if !go_on() {
+            return false;
+        }
         for (file, look) in walked.into_iter().zip(looks) {
             let Some(mut look) = look else { continue };
             let mut cached = state.files.remove(&file.path);
-            // Looked at again, now that no other thread has files open: a file that couldn't be opened (the process may
-            // have been out of file handles), and a path the walk found twice, by two keys (a link moved meanwhile). Of
-            // such a path, the first entry took what the last scan remembers, and the later one must be read after it.
+            // Looked at again: a path the walk found twice, by two keys (a link moved meanwhile). The first entry took what
+            // the last scan remembers, and the later one must be read after it.
             let twice = files.contains_key(&file.path) || cached.is_none() && matches!(look.found, Faces::Unchanged);
-            if twice || matches!(look.found, Faces::Failed { .. }) {
+            if twice {
                 match walk.look_at(&file, cached.as_ref(), hide_unnamed) {
                     Some(again) => look = again,
                     None => look.found = Faces::None,
@@ -2329,6 +2408,7 @@ impl Catalog {
         self.pending.store(false, Ordering::Release);
         self.scans.fetch_add(1, Ordering::Release);
         self.tell_watches(|| Notice::Scanned);
+        true
     }
 }
 
@@ -2481,6 +2561,8 @@ impl Drop for ReadGrant<'_> {
 /// The files of one scan: each folder and file once, however links lead back to it.
 #[derive(Default)]
 pub(crate) struct Walk {
+    /// The catalog's work: once it is told to stop, the walk takes no further entry and looks at no further file.
+    work: Arc<Work>,
     /// What the threads reading files may hold together.
     reads: ReadBudget,
     ignore_case: bool,
@@ -2595,7 +2677,7 @@ impl Walk {
             if new {
                 self.entries += 1;
             }
-            if self.entries > MAX_ENTRIES {
+            if self.entries > MAX_ENTRIES || self.work.is_stopped() {
                 break;
             }
             let path = e.path();
@@ -2607,6 +2689,9 @@ impl Walk {
         }
         paths.sort();
         for (path, is_dir) in paths {
+            if self.work.is_stopped() {
+                break;
+            }
             // By where the entry is, not where it leads: also a confined folder that is itself an entry here.
             let held = path.file_name().is_some_and(|name| self.confined(&real.join(name)));
             let found = Found { named, held, in_store };

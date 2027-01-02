@@ -2977,6 +2977,206 @@ fn a_background_scan_that_panics_lets_the_next_call_scan_again() {
     again.join().unwrap();
     assert!(cat.is_ready(), "a failed scan must not leave the catalog waiting on it");
     assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert!(cat.stop(Duration::ZERO), "a stop doesn't wait for a scan that failed");
+}
+
+/// Longer than anything a test waits for takes.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// A lister that tells the receiver when a scan or a check asks it, and then waits for the sender: for one message each
+/// time, or for none once the sender is dropped. It names no file.
+pub(crate) fn held_lister() -> (Lister, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (entered, asked) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    let lister: Lister = Arc::new(move || {
+        let _ = entered.send(());
+        let _ = released.lock().unwrap().recv();
+        Vec::new()
+    });
+    (lister, asked, release)
+}
+
+/// An app that quits during the first scan: the wait has a limit while the font service holds the scan, and the scan
+/// ends without its fonts once the service answers.
+#[test]
+fn a_stopped_first_scan_ends_and_keeps_nothing() {
+    let root = temp("stop-first");
+    let _remove = RemoveOnDrop(root.clone());
+    drop(system(&root));
+    let (lister, asked, release) = held_lister();
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    let list = root.join("list");
+    cat.set_saved_list_dir(Some(list.clone()));
+    cat.add_bytes(font(&spec("App Face", "Regular", 400)), Source::Bundled, &Limits::default()).unwrap();
+    cat.scan_in_background();
+    asked.recv_timeout(PATIENCE).unwrap();
+    assert!(!cat.stop(Duration::ZERO), "the lister still holds the scan");
+
+    drop(release);
+    assert!(cat.stop(PATIENCE), "the scan ends");
+    assert!(cat.is_ready(), "a lookup doesn't wait for a scan that was stopped");
+    assert_eq!(&*cat.families(), ["App Face"]);
+    assert_eq!(cat.rescan(), 1);
+    assert_eq!(cat.completed_scans(), 0);
+    assert_eq!(asked.try_recv(), Err(mpsc::TryRecvError::Empty), "no scan asks the lister again");
+    assert!(!list.exists(), "the list of a stopped scan is not saved");
+}
+
+/// A rescan that is stopped after it looked at its first file reads none of the others, and the fonts of the scan
+/// before it stay.
+#[test]
+fn a_scan_told_to_stop_reads_no_further_font() {
+    let root = temp("stop-between");
+    let _remove = RemoveOnDrop(root.clone());
+    drop(system(&root));
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false));
+    let faces = cat.rescan();
+    // After the folder `test` by path, so the first file looked at is one that was there before.
+    let later = ["One", "Two"].map(|name| root.join(format!("usr/share/fonts/zlater/{name}.ttf")));
+    for file in &later {
+        write(file, font(&spec("Later", "Regular", 400)));
+    }
+    assert!(cat.installed_fonts_changed());
+    let (scans, generation) = (cat.completed_scans(), cat.generation());
+
+    let stopped = Arc::clone(&cat);
+    crate::saved::AFTER_LOOK.set(Some(Box::new(move || {
+        assert!(!stopped.stop(Duration::ZERO), "the rescan runs");
+    })));
+    assert_eq!(cat.rescan(), faces);
+    assert!(crate::saved::AFTER_LOOK.take().is_none(), "the rescan looked at a file");
+    let read = crate::scan::FILES_READ.lock().unwrap().iter().filter(|path| later.contains(path)).count();
+    assert_eq!((read, cat.completed_scans(), cat.generation()), (0, scans, generation));
+    assert!(cat.family("Test Sans").is_some() && cat.family("Later").is_none());
+    assert!(cat.stop(Duration::ZERO), "nothing runs any more");
+}
+
+/// Fonts that could not be opened are looked at again one by one. A rescan that is stopped meanwhile looks at no further
+/// one, and the fonts of the scan before it stay.
+#[test]
+fn a_rescan_stopped_while_it_looks_at_files_again_loses_no_font() {
+    use crate::saved::AFTER_LOOK;
+    let root = temp("stop-again");
+    let _remove = RemoveOnDrop(root.clone());
+    let [one, two] = ["One", "Two"].map(|name| root.join(format!("usr/share/fonts/{name}.ttf")));
+    write(&one, font(&spec("First", "Regular", 400)));
+    write(&two, font(&spec("Second", "Regular", 400)));
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false));
+    assert_eq!(cat.rescan(), 2);
+    // Both are read anew. Each is away when the pass opens it and back when the scan looks at it again.
+    write(&one, font(&spec("First New", "Regular", 400)));
+    write(&two, font(&spec("Second New", "Regular", 400)));
+    let away = |path: &Path| path.with_extension("away");
+    let (stopped, before) = (Arc::clone(&cat), (cat.completed_scans(), cat.generation()));
+    AFTER_LOOK.set(Some(Box::new(move || {
+        std::fs::rename(&one, away(&one)).unwrap();
+        AFTER_LOOK.set(Some(Box::new(move || {
+            std::fs::rename(away(&one), &one).unwrap();
+            std::fs::rename(&two, away(&two)).unwrap();
+            AFTER_LOOK.set(Some(Box::new(move || {
+                std::fs::rename(away(&two), &two).unwrap();
+                assert!(!stopped.stop(Duration::ZERO), "the rescan runs");
+                // Stays when no further file is looked at.
+                AFTER_LOOK.set(Some(Box::new(|| ())));
+            })));
+        })));
+    })));
+    assert_eq!(cat.rescan(), 2);
+    assert!(AFTER_LOOK.take().is_some() && cat.is_stopped(), "the rescan looked at another file");
+    assert_eq!((cat.completed_scans(), cat.generation()), before);
+    assert_eq!(&*cat.families(), ["First", "Second"]);
+}
+
+/// A scan with a saved font list that is stopped while it notes which files are there looks at no further one.
+#[test]
+fn a_scan_stopped_while_it_checks_the_saved_list_looks_at_no_further_file() {
+    use crate::saved::DURING_RECALL;
+    let root = temp("stop-recall");
+    let _remove = RemoveOnDrop(root.clone());
+    drop(system(&root));
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false));
+    cat.set_saved_list_dir(Some(root.join("list")));
+    let stopped = Arc::clone(&cat);
+    DURING_RECALL.set(Some(Box::new(move || {
+        assert!(!stopped.stop(Duration::ZERO), "the scan runs");
+        // Stays when no further file is looked at.
+        DURING_RECALL.set(Some(Box::new(|| ())));
+    })));
+    assert_eq!((cat.rescan(), cat.completed_scans()), (0, 0));
+    assert!(DURING_RECALL.take().is_some(), "the scan looked at another file");
+}
+
+/// A scan or a check that is stopped while a lister answers asks no further lister, complete ones included.
+#[test]
+fn a_stopped_scan_or_check_asks_no_further_lister() {
+    let root = temp("stop-listers");
+    let _remove = RemoveOnDrop(root.clone());
+    for scanned in [false, true] {
+        let (held, asked, release) = held_lister();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = || -> Lister {
+            let calls = Arc::clone(&calls);
+            Arc::new(move || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Vec::new()
+            })
+        };
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(held).with_lister(count()).with_complete_lister(count());
+        let cat = Arc::new(cat);
+        if scanned {
+            release.send(()).unwrap();
+            cat.rescan();
+            asked.recv_timeout(PATIENCE).unwrap();
+        }
+        let before = calls.load(Ordering::Relaxed);
+        assert_eq!(before, if scanned { 2 } else { 0 });
+        let work = Arc::clone(&cat);
+        let thread = std::thread::spawn(move || if scanned { work.font_services_changed() } else { work.rescan() > 0 });
+        asked.recv_timeout(PATIENCE).unwrap();
+        assert!(!cat.stop(Duration::ZERO), "the lister still holds it");
+        drop(release);
+        assert!(!thread.join().unwrap(), "scanned {scanned}");
+        assert_eq!(calls.load(Ordering::Relaxed), before, "scanned {scanned}");
+    }
+}
+
+/// A catalog that was stopped asks the system for nothing: no scan starts, and no check finds a change.
+#[test]
+fn a_stopped_catalog_starts_no_scan_and_finds_no_change() {
+    let root = temp("stop-idle");
+    let _remove = RemoveOnDrop(root.clone());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let named = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let lister = |calls: &Arc<AtomicUsize>| -> Lister {
+        let (calls, named) = (Arc::clone(calls), Arc::clone(&named));
+        Arc::new(move || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            named.lock().unwrap().clone()
+        })
+    };
+    let new = |calls| Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister(calls)));
+
+    let idle = new(&calls);
+    assert!(idle.start_scan_with(|_| Err(std::io::ErrorKind::WouldBlock.into())).is_none());
+    assert!(idle.stop(Duration::ZERO), "no scan started, so there is none to wait for");
+    assert!(idle.start_background_scan().is_none());
+    assert!(idle.families().is_empty());
+    assert_eq!((calls.load(Ordering::Relaxed), idle.completed_scans()), (0, 0));
+
+    let cat = new(&calls);
+    cat.rescan();
+    let on = root.join("manager/On.ttf");
+    write(&on, font(&spec("Turned On", "Regular", 400)));
+    named.lock().unwrap().push(on);
+    write(&root.join("home/.local/share/craft-fonts/new/New.ttf"), font(&spec("New", "Regular", 400)));
+    let changes = || [cat.installed_fonts_changed(), cat.font_services_changed(), cat.store_changed()];
+    assert_eq!(changes(), [true; 3]);
+    assert!(cat.stop(Duration::ZERO));
+    let asked = calls.load(Ordering::Relaxed);
+    assert_eq!(changes(), [false; 3]);
+    assert_eq!((cat.rescan(), cat.completed_scans()), (0, 1));
+    assert_eq!(calls.load(Ordering::Relaxed), asked);
 }
 
 /// An app adds its own fonts when it makes its font database: that must not wait for a scan of every installed font,
