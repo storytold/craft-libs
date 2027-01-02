@@ -162,3 +162,29 @@ fn cancel_and_commit_stay_in_view_and_work_while_a_narrow_bar_scrolls_its_settin
         assert_eq!(ended.get(), (1, 1), "commit works at {width}");
     }
 }
+
+#[trial]
+fn typed_inches_use_the_document_resolution_with_pixel_rulers() {
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::cell::RefCell;
+
+    let session = Rc::new(RefCell::new(TransformSession::<()>::new(Rect::new(0.0, 0.0, 300.0, 150.0))));
+    let shown = Rc::clone(&session);
+    let mut fixture = Fixture::new(move |ui| {
+        let settings = TransformSettings { size_unit: Some(UnitKind::Inches), ..Default::default() };
+        let out = TransformBar::new("Transform", &shown.borrow(), Bind::given(settings)).pixels_per_inch(300.0).show(ui);
+        for edit in out.edits {
+            let _ = shown.borrow_mut().apply(edit, 0.0);
+        }
+    });
+    fixture.window(egui::vec2(2400.0, 900.0)).settle();
+    let field = fixture.by_label("Width").expect("width field");
+    fixture.click(&field);
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("2");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(3);
+    let quad = session.borrow().state().quad;
+    assert!((quad[1].distance(quad[0]) - 600.0).abs() < 1e-6, "{quad:?}");
+}

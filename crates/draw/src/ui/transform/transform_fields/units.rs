@@ -472,11 +472,12 @@ pub(crate) fn pixels_per_inch(ruler: RulerText, points: f64) -> f64 {
 
 /// How W and H show in `unit`: percent of the original side, or a length of the document's pixels at the resolution
 /// of `ruler`.
-pub(crate) fn size_unit_of(unit: UnitKind, ruler: RulerText, points: f64) -> SizeUnit {
+pub(crate) fn size_unit_of(unit: UnitKind, ruler: RulerText, points: f64, resolution: Option<f64>) -> SizeUnit {
     if unit == UnitKind::Percent {
         return SizeUnit::default();
     }
-    let per_doc = unit.from_pixels(1.0, NO_SIDE, pixels_per_inch(ruler, points), points).unwrap_or(1.0);
+    let ppi = resolution.unwrap_or_else(|| pixels_per_inch(ruler, points));
+    let per_doc = unit.from_pixels(1.0, NO_SIDE, ppi, points).unwrap_or(1.0);
     let axis = RulerText::new(RulerUnits::new(per_doc, craft_behavior::Ticks::decimal(unit == UnitKind::Pixels)), unit);
     SizeUnit::length(axis, axis)
 }
