@@ -1,6 +1,6 @@
 //! Status fills convey progress against a sunken track.
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Contrast, Mode, Rgba, ThemeId, Variant, contrast_ratio, non_text_contrast_min};
+use craft_theme::{Contrast, Mode, Rgba, ThemeId, Variant, contrast_ratio, non_text_contrast_min, text_contrast_min};
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::display::{Progress, Text};
 use craft_ui::testing::{Fixture, trial};
@@ -78,6 +78,81 @@ fn status_progress_contrasts_with_its_track() {
             assert_eq!(fills.len(), 2, "{fills:?}");
             let ratio = contrast_ratio(Rgba::from(fills[0]), Rgba::from(fills[1]));
             assert!(ratio >= non_text_contrast_min(contrast), "{tone:?} {contrast:?}: {ratio}");
+        }
+    }
+}
+
+/// The colour a text shape is painted in.
+fn ink(shape: &egui::epaint::TextShape) -> Color32 {
+    let own = shape.galley.job.sections.first().map(|section| section.format.color).filter(|color| *color != Color32::PLACEHOLDER);
+    shape.override_text_color.or(own).unwrap_or(shape.fallback_color)
+}
+
+/// A bar with its value inside stands higher than a plain bar beside it, and assistive technology reads the text as
+/// its value.
+#[trial]
+fn a_bar_with_its_value_inside_is_higher_and_reports_the_text() {
+    let mut fixture = Fixture::new(|ui| {
+        Progress::new(0.4).label("Export").show(ui);
+        Progress::new(0.4).value_inside("5 / 12").label("Reading frames").show(ui);
+    });
+    fixture.settle();
+    let plain = fixture.by_label("Export").expect("the plain bar shows").rect;
+    let inside = fixture.by_label("Reading frames").expect("the bar with its value shows");
+    assert!(inside.rect.height() > plain.height(), "{:?} is higher than {plain:?}", inside.rect);
+    let number = fixture.tree().numeric_of(inside.node).expect("the bar has a number");
+    assert_eq!(number.text.as_deref(), Some("5 / 12"), "{number:?}");
+    assert!(number.value.is_some() && !number.settable, "{number:?}");
+}
+
+/// In every built-in theme, mode, contrast and tone, the value inside a half-full bar is painted twice at one place: in
+/// an ink that reaches the text minimum on the track, and, cut to the fill, in an ink that reaches it on the fill. The
+/// fill ends within the text, so both inks show, and it reaches the non-text minimum on the track.
+#[trial]
+fn the_value_inside_a_bar_reads_on_the_fill_and_on_the_track() {
+    const TEXT: &str = "12,345 / 24,690";
+    let room = Rect::from_min_size(pos2(20., 20.), vec2(200., 48.));
+    let accent = Variant::look(Emphasis::Solid, Tone::Accent);
+    let variants = [accent, Variant::look(Emphasis::Solid, Tone::Good), Variant::look(Emphasis::Solid, Tone::Warn), Variant::DANGER];
+    for variant in variants {
+        let mut fixture = Fixture::new(move |ui| {
+            Progress::new(0.5).value_inside(TEXT).label("Reading frames").variant(variant).show_at(ui, room);
+        });
+        fixture.pixels_per_point(1.0);
+        for theme in craft_theme::builtins() {
+            for (mode, contrast) in [Mode::Light, Mode::Dark].into_iter().flat_map(|mode| [Contrast::Standard, Contrast::High].map(|c| (mode, c))) {
+                fixture.theme_id(theme.id.clone()).theme(mode, contrast).settle();
+                let case = format!("{} {mode:?} {contrast:?} {variant:?}", theme.id);
+                let shapes = fixture.frame_clipped_shapes();
+                let fills: Vec<(Rect, Color32)> = shapes
+                    .iter()
+                    .filter_map(|(_, shape)| match shape {
+                        Shape::Rect(r) if room.contains_rect(r.rect) && r.fill.a() > 0 => Some((r.rect, r.fill)),
+                        _ => None,
+                    })
+                    .collect();
+                let (Some(&(_, track)), Some(&(filled, fill))) = (fills.first(), fills.last()) else { panic!("{case}: a track and a fill") };
+                let texts: Vec<_> = shapes
+                    .iter()
+                    .filter_map(|(clip, shape)| match shape {
+                        Shape::Text(text) if text.galley.text() == TEXT => Some((*clip, text.pos, text.visual_bounding_rect(), ink(text))),
+                        _ => None,
+                    })
+                    .collect();
+                let [(wide, at, letters, on_track), (cut, again, _, on_fill)] = texts[..] else { panic!("{case}: the text twice: {texts:?}") };
+                assert_eq!(at, again, "{case}: both paints of the text are at one place");
+                assert!(room.contains_rect(letters), "{case}: the text {letters:?} is inside the bar");
+                assert!(wide.contains_rect(letters), "{case}: the text on the track is whole");
+                assert!(filled.expand(0.5).contains_rect(cut), "{case}: the second paint is cut to the fill {filled:?}: {cut:?}");
+                assert!(letters.left() < filled.right() && filled.right() < letters.right(), "{case}: the fill ends within the text");
+                let least = text_contrast_min(contrast);
+                let (over_track, over_fill) =
+                    (contrast_ratio(Rgba::from(on_track), Rgba::from(track)), contrast_ratio(Rgba::from(on_fill), Rgba::from(fill)));
+                assert!(over_track >= least, "{case}: the text on the track has {over_track}, least {least}");
+                assert!(over_fill >= least, "{case}: the text on the fill has {over_fill}, least {least}");
+                let (edge, edge_least) = (contrast_ratio(Rgba::from(fill), Rgba::from(track)), non_text_contrast_min(contrast));
+                assert!(edge >= edge_least, "{case}: the fill on the track has {edge}, least {edge_least}");
+            }
         }
     }
 }

@@ -1,11 +1,12 @@
-//! `Progress`: a horizontal bar, filled by a fraction or moving a segment while the extent is unknown.
+//! `Progress`: a horizontal bar, filled by a fraction or moving a segment while the extent is unknown, thin or a control
+//! high with its value text inside.
 
 use crate::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, Meta as _, Numeric, PaintUi, Role, Styled as _, WordSetCx as _};
-use crate::primitives::{PaintShape, steps};
-use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TrackLook, grown, held, within};
+use crate::primitives::{PaintShape, TextRun, Wrap, steps};
+use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TrackLook, TypeRole, grown, held, within};
 use craft_behavior::{Flow, Metrics, Sense};
 use craft_theme::variant::{Emphasis, Tone, disabled_solid};
-use craft_theme::{Rgba, Stateful, Variant, ensure_contrast, non_text_contrast_min};
+use craft_theme::{Rgba, Stateful, Variant, contrast_ratio, ensure_contrast, extreme_ink, non_text_contrast_min, text_contrast_min};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
@@ -33,16 +34,24 @@ pub struct ProgressStyle {
     pub metrics: Metrics,
     /// The track: a sunken surface, its edge the control edge on a flat theme.
     pub bar: SurfaceLook,
-    /// The bar's height: twice `size.groove`. In a place of a fixed height, as a thumb row's groove, the bar is at most as
-    /// high as the place.
+    /// The bar's height: twice `size.groove`, or a control's height for a bar with its value text inside. In a place of a
+    /// fixed height, as a thumb row's groove, the bar is at most as high as the place.
     pub thickness: f32,
     /// The bar's height by the tokens.
     #[style(closed = "it is what `thickness` starts from, which tells a bar an adjustment enlarged")]
     own_thickness: f32,
     /// The filled part: the solid fill of the variant's tone.
     pub fill: Stateful<StyleColor>,
-    /// The corners of the filled part: `shape.radius.pill`.
+    /// The corners of the filled part: `shape.radius.pill`, or `shape.radius.control` for a bar with its value text inside.
     pub radius: CornerRadius,
+    /// The value text of a bar that shows one inside, over the unfilled part: the ink of the sunken surface.
+    #[style(text)]
+    pub text: TextLook,
+    /// The colour of the same text over the filled part: the variant's text colour, moved to the text minimum on `fill`
+    /// where it is below it.
+    pub text_on_fill: Stateful<StyleColor>,
+    /// The room between each end of the bar and the value text inside it: a control's padding at its ends.
+    pub text_inset: f32,
     /// The width the bar asks for: `size.length.track`.
     pub length: f32,
 }
@@ -75,22 +84,42 @@ enum Amount {
 /// than the bar is thick unless it is empty. While the extent is unknown a segment moves along the track; where
 /// motion is off the segment stands still and is drawn as dashes, so it cannot be mistaken for a fill. AccessKit
 /// reports a progress indicator with the fraction as its value, none while the extent is unknown.
+///
+/// [`value_inside`](Self::value_inside) gives the bar a text of its value, such as "5 / 12": the bar then stands a
+/// control high with the corners of a control, and the text is centred in it. The text over the unfilled part is in
+/// the ink of the track, and over the filled part in an ink that reaches the text minimum on the fill, so it reads on
+/// both.
 #[derive(Clone, crate::contract::Component)]
 pub struct Progress {
     #[common]
     common: Common,
     amount: Amount,
+    /// The text shown inside the bar.
+    value_text: Option<String>,
+    /// Whether the bar shows a text inside: what its height, corners and fill follow.
+    #[style_key]
+    value_inside: bool,
 }
 
 impl Progress {
     /// A bar `fraction` full, clamped to 0..=1; a fraction that is not a number counts as empty.
     pub fn new(fraction: f32) -> Self {
-        Progress { common: Common::new(), amount: Amount::Fraction(fraction) }
+        Progress { common: Common::new(), amount: Amount::Fraction(fraction), value_text: None, value_inside: false }
     }
 
     /// A bar of unknown extent.
     pub fn indeterminate() -> Self {
-        Progress { common: Common::new(), amount: Amount::Unknown }
+        Progress { common: Common::new(), amount: Amount::Unknown, value_text: None, value_inside: false }
+    }
+
+    /// Shows `text` inside the bar, which then stands a control high: the value in the user's language, such as
+    /// "5 / 12" or "40%". A screen reader speaks it as the bar's value in place of the percentage. A text longer than
+    /// the bar is cut at its end.
+    #[must_use]
+    pub fn value_inside(mut self, text: impl Into<String>) -> Self {
+        self.value_text = Some(text.into());
+        self.value_inside = true;
+        self
     }
 
     /// `fraction` as drawn and reported: clamped to 0..=1, and 0 when it is not a number.
@@ -155,6 +184,30 @@ pub fn bar_fill(cx: &StyleCx<'_>) -> Stateful<StyleColor> {
     fill
 }
 
+/// The fill of a bar with its value text inside, and the ink of that text on it. The fill is [`bar_fill`], and the ink the
+/// variant's text colour, moved in each enabled state to the text minimum on the fill. On a fill of middling lightness no
+/// ink reaches that minimum: there the ink is the white or black on the track's side of the fill, and the fill moves on
+/// from it, so further from the track too.
+fn fill_under_text(cx: &StyleCx<'_>) -> (Stateful<StyleColor>, Stateful<StyleColor>) {
+    let (least, track) = (text_contrast_min(cx.contrast()), cx.tokens.color.surface.sunken);
+    let (mut fill, mut ink) = (bar_fill(cx), cx.variant_look().text);
+    let (fills, inks) = (&mut fill.off, &mut ink.off);
+    for (ground, ink) in [(&mut fills.rest, &mut inks.rest), (&mut fills.hover, &mut inks.hover), (&mut fills.pressed, &mut inks.pressed)] {
+        let under = Rgba::from(ground.egui());
+        let mut on = ensure_contrast(Rgba::from(ink.egui()), under, least);
+        if contrast_ratio(on, under) < least {
+            // `on` is now the white or black that reads better on the fill. The one on the track's side is nearer the
+            // track than the fill is.
+            if contrast_ratio(on, track) > contrast_ratio(on, under) {
+                on = extreme_ink([on]);
+            }
+            *ground = cx.color(ensure_contrast(under, on, least));
+        }
+        *ink = cx.color(on);
+    }
+    (fill, ink)
+}
+
 impl Component for Progress {
     const ROLE: Role = Role::PROGRESS_INDICATOR;
     const PARTS: bool = false;
@@ -164,21 +217,35 @@ impl Component for Progress {
     type Style = ProgressStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, _: ProgressStyleKey) -> ProgressStyle {
-        let radius = crate::style::UiTokens::corner(cx.tokens.shape.radius.pill);
+    fn style(cx: &StyleCx<'_>, key: ProgressStyleKey) -> ProgressStyle {
+        let (shape, control) = (&cx.tokens.shape.radius, cx.control());
+        // A bar with its text inside is a control high and has a control's corners, which leave the fill's end straight
+        // behind the text.
+        let (radius, thickness) =
+            if key.value_inside { (shape.control, control.height) } else { (shape.pill, cx.tokens.size.groove * THICKNESS_IN_GROOVES) };
+        let (fill, text_on_fill) = if key.value_inside { fill_under_text(cx) } else { (bar_fill(cx), cx.variant_look().text) };
+        let radius = crate::style::UiTokens::corner(radius);
+        let bar = bar_well(cx, radius);
         ProgressStyle {
             metrics: Metrics::new(),
-            bar: bar_well(cx, radius),
-            thickness: cx.tokens.size.groove * THICKNESS_IN_GROOVES,
-            own_thickness: cx.tokens.size.groove * THICKNESS_IN_GROOVES,
-            fill: bar_fill(cx),
+            thickness,
+            own_thickness: thickness,
+            text: TextLook::new(TypeRole::Label, cx.text_on(&bar)).on(bar.fill.clone()),
+            text_on_fill,
+            text_inset: control.pad_x,
+            bar,
+            fill,
             radius,
             length: cx.tokens.size.length.track,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.length, cx.style.thickness)
+        let text = self.value_text.as_deref().map_or(Vec2::ZERO, |text| {
+            let size = cx.layout(&TextRun::new(text).look(&cx.style.text)).size();
+            Vec2::new(size.x + 2.0 * cx.style.text_inset, size.y)
+        });
+        Vec2::new(cx.style.length.max(text.x), cx.style.thickness.max(text.y))
     }
 
     fn sense(&self) -> Sense {
@@ -192,11 +259,15 @@ impl Component for Progress {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         match self.fraction() {
             Some(fraction) => {
-                let text = cx.format().percent(f64::from(fraction), 0);
+                let text = self.value_text.clone().unwrap_or_else(|| cx.format().percent(f64::from(fraction), 0));
                 access.numeric(Numeric::new(f64::from(fraction), 0.0..=1.0).settable(false).text(text));
             }
             None => {
-                access.numeric(Numeric::empty(0.0..=1.0).settable(false));
+                let numeric = Numeric::empty(0.0..=1.0).settable(false);
+                access.numeric(match &self.value_text {
+                    Some(text) => numeric.text(text.as_str()),
+                    None => numeric,
+                });
                 access.busy(true);
             }
         }
@@ -213,7 +284,12 @@ impl Component for Progress {
         let inside = draw.surface_look(track, &cx.style.bar, cx.state());
         let (width, thickness) = (inside.width(), inside.height());
         let spans = match self.fraction() {
-            Some(fraction) if fraction > 0.0 => vec![(0.0, fraction.max(thickness / width.max(1.0)).min(1.0))],
+            // The shortest fill of a thin bar is as long as the bar is thick; a bar a control high shows both corners of
+            // its fill's start in less.
+            Some(fraction) if fraction > 0.0 => {
+                let least = if self.value_inside { thickness.min(2.0 * f32::from(cx.style.radius.nw.max(cx.style.radius.sw))) } else { thickness };
+                vec![(0.0, fraction.max(least / width.max(1.0)).min(1.0))]
+            }
             Some(_) => Vec::new(),
             None => match cx.phase(SWEEP, None) {
                 Some(phase) => {
@@ -225,11 +301,22 @@ impl Component for Progress {
         };
         let flow = Flow::new(inside, cx.flow.is_rtl());
         let color = cx.resolve(&cx.style.fill);
-        for (from, to) in spans {
-            let span = flow.span(from * width, (to - from) * width);
-            if span.width() > 0.0 {
-                draw.fill(&PaintShape::Rect(span, cx.style.radius), color);
-            }
+        let filled: Vec<Rect> =
+            spans.into_iter().map(|(from, to)| flow.span(from * width, (to - from) * width)).filter(|span| span.width() > 0.0).collect();
+        for span in &filled {
+            draw.fill(&PaintShape::Rect(*span, cx.style.radius), color);
+        }
+        let Some(text) = self.value_text.as_deref().filter(|text| !text.is_empty()) else { return };
+        // The text is painted once in the track's ink, and once more in the fill's ink cut to each filled part, so a
+        // letter the fill's end crosses is in either ink on its own ground.
+        let room = inside.shrink2(Vec2::new(cx.style.text_inset.min(inside.width() / 2.0), 0.0));
+        let run = |ink: &Stateful<StyleColor>| TextRun::new(text).look(&cx.style.text).color(cx.resolve(ink)).wrap(Wrap::Elide);
+        let layout = draw.layout(&run(&cx.style.text.color), room.width());
+        let at = room.center() - layout.size() / 2.0;
+        draw.galley(at, &layout);
+        let over = draw.layout(&run(&cx.style.text_on_fill), room.width());
+        for span in filled {
+            draw.clipped(span, |draw| draw.galley(at, &over));
         }
     }
 
