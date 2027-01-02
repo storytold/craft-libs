@@ -843,7 +843,7 @@ impl Component for MarkerStrip<'_> {
                 // The end slides from the marker's start to the sequence's end, or to its own end where that is later.
                 let end = marker.start + marker.duration;
                 let range = marker.start.seconds()..=axis.end.max(end).seconds();
-                if cx.resolved.read_only || self.fixed.contains(&marker.id) {
+                if self.fixed.contains(&marker.id) {
                     node.flags |= Flags::READ_ONLY;
                 }
                 node.numeric = Some(Numeric::new(end.seconds(), range).text(format_time(end, &axis.format)));

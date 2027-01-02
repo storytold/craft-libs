@@ -1051,7 +1051,7 @@ impl<'m> ToolHost<'m> {
             }
             run.phase(&pass.press, &input);
             run.hover_outside(pass.id, &pass.press, &input);
-            run.keys(&ctx, pass.id, env.direction.is_rtl());
+            run.keys(&ctx, pass, env.direction.is_rtl());
             run.menu_key();
         }
         // Pass-clock drag scrolling follows a held gesture. Release can still scroll on its own pointer event.
@@ -1361,7 +1361,7 @@ const TOOL_ANCHOR: PartKey = PartKey::new("tool anchor");
 /// Emits what the tool is to assistive technology through the sub-node path of the canvas's component: a hover-only
 /// graphics object over the drawing's bounds (no size at the canvas centre without bounds), and a child object of no
 /// size at each anchor, clamped to the canvas. The object declares Increment and Decrement while the tool claims the
-/// nudges. The ids derive from the canvas id, so they stay the same from pass to pass.
+/// nudges and the canvas is not read-only. The ids derive from the canvas id, so they stay the same from pass to pass.
 fn report_access(ctx: &Context, canvas: &ToolPass, (rect, clip): (Rect, Rect), tool: &ToolAccess, nudges: bool) {
     let owner = canvas.id;
     let to_screen = |point: kurbo::Point| canvas.space.map(|space| space.view.to_screen(point));
@@ -1378,7 +1378,7 @@ fn report_access(ctx: &Context, canvas: &ToolPass, (rect, clip): (Rect, Rect), t
     if let Some(value) = &tool.value {
         node.value(value.clone());
     }
-    if nudges {
+    if nudges && !canvas.read_only {
         node.steps();
     }
     access::report_sub(ctx, &sub_decl(owner, &node, (bounds.unwrap_or(at_centre), clip), owner));
@@ -2386,8 +2386,10 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// last pass. A session control in the canvas body (`KeyUse::session`) has taken the arrows, Enter and Escape it acts
     /// on before this runs. The Escape of the focused canvas reaches the tool once, through the window's intents
     /// (`with_canvas_window_intents` offers the focused document canvas's Escape); one the tool leaves stays the
-    /// canvas's, for the scopes around it.
-    fn keys(&mut self, ctx: &Context, canvas: Id, rtl: bool) {
+    /// canvas's, for the scopes around it. An Increment or Decrement on the tool's node that arrives while the canvas is
+    /// read-only, as one sent just before it became so, does not reach the tool.
+    fn keys(&mut self, ctx: &Context, pass: &ToolPass, rtl: bool) {
+        let canvas = pass.id;
         keys::with_canvas_window_intents(ctx, rtl, |window| {
             let mut taken = self.offer(window, take_nudge);
             taken |= self.offer(window, |intents| intents.take(Intent::Submit).then_some(ToolKey::Submit));
@@ -2398,7 +2400,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         });
         let mut intents = keys::intents_of(ctx, Some(canvas), rtl);
         let mut taken = self.offer(&mut intents, take_nudge);
-        if self.state.claims.nudges {
+        if self.state.claims.nudges && !pass.read_only {
             // Increment is the arrow toward the reading end, as for any focused control.
             let forward = if rtl { -Vec2::X } else { Vec2::X };
             taken |= self.offer(&mut intents, |intents| {

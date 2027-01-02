@@ -754,9 +754,6 @@ impl Component for Guides<'_> {
             }
             let node = access.node(guide.key.part(GUIDE), Role::SLIDER);
             node.name = Name::Text((if guide.along == Axis::Y { &words.vertical } else { &words.horizontal }).as_str().to_owned());
-            if cx.resolved.read_only {
-                node.flags |= Flags::READ_ONLY;
-            }
             node.numeric = Some(numeric);
             node.automation_key(&format!("guide.{}", guide.key.get()));
         }

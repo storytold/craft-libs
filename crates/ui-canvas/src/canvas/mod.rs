@@ -1349,6 +1349,7 @@ impl<'a> Canvas<'a> {
             editor: cx.editor_handle(),
             pasted: self.pasted.clone(),
             momentary_keys: self.effective_momentary_keys(cx),
+            read_only: cx.resolved.read_only,
         }
     }
 
@@ -1471,6 +1472,8 @@ pub struct ToolPass {
     /// The canvas's own [`MomentaryKeys`]: its [`Canvas::momentary_keys`] or else the one it inherits. It is not
     /// published to the body's env, so it never reaches a canvas nested in the body.
     pub(crate) momentary_keys: MomentaryKeys,
+    /// The canvas is read-only: the node of its tool offers no Increment or Decrement.
+    pub(crate) read_only: bool,
 }
 
 impl ToolPass {

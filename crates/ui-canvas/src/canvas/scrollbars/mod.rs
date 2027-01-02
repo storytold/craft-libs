@@ -36,7 +36,7 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::frame;
 use crate::style::marks;
-use crate::style::{ComponentStyle, Flags, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx, resolve_style};
+use crate::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx, resolve_style};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::scroll::ScrollSpan;
@@ -919,9 +919,6 @@ impl Component for CanvasScrollbars<'_> {
             let position = (bar.span.visible.start - bar.span.content.start).clamp(0.0, room);
             let node = access.node(key, Role::SCROLL_BAR);
             node.name = Name::Text(name.as_str().to_owned());
-            if cx.resolved.read_only {
-                node.flags |= Flags::READ_ONLY;
-            }
             node.numeric = Some(Numeric::new(position, 0.0..=room));
             for (part, _, after) in bar.arrows(key, axis) {
                 let name = match (axis, after) {

@@ -676,6 +676,8 @@ pub struct SubNode {
     /// declared with any numeric value that is [`settable`](Numeric::settable). Increment and Decrement arrive as `take_access` requests naming the part,
     /// including when it is focusable. Handle these before `take_move` or `take_move_where`, which convert untaken
     /// requests on focusable numeric parts to plain Forward or Back moves. SetValue arrives through `take_set_value_at(part)`.
+    /// A node with `Flags::READ_ONLY` declares none of the three. The nodes that [`Access::node`] gives a component get the
+    /// flag while the component is read-only; a caller that reports a node itself with [`report_sub`] sets it.
     pub numeric: Option<Numeric>,
     /// A plain text value, for a sub-node that has one and no number.
     pub(crate) value: Option<String>,
@@ -818,7 +820,8 @@ impl SubNode {
     }
 
     /// Declares Increment and Decrement on a node that steps something with no number (a canvas tool's arrows
-    /// nudging what it holds); a part with no focus stop gets them as `take_access` requests that name the part.
+    /// nudging what it holds); a part with no focus stop gets them as `take_access` requests that name the part. A
+    /// read-only node declares neither.
     #[doc(hidden)]
     pub fn steps(&mut self) -> &mut Self {
         self.steps = true;

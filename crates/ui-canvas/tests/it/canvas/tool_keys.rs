@@ -17,7 +17,7 @@ use craft_ui::buttons::Button;
 use craft_ui::canvas::{
     Canvas, CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, tool_pass,
 };
-use craft_ui::contract::{Bind, CommandSet, Commands as _, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{Bind, CommandSet, Commands as _, Props as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
@@ -585,6 +585,34 @@ fn a_tool_that_claims_the_nudges_takes_increment_and_decrement_on_its_node() {
     assert_eq!(canvas.tool().x, 1.0, "Increment moves the marker toward the reading end");
     canvas.fixture().access(AccessActionKind::Decrement, &target).access(AccessActionKind::Decrement, &target).settle();
     assert_eq!(canvas.tool().x, -1.0, "Decrement moves it back");
+}
+
+#[trial]
+fn the_node_of_a_tool_offers_and_takes_no_step_while_its_canvas_is_read_only() {
+    let read_only = Rc::new(Cell::new(false));
+    let marker = Rc::new(RefCell::new(Marker { held: true, x: 0.0 }));
+    let (gate, tool) = (Rc::clone(&read_only), Rc::clone(&marker));
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").document(Size::new(400.0, 300.0)).read_only(gate.get()).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut());
+            }
+        });
+    });
+    for on in [false, true, false] {
+        read_only.set(on);
+        fixture.settle();
+        let node = fixture.by_label("Marker").expect("the tool's node").node;
+        let steps = [Declared::Increment, Declared::Decrement].map(|step| fixture.tree().declares_key(node, step));
+        assert_eq!(steps, [!on; 2], "the steps on the tool's node (read-only: {on})");
+    }
+    // The canvas becomes read-only in the pass that delivers a step offered before it.
+    let target = fixture.by_label("Marker").expect("the tool's node");
+    for (on, x) in [(false, 1.0), (true, 1.0)] {
+        read_only.set(on);
+        fixture.access(AccessActionKind::Increment, &target).settle();
+        assert_eq!(marker.borrow().x, x, "the marker after an Increment (read-only: {on})");
+    }
 }
 
 /// A ring sized by a drag: it claims the keyboard while its press is down, and each drag call records whether

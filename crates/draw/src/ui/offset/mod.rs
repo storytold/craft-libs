@@ -13,7 +13,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{Dashes, FocusKind, FocusRing, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
 use egui::{Pos2, Rect, Response, Vec2};
 
 use crate::ui::object_view::ObjectView;
@@ -337,9 +337,6 @@ impl Component for OffsetHandles<'_> {
             node.automation_key(&format!("offset.{i}"));
             node.name = Name::Text(handle.name.as_str().to_owned());
             let numeric = Numeric::new(handle.value, handle.min.unwrap_or(f64::MIN)..=f64::MAX).step(1.0).text(format!("{:.1}", handle.value));
-            if cx.resolved.read_only {
-                node.flags |= Flags::READ_ONLY;
-            }
             node.numeric = Some(numeric);
         }
     }

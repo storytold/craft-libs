@@ -26,7 +26,7 @@ use craft_ui::primitives::{ContentPainterCx, DataWidth, Draw, PaintShape, Stroke
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Label, WordSet as _};
-use craft_ui::style::{ComponentStyle, DataColor, Flags, RuleLook, Stateful, States, StyleColor, StyleCx, StyleKey, TypeRole, shared_style};
+use craft_ui::style::{ComponentStyle, DataColor, RuleLook, Stateful, States, StyleColor, StyleCx, StyleKey, TypeRole, shared_style};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::transition::{TransitionContent, TransitionInfo, TransitionSpanEvents, TransitionSpans};
@@ -1790,9 +1790,6 @@ impl<'a> ClipLane<'a> {
                     };
                     // A gain edited by its travel has no value to set: its position does not hold the host's range.
                     let travels = matches!(handle.rest(handles, false), ClipHandleEdit::GainDrag { .. });
-                    if read_only {
-                        node.flags |= Flags::READ_ONLY;
-                    }
                     node.numeric = Some(numeric.settable(!travels));
                 }
             }

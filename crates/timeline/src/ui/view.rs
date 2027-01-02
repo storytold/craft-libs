@@ -24,7 +24,7 @@ use craft_ui::runtime::commands::CommandState;
 use craft_ui::runtime::env::{AppValues, EnvValue, EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::motion::{Animate as _, spec};
-use craft_ui::style::{ComponentStyle, Flags, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx, TypeRole, UiTokens};
+use craft_ui::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx, TypeRole, UiTokens};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
@@ -1581,9 +1581,6 @@ impl Component for TimelineView<'_> {
             }
         }
         node.name = Name::Text(name.clone());
-        if cx.resolved.read_only {
-            node.flags |= Flags::READ_ONLY;
-        }
         node.numeric = Some(Numeric::new(position, 0.0..=room));
         if let Some((thumb, _)) = &self.bar_keys {
             let track = self.bar_track(Self::bar_row(cx.rect, cx.style), cx.flow);

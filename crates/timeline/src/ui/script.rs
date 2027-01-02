@@ -1963,9 +1963,6 @@ impl Component for LinedScript<'_> {
             let node = access.node(TAKE_SCROLL, Role::SCROLL_BAR);
             node.name = Name::Text(words.take_scroll.as_str().to_owned());
             node.automation_key("takeScroll");
-            if cx.resolved.read_only {
-                node.flags |= Flags::READ_ONLY;
-            }
             node.numeric = Some(Numeric::new(f64::from(geometry.take_scroll), 0.0..=f64::from(geometry.take_most)));
             let node = access.node(TAKE_SCROLL.at(THUMB), Role::GROUP);
             node.name = Name::Text(words.take_scroll_thumb.as_str().to_owned());

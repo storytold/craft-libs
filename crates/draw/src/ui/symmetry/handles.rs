@@ -15,7 +15,7 @@ use craft_ui::contract::{
 };
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
-use craft_ui::style::{ComponentStyle, Flags, StyleCx};
+use craft_ui::style::{ComponentStyle, StyleCx};
 use egui::{Pos2, Rect, Response, Vec2};
 
 /// The parts: `SYMMETRY.at(CENTRE)` and `SYMMETRY.at(HANDLE)`.
@@ -258,9 +258,6 @@ impl Component for SymmetryHandles<'_> {
         let handle = access.node(SYMMETRY.at(HANDLE), Role::SLIDER);
         handle.name = Name::Text(words.rotation_handle.as_str().to_owned());
         let rotation = Numeric::new(shown.rotation, 0.0..=360.0).step(1.0).wraps(true).text(units.degrees(shown.rotation));
-        if cx.resolved.read_only {
-            handle.flags |= Flags::READ_ONLY;
-        }
         handle.numeric = Some(rotation);
     }
 

@@ -1386,6 +1386,8 @@ pub(crate) fn member_show<C: Show>(
     cx.core.stated = true;
     cx.core.ink = steps::surface_ink(StyleView::surface(&*style), &state, env.ink);
     item.update(&mut cx);
+    #[cfg(feature = "suite")]
+    crate::runtime::keys::count_value_requests(&ctx, Some(id), &cx.core.intents);
     // A transformed card has the same drop area and surface clip as a separate run: its ports and
     // shadow extend beyond the row. Only its own paint is bounded by the declared outset.
     let outer_clip = ui.clip_rect();

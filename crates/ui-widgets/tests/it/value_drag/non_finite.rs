@@ -199,6 +199,31 @@ fn range_with_form(ends: &Shared<Ends>, least: Option<f64>, form: RangeSliderFor
     (fixture, events, changed)
 }
 
+/// An end offers Increment, Decrement and `SetValue` while some place keeps the least span, and none of them otherwise.
+#[trial]
+fn a_range_end_with_no_place_to_go_offers_no_value_action() {
+    // The ends are at 30 and 60 of 0 to 100: a span of 100 has room in the range and none beside either end.
+    for (least, offers) in [(5.0, true), (40.0, true), (100.0, false), (200.0, false)] {
+        let ends = shared((Mixed::Same(30.0), Mixed::Same(60.0)));
+        let (fixture, _) = range(&ends, Some(least));
+        let nodes = fixture.by_role(Role::SLIDER);
+        assert_eq!(nodes.len(), 2, "least span {least}: a node for each end");
+        for node in nodes {
+            let declares = |action| fixture.tree().declares_key(node.node, action);
+            assert_eq!(declares(Declared::SetValue), offers, "least span {least}: SetValue");
+            assert_eq!(declares(Declared::Increment) || declares(Declared::Decrement), offers, "least span {least}: a step");
+        }
+    }
+    // The least span is the whole range, so each end has one place: an end that stands there has nothing to set.
+    for (upper, offers) in [(100.0, false), (90.0, true), (f64::NAN, true)] {
+        let ends = shared((Mixed::Same(0.0), Mixed::Same(upper)));
+        let (fixture, _) = range(&ends, Some(100.0));
+        let nodes = fixture.by_role(Role::SLIDER);
+        assert_eq!(nodes.len(), 2, "upper end {upper}: a node for each end");
+        assert_eq!(fixture.tree().declares_key(nodes[1].node, Declared::SetValue), offers, "upper end {upper}: SetValue");
+    }
+}
+
 #[trial]
 fn a_range_body_drag_leaves_a_pair_with_a_missing_end_unchanged() {
     for form in [RangeSliderForm::default(), RangeSliderForm::Span] {
