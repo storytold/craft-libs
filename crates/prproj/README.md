@@ -5,6 +5,11 @@ an app-free `Document` out, with exact times; and `import`, which maps that docu
 craft-timeline's shared `interchange::Project`, the model its FCP7 XML, FCPXML and OTIO readers
 fill. Value ranges, finding media on disk, and which sequence to open stay in the application.
 
+`expand`, `set_field` / `apply_patches`, and `encode` rewrite text of fields that already exist
+under an `ObjectID` or `ObjectUID`, then write gzip or plain bytes in the same form as opened.
+Unmodeled siblings stay in the XML. This is not a greenfield exporter: it does not build a new
+Premiere project from an interchange `Project`.
+
 ```rust
 let mut report = craft_prproj::Report::default();
 let document = craft_prproj::read(&bytes, Some("/path/to/project folder"), &mut report)?;
@@ -15,6 +20,12 @@ for sequence in &document.sequences {
 
 No file or network access: callers pass the bytes and the project's folder, and media paths are
 strings. `read_input` reads a caller's stream with the same size limits.
+
+```rust
+let mut source = craft_prproj::expand(&bytes)?;
+craft_prproj::set_field(&mut source, craft_prproj::ObjectKey::Id, "one", "Start", "100")?;
+let out = craft_prproj::encode(&source, bytes.starts_with(&[0x1f, 0x8b]))?;
+```
 
 ## Import onto the shared interchange project
 
