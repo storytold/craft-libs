@@ -82,7 +82,7 @@ pub fn group_fields(group: SettingsGroup) -> &'static [&'static str] {
 }
 
 /// The Light group's six sliders, the sub-rows its row expands to.
-const LIGHT_FIELDS: &[&str] = &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"];
+pub(super) const LIGHT_FIELDS: &[&str] = &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"];
 
 /// One row of the Synchronize and Copy windows: its name and the groups it stands for.
 pub(super) struct GroupRow {
