@@ -110,6 +110,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `es-ES` for `es`, and `zh-TW` for `zh-Hant`.
 - `az-Cyrl-AZ`, `uz-Cyrl-UZ` and `mn-Mong-CN` have the numeric IDs 0x082c, 0x0843 and 0x0850, in both directions.
 
+### craft-raw: a written DNG keeps the shape of non-square pixels
+
+- `write_dng`, `write_dng_view` and `write_lossy_dng` write `DefaultScale` when the pixels are 1.5 to 4 times as
+  tall as wide, the range that `decode` reads, as in a Nikon D1X NEF. Before, the DNG of such a raw opened squashed to half its height. DNGs with square pixels don't change.
+- `DngImage` has a new field, `pixel_aspect`. Set it to the raw's `pixel_aspect`, or to 1.0 when the rows are already
+  stretched, as in the prepared pixels of a lossy DNG.
+
 ### craft-font-catalog: localized family names include more Windows languages
 
 - A name under a Windows ID that skrifa has no tag for, such as 0x0455 for `my-MM`, has its language in

@@ -201,6 +201,8 @@ pub struct DngImage<'a> {
     pub linearized: bool,
     /// A LinearizationTable still to be applied by the reader; written only when `linearized` is false.
     pub linearization_table: Option<&'a [u16]>,
+    /// Height of a pixel of `data` over its width (see [`RawImage::pixel_aspect`]); 1.0 once the rows are stretched.
+    pub pixel_aspect: f32,
 }
 
 impl<'a> From<&'a RawImage> for DngImage<'a> {
@@ -227,6 +229,7 @@ impl<'a> From<&'a RawImage> for DngImage<'a> {
             unknown_camera_model: None,
             linearized: raw.linearized,
             linearization_table: raw.linearization_table.as_deref(),
+            pixel_aspect: raw.pixel_aspect,
         }
     }
 }
@@ -372,6 +375,10 @@ fn write_image(raw: &DngImage<'_>, opts: &DngWriteOptions, lossy: Option<LossyTi
     ifd.set(t::ACTIVE_AREA, Value::Long(vec![a.y as u32, a.x as u32, (a.y + a.height) as u32, (a.x + a.width) as u32]));
     ifd.set(t::DEFAULT_CROP_ORIGIN, Value::Long(vec![raw.crop.x as u32, raw.crop.y as u32]));
     ifd.set(t::DEFAULT_CROP_SIZE, Value::Long(vec![raw.crop.width as u32, raw.crop.height as u32]));
+    // without the tag pixels are square; the shapes are those the reader takes from it
+    if (1.5..=4.0).contains(&raw.pixel_aspect) {
+        ifd.set(t::DEFAULT_SCALE, rat_vec(&[1.0, f64::from(raw.pixel_aspect)]));
+    }
 
     write_color_tags(&mut ifd, raw);
     write_profile_tags(&mut ifd, raw, opts.order);
