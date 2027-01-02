@@ -705,9 +705,11 @@ fn with_setting(own: &str, name: &str, on: bool, item: &str) -> Option<String> {
     Some(format!("{}{item}{}", own.get(..at).unwrap_or(""), own.get(at..).unwrap_or("")))
 }
 
-fn meta_xml(m: &Meta, core: &craft_wordmodel::CoreProps, props: &[craft_wordmodel::CustomProp]) -> String {
-    let mut s =
-        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-meta {NS}><office:meta><meta:generator>WordCraft</meta:generator>");
+fn meta_xml(m: &Meta, core: &craft_wordmodel::CoreProps, props: &[craft_wordmodel::CustomProp], generator: &str) -> String {
+    let mut s = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-meta {NS}><office:meta><meta:generator>{}</meta:generator>",
+        x(generator)
+    );
     if !m.title.is_empty() {
         s.push_str(&format!("<dc:title>{}</dc:title>", x(&m.title)));
     }
@@ -1095,18 +1097,25 @@ fn face_named(face: &str, name: &str) -> Option<String> {
 pub const TEXT_MIME: &str = "application/vnd.oasis.opendocument.text";
 pub const TEMPLATE_MIME: &str = "application/vnd.oasis.opendocument.text-template";
 
-/// `doc` as an `.odt` package.
+const DEFAULT_GENERATOR: &str = "WordCraft";
+
+/// `doc` as an `.odt` package, naming WordCraft as the generator.
 pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
-    export_as(doc, TEXT_MIME)
+    export_with_generator(doc, DEFAULT_GENERATOR)
+}
+
+/// Like [`export`], with the writing application's name in `meta:generator`.
+pub fn export_with_generator(doc: &Document, generator: &str) -> Result<Vec<u8>, String> {
+    export_as(doc, TEXT_MIME, generator)
 }
 
 /// `doc` as an OpenDocument text template (`.ott`): the same package with the template's
 /// media type.
 pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
-    export_as(doc, TEMPLATE_MIME)
+    export_as(doc, TEMPLATE_MIME, DEFAULT_GENERATOR)
 }
 
-fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
+fn export_as(doc: &Document, mime: &str, generator: &str) -> Result<Vec<u8>, String> {
     let flow = model::from_doc_with(
         doc,
         // ODT numbers its headings through the outline levels they carry, so a heading numbered
@@ -1304,7 +1313,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     w.pictures.append(&mut hw.pictures);
     w.objects.append(&mut hw.objects);
     w.object_dirs.append(&mut hw.object_dirs);
-    let meta = meta_xml(&flow.meta, &doc.core, &doc.custom_props);
+    let meta = meta_xml(&flow.meta, &doc.core, &doc.custom_props, generator);
     // With the file's properties WordCraft doesn't model.
     let meta = match kept {
         Some(k) => super::kept::with_kept_meta(meta, &k.defs, &k.order),
