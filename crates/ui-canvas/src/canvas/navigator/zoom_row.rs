@@ -91,7 +91,13 @@ impl<'a> NavigatorZoomRow<'a> {
         let stack = Stack::new();
         let stack = if panel { stack.scroll(Scroll::vertical().overlay()) } else { stack };
         let shown = stack.show(ui, |ui, cx| {
-            let Some(Mixed::Same(current)) = view.reborrow().read(cx) else { return };
+            let value = match view.reborrow().read(cx) {
+                Some(Mixed::Same(current)) => Some(current),
+                _ if document == Size::ZERO => None,
+                _ => return,
+            };
+            // The inactive controls still need the same measurements and slider range.
+            let current = value.unwrap_or_else(|| CanvasView::new(egui::Rect::ZERO, craft_behavior::kurbo::Point::ZERO, 1.0));
             let device = zoom::device(&current, pixels_per_point);
             let at = |device: f64| zoom::with_device(&current, device, document, pixels_per_point, &scheme);
             let mut edits: Vec<EditEvent<CanvasView>> = Vec::new();
@@ -102,7 +108,8 @@ impl<'a> NavigatorZoomRow<'a> {
             let low = scheme.min(document).min(device);
             let high = scheme.max_device().max(device);
             let slider = || {
-                Slider::new(Bind::given(device), low..=high)
+                let zoom = if value.is_some() { Mixed::Same(device) } else { Mixed::Mixed };
+                Slider::new(Bind::given(zoom), low..=high)
                     .id(slider_id)
                     .scale(SliderScale::Log)
                     .label(zoom_label.clone())
@@ -121,7 +128,7 @@ impl<'a> NavigatorZoomRow<'a> {
             {
                 focus::request(ui.ctx(), FocusTarget::Id(id));
             }
-            let shown = Row::new().wrap(true).show(ui, |ui, _| {
+            let shown = Row::new().enabled(value.is_some()).wrap(true).show(ui, |ui, _| {
                 let minus = zoom_out().with_changes(ui).measure_in(ui, Proposal::Min);
                 let plus = zoom_in().with_changes(ui).measure_in(ui, Proposal::Min);
                 let track = slider().with_changes(ui).measure_in(ui, Proposal::Ideal);
@@ -140,7 +147,7 @@ impl<'a> NavigatorZoomRow<'a> {
                 let (field_width, group_width) = if one_line { (control.number, width - control.number - gap) } else { (width, width) };
                 let group_height = if stack_controls { minus.y + track.y + plus.y + 2.0 * gap } else { minus.y.max(plus.y).max(track.y) };
                 let field_rect = place_in_flow(ui, Vec2::new(field_width, control.height));
-                let field = ZoomField::new(zoom_label.clone(), Some(current), document).stepper(true).show_at(ui, field_rect);
+                let field = ZoomField::new(zoom_label.clone(), value, document).stepper(true).show_at(ui, field_rect);
                 if focus_field {
                     focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
                 }

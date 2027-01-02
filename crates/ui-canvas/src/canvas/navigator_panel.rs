@@ -66,6 +66,14 @@ pub struct NavigatorPanel<'a> {
 }
 
 impl<'a> NavigatorPanel<'a> {
+    /// A disabled panel with a blank preview and empty zoom field while no document is open.
+    pub fn empty(label: impl Into<Label>) -> Self {
+        let mut panel = Self::new(label, Bind::given(craft_behavior::Mixed::Mixed), Size::ZERO);
+        panel.enabled = false;
+        panel.preview = NavigatorPreview::Paint(crate::canvas::AppPaint::new(|_, _| {}));
+        panel
+    }
+
     /// A Navigator panel named `label` that edits `view`, over a document of `document` units.
     pub fn new(label: impl Into<Label>, view: Bind<'a, CanvasView>, document: Size) -> Self {
         NavigatorPanel {
