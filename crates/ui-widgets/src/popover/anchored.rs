@@ -2,15 +2,17 @@
 
 use crate::contract::overlay::{Anchor, Dismiss, OverlayFit};
 use crate::contract::{
-    Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, Mount, NoValue, Outcome, Overlay, POPOVER_PAD,
-    Pad, Props as _, Role, SaveKey, Trigger,
+    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MeasureCx, Mount, NoValue, Outcome,
+    Overlay, POPOVER_PAD, Pad, PaintUi, Props as _, Role, SaveKey, Show as _, Styled as _, Trigger,
 };
+use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::overlay::CloseReason;
-use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
-use craft_behavior::{CancelRule, Metrics, Mixed, Sense};
-use egui::{Pos2, Response, Ui};
+use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceKind};
+use craft_behavior::{CancelRule, IconId, Metrics, Mixed, Sense};
+use craft_theme::{Stateful, States};
+use egui::{Pos2, Rect, Response, Ui, Vec2};
 
 /// The style of a popover: the surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -82,6 +84,8 @@ pub struct Popover<'a> {
     open: Bind<'a, bool>,
     closed: Option<CloseReason>,
     header: Option<HeaderFn<'a>>,
+    /// The name of the move grip that stands in place of a header, set by [`move_grip`](Popover::move_grip).
+    grip: Option<Label>,
 }
 
 /// The closure that fills a popover's header region.
@@ -91,7 +95,7 @@ impl<'a> Popover<'a> {
     /// A popover named `label`, open while `open` is true.
     pub fn new(label: impl Into<Label>, open: Bind<'a, bool>) -> Self {
         let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(POPOVER_PAD).mount(Mount::Layer(Overlay::popover()));
-        Popover { common: Common::new(), props, open, closed: None, header: None }.label(label)
+        Popover { common: Common::new(), props, open, closed: None, header: None, grip: None }.label(label)
     }
 
     /// The popover has no surface and no padding of its own: its content (a `Bar` with `surface(SurfaceKind::Floating)`)
@@ -160,6 +164,24 @@ impl<'a> Popover<'a> {
     pub fn header(mut self, header: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
         self.props = self.props.header(HeaderRegion::new().band(DragBand::Move).rule(true));
         self.header = Some(Box::new(header));
+        self.grip = None;
+        self.overlay(|overlay| overlay.movable(true))
+    }
+
+    /// A move grip at the start of the popover's line in place of a [`header`](Popover::header), for a popover with no
+    /// room for one (a single row of controls over the canvas): the popover becomes movable.
+    ///
+    /// - The grip is the `grip` icon, centred on a line as high as a control: an image named `name` ("Move") that shows
+    ///   the name as its tooltip. It is level with a row one control high; beside a higher row it stands at the top of
+    ///   the line.
+    /// - A drag of the grip moves the popover, and so does a drag of any point of its line that no control takes: the
+    ///   move band lies under the whole line, as a task bar's does.
+    /// - By keyboard, the `window.Move` command moves it with the arrow keys, as it does a popover with a header.
+    #[must_use]
+    pub fn move_grip(mut self, name: impl Into<Label>) -> Self {
+        self.props = self.props.header(HeaderRegion::new().band(DragBand::Move).inline(true));
+        self.header = None;
+        self.grip = Some(name.into());
         self.overlay(|overlay| overlay.movable(true))
     }
 
@@ -262,7 +284,75 @@ impl Container for Popover<'_> {
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         if let Some(header) = self.header.as_mut() {
             header(ui, cx);
+        } else if let Some(name) = &self.grip {
+            let _ = MoveGrip { common: Common::new() }.label(name.clone()).show(ui);
         }
+    }
+}
+
+/// The style of the grip of [`Popover::move_grip`].
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct MoveGripStyle {
+    /// Padding around the grip and the least size.
+    #[style(metrics)]
+    pub metrics: Metrics,
+    /// The icon's side and ink.
+    #[style(icon)]
+    pub icon: IconLook,
+    /// The height of the line the grip is centred on: a control's, so the grip stands level with a row of controls.
+    pub line: f32,
+}
+
+/// The grip of [`Popover::move_grip`]: the `grip` icon centred on a line as high as a control. It senses only hover, so
+/// a press on it reaches the popover's move band under it; its label is its accessible name and its tooltip.
+#[derive(crate::contract::Component, crate::contract::Props)]
+#[component(unregistered)]
+struct MoveGrip {
+    #[common]
+    common: Common,
+}
+
+impl Component for MoveGrip {
+    const ROLE: Role = Role::IMAGE;
+    const PARTS: bool = false;
+    const ALT_ROLES: &'static [Role] = &[Role::None];
+    const INPUT: craft_behavior::Input = craft_behavior::Input::Display;
+    const SHOWS_LABEL: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = MoveGripStyle;
+    type Output = Response;
+
+    fn style(cx: &StyleCx<'_>, _: MoveGripStyleKey) -> MoveGripStyle {
+        let color = cx.ink(Ink::default());
+        let off = States::new(color, color, color, cx.color(cx.tokens.color.text.disabled));
+        let control = cx.control();
+        MoveGripStyle { metrics: Metrics::new(), icon: IconLook::new(control.icon, Stateful::new(color).off(off)), line: control.height }
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(cx.style.icon.side, cx.style.line)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        // As `Icon`: a grip with no name is decoration, not an unnamed image.
+        if cx.resolved.label.is_empty() {
+            access.role(Role::None);
+        }
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let mut spec = IconSpec::svg(IconId::new("grip"));
+        spec.color = Some(cx.resolve(&cx.style.icon.color));
+        ui.draw().icon(Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.icon.side)), &spec);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
     }
 }
 
