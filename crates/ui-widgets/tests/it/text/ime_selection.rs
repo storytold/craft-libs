@@ -248,8 +248,9 @@ fn text_typed_beside_a_composition_stays_in_order() {
         let case = format!("{kind:?}, {selected:?}, {frames:?}");
         let mut typing = Typing::new(kind, selected);
         for events in frames {
-            typing.fixture.frame(events.to_vec()).settle();
+            typing.fixture.frame(events.to_vec());
         }
+        typing.fixture.settle();
         assert_eq!(typing.text(), selected.with(insert), "{case}");
         typing.fixture.type_text("9").settle();
         assert_eq!(typing.text(), selected.with(&format!("{insert}9")), "typing after {case}");

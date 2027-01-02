@@ -4,6 +4,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-canvas, craft-ui-widgets: every key and letter of a slow frame counts
+
+- Several arrow presses that arrive in one frame are one nudge each, in the order of the presses and each with its own
+  modifiers. Before, they were a single nudge, so art moved too little while an arrow was held in a drawing that takes
+  long to draw. Another key between two arrows (Ctrl+Z, Enter) acts between the two moves.
+- `Intents::take_nudge` returns the next nudge each time it is called. A widget that calls it once in a pass moves by one
+  press however many arrived: change `if let Some((direction, mods)) = intents.take_nudge()` to `while let`, and add the
+  moves up into one edit. A `CanvasTool` in a `ToolHost` needs no change: `CanvasTool::key` gets one `ToolKey::Nudge` for
+  each press.
+- New `CanvasSpace::take_nudges` returns all arrows that are left for the body of a canvas. Use it in place of a loop over
+  `CanvasSpace::take_nudge`.
+- A text field keeps text that arrives in the same frame as an input method's composition or commit, in the order in which
+  it was typed. Text that is typed while a composition runs takes the place of the marked text, and the end of that
+  composition inserts nothing more.
+- The letters typed right after the key that opens a searchable list are all in its search field, also where the list opens
+  in a window of its own, which gets the system's focus some frames later.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

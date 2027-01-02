@@ -639,7 +639,8 @@ fn letters_typed_as_a_searchable_list_opens_are_in_its_search_field() {
         }
         fixture.settle();
         assert!(list_open(&mut fixture), "together: {together}: Enter opens the list");
-        assert!(fixture.texts().iter().any(|shown| shown.text == "cat"), "together: {together}: the search field shows every letter");
+        let shown = fixture.texts().iter().filter(|shown| shown.text == "cat").count();
+        assert_eq!(shown, 1, "together: {together}: the search field shows every letter");
         fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!(*value.borrow(), 3, "together: {together}: the list picks the match");
     }
