@@ -87,9 +87,23 @@ pub(super) struct LayerMemory {
 #[derive(Clone, Copy, Default)]
 pub(super) struct FocusSeen {
     /// The focus was in the layer last time it was read: `Dismiss.focus_left` fires on a move from inside to outside.
+    /// A focus on loan counts as where its lender is (`focus::focus_rests_in_layer`).
     pub(super) inside: bool,
+    /// The focus itself was in the layer last time it was read, on loan or not, for `FocusPolicy::escape_leaves_fields`.
+    pub(super) held: bool,
     /// In the last pass a press on the opener held the focus and kept the layer open.
     pub(super) opener_pressed: bool,
+}
+
+impl FocusSeen {
+    /// Whether the focus is in the layer `now` and whether it was last time, by the flag `of`, which keeps what it was while
+    /// nothing is focused.
+    pub(super) fn follow(&mut self, now: Option<bool>, of: fn(&mut Self) -> &mut bool) -> (Option<bool>, bool) {
+        let flag = of(self);
+        let was = *flag;
+        *flag = now.unwrap_or(was);
+        (now, was)
+    }
 }
 
 /// The offer of the room off the rect a layer avoids ([`LayerMemory::off_avoided`]).
@@ -183,7 +197,7 @@ fn scope_focus(policy: FocusPolicy, pointed: bool) -> FocusPolicy {
 /// end of the frame that opens the layer, so the stop focused then is the previous one. A layer the app opens from a
 /// recorded opener (a button whose click the app answers) returns focus to that opener's stop, or to the stop inside it
 /// that held focus (a row's part of a list whose menu the keyboard opened), as a menu button gives focus back. A focus
-/// on loan to a field for its open list goes back to the stop that lent it.
+/// on loan to a field for its open list goes back to the stop that lent it, unless the field holds typed text.
 fn opener_stop(ctx: &Context, layer: &Layer<'_>) -> Option<focus::StopKey> {
     let overlay = layer.overlay;
     let owned = keeps_anchor(overlay).then(|| focus::stop_rec(ctx, (layer.owner, None))).flatten();

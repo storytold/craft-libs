@@ -1253,7 +1253,7 @@ fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, en
     }
     let now = focused.map(|root| state.focused.get(&root).copied().unwrap_or((root, None)));
     // A scope that leaves the focus on its opener takes its keys from the focused stop, also where that has it on loan.
-    let at = noted.or_else(|| if anchored { now } else { now.and_then(|now| state.resting(Some(now))) });
+    let at = noted.or_else(|| if anchored { now } else { state.resting(now) });
     let inside = |at: StopKey| state.last_stops.iter().any(|rec| rec.stop.key() == at && state.within(rec.scope, id));
     match last.filter(|last| !last.closing) {
         Some(replaced) if at.is_none_or(inside) => replaced.opener,
@@ -1356,7 +1356,7 @@ pub fn takes_letters(keys: &KeyUse) -> bool {
 
 /// A registered menu bar takes the keyboard (F10, a lone Alt): focus moves to `target`, a stop of the bar, in this
 /// pass, and the stop that held it is remembered for [`give_back_bar`]: the lender, where the focus is on loan to a field
-/// for its open list. With nothing focused, that is the window's document canvas, the key target then: a shortcut pressed
+/// that holds no typed text. With nothing focused, that is the window's document canvas, the key target then: a shortcut pressed
 /// on the bar (Space, the canvas's momentary Hand) matches there and gives the keyboard back to it, as Escape does. Focus
 /// already inside the bar leaves the remembered stop as it is.
 #[doc(hidden)]
@@ -2166,6 +2166,9 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
         state.awaited = None;
         state.awaited_child = None;
         state.last_drafts = std::mem::take(&mut state.drafts);
+        if let Some(loan) = &mut state.loan {
+            loan.rotate();
+        }
         let host_focus = state.record.host_focus;
         let (acts, announcements) = nav::begin(state, input);
         state.in_pass = true;

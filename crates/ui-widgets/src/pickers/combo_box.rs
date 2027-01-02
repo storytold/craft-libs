@@ -279,14 +279,14 @@ impl Component for ComboBox<'_> {
                 _ => list.close(cx),
             }
         }
+        if by_keys {
+            cx.give_back_focus();
+        }
         if list.is_open(cx) {
             return;
         }
         // A list closed by any path (a pick, Escape, a click outside, the draft ending) ends its preview.
         self.end_preview(cx);
-        if by_keys {
-            cx.give_back_focus();
-        }
         while let Some((step, mods)) = cx.intents().take_move() {
             let forward = match step {
                 NavMove::Down if !mods.fine => true,

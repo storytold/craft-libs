@@ -254,6 +254,7 @@ pub(crate) fn keys_of(base: KeyUse, options: &TextOptions, drafting: bool) -> Ke
     };
     let keys = keys.with_value(base.value || options.steps_value);
     let keys = if options.holds_drafts { keys.with_holds_drafts() } else { keys };
+    let keys = if options.holds_as_typed { keys.with_lends_held() } else { keys };
     // A multi-line part makes a plain Enter a line break, and a host's line part reports it as one.
     if options.submits || options.multiline() || host_breaks(options) { keys.with_submits() } else { keys }
 }

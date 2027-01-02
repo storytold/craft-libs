@@ -4,12 +4,13 @@
 //! (`Initial::KeepAnchor`). So the press lends the field the focus, and it goes back to the stop that had it, or to
 //! none, once the list is closed and the field holds no typed text.
 //!
-//! The focus is the lender's meanwhile: a layer does not count it as coming or going (`focus_rests_in_layer`), a layer
-//! or menu bar that takes it gives it back to the lender (`State::resting`), and a text field that lent it keeps its
-//! selection (`lender`). The loan goes on while the focus is inside the list.
+//! The focus is the lender's meanwhile: a layer does not count it as coming or going (`focus_rests_in_layer`), what takes
+//! it gives it back to the lender (`State::resting`), and a text field that lent it keeps its selection (`lender`). Typed
+//! text makes the focus the field's own for what takes it: an Edit command picked from a menu is for that text. The loan
+//! goes on while the focus is inside the list.
 
 use super::nav::focus_after;
-use super::{Act, FocusOrigin, FocusTarget, State, StopKey, StopRec, focused_rec, holds_anchored_layer, request, with};
+use super::{Act, FocusOrigin, FocusTarget, State, StopKey, StopRec, focused_rec, request, with};
 use egui::{Context, Id};
 
 /// How many frames a popup that was asked to open has to show, before a loan for it ends.
@@ -30,21 +31,29 @@ pub(super) struct Loan {
     shown: bool,
     /// The popup's owner wrote it closed, in a pass that can still show it.
     closed: bool,
-    /// The borrower's draft is typed text, which keeps the focus after the popup closed (`give_back`).
+    /// The borrower's draft is typed text, which keeps the focus after the popup closed: what the borrower said in the
+    /// running pass (`give_back`), and in the pass before.
     typed: bool,
+    typed_before: bool,
+}
+
+impl Loan {
+    /// The begin hook's turn of the pass: a borrower whose draft is no typed text says so in each pass it holds it.
+    pub(super) fn rotate(&mut self) {
+        self.typed_before = std::mem::replace(&mut self.typed, true);
+    }
 }
 
 /// Gives `borrower` the focus until the popup `layer`, which opens in this pass, is closed. A component that has the
 /// focus keeps it and borrows nothing; one that has it on loan keeps the loan for the popup it opens now. Another
 /// borrower takes the loan over, so the focus goes back to the first lender. A text stop that keeps its focus and its
-/// draft from presses in a panel (`KeyUse::holds_drafts`) lends nothing, unless it has the focus on loan itself or, as a
-/// field that holds its draft for its own open list, the press closes that list.
+/// draft from presses in a panel (`KeyUse::holds_drafts`) lends nothing, unless it has the focus on loan itself or holds
+/// the draft only for its own open list (`KeyUse::lends_held`), which the press closes.
 pub(crate) fn lend(ctx: &Context, borrower: Id, layer: Id) {
     let focused = focused_rec(ctx);
     let keeps = focused.as_ref().is_some_and(|rec| {
-        let (id, keys) = (rec.stop.id, &rec.stop.keys);
-        let for_its_list = || !keys.is_document_editor() && holds_anchored_layer(ctx, id);
-        rec.stop.text && keys.holds_drafts && !with(ctx, |state| state.loan.is_some_and(|loan| loan.borrower == id)) && !for_its_list()
+        let keys = &rec.stop.keys;
+        rec.stop.text && keys.holds_drafts && !keys.lends_held && with(ctx, |state| state.loan_at(rec.stop.key()).is_none())
     });
     if keeps || crate::runtime::measure::active(ctx) {
         return;
@@ -53,21 +62,20 @@ pub(crate) fn lend(ctx: &Context, borrower: Id, layer: Id) {
     let has_it = focused.is_some_and(|(id, _)| id == borrower);
     with(ctx, |state| {
         let asked = state.frame;
-        let running = state.loan.take().filter(|loan| focused.is_some_and(|(id, _)| id == loan.borrower));
-        let held = match running {
+        let held = match focused.and_then(|at| state.loan_at(at)) {
             Some(loan) => loan.held,
             None if has_it => return,
             None => focused,
         };
-        state.loan = Some(Loan { borrower, layer, held, asked, shown: false, closed: false, typed: true });
+        state.loan = Some(Loan { borrower, layer, held, asked, shown: false, closed: false, typed: true, typed_before: true });
     });
     if !has_it {
         request(ctx, FocusTarget::Id(borrower));
     }
 }
 
-/// Lets the focus `borrower` has on loan go back once the popup is closed, also where the borrower holds a draft: one the
-/// popup's list put in, or one a pick ended.
+/// Says that the draft `borrower` holds in this pass is no typed text: one the popup's list put in, or one a pick ended. The
+/// focus it has on loan then goes back once the popup is closed.
 pub(crate) fn give_back(ctx: &Context, borrower: Id) {
     if crate::runtime::measure::active(ctx) {
         return;
@@ -103,8 +111,7 @@ pub(crate) fn on_loan(ctx: &Context) -> bool {
     with(ctx, |state| state.loan_in_use().is_some())
 }
 
-/// The stop a layer or a menu bar that takes the focus now gives it back to: the focused one, or its lender
-/// (`State::resting`). Reads the focus.
+/// The stop that what takes the focus now gives it back to (`State::resting`). Reads the focus.
 pub(crate) fn resting_stop(ctx: &Context) -> Option<StopKey> {
     let focused = super::focused_stop(ctx);
     with(ctx, |state| state.resting(focused))
@@ -118,15 +125,46 @@ impl State {
 
     /// The loan, while the borrower has the focus or a control inside the list it opened has it.
     pub(super) fn loan_in_use(&self) -> Option<Loan> {
-        self.loan.filter(|loan| self.stop_of_focus().is_some_and(|rec| rec.stop.id == loan.borrower || self.within(rec.scope, loan.layer)))
+        self.stop_of_focus().and_then(|rec| self.loan_at(rec.stop.key()))
     }
 
-    /// Where the focus goes back to after what takes it from the stop `focused` now: a focus on loan goes to its lender, or
-    /// to none. What opens inside the list goes back into the list, or to the borrower the list's keys come from.
-    pub(super) fn resting(&self, focused: Option<StopKey>) -> Option<StopKey> {
-        match self.loan_in_use() {
-            Some(loan) if !self.open.iter().any(|(scope, _)| self.within(Some(*scope), loan.layer)) => loan.held,
-            _ => focused,
+    /// The loan, where a focus on the stop `at` is on loan: `at` is the borrower, or a control inside the list it opened.
+    pub(super) fn loan_at(&self, at: StopKey) -> Option<Loan> {
+        self.loan.filter(|loan| at.0 == loan.borrower || self.find_stop(at).is_some_and(|rec| self.within(rec.scope, loan.layer)))
+    }
+
+    /// Whether a focus move onto `rec` is the loan's own, which enters and leaves nothing of the lender's.
+    pub(super) fn lends_to(&self, rec: &StopRec) -> bool {
+        self.loan.is_some_and(|loan| loan.borrower == rec.stop.id)
+    }
+
+    /// Where the focus goes back to from what takes it while it is on the stop `at`, the one answer for whatever stores such
+    /// a stop: an opener, the stop a menu bar returns to, the opener of a scope the focus enters. A focus on loan goes to
+    /// its lender, or to none, except that it goes to the borrower while that holds typed text. What opens inside the list
+    /// goes back into the list, or to the borrower the list's keys come from.
+    pub(super) fn resting(&self, at: Option<StopKey>) -> Option<StopKey> {
+        match at.and_then(|at| self.loan_at(at)) {
+            Some(loan) if !self.holds_typing(&loan) && !self.open.iter().any(|(scope, _)| self.within(Some(*scope), loan.layer)) => loan.held,
+            _ => at,
+        }
+    }
+
+    /// Whether the borrower holds typed text: as it said in the running pass, or in the last one where it has not run yet.
+    fn holds_typing(&self, loan: &Loan) -> bool {
+        let ran = self.stops.iter().any(|rec| rec.stop.id == loan.borrower);
+        let (typed, drafts) = if ran { (loan.typed, &self.drafts) } else { (loan.typed_before, &self.last_drafts) };
+        typed && drafts.contains(&loan.borrower)
+    }
+
+    /// Where the layer around the lender closes in this pass, the lender is from now on the stop that layer gives the focus
+    /// back to, as if the focus had still been in it.
+    pub(super) fn hand_on_lender(&mut self) {
+        let Some(held) = self.loan.and_then(|loan| loan.held) else { return };
+        if self.stops.iter().any(|rec| rec.stop.key() == held && !self.fading(rec.scope)) {
+            return;
+        }
+        if let (Some(to), Some(loan)) = (self.restored_from(held), self.loan.as_mut()) {
+            loan.held = Some(to.stop.key());
         }
     }
 
@@ -156,21 +194,16 @@ impl State {
             loan.shown |= shows;
             self.loan = Some(loan);
             let opens = !loan.shown && frame <= loan.asked.saturating_add(OPENS_WITHIN);
-            if (!loan.closed && (shows || opens)) || (loan.typed && self.drafts.contains(&loan.borrower)) {
+            if (!loan.closed && (shows || opens)) || self.holds_typing(&loan) {
                 return acts;
             }
         }
         self.loan = None;
-        match (loan.held.and_then(|held| self.lender_now(held)), now) {
+        let shown = |held: StopKey| self.stops.iter().find(|rec| rec.stop.key() == held && !self.fading(rec.scope)).cloned();
+        match (loan.held.and_then(shown), now) {
             (Some(lender), _) => self.enter_stop(lender, FocusOrigin::Returned),
             (None, Some(root)) => vec![Act::Surrender(root)],
             (None, None) => acts,
         }
-    }
-
-    /// Where the focus of the lender `held` is by now: on it, or where it went with the layer around it that closed.
-    fn lender_now(&self, held: StopKey) -> Option<StopRec> {
-        let shown = self.stops.iter().find(|rec| rec.stop.key() == held && !self.fading(rec.scope));
-        shown.cloned().or_else(|| self.restored_from(held))
     }
 }

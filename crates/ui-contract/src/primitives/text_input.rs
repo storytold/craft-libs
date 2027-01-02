@@ -225,7 +225,8 @@ pub struct TextOptions {
     /// unapplied.
     pub holds_drafts: bool,
     /// With `holds_drafts`, a held press leaves the draft and its caret as typed, where it otherwise writes the draft in
-    /// the codec's form and selects it: a field whose draft is a search query.
+    /// the codec's form and selects it: a field whose draft is a search query. Such a field lends its focus to another
+    /// field's list (`KeyUse::lends_held`).
     pub holds_as_typed: bool,
     /// Set from the codec by `PartsCx::text`, never by hosts: a pasted text that this says is whole replaces all the
     /// text instead of the selection. It gets the paste as copied; the codec trims it.

@@ -8,8 +8,8 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
 use craft_ui::pickers::ComboBox;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::focus::{FocusTarget, Initial, give_back_bar, request, take_for_bar};
-use craft_ui::testing::focus::{AccessActionKind, key_release};
+use craft_ui::runtime::focus::{FocusPolicy, FocusTarget, Initial, give_back_bar, request, take_for_bar};
+use craft_ui::testing::focus::{AccessActionKind, key_release, pop_scope, push_scope};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
@@ -29,7 +29,12 @@ struct Held {
     size: Option<f64>,
     lender: bool,
     popover: bool,
-    ids: [Id; 5],
+    ids: [Id; 6],
+    /// A panel with a button, which takes the focus only when it is asked to or as its policy says.
+    panel: Option<FocusPolicy>,
+    size_in: SizeIn,
+    /// A popover that leaves the focus on the zoom field it opens from, as a list an app hangs from it does.
+    zoom_list: bool,
     /// A popover that takes the focus, as an app's own dialog does; `alert_on_pick` opens it in the pass of a pick.
     alert: bool,
     alert_on_pick: bool,
@@ -43,9 +48,20 @@ const FONT: usize = 1;
 const NOTE: usize = 2;
 const SIZE: usize = 3;
 const ZOOM: usize = 4;
+const PANEL: usize = 5;
+
+/// Where the number field is.
+#[derive(Clone, Copy, PartialEq)]
+enum SizeIn {
+    Window,
+    /// With a button in a panel that gives the focus back when it goes away.
+    Panel,
+    /// Nowhere: its panel is closed.
+    Closed,
+}
 
 /// A button, a text field, a number field with presets, a zoom field and a combo box of `FAMILIES`, whose list opens
-/// over none of the others; with `in_popover`, the combo box is in a popover of the button that leaves the focus where it is.
+/// over none of the others; with `in_popover`, the combo box is in a popover of the button, which takes the focus as that says.
 struct Scene {
     fixture: Fixture,
     held: Rc<RefCell<Held>>,
@@ -53,13 +69,20 @@ struct Scene {
 
 impl Scene {
     fn new(in_popover: bool) -> Self {
+        Self::with(in_popover.then_some(Initial::Keep))
+    }
+
+    fn with(in_popover: Option<Initial>) -> Self {
         let held = Held {
             font: "Arial".to_owned(),
             note: String::new(),
             size: Some(12.0),
             lender: true,
             popover: false,
-            ids: [Id::NULL; 5],
+            ids: [Id::NULL; 6],
+            panel: None,
+            size_in: SizeIn::Window,
+            zoom_list: false,
             alert: false,
             alert_on_pick: false,
             bar: None,
@@ -68,34 +91,56 @@ impl Scene {
         let held = Rc::new(RefCell::new(held));
         let shown = Rc::clone(&held);
         let fixture = Fixture::new(move |ui| {
-            let Held { font, note, size, lender, popover, ids, alert, alert_on_pick, bar, lender_clicks } = &mut *shown.borrow_mut();
+            let Held { font, note, size, lender, popover, ids, panel, size_in, zoom_list, alert, alert_on_pick, bar, lender_clicks } =
+                &mut *shown.borrow_mut();
             let options: Vec<Entry<String>> = FAMILIES.iter().map(|family| Entry::new((*family).to_owned(), *family)).collect();
-            if *lender {
-                let button = Button::new("Lender").show(ui);
+            let button = lender.then(|| Button::new("Lender").show(ui));
+            if let Some(button) = &button {
                 ids[LENDER] = button.id;
                 *lender_clicks += usize::from(button.clicked());
                 match bar.take() {
                     Some(true) => take_for_bar(ui.ctx(), button.id, FocusTarget::Id(button.id)),
-                    Some(false) => assert!(give_back_bar(ui.ctx()), "the bar took the keyboard from a stop"),
+                    Some(false) => {
+                        give_back_bar(ui.ctx());
+                    }
                     None => {}
-                }
-                if in_popover {
-                    Popover::new("Type", Bind::bound(popover)).opened_by(&button).initial_focus(Initial::Keep).show(ui, |ui, _| {
-                        ids[FONT] = ComboBox::new("Font", Bind::bound(font), &options).show(ui).edit.response.id;
-                    });
                 }
             }
             let presets = [8.0, 12.0, 24.0].map(|size| Entry::new(NumberPick::Number(size), format!("{size} pt")));
             ids[NOTE] = TextField::new("Note", Bind::bound(note)).show(ui).response.id;
-            ids[SIZE] = NumberField::new("Size", Bind::bound(size)).presets(&presets).show(ui).response.id;
+            if *size_in == SizeIn::Panel {
+                push_scope(ui.ctx(), Id::unique("size panel"), FocusPolicy::PANE.restore(true), None);
+            }
+            if *size_in != SizeIn::Closed {
+                ids[SIZE] = NumberField::new("Size", Bind::bound(size)).presets(&presets).show(ui).response.id;
+            }
+            if *size_in == SizeIn::Panel {
+                ids[PANEL] = Button::new("Reset").show(ui).id;
+                pop_scope(ui.ctx());
+            }
             let canvas = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 600.0));
             let view = CanvasView::new(canvas, Point::new(1000.0, 750.0), 1.0);
-            ids[ZOOM] = ZoomField::new("Zoom", Some(view), Size::new(2000.0, 1500.0)).show(ui).response.id;
-            if !in_popover {
+            let zoom = ZoomField::new("Zoom", Some(view), Size::new(2000.0, 1500.0)).show(ui).response;
+            ids[ZOOM] = zoom.id;
+            Popover::new("Zooms", Bind::bound(zoom_list)).opened_by(&zoom).initial_focus(Initial::KeepAnchor).show(ui, |ui, _| {
+                Button::new("Fit").show(ui);
+            });
+            // After the other controls: a Tab from the button comes into it only because the button opened it.
+            if let (Some(initial), Some(button)) = (in_popover, &button) {
+                Popover::new("Type", Bind::bound(popover)).opened_by(button).initial_focus(initial).show(ui, |ui, _| {
+                    ids[FONT] = ComboBox::new("Font", Bind::bound(font), &options).show(ui).edit.response.id;
+                });
+            }
+            if in_popover.is_none() {
                 let out = ComboBox::new("Font", Bind::bound(font), &options).show(ui);
                 ids[FONT] = out.edit.response.id;
                 let committed = out.edit.events.committed().is_some();
                 *alert |= committed && std::mem::take(alert_on_pick);
+            }
+            if let Some(policy) = *panel {
+                push_scope(ui.ctx(), Id::unique("panel"), policy, None);
+                ids[PANEL] = Button::new("Apply").show(ui).id;
+                pop_scope(ui.ctx());
             }
             Popover::new("Alert", Bind::bound(alert)).at_point(Pos2::new(560.0, 300.0)).show(ui, |ui, _| {
                 Button::new("OK").show(ui);
@@ -448,16 +493,168 @@ fn a_layer_that_opens_during_the_loan_gives_the_focus_back_to_the_lender() {
     }
 }
 
-/// A menu bar that takes the keyboard while the list is open gives it back to the lender.
+/// What the field holds when something else takes the focus from it: its name, how it comes there and whether it is typed.
+type Hold = (&'static str, fn(&mut Scene), bool);
+
+const HOLDS: [Hold; 4] = [
+    ("the open list", |_| {}, false),
+    ("text the keys put in", |scene| scene.key(Key::ArrowUp), false),
+    ("typed text", |scene| scene.type_text("xyz"), true),
+    (
+        "text typed behind the keys'",
+        |scene| {
+            scene.key(Key::ArrowUp);
+            scene.type_text("xyz");
+        },
+        true,
+    ),
+];
+
+/// What takes the focus from the field: its name, how it takes it and how it goes away.
+type Taker = (&'static str, fn(&mut Scene), fn(&mut Scene));
+
+fn enter_panel(scene: &mut Scene, policy: FocusPolicy) {
+    scene.held.borrow_mut().panel = Some(policy.restore(true));
+    scene.fixture.settle();
+    request(scene.fixture.ctx(), FocusTarget::Id(scene.id(PANEL)));
+    scene.fixture.settle();
+    assert_eq!(scene.focused(), Some(PANEL));
+}
+
+fn close_panel(scene: &mut Scene) {
+    scene.held.borrow_mut().panel = None;
+    scene.fixture.settle();
+}
+
+fn bar(scene: &mut Scene, takes: bool) {
+    scene.held.borrow_mut().bar = Some(takes);
+    scene.fixture.settle();
+}
+
+const TAKERS: [Taker; 5] = [
+    (
+        "a popover that keeps Tab inside",
+        |scene| {
+            scene.held.borrow_mut().alert = true;
+            scene.fixture.settle();
+        },
+        |scene| scene.key(Key::Escape),
+    ),
+    ("a floating panel", |scene| enter_panel(scene, FocusPolicy::PANE), close_panel),
+    ("a panel the keyboard opens", |scene| enter_panel(scene, FocusPolicy::PANE.initial(Initial::KeyboardControl)), close_panel),
+    ("a layer that Tab reaches", |scene| enter_panel(scene, FocusPolicy::TAB_LAYER), close_panel),
+    ("a menu bar", |scene| bar(scene, true), |scene| bar(scene, false)),
+];
+
+/// Whatever takes the focus during the loan gives it back to the lender, or to none, and to the field only where that
+/// holds typed text.
 #[trial]
-fn a_menu_bar_gives_the_keyboard_back_to_the_lender() {
+fn what_takes_a_borrowed_focus_gives_it_back_to_the_lender() {
+    let mut wrong = Vec::new();
+    for (taker, take, go) in TAKERS {
+        for (holds, hold, typed) in HOLDS {
+            for lender in [None, Some(NOTE)] {
+                let what = format!("{taker}, {holds}, {lender:?}");
+                let mut scene = Scene::new(false);
+                scene.focus(lender);
+                scene.click_arrow(FONT, "chevron");
+                hold(&mut scene);
+                assert_eq!(scene.focused(), Some(FONT), "{what}: the field has the focus");
+                take(&mut scene);
+                go(&mut scene);
+                assert!(!scene.held.borrow().alert, "{what}: the popover is closed");
+                // A bar that took the keyboard from nothing has nothing to give it back to, and keeps it.
+                let nothing = if taker == "a menu bar" { Some(LENDER) } else { None };
+                let back = if typed { Some(FONT) } else { lender.or(nothing) };
+                let now = scene.focused();
+                if now != back {
+                    wrong.push(format!("{what}: {now:?}, not {back:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A popover that opens in the pass of the Enter that takes the typed text gives the focus to the lender: the typing is over.
+#[trial]
+fn a_popover_opened_by_the_end_of_the_typing_gives_the_focus_back_to_the_lender() {
+    for lender in [None, Some(NOTE)] {
+        let mut scene = Scene::new(false);
+        scene.focus(lender);
+        scene.click_arrow(FONT, "chevron");
+        scene.type_text("xyz");
+        scene.held.borrow_mut().alert_on_pick = true;
+        scene.key(Key::Enter);
+        assert!(scene.held.borrow().alert, "{lender:?}: the popover is open");
+        scene.key(Key::Escape);
+        assert_eq!((scene.font().as_str(), scene.focused()), ("Arialxyz", lender), "{lender:?}");
+    }
+}
+
+/// A second arrow, in a panel, leaves the panel the opener it had, not the field of the first arrow.
+#[trial]
+fn a_panel_entered_by_a_second_loan_does_not_return_to_the_first_field() {
+    let mut scene = Scene::new(false);
+    scene.held.borrow_mut().size_in = SizeIn::Panel;
+    scene.fixture.settle();
+    scene.click_arrow(FONT, "chevron");
+    scene.click_arrow(SIZE, "presets");
+    scene.key(Key::Escape);
+    assert_eq!(scene.focused(), None, "the loan is over");
+    request(scene.fixture.ctx(), FocusTarget::Id(scene.id(PANEL)));
+    scene.fixture.settle();
+    assert_eq!(scene.focused(), Some(PANEL));
+    scene.held.borrow_mut().size_in = SizeIn::Closed;
+    scene.fixture.settle();
+    assert_eq!(scene.focused(), None);
+}
+
+/// Where the press on the arrow closes the popover the lender is in, the focus goes where the popover gives it back to.
+#[trial]
+fn a_lender_in_a_popover_the_press_closes_hands_the_loan_to_its_opener() {
     let mut scene = Scene::new(false);
     scene.focus(Some(NOTE));
+    scene.held.borrow_mut().alert = true;
+    scene.fixture.settle();
     scene.click_arrow(FONT, "chevron");
-    for (takes, focused) in [(true, LENDER), (false, NOTE)] {
-        scene.held.borrow_mut().bar = Some(takes);
+    assert!(!scene.held.borrow().alert, "the press closes the popover");
+    assert!(list_open(&mut scene.fixture), "and opens the list");
+    assert_eq!(scene.focused(), Some(FONT));
+    // The popover's exit is over, and it is no longer shown.
+    scene.fixture.advance(2.0).settle();
+    scene.fixture.settle();
+    scene.key(Key::Escape);
+    assert_eq!(scene.focused(), Some(NOTE));
+}
+
+/// A stop that holds its draft lends nothing either where an app hangs a list of its own from it.
+#[trial]
+fn a_stop_that_holds_its_draft_lends_nothing_under_an_apps_list() {
+    let mut scene = Scene::new(false);
+    scene.focus(Some(ZOOM));
+    scene.held.borrow_mut().zoom_list = true;
+    scene.fixture.settle();
+    assert_eq!(scene.focused(), Some(ZOOM), "the app's list leaves the focus on the zoom field");
+    scene.click_arrow(FONT, "chevron");
+    assert_eq!(scene.focused(), Some(ZOOM));
+}
+
+/// Tab goes from a button into the fields of the popover it opened, also after one of them had the focus on loan.
+#[trial]
+fn tab_enters_the_openers_popover_after_a_loan() {
+    for borrows in [false, true] {
+        let mut scene = Scene::with(Some(Initial::Control));
+        scene.focus(Some(LENDER));
+        scene.held.borrow_mut().popover = true;
         scene.fixture.settle();
-        assert_eq!(scene.focused(), Some(focused), "the bar takes the keyboard: {takes}");
+        if borrows {
+            scene.click_arrow(FONT, "chevron");
+            scene.key(Key::Escape);
+        }
+        assert_eq!(scene.focused(), Some(LENDER), "borrows {borrows}");
+        scene.key(Key::Tab);
+        assert_eq!(scene.focused(), Some(FONT), "borrows {borrows}");
     }
 }
 

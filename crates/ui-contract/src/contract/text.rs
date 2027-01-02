@@ -1657,7 +1657,8 @@ impl<C: Component> Cx<'_, C> {
     }
 
     /// Lets a focus the component has on loan (`PartBuilder::borrows_focus`) go back once the popup is closed, although
-    /// the text part holds a draft: for a draft the popup's list put in, and for a pick. Typed text keeps the focus.
+    /// the text part holds a draft: for a draft the popup's list put in, and for a pick. Typed text keeps the focus. A
+    /// component that holds such a draft over several passes calls it in each.
     pub fn give_back_focus(&mut self) {
         crate::runtime::focus::give_back(&self.core.ctx, self.core.id);
     }
