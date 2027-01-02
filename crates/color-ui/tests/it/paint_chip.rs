@@ -6,6 +6,7 @@ use craft_color_ui::ui::{GradientPreview, Paint, PaintChip, PaintChipSize};
 use craft_theme::{AppSizes, ControlSize, Size, Srgba};
 use craft_ui::buttons::PopupMark;
 use craft_ui::contract::{Bind, Gap, Props as _, Role, Show as _, ShowContainer as _, Tracked};
+use craft_ui::controls::disclosure::DropdownArrow;
 use craft_ui::docking::{DockGrid, DockSizes};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::MixedMark;
@@ -370,15 +371,18 @@ fn a_display_only_chip_offers_no_click_or_focus_and_keeps_its_value() {
     assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "no popover opens");
 }
 
-/// A display-only chip with the popover left on advertises no popup and opens none on a click.
+/// A display-only chip with the popover left on advertises no popup and opens none on a click. It reports no open state,
+/// also when the host gives one.
 #[trial]
 fn a_display_only_chip_with_the_default_popover_advertises_no_popup() {
     let mut fixture = Fixture::new(|ui| {
-        let _ = PaintChip::new("Background", Bind::given(Paint::Solid(Srgba::WHITE)), Srgba::BLACK).display_only().show(ui);
+        let chip = PaintChip::new("Background", Bind::given(Paint::Solid(Srgba::WHITE)), Srgba::BLACK);
+        let _ = chip.expanded(true).display_only().show(ui);
     });
     fixture.settle();
     let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well");
     assert_eq!(fixture.tree().has_popup_of(chip.node), None);
+    assert_eq!(fixture.tree().expanded_of(chip.node), None);
     fixture.click(&chip).idle(4);
     assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "no popover opens");
 }
@@ -431,6 +435,46 @@ fn a_display_only_chip_draws_as_an_enabled_chip() {
         format!("{:?}", flat(fixture.frame_shapes()))
     };
     assert_eq!(draw(true), draw(false), "the display-only chip draws as the enabled one");
+}
+
+/// The arrow of a chip's menu mark points up while the host says that what it opens is open, as the chevron and as the
+/// filled triangle, and down when it is closed or the host says nothing. The chip reports the state it is given, and its
+/// size stays the same. A swatch chip, which has no mark, draws none when it is open.
+#[trial]
+fn a_chips_arrow_points_up_while_the_host_has_it_open() {
+    let shown = |expanded: Option<bool>, size: PaintChipSize, form: DropdownArrow| {
+        let mut fixture = Fixture::new(move |ui| {
+            let chip = PaintChip::new("Fill", Bind::given(Paint::Solid(Srgba::WHITE)), Srgba::BLACK).popover(false).chip_size(size);
+            let chip = chip.popup_mark(PopupMark::Menu);
+            let _ = match expanded {
+                Some(open) => chip.expanded(open).show(ui),
+                None => chip.show(ui),
+            };
+        });
+        fixture.root_value(form).settle();
+        let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a colour well");
+        // The arrow's path is its three corners with the tip in the middle; `true` when the tip is above the other two.
+        let up: Vec<bool> = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Path(path) if path.points.len() == 3 && path.points.iter().all(|point| chip.rect.contains(*point)) => {
+                    Some(path.points[1].y < path.points[0].y && path.points[1].y < path.points[2].y)
+                }
+                _ => None,
+            })
+            .collect();
+        (up, fixture.tree().expanded_of(chip.node), chip.rect.size())
+    };
+    for form in [DropdownArrow::Chevron, DropdownArrow::Triangle] {
+        let (up, state, size) = shown(None, PaintChipSize::Regular, form);
+        assert_eq!((up, state), (vec![false], None), "{form:?}: without a state the arrow points down");
+        for open in [false, true] {
+            let (up, state, held) = shown(Some(open), PaintChipSize::Regular, form);
+            assert_eq!((up, state), (vec![open], Some(open)), "{form:?}: the arrow follows the state, open {open}");
+            assert_eq!(held, size, "{form:?}: the chip keeps its size, open {open}");
+        }
+        assert!(shown(Some(true), PaintChipSize::Swatch, form).0.is_empty(), "{form:?}: a swatch chip draws no arrow");
+    }
 }
 
 /// A display-only chip with a menu mark draws no mark and keeps no room for it: it is as wide as a chip without one.

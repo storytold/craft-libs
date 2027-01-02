@@ -521,6 +521,11 @@ fn a_rule_parts_the_rails_footer_from_its_tools() {
 /// The drawer `menu`d with one row beside a 48-point rail, listing the Edit tools and then `more` copies of Copy, with
 /// "Below" drawn above Restore Defaults.
 fn drawer_fixture(more: u8) -> Fixture {
+    drawer_fixture_with(more, true)
+}
+
+/// [`drawer_fixture`], without the menu when `menu` is off.
+fn drawer_fixture_with(more: u8, menu: bool) -> Fixture {
     use craft_ui::contract::Show as _;
     use craft_ui::display::Text;
     use craft_ui::menu::PanelRow;
@@ -533,11 +538,49 @@ fn drawer_fixture(more: u8) -> Fixture {
         let groups = [DrawerGroup::new("Edit", tools)];
         let toolbar = [slot(0, &[UNDO])];
         let rail = Rect::from_min_size(Pos2::ZERO, Vec2::new(48.0, 400.0));
-        let menu = vec![PanelRow::Command(CommandRef::from(EditCommands::Copy))];
-        ToolbarDrawer::new(rail, &groups, &toolbar, None).menu(menu).show_with(ui, |ui| {
+        let rows = if menu { vec![PanelRow::Command(CommandRef::from(EditCommands::Copy))] } else { Vec::new() };
+        ToolbarDrawer::new(rail, &groups, &toolbar, None).menu(rows).show_with(ui, |ui| {
             Text::new("Below").show(ui);
         });
     })
+}
+
+/// The close button stands at the end of the drawer's header, as far from the drawer's side as the title is from the
+/// other, with the menu button directly before it, in both reading directions; the header does not widen the drawer.
+#[trial]
+fn the_drawers_buttons_stand_at_the_end_of_its_header() {
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::Direction;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for menu in [true, false] {
+            let case = format!("{direction:?}, menu {menu}");
+            let mut fixture = drawer_fixture_with(0, menu);
+            // The Cut row's shortcut text follows the OS, and the width check measures against that row.
+            fixture.os(craft_host::target::Os::Linux);
+            fixture.direction(direction);
+            fixture.room(Vec2::new(480.0, 400.0)).settle();
+            let drawer = fixture.by_role(Role::DIALOG).first().expect("the drawer is open").rect;
+            let title = fixture.texts().iter().find(|text| text.text == "Edit Toolbar").expect("the title").rect;
+            let close = fixture.by_label("Close").expect("the close button").rect;
+            let row = fixture.by_label("Cut").expect("the Cut row").rect;
+            // The room from the drawer's reading start to the title, from the close button to the reading end, and
+            // from `a` to the button after it.
+            let rtl = direction == Direction::Rtl;
+            let before = if rtl { drawer.right() - title.right() } else { title.left() - drawer.left() };
+            let after = if rtl { close.left() - drawer.left() } else { drawer.right() - close.right() };
+            let between = |a: egui::Rect, b: egui::Rect| if rtl { a.left() - b.right() } else { b.left() - a.right() };
+            assert!(after >= 0.0 && after <= before + 1.0, "{case}: the close button {close:?} ends the header of {drawer:?}, {after} from its side");
+            assert!(drawer.width() < row.width() * 1.25, "{case}: the drawer {drawer:?} stays about as wide as its list {row:?}");
+            let button = fixture.by_label("Drawer Menu").map(|target| target.rect);
+            assert_eq!(button.is_some(), menu, "{case}: the menu button shows when the host gives a menu");
+            let first = button.unwrap_or(close);
+            assert!(between(title, first) >= 0.0, "{case}: the title {title:?} ends before the first button {first:?}");
+            if let Some(button) = button {
+                let gap = between(button, close);
+                assert!((0.0..close.width()).contains(&gap), "{case}: the menu button {button:?} stands directly before {close:?}");
+            }
+        }
+    }
 }
 
 /// The drawer's title and hint start where the list's group headings do.

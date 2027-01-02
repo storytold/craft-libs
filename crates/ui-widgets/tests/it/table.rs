@@ -905,6 +905,55 @@ fn a_fill_column_takes_the_spare_width_and_gives_it_up_first() {
     assert!(column_rect(&fixture, "Name").left() < start, "the remaining shortfall scrolls");
 }
 
+/// A `Fill` column keeps the least width it declares, also one that gives way: while its share is larger it fills like
+/// the others, in a narrower table they share what it leaves, and in one too narrow for every least the columns scroll
+/// sideways. A table as wide as its content counts the declared least.
+#[trial]
+fn a_fill_column_keeps_the_least_width_it_declares() {
+    use craft_ui::contract::{Props as _, ShowContainer as _, Sizing};
+    use craft_ui::layout_components::Stack;
+    const LEAST: f32 = 200.0;
+    fn show(ui: &mut egui::Ui, name: ColumnWidth) {
+        let columns = vec![
+            ColumnSpec::new(NAME, "Name", name),
+            ColumnSpec::new(SIZE, "Size", ColumnWidth::fill(1.0)),
+            ColumnSpec::new(DATE, "Date", ColumnWidth::fill(1.0)),
+        ];
+        let source = keyed(&[0_usize], |key: &usize| *key);
+        Table::new("Files", columns).show_items(ui, &source, &mut |_, icx| ListRow::new("A").cells(icx.cells()).cell(SIZE, "1").cell(DATE, "2"));
+    }
+    for name in [ColumnWidth::fill_at_least(1.0, LEAST), ColumnWidth::fill_at_least(1.0, LEAST).giving_way()] {
+        let mut fixture = Fixture::new(move |ui| show(ui, name));
+        let widths = |fixture: &Fixture| ["Name", "Size", "Date"].map(|label| column_rect(fixture, label).width());
+        fixture.room(egui::Vec2::new(750.0, 240.0)).settle();
+        let [wide, size, date] = widths(&fixture);
+        assert!(
+            wide > LEAST && (wide - size).abs() < 0.5 && (wide - date).abs() < 0.5,
+            "{name:?}: equal shares past the least: {wide} {size} {date}"
+        );
+
+        fixture.room(egui::Vec2::new(420.0, 240.0)).settle();
+        let [kept, size, date] = widths(&fixture);
+        assert!((kept - LEAST).abs() < 0.5, "{name:?}: the column keeps its least, not {kept}");
+        assert!(size < kept && (size - date).abs() < 0.5, "{name:?}: the others share the rest: {size} {date}");
+        assert!((column_rect(&fixture, "Date").right() - table_rect(&fixture).right()).abs() < 0.5, "{name:?}: the columns span the table");
+
+        fixture.room(egui::Vec2::new(260.0, 240.0)).settle();
+        let name_column = column_rect(&fixture, "Name");
+        assert!((name_column.width() - LEAST).abs() < 0.5, "{name:?}: the column keeps its least in a table too narrow: {name_column:?}");
+        scroll_columns(&mut fixture, -40.0);
+        assert!(column_rect(&fixture, "Name").left() < name_column.left(), "{name:?}: the columns scroll sideways");
+
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().sizing(Sizing::Content).show(ui, |ui, _| show(ui, name));
+        });
+        fixture.in_room(Room::Dialog).settle();
+        let (first, last, table) = (column_rect(&fixture, "Name"), column_rect(&fixture, "Date"), table_rect(&fixture));
+        assert!(first.width() >= LEAST - 0.5, "{name:?}: the content-sized table gives the column its least: {first:?}");
+        assert!(last.right() <= table.right() + 0.5, "{name:?}: the columns fit the content-sized table {table:?}: {last:?}");
+    }
+}
+
 /// A resized width belongs to the column even when scrolling changes its position in the viewport.
 #[trial]
 fn a_dragged_column_width_stays_through_sideways_scrolling() {
