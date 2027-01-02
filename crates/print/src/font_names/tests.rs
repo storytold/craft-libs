@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use super::{distinct, distinct_within, renamed_sfnt, spool_copy};
+use super::{completed_sfnt, distinct, distinct_within, renamed_sfnt, spool_copy};
 use crate::sheets;
 use craft_pdf::cos::{Algorithm, DecodeBudget, Dict, Document, NewEncryption, ObjRef, Object, SaveOptions, Stream, write_full};
 use craft_ui::testing::trial;
@@ -72,15 +72,24 @@ fn true_type_font(doc: &mut Document, base_font: &str, program: ObjRef) -> ObjRe
 }
 
 fn program_stream(doc: &mut Document) -> ObjRef {
+    stream_of(doc, TINY_FONT)
+}
+
+fn stream_of(doc: &mut Document, program: &[u8]) -> ObjRef {
     let mut d = Dict::new();
-    d.set(b"Length1".to_vec(), Object::Int(TINY_FONT.len() as i64));
-    doc.add(Object::Stream(Stream::flate(d, TINY_FONT)))
+    d.set(b"Length1".to_vec(), Object::Int(program.len() as i64));
+    doc.add(Object::Stream(Stream::flate(d, program)))
 }
 
 /// One page referencing two different embedded programs with installed-font names.
 fn print_ready() -> Vec<u8> {
+    print_ready_with(TINY_FONT, TINY_FONT)
+}
+
+/// [`print_ready`] with these programs in the regular and the bold font.
+fn print_ready_with(regular: &[u8], bold: &[u8]) -> Vec<u8> {
     let mut doc = fixture();
-    let (regular, bold) = (program_stream(&mut doc), program_stream(&mut doc));
+    let (regular, bold) = (stream_of(&mut doc, regular), stream_of(&mut doc, bold));
     let regular = true_type_font(&mut doc, "AAAAAA+ArialMT", regular);
     let bold = true_type_font(&mut doc, "AAAAAA+Arial-BoldMT", bold);
     let mut fonts = Dict::new();
@@ -244,6 +253,103 @@ fn a_program_that_cannot_be_rewritten_keeps_its_name_in_the_pdf_too() {
     resources.set(b"Font".to_vec(), Object::Dict(fonts));
     doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
     assert_eq!(distinct(&write_full(&doc, &SaveOptions::default()).unwrap()).unwrap(), None);
+}
+
+/// Where the directory entry of the table `tag` starts in `program`.
+fn entry_of(program: &[u8], tag: &[u8; 4]) -> usize {
+    (12..).step_by(16).take(usize::from(program[5])).find(|at| &program[*at..*at + 4] == tag).unwrap()
+}
+
+/// Where the table `tag` of `program` starts and ends, by its directory.
+fn table_range(program: &[u8], tag: &[u8; 4]) -> std::ops::Range<usize> {
+    let at = entry_of(program, tag);
+    let field = |at: usize| u32::from_be_bytes(program[at..at + 4].try_into().unwrap()) as usize;
+    field(at + 8)..field(at + 8) + field(at + 12)
+}
+
+/// The fixture font with no `name` table: its directory calls it by a tag nothing reads.
+fn nameless() -> Vec<u8> {
+    let mut program = TINY_FONT.to_vec();
+    let at = entry_of(&program, b"name");
+    program[at..at + 4].copy_from_slice(b"namf");
+    program
+}
+
+/// storytold/pdfcraft#9532: Windows drops a font whose last table runs past the end of its program,
+/// and prints none of its text.
+#[trial]
+fn a_program_cut_short_goes_to_windows_with_every_table_inside_it() {
+    const CUT: usize = 20;
+    let nameless = nameless();
+    // `GSUB` is the last table.
+    let kept = table_range(TINY_FONT, b"GSUB").end - CUT;
+    let pdf = print_ready_with(&TINY_FONT[..kept], &nameless[..kept]);
+    let fonts = true_type_fonts(&spool_copy(&pdf));
+
+    // The one without a `name` table can't be renamed, and keeps its name in the PDF too.
+    let names: Vec<_> = fonts.iter().map(|f| (f.0.as_str(), f.1.as_str())).collect();
+    assert_eq!(names[0], ("AAAAAA+Arial-BoldMT", "AAAAAA+Arial-BoldMT"));
+    assert!(names[1].0.starts_with("AAAAAA+PdfCraftPrint") && names[1].0 == names[1].1, "{names:?}");
+    for (name, _, program, length1) in &fonts {
+        assert_eq!(*length1, program.len() as i64, "{name}");
+        let (old, new) = (FontRef::new(TINY_FONT).unwrap(), FontRef::new(program).unwrap());
+        for tag in old.table_directory.table_records().iter().map(|r| r.tag()).filter(|t| t != b"name" && t != b"head") {
+            let mut expected = old.table_data(tag).unwrap().as_bytes().to_vec();
+            if &tag == b"GSUB" {
+                let there = expected.len() - CUT;
+                expected[there..].fill(0);
+            }
+            // A table that still ran past the end would have no data here, and one the new `name`
+            // table was written over would have other data.
+            assert_eq!(new.table_data(tag).map(|d| d.as_bytes().to_vec()), Some(expected), "{name} {tag}");
+        }
+    }
+}
+
+/// A table stored far past the cut does not keep a font with a whole `name` table from its new name.
+#[trial]
+fn a_program_cut_before_its_head_table_is_renamed() {
+    let at = entry_of(TINY_FONT, b"head");
+    let mut program = TINY_FONT.to_vec();
+    program[at + 8..at + 12].copy_from_slice(&(TINY_FONT.len() as u32 + 800).to_be_bytes());
+    let fonts = true_type_fonts(&spool_copy(&print_ready_with(&program, TINY_FONT)));
+    assert_eq!(fonts.len(), 2);
+    for (name, _, program, length1) in &fonts {
+        assert!(name.starts_with("AAAAAA+PdfCraftPrint"), "{name}");
+        assert_eq!(*length1, program.len() as i64, "{name}");
+        assert!(program.len() >= table_range(program, b"head").end, "{name} is completed");
+        assert!(name_of(program, StringId::FAMILY_NAME).unwrap().starts_with("PdfCraftPrint"), "{name}");
+    }
+}
+
+#[trial]
+fn a_program_whose_name_table_is_cut_is_completed_under_its_old_name() {
+    let name = table_range(TINY_FONT, b"name");
+    // The whole table missing, and only some of its strings.
+    let pdf = print_ready_with(&TINY_FONT[..name.start], &TINY_FONT[..name.end - 10]);
+    let fonts = true_type_fonts(&spool_copy(&pdf));
+    let names: Vec<_> = fonts.iter().map(|f| (f.0.as_str(), f.1.as_str())).collect();
+    assert_eq!(names, [("AAAAAA+Arial-BoldMT", "AAAAAA+Arial-BoldMT"), ("AAAAAA+ArialMT", "AAAAAA+ArialMT")]);
+    for font in &fonts {
+        assert_eq!(font.2.len(), table_range(TINY_FONT, b"GSUB").end, "{} is completed", font.0);
+    }
+}
+
+#[trial]
+fn a_whole_program_or_one_with_an_absurd_directory_is_not_completed() {
+    assert_eq!(completed_sfnt(TINY_FONT), None);
+    let nameless = nameless();
+    let mut absurd = nameless.clone();
+    let length = entry_of(&absurd, b"GSUB") + 12;
+    // More missing than there is, up to the largest size the directory can claim.
+    for claimed in [2 * TINY_FONT.len() as u32, u32::MAX] {
+        absurd[length..length + 4].copy_from_slice(&claimed.to_be_bytes());
+        assert_eq!(completed_sfnt(&absurd), None, "{claimed}");
+    }
+    // With no `name` table either, there is nothing to rewrite: the PDF goes as it is.
+    for program in [&nameless, &absurd] {
+        assert!(matches!(spool_copy(&print_ready_with(program, program)), Cow::Borrowed(_)));
+    }
 }
 
 #[trial]
@@ -531,6 +637,7 @@ fn damaged_programs_are_left_alone_and_never_panic() {
     }
     for n in 0..TINY_FONT.len() {
         let _ = renamed_sfnt(&TINY_FONT[..n], "X");
+        let _ = completed_sfnt(&TINY_FONT[..n]);
     }
     // A collection, a CFF-in-name-only header, an absurd table count, a `name` entry past the
     // end, a format-2 `name` table and a string past the table's end.

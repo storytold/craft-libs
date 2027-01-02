@@ -10,6 +10,10 @@
 //! its tag, `AAAAAA+PdfCraftPrint1`). Glyphs, glyph numbers, cmaps, encodings, widths and
 //! `/ToUnicode` are not touched, so pages draw and extract as before. A program that can't be
 //! read and rewritten keeps its old name everywhere.
+//!
+//! A program cut short, whose directory places a table past the end of the data, is completed with
+//! zeros first ([`completed_sfnt`]): Windows' renderer drops such a font, and all its text with it,
+//! where other viewers draw what is there (storytold/pdfcraft#9532).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -85,8 +89,8 @@ pub(crate) fn spool_copy(pdf: &[u8]) -> Cow<'_, [u8]> {
     }
 }
 
-/// `pdf` with every embedded TrueType or OpenType program renamed; `None` when it has none that
-/// can be.
+/// `pdf` with every embedded TrueType or OpenType program renamed, and those cut short completed;
+/// `None` when it has none that can be.
 fn distinct(pdf: &[u8]) -> Result<Option<Vec<u8>>, CosError> {
     distinct_within(pdf, &mut DecodeBudget::new(MAX_DECODED_IN_ALL, 0))
 }
@@ -102,8 +106,13 @@ fn distinct_within(pdf: &[u8], budget: &mut DecodeBudget) -> Result<Option<Vec<u
     let mut found = find(&doc);
     // A program that can't be rewritten keeps its names in the PDF too: a viewer that can't load
     // it either then still picks its substitute by the original name. The lookups below skip it.
-    found.programs.retain(|program, about| rename_program(&mut doc, *program, about, budget));
-    if found.programs.is_empty() {
+    let mut completed = false;
+    found.programs.retain(|program, about| {
+        let rewritten = rewrite_program(&mut doc, *program, about, budget);
+        completed |= rewritten == Rewritten::Completed;
+        rewritten == Rewritten::Renamed
+    });
+    if found.programs.is_empty() && !completed {
         return Ok(None);
     }
     for (descriptor, program) in &found.descriptors {
@@ -212,20 +221,41 @@ fn subset_tag(name: &[u8]) -> Option<&[u8]> {
     (letters.iter().all(u8::is_ascii_uppercase) && plus == b"+").then_some(tag)
 }
 
-/// Rewrite the program with its `name` table renamed; whether it was. A program that can't be
-/// decoded within `budget` or isn't an sfnt with a readable `name` table stays as it is.
-fn rename_program(doc: &mut Document, program: ObjRef, about: &Program, budget: &mut DecodeBudget) -> bool {
+/// What [`rewrite_program`] did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rewritten {
+    /// The program stays as it is.
+    No,
+    /// It was cut short and is completed, under its old name: it has no whole `name` table to rename.
+    Completed,
+    /// It has its new name, and was completed first if it was cut short.
+    Renamed,
+}
+
+/// Rewrite the program with its `name` table renamed, completed first when it is cut short. A
+/// program that can't be decoded within `budget` stays as it is, as does a whole one that isn't an
+/// sfnt with a readable `name` table.
+fn rewrite_program(doc: &mut Document, program: ObjRef, about: &Program, budget: &mut DecodeBudget) -> Rewritten {
     let object = doc.get(program);
-    let Object::Stream(stream) = object.as_ref() else { return false };
-    let Ok(bytes) = budget.decode_within(stream, MAX_PROGRAM) else { return false };
-    let Some(renamed) = renamed_sfnt(&bytes, &about.name) else { return false };
+    let Object::Stream(stream) = object.as_ref() else { return Rewritten::No };
+    let Ok(bytes) = budget.decode_within(stream, MAX_PROGRAM) else { return Rewritten::No };
+    let completed = completed_sfnt(&bytes);
+    // Only a `name` table that is all there is renamed: completing one that is cut makes up its
+    // records, and the PDF would say a name the program doesn't have.
+    let renamed = match &completed {
+        Some(whole) if has_whole_name_table(&bytes) => renamed_sfnt(whole, &about.name),
+        Some(_) => None,
+        None => renamed_sfnt(&bytes, &about.name),
+    };
+    let rewritten = if renamed.is_some() { Rewritten::Renamed } else { Rewritten::Completed };
+    let Some(program_data) = renamed.or(completed) else { return Rewritten::No };
     let mut dict = stream.dict.clone();
     dict.remove(b"DL");
     if about.true_type || dict.get(b"Length1").is_some() {
-        dict.set(b"Length1".to_vec(), Object::Int(i64::try_from(renamed.len()).unwrap_or(i64::MAX)));
+        dict.set(b"Length1".to_vec(), Object::Int(i64::try_from(program_data.len()).unwrap_or(i64::MAX)));
     }
-    doc.set(program, Object::Stream(Stream::flate(dict, &renamed)));
-    true
+    doc.set(program, Object::Stream(Stream::flate(dict, &program_data)));
+    rewritten
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
@@ -246,18 +276,53 @@ fn checksum(data: &[u8]) -> u32 {
     })
 }
 
-/// `program` with the identity records of its `name` table saying `name`. The new table goes
-/// after the others. The directory entry and `head`'s checksum adjustment are updated.
-/// Returns `None` if `program` lacks a readable standalone sfnt `name` table.
-fn renamed_sfnt(program: &[u8], name: &str) -> Option<Vec<u8>> {
+/// The number of tables in the directory of `program`; `None` when it is not a single sfnt font or
+/// claims more than any font has.
+fn table_count(program: &[u8]) -> Option<usize> {
     let version = program.get(..4)?;
     if version != [0, 1, 0, 0] && version != b"true" && version != b"OTTO" {
         return None;
     }
-    let count = usize::from(u16_at(program, 4)?);
-    if count > MAX_TABLES {
+    Some(usize::from(u16_at(program, 4)?)).filter(|count| *count <= MAX_TABLES)
+}
+
+/// `program` with zeros up to the end of its last table, when its directory places one past the
+/// end of the data (storytold/pdfcraft#9532). Everything that is there stays as it is. `None` when
+/// nothing is missing, and when more is missing than is there or the whole would pass
+/// [`MAX_PROGRAM`]: that is a damaged directory, and its sizes must not decide how much is allocated.
+fn completed_sfnt(program: &[u8]) -> Option<Vec<u8>> {
+    let mut end = 0_usize;
+    for at in (0..table_count(program)?).map(|i| 12 + i * 16) {
+        let offset = usize::try_from(u32_at(program, at + 8)?).ok()?;
+        let length = usize::try_from(u32_at(program, at + 12)?).ok()?;
+        if length > 0 {
+            end = end.max(offset.checked_add(length)?);
+        }
+    }
+    let missing = end.checked_sub(program.len())?;
+    if missing == 0 || missing > program.len() || end > MAX_PROGRAM {
         return None;
     }
+    let mut whole = Vec::with_capacity(end);
+    whole.extend_from_slice(program);
+    whole.resize(end, 0);
+    Some(whole)
+}
+
+/// Whether `program` holds its `name` table to the last byte.
+fn has_whole_name_table(program: &[u8]) -> bool {
+    let end = || {
+        let entry = (0..table_count(program)?).map(|i| 12 + i * 16).rfind(|at| program.get(*at..*at + 4) == Some(b"name"))?;
+        u32_at(program, entry + 8)?.checked_add(u32_at(program, entry + 12)?)
+    };
+    end().and_then(|end| usize::try_from(end).ok()).is_some_and(|end| end <= program.len())
+}
+
+/// `program` with the identity records of its `name` table saying `name`. The new table goes
+/// after the others. The directory entry and `head`'s checksum adjustment are updated.
+/// Returns `None` if `program` lacks a readable standalone sfnt `name` table.
+fn renamed_sfnt(program: &[u8], name: &str) -> Option<Vec<u8>> {
+    let count = table_count(program)?;
     let (mut entry, mut head) = (None, None);
     for at in (0..count).map(|i| 12 + i * 16) {
         match program.get(at..at + 4)? {

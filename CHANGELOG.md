@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: text in a font cut short prints on Windows
+
+- Windows leaves out the text of an embedded TrueType or OpenType font whose data ends before its last table does. The
+  copy sent to the spooler now has such a font completed with zeros (storytold/pdfcraft#9532).
+- A font whose `name` table is missing or cut is completed too, and keeps its name.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
