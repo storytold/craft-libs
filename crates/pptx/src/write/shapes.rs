@@ -437,7 +437,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
                 // The kept workbook belongs to the `chartEx` part; the fallback has none.
                 plain.kept = Default::default();
             }
-            let rid = x.chart_rel(o, &plain);
+            let rid = x.chart_rel(o, &plain, ex.is_none());
             frame_open(w, x, o, id, s);
             w.tag("a:graphicData").attr("uri", "http://schemas.openxmlformats.org/drawingml/2006/chart").open();
             w.tag("c:chart").attr("xmlns:c", craft_drawingml::ns::NS_C).attr("r:id", rid).empty();

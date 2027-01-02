@@ -2,6 +2,7 @@
 
 pub(crate) mod chart;
 mod shapes;
+mod sheet;
 mod timing;
 
 use std::collections::HashMap;
@@ -324,13 +325,21 @@ impl<'a> Exp<'a> {
         Some(o.rels.add_new(RT_CHARTEX, &craft_opc::relative(&o.name, &name), false))
     }
 
-    pub fn chart_rel(&mut self, o: &mut Out, c: &crate::Chart) -> String {
+    /// `data`: whether a chart written from the model gets its workbook (the plain copy of an
+    /// Office 2016 chart has none).
+    pub fn chart_rel(&mut self, o: &mut Out, c: &crate::Chart, data: bool) -> String {
         self.n_chart += 1;
         let name = format!("ppt/charts/chart{}.xml", self.n_chart);
-        let (xml, preserved) = chart::chart_xml(c);
+        let (mut xml, preserved) = chart::chart_xml(c);
+        let edited = (!preserved && data).then(|| chart::edited_chart(c)).flatten();
+        if let Some((edited_xml, _)) = &edited {
+            xml.clone_from(edited_xml);
+        }
         self.pkg.xml_part(&name, CT_CHART, xml);
         if preserved {
             chart::write_kept(&mut self.pkg, &name, c, &mut self.n_kept);
+        } else if let Some((_, e)) = &edited {
+            chart::write_kept(&mut self.pkg, &name, e, &mut self.n_kept);
         } else if !c.kept.parts.is_empty() {
             log::warn!("pptx: chart data changed; the embedded workbook was not written back");
         }

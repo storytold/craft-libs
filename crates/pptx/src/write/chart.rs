@@ -1,10 +1,14 @@
 //! Charts: the parts an unchanged chart carried (workbook, styles, colours), written back under
 //! fresh names.
 
+use craft_drawingml::chart::read::read_chart_xml;
 use craft_drawingml::chart::write::sidecar_part;
 pub(crate) use craft_drawingml::chart::write::{chart_xml, chartex_part};
 
-use crate::chart::Chart;
+use craft_drawingml::xmlx;
+use craft_xml::Local;
+
+use crate::chart::{Chart, ChartPart, ChartRel};
 
 /// A fresh name for a kept part: `ppt/<folder>/keptN.<ext>`. The writer generates no `kept…`
 /// names and `n` is unique within the package, so a kept part never lands on (or duplicates) a
@@ -90,4 +94,94 @@ pub fn write_kept(pkg: &mut craft_opc::PackageOut, chart_name: &str, c: &Chart, 
 /// A kept part to write itself (relationships parts are rewritten from the relationships).
 fn kept_payload(name: &str) -> bool {
     !name.to_ascii_lowercase().ends_with(".rels") && sidecar_part(name)
+}
+
+/// A chart written from the model because something in it changed, with what the model does not
+/// hold: its workbook and drawn-over shapes. The workbook is the file's while
+/// the data is what the file had; else it is a new one with the chart's data. Returns the chart
+/// part and a chart whose `kept` is what to write beside it.
+pub fn edited_chart(c: &Chart) -> Option<(Vec<u8>, Chart)> {
+    let raw = c.raw.as_deref().filter(|r| !r.contains(craft_drawingml::chart::write::NS_CX));
+    let back = raw.and_then(|r| read_chart_xml(r.as_bytes()));
+    let root = raw.and_then(|r| xmlx::parse(r.as_bytes()).ok());
+    let child = |n: &str| root.as_ref().and_then(|r| r.child(Local(n)));
+    let kept_id = |id: &str| c.kept.rels.iter().any(|r| r.id == id && (r.external || kept_has(c, &r.part)));
+    let link = |n: &str| child(n).and_then(|e| e.attr_local("r:id")).filter(|id| kept_id(id));
+
+    let mut out = c.clone();
+    let mut data_id = None;
+    if let Some(b) = back.as_ref().filter(|b| same_data(b, c)) {
+        data_id = link("externalData").map(str::to_string);
+        for (s, from) in out.series.iter_mut().zip(&b.series) {
+            s.refs = from.refs.clone();
+        }
+    }
+    if data_id.is_none() {
+        // The old workbook holds other numbers: opening it from PowerPoint would undo the edit.
+        let old = child("externalData").and_then(|e| e.attr_local("r:id"));
+        out.kept.rels.retain(|r| Some(r.id.as_str()) != old && !matches!(r.rel_type.rsplit('/').next(), Some("package" | "oleObject")));
+        if !c.series.is_empty()
+            && let Some((bytes, refs)) = super::sheet::workbook(c)
+        {
+            for (s, r) in out.series.iter_mut().zip(refs) {
+                s.refs = r;
+            }
+            let id = (1..).map(|n| format!("rId{n}")).find(|id| out.kept.rels.iter().all(|r| r.id != *id))?;
+            let part = "ppt/embeddings/Microsoft_Excel_Sheet_data.xlsx".to_string();
+            out.kept.parts.retain(|p| craft_opc::normalize(&p.name) != craft_opc::normalize(&part));
+            out.kept.parts.push(ChartPart { name: part.clone(), content_type: super::sheet::CT_XLSX.into(), bytes, native_entry: None });
+            let rel_type = format!("{}/package", super::NS_R);
+            out.kept.rels.push(ChartRel { id: id.clone(), rel_type, target: String::new(), part, external: false });
+            data_id = Some(id);
+        }
+    }
+    // Only parts something still points at are written.
+    let reached = reached_parts(&out);
+    out.kept.parts.retain(|p| reached.contains(&craft_opc::normalize(&p.name)));
+
+    let (xml, _) = chart_xml(&out);
+    let mut xml = String::from_utf8(xml).ok()?;
+    let mut tail = String::new();
+    if let Some(id) = data_id {
+        let id = craft_xml::esc_attr(&id);
+        tail.push_str(&format!(r#"<c:externalData r:id="{id}"><c:autoUpdate val="0"/></c:externalData>"#));
+    }
+    if let Some(id) = link("userShapes") {
+        let id = craft_xml::esc_attr(id);
+        tail.push_str(&format!(r#"<c:userShapes r:id="{id}"/>"#));
+    }
+    let end = xml.rfind("</c:chartSpace>")?;
+    xml.insert_str(end, &tail);
+    Some((xml.into_bytes(), out))
+}
+
+fn kept_has(c: &Chart, part: &str) -> bool {
+    let n = craft_opc::normalize(part);
+    c.kept.parts.iter().any(|p| kept_payload(&p.name) && craft_opc::normalize(&p.name) == n)
+}
+
+/// The kept parts the chart's relationships reach, their relationships parts included.
+fn reached_parts(c: &Chart) -> std::collections::HashSet<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut todo: Vec<String> = c.kept.rels.iter().filter(|r| !r.external).map(|r| r.part.clone()).collect();
+    while let Some(name) = todo.pop() {
+        let key = craft_opc::normalize(&name);
+        let rels = craft_opc::normalize(&craft_opc::rels_path(&name));
+        if !seen.insert(key) {
+            continue;
+        }
+        if let Some(p) = c.kept.parts.iter().find(|p| craft_opc::normalize(&p.name) == rels) {
+            todo.extend(craft_opc::Rels::parse(&p.bytes, &name).list.into_iter().filter(|r| !r.external).map(|r| r.target));
+            seen.insert(rels);
+        }
+    }
+    seen
+}
+
+/// Whether the two charts plot the same numbers under the same names.
+fn same_data(a: &Chart, b: &Chart) -> bool {
+    a.categories == b.categories
+        && a.category_levels == b.category_levels
+        && a.series.len() == b.series.len()
+        && a.series.iter().zip(&b.series).all(|(x, y)| x.name == y.name && x.values == y.values && x.x_values == y.x_values && x.sizes == y.sizes)
 }
