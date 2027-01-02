@@ -80,3 +80,82 @@ fn placeholder_values_translate_to_a_bounded_depth_and_quoted_ones_stay() {
     let (i18n, de) = german(&[("@msg", "A \u{FFFC}", "B")]);
     assert_eq!(i18n.message_keeping(de, "A ", "kept", ""), "A kept");
 }
+
+#[test]
+fn message_match_reports_exact_identity_and_missing_rows() {
+    let (i18n, de) = german(&[("@msg", "Open {name}", "Öffne {name}"), ("@msg", "Open file", "Öffnen"), ("@msg", "OK", "OK")]);
+    for source in ["Open file", "OK"] {
+        let result = i18n.with_message_match(de, source, |m| {
+            assert_eq!(m.english, source);
+            assert!(m.captures.is_empty());
+            None::<()>
+        });
+        assert_eq!(result, Some(None));
+    }
+    assert_eq!(i18n.with_message_match(de, "missing", |_| panic!("unexpected match")), None::<()>);
+}
+
+#[test]
+fn pseudo_locale_transforms_messages_without_a_catalog_match() {
+    let (i18n, de) = german(&[("@msg", "Open file", "Öffnen")]);
+    let message = "Open file";
+    assert_eq!(i18n.message_with(Lang::PSEUDO, message, &|_, _, _| None), i18n.t(Lang::PSEUDO, message));
+    assert_eq!(i18n.with_message_match(Lang::PSEUDO, message, |_| panic!("pseudo locale has no catalog match")), None::<()>);
+    assert_eq!(i18n.with_message_match(de, message, |matched| matched.english.to_owned()).as_deref(), Some(message));
+}
+
+#[test]
+fn message_match_keeps_quoted_and_repeated_captures_in_source_order() {
+    let source = "Read '{key}': {key}";
+    let (i18n, de) = german(&[("@msg", source, "Lies '{key}': {key}"), ("@msg", "name", "Name")]);
+    assert_eq!(
+        i18n.with_message_match(de, "Read 'name': name", |m| {
+            assert_eq!(m.english, source);
+            assert_eq!(m.captures, &[("key", "name"), ("key", "name")]);
+        }),
+        Some(())
+    );
+    assert_eq!(i18n.with_message_match(de, "Read 'name': other", |_| ()), None);
+}
+
+#[test]
+fn message_match_reports_the_plural_form_present_in_the_input() {
+    let (i18n, de) = german(&[("@msgplural", "{n} file|{n} files", "{n} Datei|{n} Dateien")]);
+    for (message, english) in [("1 file", "{n} file"), ("1 files", "{n} files")] {
+        assert_eq!(
+            i18n.with_message_match(de, message, |m| {
+                assert_eq!(m.captures, &[("n", "1")]);
+                m.english.to_owned()
+            })
+            .as_deref(),
+            Some(english)
+        );
+    }
+}
+
+#[test]
+fn message_match_searches_the_regional_catalog_before_the_parent() {
+    let (i18n, problems) = I18n::from_owned(
+        [
+            ("de".into(), String::new(), "@msg\tOpen file\tÖffnen\n@msg\tSave {name}\tSpeichere {name}".into()),
+            ("de-AT".into(), String::new(), "@msg\tOpen {name}\tÖffne {name}".into()),
+        ],
+        &["de", "de-AT"],
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("de-AT").unwrap();
+    for (message, english) in [("Open file", "Open {name}"), ("Save file", "Save {name}")] {
+        assert_eq!(i18n.with_message_match(lang, message, |m| m.english.to_owned()).as_deref(), Some(english));
+    }
+}
+
+#[test]
+fn message_match_limits_only_templates_by_byte_length() {
+    let at_limit = format!("x:{}", "é".repeat(999));
+    let over_limit = format!("{at_limit}!");
+    let exact = format!("{at_limit}?");
+    let (i18n, de) = german(&[("@msg", "x:{v}", "y:{v}"), ("@msg", &exact, "exakt")]);
+    assert_eq!(i18n.with_message_match(de, &at_limit, |m| m.captures.len()), Some(1));
+    assert_eq!(i18n.with_message_match(de, &over_limit, |_| ()), None);
+    assert_eq!(i18n.with_message_match(de, &exact, |m| m.captures.len()), Some(0));
+}

@@ -435,6 +435,18 @@ impl I18n {
         self.message_with(lang, s, &|_, _, _| None)
     }
 
+    /// Calls `callback` once with the top-level catalog match for `message`, using the same
+    /// locale chain and matching rules as [`I18n::message_with`]. For an exact row, `english` is
+    /// the input and the captures are empty. For a template, `english` is the English form that
+    /// matched and the captures are the original values in source order, including quoted values.
+    /// An identity row is a match. A pseudo locale transforms the input without a catalog row, so
+    /// this method returns `None` for it. Returns `None` without calling `callback` when no row
+    /// matches.
+    pub fn with_message_match<R>(&self, lang: Lang, message: &str, callback: impl FnOnce(MessageMatch<'_>) -> R) -> Option<R> {
+        let found = self.find_message(lang, message, false)?;
+        Some(callback(MessageMatch { english: found.english, captures: &found.captures }))
+    }
+
     /// As [`I18n::message`], with an app hook that sees each captured value (`key`, `value`) that
     /// is not between quotes at its own place in the message, at every depth, before the default
     /// rule. `Some(text)` replaces the value's translation.
