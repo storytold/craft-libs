@@ -156,6 +156,27 @@ impl Hole {
             event => raw_input::turns_wheel(event) && pointer.is_some_and(|at| self.answers(at)),
         }
     }
+
+    /// Follows the pointer in the canvas's viewport and Space in whichever viewport has the keys.
+    fn follow(&mut self, event: &Event, here: bool, over: &mut bool, keys: bool) {
+        match event {
+            Event::PointerMoved(pos) | Event::PointerButton { pos, .. } if here => *over = self.answers(*pos),
+            Event::PointerGone if here => *over = false,
+            event if keys => {
+                // Space uses the physical key when known and needs neither layout characters nor clipboard modifiers.
+                let is_space = |key: &KeyInput| key.physical.or(key.typed) == Some(craft_keymap::Key::Space);
+                match raw_input::key_event(event, self.os, &[], Mods::NONE) {
+                    KeyEvent::Press { input: key, .. } if is_space(&key) && (self.space || *over) => {
+                        self.space = true;
+                        self.space_pressed = true;
+                    }
+                    KeyEvent::Release { input: key } if is_space(&key) => self.space = false,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The registrations, each with the root frame it was made in, and what the input hook follows of Space and the
@@ -380,6 +401,20 @@ pub(crate) fn end_pass(ctx: &Context) {
     PerViewport::<Seen>::with(ctx, viewport, |seen| seen.ended = ended);
 }
 
+/// After the key stage, checks held presses in queue order using a local copy of the canvas's input state.
+pub(crate) fn held_admission(ctx: &Context, viewport: ViewportId) -> Option<impl FnMut(&Event) -> bool> {
+    if crate::runtime::frame::external_modal_open(ctx) {
+        return None;
+    }
+    let mut hole = open_hole(ctx).filter(|hole| hole.viewport == viewport)?;
+    hole.covers = PerViewport::<Seen>::with(ctx, viewport, |seen| seen.ended.clone());
+    let mut over = Service::<Registry>::run(ctx, |registry| registry.over);
+    Some(move |event: &Event| {
+        hole.follow(event, true, &mut over, true);
+        hole.admits(event, None)
+    })
+}
+
 /// The canvas's layer where the canvas answers the running viewport's pointer at `at`.
 pub(crate) fn layer_at(ctx: &Context, at: Pos2) -> Option<Layer> {
     hole_of_pass(ctx).filter(|hole| hole.answers(at)).map(|hole| hole.layer)
@@ -453,41 +488,15 @@ pub(crate) fn hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -
     }
     let external_modal = crate::runtime::frame::external_modal_open(ctx);
     let barred = here && overlay::top_modal_in(ctx, hole.viewport).is_some();
-    let (mut space, mut over) = Service::<Registry>::run(ctx, |registry| (registry.space, registry.over));
-    space &= !external_modal;
+    let mut over = Service::<Registry>::run(ctx, |registry| registry.over);
+    hole.space &= !external_modal;
     let before = events.len();
-    let os = crate::runtime::windows::os_of(ctx);
-    let latin = &input.latin_layout_chars;
-    let mut held = Mods::NONE;
-    let is_space = |key: &KeyInput| key.physical.or(key.typed) == Some(craft_keymap::Key::Space);
     events.retain(|Arrived { event, .. }| {
-        match event {
-            Event::PointerMoved(pos) if here => over = hole.answers(*pos),
-            Event::PointerGone if here => over = false,
-            Event::ModifiersChanged(modifiers) => held = Mods::from_egui(modifiers, os),
-            Event::PointerButton { pos, .. } if here => over = hole.answers(*pos),
-            _ => {}
-        }
         // The system dialog interrupts a canvas pan. Follow the pointer so the next Space press uses its position.
-        if external_modal {
-            return true;
-        }
-        match raw_input::key_event(event, os, latin, held) {
-            KeyEvent::Press { input: key, .. } if is_space(&key) && (space || over) => {
-                space = true;
-                hole.space = true;
-                hole.space_pressed = true;
-                true
-            }
-            KeyEvent::Release { input: key } if is_space(&key) && space => {
-                space = false;
-                hole.space = false;
-                true
-            }
-            _ => !matches!(event, Event::PointerButton { pos, pressed: true, .. } if barred && hole.answers(*pos) && !hole.admits(event, None)),
-        }
+        hole.follow(event, here, &mut over, !external_modal);
+        external_modal
+            || !matches!(event, Event::PointerButton { pos, pressed: true, .. } if barred && hole.answers(*pos) && !hole.admits(event, None))
     });
-    hole.space = space;
-    Service::<Registry>::run(ctx, |registry| (registry.space, registry.over) = (space, over));
+    Service::<Registry>::run(ctx, |registry| (registry.space, registry.over) = (hole.space, over));
     ((!external_modal).then_some(hole), events.len() != before)
 }

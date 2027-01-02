@@ -188,7 +188,9 @@ impl WindowSpec {
     /// corners are black.
     /// It follows the rules for [`WindowLevel::Palette`], including lowering to an ordinary window
     /// when a modal blocks it in the active app, and once the app loses or gets back the focus it takes its new level
-    /// one frame after its opener's window, so it comes in front of that window as the focus returns. It has no OS owner
+    /// one frame after its opener's window, so it comes in front of that window as the focus returns. On Windows a
+    /// popup without an OS owner goes behind another app in an earlier frame than its opener's window, which waits for all
+    /// the popups opened from it, so it stays in front of that window there. It has no OS owner
     /// unless the caller asks for one ([`owned`](Self::owned)). The layer host asks for one for a layer that takes the
     /// pointer and stays open while the app is inactive, when the opener has an OS owner too, and for the window that
     /// shows a dialog above the palettes on Windows, so a system dialog opened from that dialog comes in front of it. On

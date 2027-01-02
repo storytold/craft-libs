@@ -6,7 +6,7 @@ use super::host::scale_of;
 use super::logic;
 use super::shell::{base_shell, maximized_now, os_of, window_info};
 use super::spec::{Standing, WindowLevel};
-use super::viewport::{applied_level, owners_below};
+use super::viewport::{applied_level, awaits_turn, owners_below};
 use super::{HandOff, Record, SEARCH_EVERY, shared};
 use crate::runtime::egui::{pass, repaint, viewports, window_fill};
 use crate::runtime::frame::PerViewport;
@@ -44,7 +44,8 @@ pub enum WindowAction {
     Focus,
     /// Brings the window in front of the app's other windows without giving it focus, as the window holding an
     /// app-modal layer comes in front of the palettes the modal lowered. A window that stands above every window stays
-    /// where it is among the others that do.
+    /// where it is among the others that do. So does a palette or popup window that is about to change its level with the
+    /// app's focus: its place follows from that change.
     Raise,
     /// The OS starts moving the window with the pointer.
     StartMove,
@@ -145,6 +146,11 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
             let own = PerViewport::<Record>::with(ctx, viewport, |record| record.level);
             let level = own.map_or_else(|| applied_level(ctx, viewport), |level| standing(ctx, viewport, level).level);
             let before = applied_level(ctx, viewport);
+            // A palette or popup that waits for its turn comes in front of the others, or goes behind them, as it takes
+            // the new level. Sending that level now would put it out of order with its popups or its opener.
+            if before != level && awaits_turn(ctx, viewport) {
+                return true;
+            }
             PerViewport::<Record>::with(ctx, viewport, |record| record.sent_level = Some(level));
             // On Windows a window that leaves the topmost level takes its owners out of it too.
             let on_top = |window: ViewportId| applied_level(ctx, window) == egui::WindowLevel::AlwaysOnTop;
@@ -156,9 +162,9 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
             } else {
                 viewports::raise_above(ctx, viewport, level);
             }
-            super::note_came_forward(ctx, viewport);
             // A topmost window that is not restacked keeps its place: it never leaves its level.
             if restacks || [before, level] != [egui::WindowLevel::AlwaysOnTop; 2] {
+                super::note_came_forward(ctx, viewport);
                 super::note_raised(ctx, viewport, level);
             }
         }

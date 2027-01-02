@@ -6,7 +6,9 @@ use crate::runtime::egui::memory::{self as store, Service};
 use crate::runtime::egui::{clipboard, pass, scale, style};
 use crate::runtime::env::{AltCodeKeys, AltCodePages, Env, RootEnv, Scale, WheelSpeed, WindowKey};
 use crate::runtime::pass_state;
-use crate::runtime::{access, cursor, drag, focus, ime, keys, layout_memory, measure, memory, motion, overlay, pointer, toast, wheel, windows};
+use crate::runtime::{
+    access, cursor, drag, focus, ime, keys, layout_memory, measure, memory, motion, overlay, pointer, sampler, toast, wheel, windows,
+};
 use craft_behavior::{DocKey, GestureId};
 use craft_host::Host;
 use craft_host::target::{Os, WindowChrome};
@@ -1174,12 +1176,22 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     }
     // H3b: a press outside the top menu family closes the menu; a primary one goes no further than its dismissal.
     // Keep provenance on the remaining events until egui receives them.
-    // The window system brings the window forward for an absorbed press too.
-    let physical_press = events.iter().any(Arrived::physical_press);
+    // The window system brings the window forward as a press arrives, also for one that is absorbed here or held for a
+    // later frame. A held press counts under a modal in another window only on a canvas that the modal leaves open.
+    let mut fronting = Arrived::fronting_presses(&events);
+    let held_press = if overlay::modal_elsewhere(ctx, viewport) {
+        sampler::held_admission(ctx, viewport)
+            .is_some_and(|admits| PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.any_new_physical_press(admits)))
+    } else {
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.any_new_physical_press(|_| true))
+    };
+    if held_press {
+        (fronting.any, fronting.physical) = (true, true);
+    }
     let absorbed = overlay::absorb_presses(ctx, viewport, &mut events);
     Arrived::into_input(ctx, events, input);
     // H4: release after an OS resize.
-    let (released, caption_pointed) = windows::input_hook(ctx, input, physical_press, absorbed);
+    let (released, caption_pointed) = windows::input_hook(ctx, input, fronting, absorbed);
     if caption_pointed {
         crate::runtime::egui::input::note_physical_pointer(ctx, viewport);
     }

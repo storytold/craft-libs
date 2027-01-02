@@ -89,9 +89,20 @@ impl Arrived {
         matches!(self.event, Event::PointerMoved(_) | Event::PointerButton { .. }) && !self.physical_pointer
     }
 
-    /// Whether the window system delivered this pointer press.
-    pub(crate) fn physical_press(&self) -> bool {
-        self.physical_pointer && matches!(self.event, Event::PointerButton { pressed: true, .. })
+    fn press(&self) -> bool {
+        matches!(self.event, Event::PointerButton { pressed: true, .. })
+    }
+
+    /// Whether this is a pointer press that the window system delivered in the running frame. One that an earlier frame
+    /// held is not.
+    fn new_physical_press(&self) -> bool {
+        self.at.is_none() && self.physical_pointer && self.press()
+    }
+
+    /// The pointer presses among `events`, the ones the window receives in the running frame, that order the windows.
+    pub(crate) fn fronting_presses(events: &[Arrived]) -> FrontingPresses {
+        let physical = events.iter().any(Arrived::new_physical_press);
+        FrontingPresses { any: physical || events.iter().any(|arrived| arrived.press() && !arrived.physical_pointer), physical }
     }
 
     /// Makes `events` egui's input events.
@@ -112,6 +123,16 @@ impl Arrived {
 /// Native caption replay reaches egui after the other input events.
 pub(crate) fn note_physical_pointer(ctx: &Context, viewport: ViewportId) {
     PerViewport::<RawState>::with(ctx, viewport, |state| state.physical_pointed = true);
+}
+
+/// Which pointer presses bring a window in front in one frame: one from the window system in the frame it arrives in, and
+/// an injected one in the frame the window receives it, as it can be withdrawn until then.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FrontingPresses {
+    /// Whether there is one of either kind.
+    pub any: bool,
+    /// Whether there is one from the window system.
+    pub physical: bool,
 }
 
 /// The events that wait for the next frame, for one viewport: the one-press rule's and those the key stage cuts at a
@@ -160,6 +181,12 @@ impl HeldInput {
     /// Whether events wait for the next frame.
     pub(crate) fn holds(&self) -> bool {
         !self.events.is_empty()
+    }
+
+    /// Whether an admitted physical press arrived this frame and is waiting for a later one. Admission sees the
+    /// preceding held events in order, including keys, moves and presses from earlier frames.
+    pub(crate) fn any_new_physical_press(&self, mut admits: impl FnMut(&Event) -> bool) -> bool {
+        self.events.iter().any(|arrived| admits(&arrived.event) && arrived.new_physical_press())
     }
 
     /// The held events the frame `frame`'s input gets: none once that frame took them.
