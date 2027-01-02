@@ -1797,6 +1797,11 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-dialogs: the Linux Save dialog shows the app's title
+
+- On Linux and the BSDs the desktop portal's Save dialog has the title the app gave (`FileDialog::title`,
+  `PickRequest::title`). Before, it always said "Save As". A Save without a title still says so.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
