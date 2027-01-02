@@ -126,7 +126,8 @@ pub(super) fn parse_profile(bytes: &[u8]) -> Result<Profile, CmsError> {
     let gray_trc = curve_tag(b"kTRC")?.map(|k| [k]);
     let lut = |s: &[u8; 4], a2b: bool| -> Result<Option<Lut>, CmsError> {
         match tag_data(s)? {
-            Some(d) => parse_lut(d, a2b).map(Some),
+            // An abstract profile's AToB table can start in XYZ too.
+            Some(d) => parse_lut(d, a2b && color_space != ColorSpace::Xyz).map(Some),
             None => Ok(None),
         }
     };
@@ -321,7 +322,9 @@ fn parse_curves_at(d: &[u8], off: usize, n: usize) -> Result<(Vec<Curve>, usize)
     Ok((out, end))
 }
 
-pub(crate) fn parse_lut(d: &[u8], a2b: bool) -> Result<Lut, CmsError> {
+/// Parses a LUT element. `from_device` says that its input is device values, not XYZ or Lab: a
+/// lut8 or lut16 matrix has no meaning there and is left out.
+pub(crate) fn parse_lut(d: &[u8], from_device: bool) -> Result<Lut, CmsError> {
     let r = Reader { b: d };
     let ty = r.slice(0, 4)?;
     match ty {
@@ -372,9 +375,9 @@ pub(crate) fn parse_lut(d: &[u8], a2b: bool) -> Result<Lut, CmsError> {
             off += total * bps;
             let out_curves = read_tables(&mut off, o, n_out)?;
             let mut stages = Vec::new();
-            // The matrix only applies when the input is XYZ (BToA with an XYZ PCS).
+            // The matrix only applies when the input is XYZ (BToA with an XYZ PCS, AToB from XYZ).
             let ident = m.iter().enumerate().all(|(a, row)| row.iter().enumerate().all(|(b, v)| (v - if a == b { 1.0 } else { 0.0 }).abs() < 1e-6));
-            if !a2b && i == 3 && !ident {
+            if !from_device && i == 3 && !ident {
                 // Only meaningful for an XYZ PCS; the caller decides (we cannot know the PCS here),
                 // so keep it: for Lab PCS writers are required to store the identity.
                 stages.push(Stage::matrix3(&m));
@@ -879,5 +882,40 @@ mod tests {
         let mut p = crate::Builtin::GrayGamma22.profile().clone();
         p.gray_trc = Some(flat());
         assert!(matches!(read(p), Err(CmsError::Invalid(_))));
+    }
+
+    /// #9250: the matrix of a lut8 or lut16 AToB table applies when the table starts in XYZ, as in
+    /// an abstract profile, and not when it starts in RGB.
+    #[test]
+    fn an_a2b_matrix_applies_to_xyz_input_only() {
+        // Every entry is exact in the file.
+        let matrix = [[0.5, 0.25, 0.0], [0.0, 0.75, 0.0], [0.125, 0.0, 0.5]];
+        let input = [0.4, 0.8, 0.2];
+        let read = |kind, class, color_space| {
+            let curves = || Stage::Curves(vec![Curve::Identity; 3]);
+            let clut = Clut::sample(vec![2; 3], 3, |i, o| o.copy_from_slice(i)).unwrap();
+            let stages = vec![Stage::matrix3(&matrix), curves(), Stage::Clut(clut), curves()];
+            let mut p = crate::Builtin::Srgb.profile().clone();
+            (p.class, p.color_space, p.pcs, p.matrix, p.trc) = (class, color_space, Pcs::Xyz, None, None);
+            p.a2b[0] = Some(Lut { kind, inputs: 3, outputs: 3, stages });
+            Profile::parse(&p.with_encoded_bytes().to_bytes()).unwrap()
+        };
+        let run = |stages: Vec<Stage>, at: [f32; 3]| {
+            let mut out = [0.0f32; 3];
+            crate::pipeline::Pipeline::new(3, stages).unwrap().eval(&at, &mut out).unwrap();
+            out
+        };
+        for kind in [LutKind::Lut8, LutKind::Lut16] {
+            for (class, color_space, expected) in [
+                (ProfileClass::Abstract, ColorSpace::Xyz, [0.4, 0.6, 0.15]),
+                (ProfileClass::DeviceLink, ColorSpace::Rgb, input),
+                (ProfileClass::Display, ColorSpace::Rgb, input),
+            ] {
+                let (stages, pcs) = read(kind, class, color_space).device_to_pcs(Intent::Perceptual).unwrap();
+                assert_eq!(pcs, Pcs::Xyz);
+                let (got, want) = (run(stages, input), run(vec![Stage::DecodeXyz], expected));
+                assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-4), "{kind:?} {class:?}: {got:?}, not {want:?}");
+            }
+        }
     }
 }

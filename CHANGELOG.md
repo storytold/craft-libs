@@ -2142,6 +2142,10 @@ Each is off, or as before, unless the app sets it.
 - A scroll body that gets shorter keeps a focused part of a zoomed collection in view also when the body showed only a
   piece of the collection.
 
+### craft-cms: an abstract XYZ profile keeps the matrix of its table
+
+- `Profile::parse` dropped the 3×3 matrix of every `lut8` and `lut16` AToB table, so an abstract profile that works in XYZ gave other colors than it describes. A table that starts in XYZ now keeps its matrix. RGB profiles and RGB device links are read as before ([#9250](https://github.com/storytold/craft-libs/issues/9250)).
+
 ### craft-mesh-ops: apps can set the size limits of an unwrap
 
 - New `unwrap::auto_unwrap_with_limits` takes `unwrap::UnwrapLimits`: the most vertices, before and after the unwrap, and
