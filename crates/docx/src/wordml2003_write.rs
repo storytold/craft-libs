@@ -8,7 +8,8 @@
 //! moved back inline: hyperlink targets (`w:hlink`), footnotes and endnotes (inside their
 //! reference run), headers and footers (inside `w:sectPr`), comments, bookmarks and tracked
 //! changes (`aml:annotation`), lists (`w:listPr` and a `w:lists` block), pictures (`w:pict` with
-//! `w:binData` in base64) and the core properties (`o:DocumentProperties`).
+//! `w:binData` in base64) and the core and custom properties (`o:DocumentProperties`,
+//! `o:CustomDocumentProperties`).
 //!
 //! What the 2003 format cannot carry is dropped or degraded, never an error: drawings other than
 //! pictures (shapes, text boxes, groups, charts, SmartArt, ink), picture crop, rotation and
@@ -69,6 +70,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
     }
 
     let mut kids: Vec<Node> = vec![Node::El(core_props(doc))];
+    kids.extend(crate::custom::write_2003(&doc.custom_props).map(Node::El));
     if let Some(f) = c.default_fonts() {
         kids.push(Node::El(f));
     }
@@ -89,6 +91,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
         ("xmlns:v", VML_NS),
         ("xmlns:w10", W10_NS),
         ("xmlns:aml", AML_NS),
+        ("xmlns:dt", crate::custom::DT_NS),
         ("w:macrosPresent", "no"),
         ("w:embeddedObjPresent", "no"),
         ("w:ocxPresent", "no"),

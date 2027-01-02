@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: custom document properties survive Word 2003 XML
+
+- `read_xml` and `write_wordml2003` keep custom document properties with their names, types and values: text, numbers,
+  yes or no, and dates. Before, they were lost in both directions. Lists and binary values have no type in Word 2003 XML
+  and are still left out on saving.
+
 ### craft-font-os-windows: GDI is asked only for the fonts that DirectWrite's font set lacks
 
 - `gdi_font_files` takes the files of installed fonts from DirectWrite's font set. It asks GDI for a font's file only
