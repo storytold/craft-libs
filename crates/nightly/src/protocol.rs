@@ -111,6 +111,7 @@ pub(crate) fn canonical_profile_root_with_env(app_id: &str, env: &dyn Env) -> Re
 #[cfg(not(target_os = "windows"))]
 fn is_nightly_flatpak(app_id: &str, env: &dyn Env) -> bool {
     let expected = nightly_flatpak_id(app_id);
+    // flatpak/inherited-id: allow(only this app's own nightly id counts, and the folder is the same outside a sandbox on Linux)
     env.var_os("FLATPAK_ID").and_then(|v| v.into_string().ok()).as_deref() == Some(expected.as_str())
 }
 

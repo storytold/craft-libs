@@ -592,8 +592,8 @@ pub(super) fn detect(app: &App, exe: &Path) -> Option<Install> {
         // beside the system one, and Flatpak's own install-bundle polkit action is denied on
         // current polkit when its message cannot fill in `$(path)`. A copy from a repository is
         // that repository's to update, and an unsigned bundle can't go into a signed one.
-        let level = flatpak_level()?;
-        return from_bundle(app, level).then_some(Install::Flatpak);
+        let info = std::fs::read_to_string("/.flatpak-info").ok()?;
+        return from_bundle(app, &FlatpakCopy::of(&info)).then_some(Install::Flatpak);
     }
     if let Some(appimage) = std::env::var_os("APPIMAGE") {
         return Some(Install::AppImage(PathBuf::from(appimage)));
@@ -665,6 +665,17 @@ pub(super) enum FlatpakLevel {
 }
 
 #[cfg(target_os = "linux")]
+impl FlatpakLevel {
+    /// The option of `flatpak` that names this installation.
+    pub(super) fn option(self) -> &'static str {
+        match self {
+            Self::User => "--user",
+            Self::System => "--system",
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn flatpak_level() -> Option<FlatpakLevel> {
     let info = std::fs::read_to_string("/.flatpak-info").ok()?;
     parse_flatpak_level(&info)
@@ -672,37 +683,115 @@ pub(super) fn flatpak_level() -> Option<FlatpakLevel> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn parse_flatpak_level(info: &str) -> Option<FlatpakLevel> {
+    // The host's path. The per-user installation is ~/.local/share/flatpak there; it can't
+    // be looked up from in here, where XDG_DATA_HOME points into ~/.var/app instead.
+    let path = flatpak_instance_value(info, "app-path")?;
+    if path.contains("/.local/share/flatpak/") {
+        Some(FlatpakLevel::User)
+    } else if path.contains("/var/lib/flatpak/") {
+        Some(FlatpakLevel::System)
+    } else {
+        None
+    }
+}
+
+/// The trimmed value of `key` in the `[Instance]` section of `info`, the text of `/.flatpak-info`.
+#[cfg(target_os = "linux")]
+pub(super) fn flatpak_instance_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
     let mut in_instance = false;
-    for line in info.lines() {
-        let line = line.trim();
+    for line in info.lines().map(str::trim) {
         if line.starts_with('[') {
             in_instance = line == "[Instance]";
-        } else if in_instance && let Some(path) = line.strip_prefix("app-path=") {
-            // The host's path. The per-user installation is ~/.local/share/flatpak there; it can't
-            // be looked up from in here, where XDG_DATA_HOME points into ~/.var/app instead.
-            let path = path.trim();
-            if path.contains("/.local/share/flatpak/") {
-                return Some(FlatpakLevel::User);
-            }
-            if path.contains("/var/lib/flatpak/") {
-                return Some(FlatpakLevel::System);
-            }
-            return None;
+        } else if in_instance
+            && let Some((name, value)) = line.split_once('=')
+            && name.trim_end() == key
+        {
+            return Some(value.trim());
         }
     }
     None
 }
 
-/// Whether this copy was installed from a `.flatpak` bundle. `/.flatpak-info` doesn't say where
-/// it came from, so the host's Flatpak is asked on the same installation the copy runs from.
+/// The branch of every Flatpak bundle that a release holds.
 #[cfg(target_os = "linux")]
-pub(super) fn from_bundle(app: &App, level: FlatpakLevel) -> bool {
-    let scope = match level {
-        FlatpakLevel::User => "--user",
-        FlatpakLevel::System => "--system",
+const RELEASE_BRANCH: &str = "stable";
+
+/// The installed Flatpak that a sandbox runs: its installation, architecture and branch, as far as
+/// they are known.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FlatpakCopy<'a> {
+    /// `None` for an installation other than the user's and the system's.
+    level: Option<FlatpakLevel>,
+    arch: Option<&'a str>,
+    branch: Option<&'a str>,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> FlatpakCopy<'a> {
+    /// The copy that `info`, the text of `/.flatpak-info`, describes. An architecture or branch that
+    /// is missing there or isn't a name Flatpak allows comes from the path of the deployed files.
+    pub(super) fn of(info: &'a str) -> Self {
+        let (path_arch, path_branch) = flatpak_instance_value(info, "app-path").and_then(deployed_arch_and_branch).unzip();
+        let named = |key, in_path: Option<&'a str>| [flatpak_instance_value(info, key), in_path].into_iter().flatten().find(|part| is_ref_part(part));
+        Self { level: parse_flatpak_level(info), arch: named("arch", path_arch), branch: named("branch", path_branch) }
+    }
+
+    /// The options of `flatpak run` that name this copy. What isn't known gets no option, and
+    /// Flatpak then chooses.
+    pub(super) fn run_options(&self) -> Vec<String> {
+        let scope = self.level.map(|level| level.option().to_string());
+        [scope, self.arch_option(), self.branch.map(|branch| format!("--branch={branch}"))].into_iter().flatten().collect()
+    }
+
+    /// The arguments of `flatpak` that print where this copy of `app` came from. `None` for a copy
+    /// that no release bundle can replace: one in another installation than the user's and the
+    /// system's, or on another branch than [`RELEASE_BRANCH`], beside which a bundle would install a
+    /// second copy.
+    pub(super) fn origin_query(&self, app: &App) -> Option<Vec<String>> {
+        let level = self.level?;
+        if self.branch.is_some_and(|branch| branch != RELEASE_BRANCH) {
+            return None;
+        }
+        let mut args = vec!["info".to_string(), level.option().to_string()];
+        args.extend(self.arch_option());
+        args.extend(["--show-origin".to_string(), app.bundle_id()]);
+        // `flatpak info` takes the branch after the id.
+        args.extend(self.branch.map(str::to_string));
+        Some(args)
+    }
+
+    fn arch_option(&self) -> Option<String> {
+        self.arch.map(|arch| format!("--arch={arch}"))
+    }
+}
+
+/// The architecture and branch in the path of a Flatpak's deployed files,
+/// `<installation>/app/<id>/<arch>/<branch>/<commit>/files`.
+#[cfg(target_os = "linux")]
+fn deployed_arch_and_branch(app_path: &str) -> Option<(&str, &str)> {
+    let mut parts = app_path.strip_suffix("/files")?.rsplit('/');
+    let (_commit, branch, arch, _id) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    (parts.next()? == "app").then_some((arch, branch))
+}
+
+/// Whether `part` can be the architecture or branch of a Flatpak: a nonempty string of ASCII
+/// letters, digits, `_`, `-` and `.`, starting with neither `-` nor `.`.
+#[cfg(target_os = "linux")]
+fn is_ref_part(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) && !part.starts_with(['-', '.'])
+}
+
+/// Whether `copy`, the running one, was installed from a release's `.flatpak` bundle.
+/// `/.flatpak-info` doesn't say where it came from, so the host's Flatpak is asked about this copy.
+#[cfg(target_os = "linux")]
+pub(super) fn from_bundle(app: &App, copy: &FlatpakCopy<'_>) -> bool {
+    let Some(args) = copy.origin_query(app) else {
+        log::info!("{}: no release bundle replaces this Flatpak ({copy:?}), so it doesn't update itself", app.name);
+        return false;
     };
-    process::capture_flatpak(&["info", scope, "--show-origin", &app.bundle_id()], std::time::Duration::from_secs(3))
-        .is_some_and(|origin| is_bundle_origin(app, origin.trim()))
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    process::capture_flatpak(&args, std::time::Duration::from_secs(3)).is_some_and(|origin| is_bundle_origin(app, origin.trim()))
 }
 
 /// Flatpak names a bundle's origin after the last part of the app id, numbered when that name is

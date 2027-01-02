@@ -477,7 +477,7 @@ pub(crate) fn migrate_user_bundle_via(
     }
     let reference = run(&["info", "--show-ref", id])?;
     let reference = reference.trim();
-    if !reference.starts_with(&format!("app/{id}/")) || !reference.ends_with("/stable") {
+    if !is_release_ref(reference, id) {
         return Ok(false);
     }
     let remotes = run(&["remotes", "--show-disabled", "--columns=name,url"])?;
@@ -564,6 +564,13 @@ pub(crate) fn migrate_user_bundle_via(
         }
     }
     moved
+}
+
+/// Whether `reference` is what a release bundle of the app `id` installs for this program's
+/// architecture: `app/<id>/<arch>/stable`. Rust and Flatpak have the same names for the
+/// architectures that a release has.
+pub(super) fn is_release_ref(reference: &str, id: &str) -> bool {
+    reference == format!("app/{id}/{}/stable", std::env::consts::ARCH)
 }
 
 /// What a job does after an attempt to move a per-user bundle install.
@@ -661,6 +668,8 @@ pub fn update_system_flatpak(
                 String::new()
             })
         })
+        // Without a ref the script installs the bundle.
+        .filter(|reference| is_release_ref(reference.trim(), id))
         .unwrap_or_default();
     let pkexec = host_pkexec()?;
     let flatpak = if process::in_sandbox() {

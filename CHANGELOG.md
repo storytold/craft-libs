@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-update, craft-platform: a Flatpak restarts as the same copy, and an inherited `FLATPAK_ID` is no sandbox
+
+- After an update, a Flatpak app restarts from the installation (the user's or the system's), the architecture and the
+  branch that it ran from. With the app installed for the user and for the system, the restart could open the other copy.
+- A Flatpak on a branch other than `stable`, the branch of the release bundles, no longer updates itself. The update
+  installed the release as a second copy beside it.
+- craft-update and craft-platform take a process for a Flatpak only when `/.flatpak-info` exists. A program on the host that
+  inherited `FLATPAK_ID` used to run `flatpak-spawn`, which the host may not have, to open a link in the chosen browser or
+  to update, and it refused to become the default app.
+- craft-design-lint: `test-lint` has the new rule `flatpak/inherited-id`. It reports the variable `FLATPAK_ID` read by code
+  that ships. An app that runs `test-lint` checks for `/.flatpak-info` instead, or gives its reason in a marker.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`
