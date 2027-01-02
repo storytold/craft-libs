@@ -445,6 +445,11 @@ fn display_equations_keep_their_lines_and_deletions() {
         let end = p.len();
         p.insert_object(end, eq(linear, true), props).unwrap();
     }
+    // (a comment that ends between two of them shows nothing there)
+    let com = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Sure?", CharProps::default()))]);
+    d.comments.insert(3, Comment { author: "Bo".into(), part: com, ..Default::default() });
+    p.insert_object("\u{FFFC}".len(), InlineObject::CommentEnd { id: 3 }, &CharProps::default()).unwrap();
+    p.insert_object(0, InlineObject::CommentStart { id: 3 }, &CharProps::default()).unwrap();
     let mut mixed = Paragraph::new();
     for display in [true, false] {
         let end = mixed.len();
@@ -460,7 +465,7 @@ fn display_equations_keep_their_lines_and_deletions() {
     }
     let back = read_xml(&xml).expect("read");
     let all = paras(&back);
-    let lines: Vec<&str> = all[0].text.lines().collect();
+    let lines: Vec<&str> = all[0].text.lines().map(|l| l.trim_matches('\u{FFFC}')).collect();
     assert_eq!(lines, ["x=1", "y=2", "z=3", "w=4", "v=5"]);
     assert_eq!(all[1].text, "a=1 or a=1 or ");
     let at = |t: &str| all[0].props_of_char(all[0].text.find(t).unwrap());

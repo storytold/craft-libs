@@ -319,7 +319,7 @@ impl<'a> Conv<'a> {
         } else {
             el.kids = self.kids(e, rels, name, depth);
         }
-        if name == "w:r" && el.els().any(|k| k.name != "w:rPr") {
+        if name == "w:r" && el.els().any(|k| !matches!(k.name.as_str(), "w:rPr" | "aml:annotation")) {
             self.at.after_display = false;
         }
         vec![Node::El(el)]
