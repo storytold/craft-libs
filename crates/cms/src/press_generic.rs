@@ -842,7 +842,7 @@ impl GenericCmyk {
     }
 
     /// [`Self::from_lab`], where `blue` tells which targets keep their hue in OKLab.
-    fn build_for(&self, src: Lab, intent: Intent, bpc: bool, blue: fn(Lab) -> Option<Blue>) -> [f32; 4] {
+    pub(crate) fn build_for(&self, src: Lab, intent: Intent, bpc: bool, blue: fn(Lab) -> Option<Blue>) -> [f32; 4] {
         // With black-point compensation, source black separates to the black point's own build, so
         // it displays as black even when the ink limit is too small for the solve to resolve it.
         let compensated = intent != Intent::AbsoluteColorimetric && (bpc || matches!(intent, Intent::Perceptual | Intent::Saturation));

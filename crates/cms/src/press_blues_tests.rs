@@ -124,8 +124,10 @@ fn printable_colors_and_other_hues_keep_their_inks() {
         (0xff_6600, [0.0, 0.728_752, 1.0, 0.0], UNPRINTABLE),
     ] {
         let got = press.from_srgb(rgb(color), Intent::RelativeColorimetric, true);
-        let moved = (0..4).map(|ink| (got[ink] - inks[ink]).abs()).fold(0.0, f32::max);
-        assert!(moved < within, "#{color:06x}: {got:?}, not {inks:?}");
+        let moved = |from: [f32; 4]| (0..4).map(|ink| (got[ink] - from[ink]).abs()).fold(0.0, f32::max);
+        let cielab = press.build_for(srgb_to_lab(rgb(color)), Intent::RelativeColorimetric, true, |_| None);
+        assert!(moved(cielab) < 1e-4, "#{color:06x}: {got:?}, not {cielab:?}");
+        assert!(moved(inks) < within, "#{color:06x}: {got:?}, not {inks:?}");
     }
 }
 
