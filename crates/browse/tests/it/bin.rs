@@ -103,6 +103,32 @@ fn a_rows_key_tail_is_the_hosts() {
     }
 }
 
+/// A host that can return the bin to where it was gets a Back button before Up, keyed under the bin's prefix; without one
+/// there is no Back.
+#[trial]
+fn a_back_command_shows_a_back_button_before_up() {
+    for back in [true, false] {
+        let mut state = BinState::<u32>::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let bin = MediaBin::new("Project", Bind::bound(&mut state), &Project).automation_prefix("project");
+            let bin = if back { bin.back_command(craft_ui::runtime::commands::CommandRef::new("project.back")) } else { bin };
+            let _ = bin.show(ui);
+        });
+        fixture.room(vec2(600.0, 700.0)).settle();
+        let tree = fixture.tree();
+        let found = tree.find_key("project.back");
+        if !back {
+            assert!(found.is_empty(), "no Back without a command");
+            continue;
+        }
+        assert_eq!(found.len(), 1, "one Back button");
+        let up = tree.find_key("project.up");
+        assert_eq!(up.len(), 1);
+        let (back, up) = (tree.bounds_of(found[0]).expect("Back is drawn"), tree.bounds_of(up[0]).expect("Up is drawn"));
+        assert!(back.max.x <= up.min.x, "Back stands before Up: {back:?} {up:?}");
+    }
+}
+
 /// A search in the List view keeps the tree: each match shows under its bin, every bin shows open, and an item that
 /// does not match is left out.
 #[trial]
