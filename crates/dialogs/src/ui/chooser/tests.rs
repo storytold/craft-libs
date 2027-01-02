@@ -164,6 +164,22 @@ fn a_typed_folder_is_entered_and_a_new_name_is_saved_as_typed() {
     assert_eq!(save.answer(), saved("/d/drafts/chapter"), "a new name is saved to as typed");
 }
 
+#[trial]
+fn only_an_exact_save_omits_all_files_from_the_type_menu() {
+    let save = PickRequest::save("export").directory("/d").filter("Smart Object File", &[".PNG"]);
+    let open = PickRequest::open("image").directory("/d").filter("JPEG", &["jpg", "jpeg"]).filter("PNG", &["png"]);
+    for (request, label, all) in [
+        (save.clone().exact_save_types(true), "Smart Object File (*.png)", false),
+        (save, "Smart Object File (*.png)", true),
+        (open.exact_save_types(true), "JPEG (*.jpg, *.jpeg)", true),
+    ] {
+        let mut dialog = Chooser::open(request);
+        dialog.click("File type");
+        assert!(dialog.fixture.by_label(label).is_some(), "the menu offers {label}");
+        assert_eq!(dialog.fixture.by_label("All files").is_some(), all, "{label}");
+    }
+}
+
 /// The file type a Save starts on: the one given, else the one of the suggested name, else the first.
 #[trial]
 fn a_save_starts_on_the_type_of_its_name_or_the_one_given() {

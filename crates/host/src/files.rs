@@ -101,6 +101,8 @@ pub struct PickRequest {
     pub title: Option<String>,
     /// The file types to offer.
     pub filters: Vec<FileFilter>,
+    /// Whether an in-app Save chooser must omit its extra All Files choice.
+    pub exact_save_types: bool,
     /// Starting folder. It wins over the purpose's remembered folder; a request without one
     /// starts in the remembered folder.
     pub directory: Option<PathBuf>,
@@ -146,6 +148,7 @@ impl PickRequest {
             purpose: purpose.into(),
             title: None,
             filters: Vec::new(),
+            exact_save_types: false,
             directory: None,
             default_directory: None,
             file_name: None,
@@ -187,6 +190,13 @@ impl PickRequest {
     /// Adds a file type; see [`FileFilter::new`].
     pub fn filter(mut self, name: impl Into<String>, extensions: &[&str]) -> Self {
         self.filters.push(FileFilter::new(name, extensions));
+        self
+    }
+
+    /// Offer only the listed types in the in-app Save chooser. This leaves native panels,
+    /// Open requests and the policy for extensions typed in the name field unchanged.
+    pub fn exact_save_types(mut self, exact: bool) -> Self {
+        self.exact_save_types = exact;
         self
     }
 

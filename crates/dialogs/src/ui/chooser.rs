@@ -479,10 +479,16 @@ impl FileChooser {
             PickKind::Folder => (words.folder_title.clone(), words.choose.clone()),
         };
         let title = self.request.title.clone().map_or(title, craft_ui::runtime::env::Label::from);
-        let mut types: Vec<Choice<usize>> =
-            self.request.filters.iter().enumerate().map(|(at, filter)| Choice::new(at, filter.name.clone())).collect();
-        types.push(Choice::new(self.request.filters.len(), words.all_files.clone()));
         let offers_types = self.offers_types();
+        let mut types = Vec::new();
+        if offers_types {
+            for (at, filter) in self.request.filters.iter().enumerate() {
+                types.push(Choice::new(at, type_label(filter)));
+            }
+            if kind != PickKind::Save || !self.request.exact_save_types {
+                types.push(Choice::new(self.request.filters.len(), words.all_files.clone()));
+            }
+        }
         let names_file = kind != PickKind::Folder;
         let filter_before = self.filter;
         let mut buttons =
@@ -636,6 +642,15 @@ impl FileChooser {
         }
         None
     }
+}
+
+/// Show each pattern once, without the case variants a native picker may need for matching.
+fn type_label(filter: &FileFilter) -> String {
+    let patterns = crate::filter::patterns(&filter.extensions, false)
+        .into_iter()
+        .map(|ext| if ext == "*" { ext } else { format!("*.{ext}") })
+        .collect::<Vec<_>>();
+    if patterns.is_empty() { filter.name.clone() } else { format!("{} ({})", filter.name, patterns.join(", ")) }
 }
 
 /// Whether `entry` shows under `filter`: a folder always does; a file when the pick takes files and it has one of the
