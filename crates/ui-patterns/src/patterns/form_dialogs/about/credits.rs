@@ -72,7 +72,7 @@ impl PartialEq for AboutImage {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct AboutInfo {
-    /// The application's mark, centred above the blurb.
+    /// The application's mark, drawn where the [`AboutLayout`](super::AboutLayout) places it.
     pub mark: Option<AboutImage>,
     /// The suite's logo on the centred "Part of" line above the built-with line.
     pub part_of: Option<AboutImage>,
@@ -88,11 +88,33 @@ pub struct AboutInfo {
     pub links: Vec<AboutLink>,
     /// The faint last line naming what the application is built with.
     pub built_with: Label,
-    /// The application's mark, at the start of the About tab's header row.
+    /// The application's icon as pixels, drawn in the place of the mark when there is no [`mark`](AboutInfo::mark()). An
+    /// icon without pixels draws nothing.
     pub icon: Option<Arc<egui::ColorImage>>,
 }
 
+/// The picture that stands for the application on the About tab.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Identity<'i> {
+    /// The app's SVG mark.
+    Mark(&'i AboutImage),
+    /// The app's icon.
+    Icon(&'i Arc<egui::ColorImage>),
+}
+
 impl AboutInfo {
+    /// The picture every layout shows for the application: the mark, else an icon that has pixels.
+    pub(super) fn identity(&self) -> Option<Identity<'_>> {
+        if let Some(mark) = &self.mark {
+            return Some(Identity::Mark(mark));
+        }
+        let drawable = |icon: &&Arc<egui::ColorImage>| {
+            let [width, height] = icon.size;
+            !icon.pixels.is_empty() && width.checked_mul(height) == Some(icon.pixels.len())
+        };
+        self.icon.as_ref().filter(drawable).map(Identity::Icon)
+    }
+
     /// An About tab for `app_name` with its `blurb` and `version`, without links.
     pub fn new(app_name: impl Into<Label>, blurb: impl Into<Label>, version: impl Into<Label>) -> Self {
         AboutInfo {
@@ -108,7 +130,7 @@ impl AboutInfo {
         }
     }
 
-    /// The application's mark, centred above the blurb.
+    /// The application's mark, drawn where the [`AboutLayout`](super::AboutLayout) places it.
     #[must_use]
     pub fn mark(mut self, image: AboutImage) -> Self {
         self.mark = Some(image);
@@ -143,7 +165,7 @@ impl AboutInfo {
         self
     }
 
-    /// The application's mark, shown at the start of the About tab's header row.
+    /// The application's icon as pixels, drawn in the place of the mark when there is no [`mark`](AboutInfo::mark()).
     #[must_use]
     pub fn icon(mut self, image: Arc<egui::ColorImage>) -> Self {
         self.icon = Some(image);
