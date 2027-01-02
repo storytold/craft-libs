@@ -57,9 +57,7 @@ pub(in crate::text) fn extra_props(x: &craft_wordmodel::props::CharProps, size: 
         p.push_str(" style:font-relief=\"engraved\"");
     }
     p.push_str(&script_attrs(x));
-    if let Some(l) = x.lang.as_deref() {
-        p.push_str(&lang_attrs(l, ""));
-    }
+    p.push_str(&checked_lang_attrs(x));
     p
 }
 
@@ -123,6 +121,18 @@ pub(in crate::text) fn lang_attrs(tag: &str, suffix: &str) -> String {
 /// Whether a language tag's subtag is a script (BCP 47: four letters).
 pub(in crate::text) fn is_script(subtag: &str) -> bool {
     subtag.len() == 4 && subtag.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+/// The language of `x`, or none (`zxx`) for text that isn't checked: ODF has no other way to say
+/// so, and the language itself is not kept. Text said to be checked in no language of its
+/// own states an undetermined one (`und`), or it would inherit none; it is read back without one.
+pub(in crate::text) fn checked_lang_attrs(x: &craft_wordmodel::props::CharProps) -> String {
+    match &x.lang {
+        _ if x.no_proof == Some(true) => " fo:language=\"zxx\" fo:country=\"none\"".into(),
+        Some(l) => lang_attrs(l, ""),
+        None if x.no_proof == Some(false) => " fo:language=\"und\"".into(),
+        None => String::new(),
+    }
 }
 
 /// The Asian and complex-script attributes of `x`: fonts, complex size, weight, posture and the

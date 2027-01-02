@@ -258,6 +258,7 @@ fn extra_of(e: &CharProps) -> Option<Box<CharProps>> {
         // all a format with no width-0 border can keep of it (storytold/wordcraft#5065).
         border: e.border.map(|b| b.as_drawn()).filter(|b| b.is_visible()),
         lang: e.lang.clone().filter(|l| !l.is_empty()),
+        no_proof: e.no_proof,
         font_cs: e.font_cs.clone().filter(|f| !f.is_empty()),
         font_ea: e.font_ea.clone().filter(|f| !f.is_empty()),
         size_cs: e.size_cs.filter(|s| s.is_finite()),

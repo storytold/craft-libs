@@ -156,6 +156,11 @@ fn script_properties(a: &Attrs, x: &mut craft_wordmodel::props::CharProps, faces
     if let Some(l) = language_tag(a, "style:language-complex", "style:script-complex", "style:country-complex") {
         x.lang_bidi = Some(l);
     }
+    // Text in no language is text that isn't checked, for want of an attribute of its own, and
+    // text in one is checked, whatever its paragraph or parent style says.
+    if let Some(language) = get(a, "fo:language").map(str::trim).filter(|l| !l.is_empty()) {
+        x.no_proof = Some(matches!(language, "none" | "zxx"));
+    }
 }
 
 fn extra_text_properties(a: &Attrs, d: &mut FmtDelta) {
@@ -233,7 +238,8 @@ fn extra_text_properties(a: &Attrs, d: &mut FmtDelta) {
 
 /// The language `fo:language`, `fo:script` and `fo:country` state: see [`language_tag`].
 fn language(a: &Attrs) -> Option<String> {
-    language_tag(a, "fo:language", "fo:script", "fo:country")
+    // `und` alone is what checked text without a language is written with.
+    language_tag(a, "fo:language", "fo:script", "fo:country").filter(|l| l != "und")
 }
 
 /// The language the attributes `language`, `script` and `country` state, as a tag (`de-DE`,
@@ -1338,13 +1344,14 @@ impl Styles {
         self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.fmt.extra.lang.clone()).or_else(|| self.default_lang.clone())
     }
 
-    /// The document's default East Asian and complex-script properties: the default style's, with
-    /// the Standard style's languages over them, as [`document_lang`](Self::document_lang) does for
-    /// the Western one (#1836: LibreOffice keeps its untouched default on the default style and
-    /// the user's choice on Standard).
+    /// The document's default East Asian and complex-script properties, and whether its text is
+    /// checked: the default style's, with the Standard style's over them, as
+    /// [`document_lang`](Self::document_lang) does for the Western language (#1836: LibreOffice
+    /// keeps its untouched default on the default style and the user's choice on Standard).
     pub(super) fn document_scripts(&self) -> craft_wordmodel::props::CharProps {
         let mut scripts = self.default_scripts.clone();
         if let Some(s) = self.map.get("Standard").filter(|s| !s.auto) {
+            scripts.no_proof = s.fmt.extra.no_proof.or(scripts.no_proof);
             if let Some(l) = &s.fmt.extra.lang_ea {
                 scripts.lang_ea = Some(l.clone());
             }
@@ -1452,6 +1459,17 @@ impl Styles {
         !(special(odt) || s.display.as_deref().is_some_and(special))
     }
 
+    /// Once every style is read: a language says that text is checked only where some of the
+    /// document isn't, or all text with a language would state it.
+    pub(super) fn settle_proofing(&mut self) {
+        let unchecked = |x: &craft_wordmodel::props::CharProps| x.no_proof == Some(true);
+        let some = unchecked(&self.default_scripts) || self.map.values().any(|s| unchecked(&s.fmt.extra));
+        let styles = self.map.values_mut().filter(|_| !some).map(|s| &mut s.fmt.extra);
+        for x in styles.chain([&mut self.default_scripts]).filter(|x| x.no_proof == Some(false)) {
+            x.no_proof = None;
+        }
+    }
+
     /// A custom character style ([`Self::is_named_text`]): its name, the custom character style
     /// it is based on (by ODF name) and its own formatting.
     /// A custom character style: its name, parent, own formatting, and what it turns off (bold,
@@ -1464,6 +1482,13 @@ impl Styles {
         let mut fmt = Fmt::default();
         s.fmt.apply(&mut fmt);
         let parent = s.parent.clone().filter(|p| self.is_named_text(p));
+        // A parent that isn't kept still says whether the text is checked.
+        if parent.is_none()
+            && s.fmt.extra.no_proof.is_none()
+            && let Some(v) = self.chain(odt).iter().find_map(|(_, s)| s.fmt.extra.no_proof)
+        {
+            fmt.extra.get_or_insert_with(Default::default).no_proof = Some(v);
+        }
         let name: String = s.display.clone().unwrap_or_else(|| odt.replace("_20_", " ")).chars().take(model::MAX_FONT_NAME).collect();
         let off = [s.fmt.bold, s.fmt.italic, s.fmt.underline, s.fmt.strike].map(|v| v == Some(false));
         Some((name, parent, fmt, off))
@@ -1517,6 +1542,9 @@ impl Styles {
                 }
                 if e.small_caps.is_some() && x.small_caps == Some(false) {
                     x.small_caps = None;
+                }
+                if e.no_proof.is_some() {
+                    x.no_proof = None;
                 }
             }
         }
@@ -1779,10 +1807,14 @@ impl Styles {
         // A parentless style must not take Standard's background when rebased on Normal.
         let shading =
             s.para_shading.or_else(|| (s.parent.is_none() && self.default_shading != self.doc_shading()).then_some(self.default_shading.flatten()));
-        // And its East Asian and complex-script languages, which the document's defaults take
-        // from Standard too (#1836).
+        // And its East Asian and complex-script languages, and whether it is checked, which the
+        // document's defaults take from Standard too (#1836).
         if s.parent.is_none() {
             let doc = self.document_scripts();
+            let checked = self.default_scripts.no_proof.unwrap_or(false);
+            if doc.no_proof.unwrap_or(false) != checked && fmt.extra.as_ref().is_none_or(|x| x.no_proof.is_none()) {
+                fmt.extra.get_or_insert_with(Default::default).no_proof = Some(checked);
+            }
             // The default style's language where the document's differs from it.
             let differs = |default: &Option<String>, doc: &Option<String>| default.clone().filter(|l| doc.as_ref() != Some(l));
             if let Some(l) = differs(&self.default_scripts.lang_ea, &doc.lang_ea)

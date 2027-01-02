@@ -968,3 +968,111 @@ fn a_standard_style_without_languages_keeps_the_default_styles() {
     let d = import(&standard_over_default(r#"fo:font-size="12pt""#, r#"fo:font-size="12pt""#)).unwrap();
     assert_eq!(document_langs(&d), (None, None, None));
 }
+
+/// ODF states that text isn't checked as text in no language (`zxx`), which other applications
+/// read and write too. It used to be dropped both ways, so the text was checked again.
+#[test]
+fn unchecked_text_stays_unchecked() {
+    use craft_wordmodel::Pos;
+    let mut d = Document::from_text("checked unchecked");
+    d.format_range(&Pos::body(0, 8), &Pos::body(0, 17), &|c| (c.no_proof, c.lang) = (Some(true), Some("de-DE".into()))).unwrap();
+    let saved = crate::text::tests::export_model(&d).unwrap();
+    let content = crate::text::tests::content_of(&saved);
+    assert!(content.contains(r#"fo:language="zxx" fo:country="none""#), "{content}");
+    assert!(!content.contains(r#"fo:language="de""#), "{content}");
+    let back = import(&saved).unwrap();
+    let p = back.body[0].as_para().unwrap();
+    assert_eq!((p.props_of_char(0).no_proof, p.props_of_char(8).no_proof), (None, Some(true)));
+
+    // A document no text of which is checked says so in its default style.
+    let mut d = Document::from_text("unchecked");
+    std::sync::Arc::make_mut(&mut d.styles).default_chr.no_proof = Some(true);
+    let back = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+    assert_eq!(back.styles.default_chr.no_proof, Some(true));
+}
+
+/// Text can be checked where its paragraph's style, or the whole document, isn't.
+#[test]
+fn checked_text_stays_checked_among_unchecked_text() {
+    use craft_wordmodel::{Path, Pos, StoryRef};
+    let resolved = |d: &Document, off: usize| {
+        let p = d.body[0].as_para().unwrap();
+        let c = d.styles.resolve_char(p.props.style.as_deref(), p.props_of_char(off));
+        (c.no_proof, c.lang)
+    };
+    for lang in [None, Some("de-DE".to_string())] {
+        let mut d = Document::from_text("unchecked checked");
+        std::sync::Arc::make_mut(&mut d.styles).default_chr.no_proof = Some(true);
+        d.format_range(&Pos::body(0, 10), &Pos::body(0, 17), &|c| (c.no_proof, c.lang) = (Some(false), lang.clone())).unwrap();
+        let back = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        assert!(resolved(&back, 0).0, "{lang:?}");
+        assert_eq!(resolved(&back, 10), (false, lang));
+    }
+
+    // Read from the styles: a span in a language, in a paragraph in none.
+    let (auto, body) = (
+        r#"<style:style style:name="P1" style:family="paragraph"><style:text-properties fo:language="zxx" fo:country="none"/></style:style><style:style style:name="T1" style:family="text"><style:text-properties fo:language="en" fo:country="GB"/></style:style>"#,
+        r#"<text:p text:style-name="P1">unchecked <text:span text:style-name="T1">checked</text:span></text:p>"#,
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"#
+    );
+    let d = import(&crate::text::tests::package(&content, None)).unwrap();
+    assert!(resolved(&d, 0).0);
+    assert_eq!(resolved(&d, 10), (false, Some("en-GB".into())));
+    assert_eq!(d.para(StoryRef::Body, &Path::top(0)).unwrap().props_of_char(10).no_proof, Some(false));
+}
+
+/// A named character style decides for its text, whatever the paragraph says directly.
+#[test]
+fn a_character_style_says_whether_its_text_is_checked() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Code" style:family="text"><style:text-properties fo:language="zxx" fo:country="none"/></style:style><style:style style:name="English" style:family="text"><style:text-properties fo:language="en" fo:country="GB"/></style:style><style:style style:name="Internet_20_link" style:family="text"><style:text-properties fo:language="zxx" fo:country="none"/></style:style><style:style style:name="Child" style:family="text" style:parent-style-name="Internet_20_link"/></office:styles></office:document-styles>"#
+    );
+    // Child is based on a style that isn't kept.
+    let cases = [("en", "Code", true), ("zxx", "English", false), ("en", "Child", true), ("zxx", "Child", true)];
+    for (paragraph, span, unchecked) in cases {
+        let content = format!(
+            r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph"><style:text-properties fo:language="{paragraph}"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">plain <text:span text:style-name="{span}">styled</text:span></text:p></office:text></office:body></office:document-content>"#
+        );
+        let d = import(&crate::text::tests::package(&content, Some(&styles))).unwrap();
+        let p = d.body[0].as_para().unwrap();
+        let no_proof = |off: usize| d.styles.resolve_char(p.props.style.as_deref(), p.props_of_char(off)).no_proof;
+        assert_eq!((no_proof(0), no_proof(8)), (paragraph == "zxx", unchecked), "{paragraph} {span}");
+    }
+}
+
+/// What Normal says counts, over the document's defaults and under them.
+#[test]
+fn the_default_style_is_unchecked_as_normal_is() {
+    for (defaults, normal, unchecked) in [(Some(true), Some(false), false), (None, Some(true), true), (Some(true), None, true)] {
+        let mut d = Document::from_text("text");
+        let styles = std::sync::Arc::make_mut(&mut d.styles);
+        styles.default_chr.no_proof = defaults;
+        styles.styles.iter_mut().find(|s| s.id == "Normal").unwrap().chr.no_proof = normal;
+        assert_eq!(d.styles.resolve_char(None, &Default::default()).no_proof, unchecked);
+        let back = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        assert_eq!(back.styles.resolve_char(None, &Default::default()).no_proof, unchecked, "{defaults:?} {normal:?}");
+    }
+}
+
+/// Standard without a language is unchecked text for the whole document, and an undetermined
+/// language with a script or a region is kept as it is.
+#[test]
+fn standard_says_whether_the_document_is_checked() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="paragraph"/><style:style style:name="Standard" style:family="paragraph"><style:text-properties fo:language="zxx" fo:country="none"/></style:style><style:style style:name="Own" style:family="paragraph"/></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="T1" style:family="text"><style:text-properties fo:language="und" fo:country="CH" style:language-asian="und"/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="Standard">plain <text:span text:style-name="T1">tagged</text:span></text:p><text:p text:style-name="Own">own</text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&crate::text::tests::package(&content, Some(&styles))).unwrap();
+    assert_eq!(d.styles.default_chr.no_proof, Some(true));
+    let p = d.body[0].as_para().unwrap();
+    assert!(d.styles.resolve_char(p.props.style.as_deref(), p.props_of_char(0)).no_proof);
+    let tagged = p.props_of_char(8);
+    assert_eq!((tagged.lang.as_deref(), tagged.lang_ea.as_deref()), (Some("und-CH"), Some("und")));
+    // A style without a parent follows the default style, not Standard.
+    let own = d.body[1].as_para().unwrap();
+    assert!(own.props.style.is_some() && !d.styles.resolve_char(own.props.style.as_deref(), own.props_of_char(0)).no_proof);
+}

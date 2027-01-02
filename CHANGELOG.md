@@ -3444,6 +3444,12 @@ Each is off, or as before, unless the app sets it.
 - The buttons of a dialog keep their size when a message appears in the footer. After a refused Apply in the
   preferences window, OK, Cancel and Apply were not painted and took no clicks.
 
+### craft-odf: text that is not checked stays that way in ODT
+
+- Text marked as not to be checked is written in no language (`fo:language="zxx"`), as other applications do, and text in
+  no language is read as not checked. Before, saving as ODT dropped the mark. Text marked as to be checked, among text
+  that is not, stays so too.
+
 ### craft-ui-contract: the window under a point after a user move that follows a raise or a sent size
 
 - A focused window shown inside a deferred window's pass is listed in front of a window raised over it as soon as the
