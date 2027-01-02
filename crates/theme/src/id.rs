@@ -156,7 +156,7 @@ impl AppId {
 
 /// The suite's apps: the public Craft apps that have or will have a framework UI, as `(id, display name)`. The one
 /// list every app picker, scope list and app-icon list reads.
-pub const SUITE_APPS: [(&str, &str); 16] = [
+pub const SUITE_APPS: [(&str, &str); 17] = [
     ("photocraft", "PhotoCraft"),
     ("filmcraft", "FilmCraft"),
     ("pdfcraft", "PDFCraft"),
@@ -173,6 +173,7 @@ pub const SUITE_APPS: [(&str, &str); 16] = [
     ("soundcraft", "SoundCraft"),
     ("texturecraft", "TextureCraft"),
     ("themecraft", "ThemeCraft"),
+    ("fontcraft", "FontCraft"),
 ];
 
 /// The suite's apps with their display names, in [`SUITE_APPS`] order.
