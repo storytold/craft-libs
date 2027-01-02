@@ -494,9 +494,26 @@ pub(crate) fn reordered_fonts() -> egui::FontDefinitions {
     definitions
 }
 
-/// Runs one frame like `run_frame` and returns the shapes it painted, nested shapes flattened.
+/// The `shapes` that a frame of `ctx` painted, flattened as [`flatten`] does, each with the clip rect it shows inside.
 /// Mirrored text returns its visible underlines as separate line segments immediately after the text, whose underline is `Stroke::NONE`.
-pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, native_pixels_per_point: Option<f32>, ui: impl FnMut(&mut Ui)) -> Vec<Shape> {
+pub(crate) fn flattened(ctx: &Context, shapes: impl IntoIterator<Item = ClippedShape>, pixels_per_point: f32) -> Vec<(Shape, Rect)> {
+    let mut flat = Vec::new();
+    let options = ctx.tessellation_options(|options| *options);
+    for clipped in shapes {
+        flatten(clipped, pixels_per_point, options, &mut flat);
+    }
+    flat
+}
+
+/// Runs one frame like `run_frame`, without events, and returns egui's output with the texture changes, which the caller
+/// takes or clears.
+pub(crate) fn run_frame_output(
+    ctx: &Context,
+    time: f64,
+    screen: Vec2,
+    native_pixels_per_point: Option<f32>,
+    ui: impl FnMut(&mut Ui),
+) -> egui::FullOutput {
     let screen = Rect::from_min_size(Pos2::ZERO, screen);
     let children = open_children(ctx, egui::ViewportId::ROOT);
     let mut viewports = egui::ViewportIdMap::default();
@@ -506,14 +523,7 @@ pub(crate) fn run_frame_shapes(ctx: &Context, time: f64, screen: Vec2, native_pi
         viewports.insert(*child, info);
     }
     let input = RawInput { screen_rect: Some(screen), time: Some(time), viewports, ..RawInput::default() };
-    let mut output = drive(|| run_ui(ctx, input, &children, ui));
-    output.textures_delta.clear();
-    let mut flat = Vec::new();
-    let options = ctx.tessellation_options(|options| *options);
-    for clipped in output.shapes {
-        flatten(clipped, output.pixels_per_point, options, &mut flat);
-    }
-    flat.into_iter().map(|(shape, _)| shape).collect()
+    drive(|| run_ui(ctx, input, &children, ui))
 }
 
 /// Whether egui's tessellator draws `shape` moved by `transform` inside `clip`. Under a negative scale, egui tessellates
