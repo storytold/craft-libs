@@ -98,7 +98,7 @@ fn a_table_keeps_its_preferred_width_indent_and_cell_widths() {
     assert_eq!(t.props.width_pct, None);
     assert_eq!(t.props.indent, Some(f32::from(indent) / 20.0));
     assert_eq!(widths(&t, 0), [t.props.width]);
-    assert!(widths(&t, 1)[0] < widths(&t, 0)[0], "each row's cells keep their own widths: {:?}", widths(&t, 1));
+    assert_eq!(widths(&t, 1), [Some(f32::from(width - 400) / 20.0)], "each row's cells keep their own widths");
 }
 
 #[test]
@@ -135,6 +135,31 @@ fn a_cell_width_sprm_overrides_the_tc80() {
     let cell_width = [&0xD635u16.to_le_bytes()[..], &[5, 1, 2, DXA], &3000u16.to_le_bytes()].concat();
     let t = table_of(2, &[[def_table(&[0, 1000, 3000], &[(DXA, 1000), (DXA, 2000)]), cell_width].concat()]);
     assert_eq!(widths(&t, 0), [Some(50.0), Some(150.0)]);
+}
+
+/// The preferred widths of the cells of row 0, each as (points, percentage).
+fn preferred(t: &Table) -> Vec<(Option<f32>, Option<f32>)> {
+    t.rows[0].cells.iter().map(|c| (c.props.width, c.props.width_pct)).collect()
+}
+
+#[test]
+fn a_cell_width_in_another_unit_replaces_the_earlier_one() {
+    // A cell has one preferred width: the later sprm's, whole. A width left over in the other
+    // unit would win in a writer that looks at that unit first.
+    let cell_width = |unit: u8, w: u16| [&0xD635u16.to_le_bytes()[..], &[5, 1, 2, unit], &w.to_le_bytes()].concat();
+    // Over a TC80 in twips, a percentage; over a TC80 with a percentage, twips.
+    let t = table_of(2, &[[def_table(&[0, 1000, 3000], &[(DXA, 1000), (DXA, 2000)]), cell_width(PERCENT, 2500)].concat()]);
+    assert_eq!(preferred(&t), [(Some(50.0), None), (None, Some(50.0))]);
+    let t = table_of(2, &[[def_table(&[0, 1000, 3000], &[(PERCENT, 1250), (PERCENT, 3750)]), cell_width(DXA, 3000)].concat()]);
+    assert_eq!(preferred(&t), [(None, Some(25.0)), (Some(150.0), None)]);
+    // The same between two sprmTCellWidths, and for a sprmTDefTable that comes last.
+    let edges = def_table(&[0, 1000, 3000], &[(0, 0), (0, 0)]);
+    let t = table_of(2, &[[edges.clone(), cell_width(DXA, 3000), cell_width(PERCENT, 2500)].concat()]);
+    assert_eq!(preferred(&t), [(None, None), (None, Some(50.0))]);
+    let t = table_of(2, &[[edges, cell_width(PERCENT, 2500), cell_width(DXA, 3000)].concat()]);
+    assert_eq!(preferred(&t), [(None, None), (Some(150.0), None)]);
+    let t = table_of(2, &[[cell_width(PERCENT, 2500), def_table(&[0, 1000, 3000], &[(DXA, 1000), (DXA, 2000)])].concat()]);
+    assert_eq!(preferred(&t), [(Some(50.0), None), (Some(100.0), None)]);
 }
 
 #[test]

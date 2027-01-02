@@ -170,6 +170,26 @@ fn cell(text: &str) -> Cell {
     Cell { props: CellProps { span: 1, ..Default::default() }, blocks: vec![para_block(para(text))], controls: Default::default() }
 }
 
+/// `write` states each cell's width twice, in twips in its TC80 and again in a `sprmTCellWidth`,
+/// which alone carries a percentage: the cell reads back with the percentage only.
+#[test]
+fn a_percentage_cell_width_round_trips_without_a_length() {
+    let mut share = cell("A1");
+    share.props.width_pct = Some(40.0);
+    let t = Table {
+        props: TableProps::default(),
+        grid: vec![100.0, 150.0],
+        rows: vec![Row { props: RowProps::default(), cells: vec![share, cell("B1")], controls: Default::default() }],
+        controls: Default::default(),
+    };
+    let mut d = Document::new();
+    d.body = vec![Arc::new(Block::Table(t)), para_block(para("After"))];
+    let r = round(&d);
+    let t = r.body.iter().find_map(|b| b.as_table()).expect("a table");
+    let share = &t.rows[0].cells[0].props;
+    assert_eq!((share.width, share.width_pct), (None, Some(40.0)));
+}
+
 #[test]
 fn tables_round_trip() {
     let mut a = cell("A1");

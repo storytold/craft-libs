@@ -148,9 +148,21 @@ impl RowInfo {
     fn define(&mut self, operand: &[u8]) {
         self.edges = def_table_edges(operand);
         for (c, w) in def_table_widths(operand) {
-            match w {
-                Preferred::Points(w) => set(&mut self.widths, c, w),
-                Preferred::Percent(pct) => set(&mut self.width_pcts, c, pct),
+            self.set_width(c, w);
+        }
+    }
+
+    /// Give cell `c` the preferred width `w`. A cell has one preferred width, so a width in the
+    /// other unit from an earlier sprm goes: the later sprm wins whole.
+    fn set_width(&mut self, c: u8, w: Preferred) {
+        match w {
+            Preferred::Points(w) => {
+                set(&mut self.widths, c, w);
+                self.width_pcts.retain(|(k, _)| *k != c);
+            }
+            Preferred::Percent(pct) => {
+                set(&mut self.width_pcts, c, pct);
+                self.widths.retain(|(k, _)| *k != c);
             }
         }
     }
@@ -316,12 +328,12 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
                     if *fts == 3 {
                         let w = (i16::from_le_bytes([*w0, *w1]) as f32 / 20.0).clamp(0.0, 1584.0);
                         for c in *a..(*b).min(MAX_COLS as u8) {
-                            set(&mut r.widths, c, w);
+                            r.set_width(c, Preferred::Points(w));
                         }
                     } else if *fts == 2 {
                         let pct = (u16::from_le_bytes([*w0, *w1]) as f32 / 50.0).clamp(0.0, 100.0);
                         for c in *a..(*b).min(MAX_COLS as u8) {
-                            set(&mut r.width_pcts, c, pct);
+                            r.set_width(c, Preferred::Percent(pct));
                         }
                     }
                 }
