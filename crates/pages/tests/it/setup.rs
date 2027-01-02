@@ -271,6 +271,33 @@ fn a_margin_or_a_turn_during_an_edit_stays_when_the_field_is_left_empty() {
     }
 }
 
+/// Assistive technology sets a field in the frame in which its typed number is deleted. The number is compared with the
+/// one from before the typing: a new page count applies, also when it is the one that was typed, and the width that the
+/// field showed before leaves the exact width.
+#[trial]
+fn a_number_set_in_the_frame_of_a_deletion_is_compared_with_the_number_from_before() {
+    let start = PageSetup { width: 600.123_456, height: 800.0, pages: Some(3), ..PageSetup::default() };
+    let five_pages = PageSetup { pages: Some(5), ..start.clone() };
+    // The Width field shows inches.
+    for (label, typed, set, want) in [("Number of Pages", "5", 5.0, five_pages), ("Width", "7", 600.123_456 / 72.0, start.clone())] {
+        let state = Rc::new(RefCell::new(start.clone()));
+        let seen = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut setup = seen.borrow_mut();
+            PageSetupDialog::new(Bind::bound(&mut *setup)).document_setup().opened(Bind::given(true)).show(ui);
+        });
+        fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+        let field = fixture.by_label(label).expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        assert_ne!(*state.borrow(), start, "{label}: the typed number applies");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        let set = access_request_on(AccessActionKind::SetValue(set), &field);
+        fixture.frame(vec![key_press(Key::Backspace, Modifiers::NONE), set]).settle();
+        assert_eq!(*state.borrow(), want, "{label}");
+    }
+}
+
 /// Page Setup lays its rows out two to a line, as WordCraft's dialog did: Top beside Bottom, Left beside Right, Width
 /// beside Height, Portrait beside Landscape, the grid kinds side by side (Text snaps to characters on a second line, at
 /// the dialog's wrap width) and the two grid counts on one line, and the section direction on the counts' section.

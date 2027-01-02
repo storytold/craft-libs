@@ -84,6 +84,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   for Enter, also where the number stays the same or the value was mixed. Where the text is deleted, the typing ends in
   the same pass as a cancel with `CancelReason::Unchanged`, before the new number. Before, the text stayed open, and
   Enter committed it over that edit.
+- `Cx::set_draft(None)` ends the typed text of a text part at once. Before, the text ended in the next pass, and a
+  character that the user typed in that pass was lost.
 - That text stays open when the field or its binding refuses the number, except that a refused preset ends the text of a
   field with `commit_typed`. Before, an Up or Down key with a refused number dropped the text of a field with
   `step_from_typed` and committed its edit.

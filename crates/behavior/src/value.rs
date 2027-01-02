@@ -549,6 +549,14 @@ impl<T> EditEvents<Option<T>> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditedPart<P>(Option<Running<P>>);
 
+/// What a cancel puts back after something else may have changed a value while an edit of it ran: `now`, the current
+/// value, when it differs from `left`, the value that the edit left, else `start`, the value from before the edit. For a
+/// state of several values, call it for each value that can change alone. It is the `merged` function of
+/// [`EditedPart::take_in`] for a part that only changes as a whole.
+pub fn newer_or_start<T: Clone + PartialEq>(start: &T, left: &T, now: &T) -> T {
+    if now == left { start.clone() } else { now.clone() }
+}
+
 /// The running gesture of an [`EditedPart`]: the part as it was at the start, and as the latest event left it.
 #[derive(Clone, Debug, PartialEq)]
 struct Running<P> {

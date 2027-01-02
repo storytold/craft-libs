@@ -2722,22 +2722,27 @@ impl<'p> Pass<'p> {
             beside(ui, |ui| {
                 let shown = [Mixed::Same(point[0]), Mixed::Same(point[1])];
                 let picker = PointPicker::new(Bind::given(shown), PERCENT, PERCENT).label(line.name.clone()).id_salt("point").show(ui);
-                let picked = self.note(&picker.events, |at| match at {
+                let edits = self.note(&picker.events, |at| match at {
                     [Mixed::Same(x), Mixed::Same(y)] => Some(FieldValue::Point([x, y])),
                     _ => None,
                 });
-                self.take(ui, line, picker.response.id, &picked);
+                self.take(ui, line, picker.response.id, &edits);
+                let picked = self.work.point(line.key).unwrap_or(point);
                 for (axis, name) in names.iter().enumerate() {
                     let field = number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent)).range(PERCENT).id_salt(axis);
                     let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
                     self.unparsed |= shown.edit.unparsed;
-                    // Each axis edits the point that the control before it leaves.
+                    // Each axis edits the point that the control before it leaves. An edit that ends in the pass of a pick
+                    // leaves the picked number.
                     let now = self.work.point(line.key).unwrap_or(point);
+                    let is_picked = picked[axis] != point[axis];
                     let edits = self.note(&shown.edit.events, |v| {
                         v.map(|v| {
                             let mut next = now;
-                            next[axis] = v;
+                            if !is_picked {
+                                next[axis] = v;
+                            }
                             FieldValue::Point(next)
                         })
                     });
@@ -2856,7 +2861,16 @@ impl<'p> Pass<'p> {
                 let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.write(ui, line, &shown.edit, |v| v.map(FieldValue::Number));
+                if self.work.number(line.key).is_some() {
+                    self.write(ui, line, &shown.edit, |v| v.map(FieldValue::Number));
+                } else {
+                    // The edit can end after the check box removed the key, or in the same pass. The key stays removed, and
+                    // the host gets the end of the edit as a cancel.
+                    if let Some(v) = shown.edit.events.landed_number() {
+                        self.memo.last.insert(line.key.to_owned(), *v);
+                    }
+                    self.note(&shown.edit.events, |_| None);
+                }
             });
         });
     }

@@ -407,6 +407,24 @@ fn a_set_number_ends_the_text_over_different_numbers() {
     }
 }
 
+/// A digit typed in the frame after an assistive tool sets a number over deleted text goes into the set number, as a digit
+/// typed later does, also where the field has that number already.
+#[trial]
+fn a_digit_typed_right_after_a_set_number_goes_into_it() {
+    let wide: ShowField = |ui, value| NumberField::new("Opacity", value).id_salt("opacity").range(0.0..=1000.0).show(ui);
+    for set in [START, 60.0] {
+        for idle in [0, 3] {
+            let (mut fixture, pair) = pair_of(NumberLook::default(), first, wide);
+            select_digits(&mut fixture, 2);
+            fixture.key(Key::Backspace, Modifiers::NONE).settle();
+            assert_eq!(pair.borrow().seen(), (PAIR, true), "{set} set, {idle} idle frames: the empty field");
+            act(&mut fixture, AccessActionKind::SetValue(set));
+            fixture.idle(idle).type_text("1").settle();
+            assert_eq!(pair.borrow().seen(), ([100.0 + set; 2], false), "{set} set, {idle} idle frames: the digit is in front");
+        }
+    }
+}
+
 /// In a field that applies typed text on Enter, a number that an assistive tool sets ends the text that waits, also
 /// where it is the number that the field has. A number that the binding refuses leaves the text open.
 #[trial]

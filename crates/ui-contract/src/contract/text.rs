@@ -244,11 +244,8 @@ impl ValueOps {
                 }
                 let changed = matches!((seen.downcast_ref::<V>(), shown.downcast_ref::<V>()), (Some(seen), Some(shown)) if seen != shown);
                 if changed {
-                    state.draft = None;
-                    state.start = None;
+                    state.end_run();
                     state.normalised = None;
-                    state.dirty = false;
-                    state.invalid = false;
                 }
                 changed
             },
@@ -346,12 +343,6 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
             end => end,
         };
         match end {
-            Some(End::Revert) => {
-                if let Escaped::Restore(_) = typing.escape(&mut run) {
-                    state.access_edits = None;
-                    events.push(TextEvent::Cancel(CancelReason::Escape));
-                }
-            }
             Some(End::Escape) if keep_on_escape => {
                 // The text stays: an open run commits once, neither submitted nor cancelled.
                 escaped = true;
@@ -1639,13 +1630,21 @@ impl<C: Component> Cx<'_, C> {
         self.core.paint.borrow().selection_clicks.iter().find(|(clicked, _)| *clicked == part).map(|&(_, click)| click)
     }
 
-    /// Changes the text part's draft in the next pass: `Some(text)` puts `text` in as a change of the typing run (one
-    /// that begins the run when none is under way), the caret at its end; `None` ends the run with the text from
-    /// before it, without the run's Escape reaching the host. A combo box's keys in its open list put the active
-    /// option's text in, and its list's Escape puts the typed text back.
+    /// Changes the text part's draft. `Some(text)` puts `text` in at the start of the next pass, as a change of the typing
+    /// run (one that begins the run when none is under way), the caret at its end. `None` ends the run at once with the
+    /// text from before it, without the run's Escape reaching the host, so text typed in the next pass edits the value's
+    /// own text. A combo box's keys in its open list put the active option's text in, and its list's Escape puts the typed
+    /// text back.
     pub fn set_draft(&mut self, text: Option<String>) {
-        self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text.change =
-            Some(text.map_or(adapter::DraftChange::Revert, adapter::DraftChange::Text));
+        let state_id = state_id(self.core.id);
+        let state = &mut self.core.memory.shown::<TextMemory>(state_id).text;
+        let ended = text.is_none() && state.end_run();
+        state.change = text;
+        if ended {
+            state.access_edits = None;
+            apply_events(self, vec![TextEvent::Cancel(CancelReason::Escape)]);
+            self.core.memory.shown::<TextMemory>(state_id).text.seen = shown_copy(self);
+        }
         crate::runtime::egui::repaint::request(&self.core.ctx);
     }
 

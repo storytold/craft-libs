@@ -2074,7 +2074,8 @@ fn a_range_row_keeps_every_digit_of_its_number_without_a_typed_one() {
                 let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
                 fixture.click(&field).settle();
                 fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
-                assert!(fixture.texts().iter().any(|text| text.text == "7"), "{case}: the field shows the typed text");
+                let texts: Vec<_> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+                assert!(texts.iter().any(|text| text == "7"), "{case}: the field shows the typed text, not {texts:?}");
                 assert_eq!(held(), Some(start.clone()), "{case}: the typed number does not apply yet");
 
                 for events in frames {
@@ -2168,6 +2169,57 @@ fn a_field_of_a_row_left_empty_keeps_its_number() {
             assert_eq!(values.borrow().get("row"), Some(&start), "{case}: the row has its number again");
         }
     }
+}
+
+/// The check box of an optional number row removes the number also while the field is typed in, and the end of the typing
+/// does not write it back. After a deletion, checking the box again gives the number from before the typing.
+#[trial]
+fn an_optional_number_switched_off_during_an_edit_stays_off() {
+    for is_deleted in [false, true] {
+        let case = format!("text deleted: {is_deleted}");
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("row", FieldValue::Number(72.0));
+        let control = ParamKind::optional_number(0.0, 100.0, None, 50.0, 0);
+        let mut fixture = rows(vec![Param::new("row", "Row", control)], &values);
+        let held = || values.borrow().get("row").cloned();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
+        let check = fixture.by_role(Role::CHECK_BOX).into_iter().next().expect("the row's check box");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+        assert_eq!(held(), Some(FieldValue::Number(7.0)), "{case}: the typed number applies");
+        if is_deleted {
+            fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).idle(2);
+            assert_eq!(held(), Some(FieldValue::Number(72.0)), "{case}: the deletion gives the number back");
+        }
+
+        fixture.access(AccessActionKind::Click, &check).settle();
+        assert_eq!(held(), None, "{case}: the row has no number");
+        if is_deleted {
+            fixture.access(AccessActionKind::Click, &check).settle();
+            assert_eq!(held(), Some(FieldValue::Number(72.0)), "{case}: the number from before the typing is back");
+        }
+    }
+}
+
+/// A number that assistive technology sets in the picker of a point row stays when Escape ends the typing in the field of
+/// the same coordinate in the same frame.
+#[trial]
+fn a_picked_coordinate_stays_when_the_typing_in_its_field_is_canceled() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("row", FieldValue::Point([72.0, 72.0]));
+    let mut fixture = rows(vec![Param::new("row", "Row", ParamKind::point([50.0, 50.0]))], &values);
+    let held = || values.borrow().get("row").cloned();
+    let named = |role| fixture.by_role(role).into_iter().find(|part| fixture.tree().name_of(part.node) == Some("Row X"));
+    let (field, axis) = (named(Role::SPIN_BUTTON).expect("the field of X"), named(Role::SLIDER).expect("the picker's X"));
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
+    assert_eq!(held(), Some(FieldValue::Point([7.0, 72.0])), "the typed coordinate applies");
+
+    let set = access_request_on(AccessActionKind::SetValue(30.0), &axis);
+    // Setting the picker moves the focus to it. The focus returns in the same frame, so Escape ends the typing.
+    let focus = access_request_on(AccessActionKind::Focus, &field);
+    fixture.frame(vec![set, focus, key_press(Key::Escape, Modifiers::NONE)]).settle();
+    assert_eq!(held(), Some(FieldValue::Point([30.0, 72.0])), "the picked coordinate stays");
 }
 
 /// The rects of two rows' fields in a form of `params` shown in a room of `room`.

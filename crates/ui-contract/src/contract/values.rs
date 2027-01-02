@@ -6,7 +6,7 @@ use crate::primitives::LineBreak;
 use crate::runtime::env::Message;
 use crate::runtime::memory::{MemoryStage, Savable, SaveKey, StageAccess};
 use crate::runtime::reads::{self, BindKey};
-use craft_behavior::{Applied, CanvasView, EditEvent, EditEvents, EditPolicy, GestureId, Mixed, Value};
+use craft_behavior::{Applied, CanvasView, EditEvent, EditEvents, EditPolicy, GestureId, Mixed, Value, newer_or_start};
 use egui::Id;
 use egui::{Response, Ui};
 use std::any::TypeId;
@@ -787,10 +787,22 @@ impl<T> EditResponse<T> {
     }
 
     /// Writes the pass's edit to `state`, which the component shows in another form (a preset that sets several fields, a
-    /// rounded number): `apply` writes each value. A cancel puts `state` back as it was when the edit began. See
-    /// [`apply_edit`].
+    /// rounded number): `apply` writes each value. A cancel puts `state` back as it was when the edit began, or leaves it as
+    /// the app set it during the edit. A state of several values that the app can change one by one goes through
+    /// [`apply_to_merged`](Self::apply_to_merged). See [`apply_edit`].
     pub fn apply_to<S: Clone + PartialEq + Send + Sync + 'static>(&self, state: &mut S, apply: impl FnMut(&mut S, &T)) -> Applied {
-        apply_edit(&self.response.ctx, self.response.id, &self.events, state, apply)
+        self.apply_to_merged(state, newer_or_start, apply)
+    }
+
+    /// Writes the pass's edit to `state` as [`apply_to`](Self::apply_to) does. After the app changed some of the state
+    /// during the edit, a cancel puts back what `merged(start, left, now)` gives. See [`apply_edit`].
+    pub fn apply_to_merged<S: Clone + PartialEq + Send + Sync + 'static>(
+        &self,
+        state: &mut S,
+        merged: impl Fn(&S, &S, &S) -> S,
+        apply: impl FnMut(&mut S, &T),
+    ) -> Applied {
+        apply_edit(&self.response.ctx, self.response.id, &self.events, state, merged, apply)
     }
 }
 
@@ -799,8 +811,7 @@ impl<T> EditResponse<T> {
 struct EditStart<S> {
     /// The running gesture.
     gesture: Option<GestureId>,
-    /// The state that the gesture began from and the state that its last event left; `None` after the app changed the
-    /// state.
+    /// The state that a cancel puts back and the state that the gesture's last event left.
     kept: Option<(S, S)>,
 }
 
@@ -812,10 +823,12 @@ impl<S> Default for EditStart<S> {
 
 /// Writes `events`, the pass's edit by the component `id`, to `state`: `apply` writes each value they carry, in order. The
 /// state from before a gesture is kept until the gesture ends, also past a value set in one step, and a cancel that has a
-/// value from before the edit puts it back. When the app changed the state since the gesture's last event, a cancel
-/// applies its value from before the edit instead. A cancel with no value from before leaves the state as it is, and so
-/// does the commit or the cancel of an earlier gesture while a later one runs. The kept state belongs to the `id` and
-/// the type of the state.
+/// value from before the edit puts it back. When something else changed the state since the gesture's last event,
+/// `merged(start, left, now)` gives the state that a cancel puts back from then on: `start` is the one kept so far, `left`
+/// the one that the last event left and `now` the current one. [`newer_or_start`] keeps a changed state as a whole.
+/// A cancel whose gesture's beginning was not seen applies its value from before the edit. A cancel with no value from
+/// before leaves the state as it is, and so does the commit or the cancel of an earlier gesture while a later one runs.
+/// The kept state belongs to the `id` and the type of the state.
 ///
 /// It returns `Restored` when a cancel changed `state` back, `Changed` when a value changed it, else `Unchanged`.
 pub fn apply_edit<S: Clone + PartialEq + Send + Sync + 'static, T>(
@@ -823,6 +836,7 @@ pub fn apply_edit<S: Clone + PartialEq + Send + Sync + 'static, T>(
     id: Id,
     events: &EditEvents<T>,
     state: &mut S,
+    merged: impl Fn(&S, &S, &S) -> S,
     mut apply: impl FnMut(&mut S, &T),
 ) -> Applied {
     if events.is_empty() {
@@ -831,9 +845,11 @@ pub fn apply_edit<S: Clone + PartialEq + Send + Sync + 'static, T>(
     let held = state.clone();
     let slot = crate::runtime::memory::sub(id, "edit-start");
     let EditStart { mut gesture, mut kept } = crate::runtime::memory::with_session(ctx, slot, |edit: &mut EditStart<S>| std::mem::take(edit));
-    // An app that applies only commits still shows the state the gesture began from.
-    if kept.as_ref().is_some_and(|(start, left)| *state != *left && *state != *start) {
-        kept = None;
+    if let Some((start, left)) = &mut kept
+        && *state != *left
+    {
+        *start = merged(start, left, state);
+        *left = state.clone();
     }
     let mut restored = false;
     for event in events {

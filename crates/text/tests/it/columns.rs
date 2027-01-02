@@ -89,6 +89,33 @@ fn a_canceled_spacing_keeps_a_width_set_in_the_meantime() {
     }
 }
 
+/// Escape in Width leaves the spacing that assistive technology set during the typing. The typed width limited that
+/// spacing, and the spacing does not grow when the next column gets its room back.
+#[trial]
+fn a_canceled_width_keeps_the_limited_spacing_set_in_the_meantime() {
+    let widths = vec![(100.0, 36.0), (100.0, 36.0), (196.0, 0.0)];
+    let columns = TextColumns { count: Some(3), spacing: Some(36.0), widths, equal_width: Some(false), ..TextColumns::default() };
+    let dialog = Rc::new(RefCell::new(TextColumnsDialog::new(columns).word(468.0)));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(2);
+    // Number, then the width and the spacing of each column.
+    let fields = fixture.by_role(Role::SPIN_BUTTON);
+    let (width, spacing) = (fields[1], fields[2]);
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("120pt").settle();
+    assert_eq!(dialog.borrow().edited().widths, [(120.0, 36.0), (80.0, 36.0), (196.0, 0.0)], "the typed width applies");
+    // Setting the spacing moves the focus to it. The focus returns in the same frame, so the typing stays open.
+    let set = access_request_on(AccessActionKind::SetValue(200.0), &spacing);
+    fixture.frame(vec![set, access_request_on(AccessActionKind::Focus, &width)]).settle();
+    let limited = [(120.0, 98.0), (18.0, 36.0), (196.0, 0.0)];
+    assert_eq!(dialog.borrow().edited().widths, limited, "the next column keeps its least width");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(dialog.borrow().edited().widths, [(100.0, 98.0), (38.0, 36.0), (196.0, 0.0)], "only the width is taken back");
+}
+
 /// Escape in the Spacing of text boxes with different spacings leaves the spacings different, also when assistive
 /// technology sets the number of columns in the same frame.
 #[trial]

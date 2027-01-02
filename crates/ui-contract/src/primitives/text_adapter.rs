@@ -28,24 +28,12 @@ pub(crate) enum End {
     Blur,
     /// Escape.
     Escape,
-    /// The component put the text back as it was before the run (`Cx::set_draft` with `None`): the run ends as
-    /// Escape ends it, but the Escape is not the field's.
-    Revert,
     /// The draft becomes the codec's normal form of its value and is selected; nothing applies and the run stays
     /// open. `refuses` for a Tab on a `TabKey::Rewrites` part, which alerts; a press that holds the draft does not.
     Rewrite {
         /// The rewrite alerts through `frame::refuse`.
         refuses: bool,
     },
-}
-
-/// A change of the draft the component asked for, applied in the next pass (`Cx::set_draft`).
-#[derive(Clone, Debug)]
-pub(crate) enum DraftChange {
-    /// The draft becomes this text, as a change of the typing run.
-    Text(String),
-    /// The run ends with the text from before it.
-    Revert,
 }
 
 /// The composing text and where it sits in the draft, in characters.
@@ -186,8 +174,8 @@ pub(crate) struct TextState {
     /// closes, on a disabled or read-only part, with `EscapeRule::Clear` or `EscapeRule::Keep`, and with `keep_on_escape`.
     pub escape_restores: bool,
     pub completions: completion::Completions,
-    /// The draft change `Cx::set_draft` asked for, applied at the start of the next pass.
-    pub change: Option<DraftChange>,
+    /// The text that `Cx::set_draft` asked for. The next pass makes it the draft, as a change of the typing run.
+    pub change: Option<String>,
     /// `Cx::select_all_text` asked for the whole text to be selected at the start of the next pass.
     pub select_all: bool,
     /// `contract::text::arrive_again` asked for the caret or selection of an arriving focus at the start of the next
@@ -209,6 +197,17 @@ pub(crate) struct TextState {
     /// The widget's undo history was cleared: the next pass starts it with the text and caret the pass begins with,
     /// before it applies any edit, so an edit in that pass is a step Undo takes back.
     pub seed_history: bool,
+}
+
+impl TextState {
+    /// Ends the typing run without a commit and drops its draft; whether there was a draft. The next pass begins with the
+    /// value's own text.
+    pub(crate) fn end_run(&mut self) -> bool {
+        self.start = None;
+        self.dirty = false;
+        self.invalid = false;
+        self.draft.take().is_some()
+    }
 }
 
 /// The id of a text part's egui widget, which holds key focus.
@@ -1270,14 +1269,10 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         replace_selection(ctx, widget, &mut base, selection, &insert, input.options.max_utf16_units);
         edited = true;
     }
-    match state.change.take() {
-        Some(DraftChange::Text(text)) => {
-            let all = (0, base.chars().count());
-            replace_selection(ctx, widget, &mut base, all, &text, input.options.max_utf16_units);
-            edited = true;
-        }
-        Some(DraftChange::Revert) => state.end = Some(End::Revert),
-        None => {}
+    if let Some(text) = state.change.take() {
+        let all = (0, base.chars().count());
+        replace_selection(ctx, widget, &mut base, all, &text, input.options.max_utf16_units);
+        edited = true;
     }
     handle_escape(state, &mut input, &base, widget, focused_before);
     let mut display = base.clone();
