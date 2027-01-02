@@ -32,6 +32,10 @@ for node in message.get("nodeChanges").map(craft_kiwi::Kv::list).unwrap_or_defau
 name; an unknown value stays a `Uint`), `Array` and `Object` (a struct or message: its fields in
 the order read). Field and enum names borrow from the schema.
 
+A caller that never reads some fields leaves them out with `decode_message_without_fields`, given
+a check per field of the schema: they are read past, with the same bounds and errors, and neither
+kept nor counted against the budget of values.
+
 ## Writing
 
 ```rust
@@ -57,7 +61,8 @@ Input is hostile. Every read is bounds-checked and nothing panics.
 | Definitions in a schema (`MAX_DEFS`) | 10 000 |
 | Fields in one definition (`MAX_FIELDS`) | 10 000 |
 | Fields in a schema (`MAX_SCHEMA_FIELDS`) | 200 000 |
-| Values in one message (`DEFAULT_MAX_VALUES`; `decode_message_within` takes another budget) | 20 000 000 |
+| Values kept of one message (`DEFAULT_MAX_VALUES`; `decode_message_within` takes another budget) | 20 000 000 |
+| Values read past in skipped fields (`decode_message_without_fields`) | 4 per message byte |
 
 A value is every scalar, array element, array field and nested definition. An array count larger
 than the bytes left is refused before anything is allocated, a `u32` varint that overflows is

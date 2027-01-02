@@ -182,7 +182,9 @@ fn mangled_input_never_panics() {
             let i = (r.next() as usize) % m.len();
             m[i] = r.next() as u8;
         }
-        let _ = sc.decode_message(root, &m);
+        let whole = sc.decode_message(root, &m);
+        let part = sc.decode_message_without_fields(root, &m, DEFAULT_MAX_VALUES, |_, f| matches!(f.name.as_str(), "children" | "name" | "size"));
+        assert_eq!(part.is_ok(), whole.is_ok(), "damage in a skipped field is refused as anywhere else");
         let mut sbytes = schema_bytes.clone();
         let i = (r.next() as usize) % sbytes.len();
         sbytes[i] = r.next() as u8;
@@ -225,6 +227,83 @@ fn empty_arrays_count_against_the_value_budget() {
     let e = sc.decode_message_within(0, &data, 10).unwrap_err();
     assert_eq!(e.0, "message: too many values");
     assert!(sc.decode_message_within(0, &data, 1001).is_ok());
+}
+
+/// `v` without its fields called `name`, wherever they are.
+fn without(v: &Kv<'static>, name: &str) -> Kv<'static> {
+    match v {
+        Kv::Object(fields) => Kv::Object(fields.iter().filter(|(k, _)| *k != name).map(|(k, v)| (*k, without(v, name))).collect()),
+        Kv::Array(items) => Kv::Array(items.iter().map(|v| without(v, name)).collect()),
+        v => v.clone(),
+    }
+}
+
+#[test]
+fn skipped_fields_are_left_out_and_the_rest_is_unchanged() {
+    let sc = schema();
+    let root = sc.find("Message").unwrap();
+    let bytes = encode::message(&sc, root, &message()).unwrap();
+    // Every type is read past: structs, enums, strings, lists, nested messages, byte lists.
+    for name in ["id", "local", "kind", "name", "visible", "size", "children", "dashes", "stamp", "nodes", "blobs", "bytes"] {
+        let got = sc.decode_message_without_fields(root, &bytes, DEFAULT_MAX_VALUES, |_, f| f.name == name).unwrap();
+        assert_eq!(got, without(&message(), name), "{name}");
+    }
+    let of_blob = sc.decode_message_without_fields(root, &bytes, DEFAULT_MAX_VALUES, |d, f| d.name == "Node" && f.name == "bytes").unwrap();
+    assert_eq!(of_blob, message(), "the definition is told apart too");
+}
+
+#[test]
+fn only_kept_values_count_against_the_budget() {
+    let sc = Schema::parse("message M uint[] kept, uint[] skipped").unwrap();
+    let list = |n: usize| Kv::Array(vec![Kv::Uint(0); n]);
+    let decode = |kept: usize, skipped: usize| {
+        let bytes = encode::message(&sc, 0, &o(vec![("kept", list(kept)), ("skipped", list(skipped))])).unwrap();
+        sc.decode_message_without_fields(0, &bytes, 100, |_, f| f.name == "skipped")
+    };
+    assert_eq!(decode(50, 10_000).unwrap(), o(vec![("kept", list(50))]));
+    assert_eq!(decode(200, 0).unwrap_err().0, "message: too many values");
+}
+
+#[test]
+fn a_struct_reserves_no_room_for_its_skipped_fields() {
+    // Skipped fields don't count against the budget, so their room would be reserved past it.
+    let skipped = (0..1_000).map(|i| format!("bool skipped{i}")).collect::<Vec<_>>().join(", ");
+    let sc = Schema::parse(&format!("struct Wide bool kept, {skipped}\nmessage M Wide[] wides")).unwrap();
+    let mut w = encode::Writer::default();
+    w.var_uint(1);
+    w.var_uint(10);
+    w.0.resize(w.0.len() + 10 * 1_001, 1);
+    w.var_uint(0);
+    let budget = 100;
+    let got = sc.decode_message_without_fields(sc.find("M").unwrap(), &w.0, budget, |_, f| f.name != "kept" && f.name != "wides").unwrap();
+    let wides = got.get("wides").unwrap().list();
+    assert!(wides.iter().all(|wide| *wide == o(vec![("kept", Kv::Bool(true))])));
+    let reserved: usize = wides.iter().map(|wide| if let Kv::Object(fields) = wide { fields.capacity() } else { 0 }).sum();
+    assert!(reserved <= budget, "room for {reserved} fields within a budget of {budget} values");
+}
+
+#[test]
+fn a_skipped_field_is_still_checked() {
+    let sc = Schema::parse("struct Empty\nmessage M Empty[] empties, M[] nested, string s").unwrap();
+    let m = sc.find("M").unwrap();
+    let skip = |bytes: &[u8]| sc.decode_message_without_fields(m, bytes, DEFAULT_MAX_VALUES, |_, _| true);
+    // Structs without fields take no bytes: a list of them inside each list would cost far more
+    // to walk than the message is long.
+    let mut w = encode::Writer::default();
+    w.var_uint(2);
+    w.var_uint(1_000);
+    for _ in 0..1_000 {
+        w.var_uint(1);
+        w.var_uint(1_000);
+        w.var_uint(0);
+    }
+    w.0.resize(w.0.len() + 1_000, 0);
+    assert!(skip(&w.0).unwrap_err().0.contains("skipped fields"));
+    // Nested too deeply, an unknown field, a list longer than the data, an unterminated string.
+    assert!(skip(&[2, 1].repeat(super::MAX_DEPTH + 2)).is_err());
+    assert!(skip(&[2, 1, 9, 0]).is_err());
+    assert!(skip(&[2, 200, 1, 0]).is_err());
+    assert!(skip(&[3, b'a']).is_err());
 }
 
 #[test]

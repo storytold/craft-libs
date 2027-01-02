@@ -13,7 +13,10 @@ const SCHEMA: &str = "
 struct GUID uint sessionID, uint localID
 message Image byte[] hash, string name, uint dataBlob
 message Paint Image image
-message NodeChange GUID guid, string name, Paint[] fillPaints
+message Glyph float advance
+message Baseline float width
+message DerivedTextData Baseline[] baselines, Glyph[] glyphs
+message NodeChange GUID guid, string name, Paint[] fillPaints, DerivedTextData derivedTextData
 message Blob byte[] bytes
 message Message NodeChange[] nodeChanges, Blob[] blobs
 ";
@@ -243,7 +246,111 @@ fn the_canvas_limits_hold() {
         bomb.extend_from_slice(&(ch.len() as u32).to_le_bytes());
         bomb.extend_from_slice(ch);
     }
-    assert_eq!(decode_canvas(&bomb).unwrap_err(), Error::Corrupt("damaged or oversized deflate chunk".into()));
+    assert_eq!(decode_canvas(&bomb).unwrap_err(), Error::Corrupt("the schema chunk is too large".into()));
+}
+
+#[test]
+fn a_file_larger_than_the_limits_is_not_called_damaged() {
+    let zeros = vec![0u8; 100_000];
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(&zeros).unwrap();
+    let zlib = z.finish().unwrap();
+    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(&zeros).unwrap();
+    let raw = z.finish().unwrap();
+    let zstd = ruzstd::encoding::compress_to_vec(&zeros[..], ruzstd::encoding::CompressionLevel::Fastest);
+    for packed in [&raw, &zlib, &zstd] {
+        assert!(matches!(inflate(packed, 99_999), Err(Error::Oversized(_))));
+        assert!(matches!(inflate(&packed[..packed.len() / 2], 100_000), Err(Error::Corrupt(_))));
+    }
+    let (sc, msg) = decode_canvas(&canvas(&schema(), &message())).unwrap();
+    assert!(matches!(decode_without_unread_fields(&sc, &msg, 3), Err(Error::Oversized(_))));
+    assert!(matches!(decode_without_unread_fields(&sc, &msg[..msg.len() / 2], 1_000), Err(Error::Corrupt(_))));
+}
+
+#[test]
+fn a_sound_message_past_the_limit_of_skipped_values_is_not_called_damaged() {
+    // Structs of one field nested in an unread one: many values in a single byte.
+    let depth = 16;
+    let nested = (1..depth).map(|i| format!("struct S{i} S{} inner\n", i - 1)).collect::<String>();
+    let sc = Schema::parse(&format!("struct S0 bool leaf\n{nested}message Message S{} editInfo", depth - 1)).unwrap();
+    let msg = [1, 1, 0];
+    assert!(sc.decode_message(sc.find("Message").unwrap(), &msg).is_ok());
+    let e = decode_without_unread_fields(&sc, &msg, 1_000).unwrap_err();
+    assert!(matches!(e, Error::Oversized(_)), "{e}");
+}
+
+#[test]
+fn a_zlib_chunk_that_also_reads_as_a_longer_raw_one_opens() {
+    // One stored block of 0x06FE zeros, with its padding bits set. Read as raw deflate, the zlib
+    // header starts a stored block too, of 0xF901 bytes: it takes the rest of the chunk, which is
+    // longer than the zeros.
+    let len = 0x06FE;
+    let mut zlib = vec![0x78, 0x01, 0xF9, 0xFE, 0x06, 0x01, 0xF9];
+    zlib.resize(zlib.len() + len, 0);
+    // The Adler-32 of that many zeros.
+    zlib.extend_from_slice(&[0x06, 0xFE, 0, 1]);
+    assert_eq!(inflate(&zlib, len as u64).unwrap(), vec![0u8; len]);
+    assert!(matches!(inflate(&zlib, len as u64 - 1), Err(Error::Oversized(_))));
+}
+
+#[test]
+fn a_message_is_read_up_to_the_limit_given() {
+    let c = canvas(&schema(), &message());
+    let (_, msg) = decode_canvas(&c).unwrap();
+    let len = msg.len() as u64;
+    assert_eq!(decode_canvas_within(&c, len).unwrap().1, msg);
+    assert!(matches!(decode_canvas_within(&c, len - 1), Err(Error::Oversized(_))));
+}
+
+#[test]
+fn a_large_file_may_unpack_past_the_chunk_limit_and_a_small_one_may_not() {
+    // A 50 MB file whose message is 562 MB.
+    #[cfg(not(target_pointer_width = "32"))]
+    assert!(message_limit(50 << 20) > 562 << 20);
+    assert_eq!(message_limit(1 << 20), MAX_CHUNK);
+    assert_eq!(message_limit(usize::MAX), MAX_MESSAGE);
+}
+
+#[test]
+fn fields_nothing_reads_are_left_out_of_the_message() {
+    let text = o(vec![(
+        "derivedTextData",
+        o(vec![
+            ("baselines", Kv::Array(vec![o(vec![("width", Kv::Float(2.0))])])),
+            ("glyphs", Kv::Array(vec![o(vec![("advance", Kv::Float(1.0))]); 1_000])),
+        ]),
+    )]);
+    let c = canvas(&schema(), &o(vec![("nodeChanges", Kv::Array(vec![text]))]));
+    let (sc, msg) = decode_canvas(&c).unwrap();
+    // They don't count against the budget either.
+    let read = decode_without_unread_fields(&sc, &msg, 100).unwrap();
+    let derived = read.get("nodeChanges").unwrap().list()[0].get("derivedTextData").unwrap();
+    assert!(derived.get("glyphs").is_none() && derived.get("baselines").is_some());
+}
+
+/// The mapper gets no value for a field left out of the message, and says nothing: a change that
+/// starts reading one must take it off the list.
+#[test]
+fn no_reader_names_a_field_left_out_of_the_message() {
+    let sources = [
+        include_str!("images.rs"),
+        include_str!("rest.rs"),
+        include_str!("rest/component.rs"),
+        include_str!("rest/connector.rs"),
+        include_str!("rest/document.rs"),
+        include_str!("rest/layer.rs"),
+        include_str!("rest/layout.rs"),
+        include_str!("rest/paint.rs"),
+        include_str!("rest/proto.rs"),
+        include_str!("rest/swap.rs"),
+        include_str!("rest/text.rs"),
+        include_str!("rest/text_path.rs"),
+        include_str!("rest/variables.rs"),
+    ];
+    for (_, field) in UNREAD_FIELDS {
+        assert!(sources.iter().all(|s| !s.contains(&format!("\"{field}\""))), "{field} is read: take it off UNREAD_FIELDS");
+    }
 }
 
 #[test]

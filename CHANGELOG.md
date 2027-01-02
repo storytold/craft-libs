@@ -123,6 +123,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   baseline. The names count as they are stored, so a `source.json` is not the record on any system. A record that cannot be
   looked up is now an error of the run.
 
+### craft-kiwi, craft-fig: large `.fig` files in far less memory
+
+- `craft_kiwi::Schema::decode_message_without_fields` leaves out the fields its caller never reads. They are read past
+  with the same bounds and errors, and don't count against the budget of values.
+- `craft_fig::decode_without_unread_fields` decodes a file's message that way (`UNREAD_FIELDS`: a text's laid-out glyphs
+  and other fields nothing here reads), which halves the values of a large design file.
+- `craft_fig::rest::to_rest_in_parts` hands finished layers to a `LayerSink` as they are mapped, and `rest::pack` keeps
+  JSON values as bytes, so an importer never holds all of a file's layers as JSON.
+- The message of a large canvas may decompress to 2 GiB on 64-bit targets (`message_limit`; it was 512 MiB for every
+  file). A small canvas and 32-bit targets keep 512 MiB.
+- A file past the message or value limit is refused as the new `craft_fig::Error::Oversized`, not as a damaged file. A
+  caller that matches `Error` handles the new case.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

@@ -33,7 +33,8 @@ pub use craft_kiwi as kiwi;
 
 pub use archive::{Archive, Limits, MAX_ENTRIES, Package, is_fig, write_archive};
 pub use canvas::{
-    DESIGN_HEADER, JAM_HEADER, MAX_CANVAS, MAX_CHUNK, MAX_CHUNKS, MAX_SCHEMA, VERSION, chunks, decode_canvas, encode_canvas, inflate, value_budget,
+    DESIGN_HEADER, JAM_HEADER, MAX_CANVAS, MAX_CHUNK, MAX_CHUNKS, MAX_MESSAGE, MAX_SCHEMA, UNREAD_FIELDS, VERSION, chunks, decode_canvas,
+    decode_canvas_within, decode_without_unread_fields, encode_canvas, inflate, message_limit, value_budget,
 };
 pub use images::{MAX_IMAGE_HASH, embedded_aliases, embedded_copies, embedded_images};
 
@@ -46,6 +47,9 @@ pub enum Error {
     /// What was handed to a writer does not fit the format's limits.
     #[error("the document is too large for a .fig file")]
     TooLarge,
+    /// The file may be sound, but it holds more than the reader's limits allow.
+    #[error(".fig file: too large to read: {0}")]
+    Oversized(String),
     /// Writing failed.
     #[error("{0}")]
     Io(String),

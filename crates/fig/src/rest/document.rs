@@ -1,5 +1,6 @@
 use super::component::{assigned, prop_guid};
 use super::paint::color;
+use super::parts::Siblings;
 use super::variables::variable_value;
 use super::{Affine, BTreeMap, BTreeSet, Kv, MAX_ACTION_DEPTH, MAX_DEPTH, Mapper, Obj, Value, View, copy_str, guid, json, rows, swap_guid};
 
@@ -187,10 +188,15 @@ impl<'a> Mapper<'a> {
         context.insert("relativeTransform".into(), rows(Affine::IDENTITY));
         context.insert(super::FIG_SOURCE_FIELD.into(), json!({"origin": id, "expanded": false, "wireFrame": true, "wireInstance": false}));
         self.variable_bindings(&mut context, &View::of(canvas));
-        let mut children = Vec::new();
+        let mut children = Siblings::after(Vec::new(), false);
+        self.in_library = true;
         for child in self.children(id) {
-            children.extend(self.layer_filtered(&child, None, Affine::IDENTITY, None, None, 0, Some(&included)));
+            let before = self.mark();
+            let layer = self.layer_filtered(&child, None, Affine::IDENTITY, None, None, 0, Some(&included));
+            children.push(self, layer, before);
         }
+        let children = children.end_page(self);
+        self.in_library = false;
         if !children.is_empty() {
             context.insert("children".into(), Value::Array(children));
         }
@@ -211,19 +217,21 @@ impl<'a> Mapper<'a> {
         }
         self.variable_bindings(&mut o, &v);
         let mut flows: Vec<(&str, Value)> = Vec::new();
-        let mut kids = Vec::new();
+        let mut kids = Siblings::after(Vec::new(), false);
         for c in self.children(id) {
             if let Some(sp) = self.nodes.get(&c).and_then(|k| k.get("prototypeStartingPoint")) {
                 let name = sp.get("name").and_then(Kv::str).filter(|s| !s.is_empty()).unwrap_or("Flow");
                 flows.push((sp.get("position").and_then(Kv::str).unwrap_or(""), json!({"nodeId": c, "name": name})));
             }
-            kids.extend(self.layer(&c, None, Affine::IDENTITY, None, None, 0));
+            let before = self.mark();
+            let layer = self.layer(&c, None, Affine::IDENTITY, None, None, 0);
+            kids.push(self, layer, before);
         }
         flows.sort_by(|a, b| a.0.cmp(b.0));
         if !flows.is_empty() {
             o.insert("flowStartingPoints".into(), Value::Array(flows.into_iter().map(|f| f.1).collect()));
         }
-        o.insert("children".into(), Value::Array(kids));
+        o.insert("children".into(), Value::Array(kids.end_page(self)));
         Value::Object(o)
     }
 
