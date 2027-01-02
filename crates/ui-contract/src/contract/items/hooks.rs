@@ -658,7 +658,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A docked bar's gutter cuts the rows, so the bar takes the presses on it.
         let bar = bar_look(&self.scroll_look(), comp.items().docked_bar).lane();
         let shown_rect = if comp.items().docked_bar { in_rows(self.clear_of_bar(rect, bar, rtl)) } else { rows_rect };
-        let forward = areas::Forward { root: id, sense: response::to_egui(cx.core.root_sense), rect: cx.core.rect.intersect(ui.clip_rect()) };
+        let forward = areas::Forward { root: id, sense: response::to_egui(cx.core.widget_sense), rect: cx.core.rect.intersect(ui.clip_rect()) };
         let placed = known.placed.clone();
         let fitted = self.fitted_active_cell(comp, &layout);
         let pixels = crate::runtime::egui::scale::pixels_per_point(&ctx);
