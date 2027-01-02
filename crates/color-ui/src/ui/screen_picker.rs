@@ -447,7 +447,7 @@ impl ScreenPick {
     /// Ends the pick with the answer it has, and drops the images of capture windows that closed.
     fn settle(&mut self, ctx: &Context) {
         if self.conclude() {
-            ctx.request_repaint();
+            craft_ui::runtime::frame::request_repaint(ctx);
         }
         if std::mem::take(&mut self.drop_captures) {
             capture::store(ctx).clear(ctx);
@@ -566,7 +566,7 @@ impl ScreenPick {
             if hold.slot.is_none() {
                 hold.slot = Some(windows.screenshot(viewport, FRAME_BYTES));
             }
-            ctx.request_repaint();
+            craft_ui::runtime::frame::request_repaint(ctx);
             return sampled;
         }
         self.hold = None;

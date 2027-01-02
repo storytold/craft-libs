@@ -112,7 +112,7 @@ pub fn set_dot_enabled(ctx: &Context, on: bool) {
         return;
     }
     set_saved_value(ctx, &dot_off_key(), !on);
-    ctx.request_repaint();
+    crate::runtime::frame::request_repaint(ctx);
 }
 
 /// An entry's picture. It is decoration: the entry's name and line say what it shows.
@@ -358,7 +358,7 @@ impl WhatsNew {
         seen.drain(..seen.len().saturating_sub(room));
         seen.extend(self.entries.iter().map(|entry| entry.id.to_string()));
         set_saved_value(ctx, &seen_key(), seen);
-        ctx.request_repaint();
+        crate::runtime::frame::request_repaint(ctx);
     }
 
     /// The state of [`WhatsNewCommand::Open`] for the app to publish each frame: enabled while there are entries. While
@@ -371,7 +371,7 @@ impl WhatsNew {
         let state = CommandState::new().enabled(!self.is_empty());
         if ctx.cumulative_pass_nr_for(ViewportId::ROOT) == 0 {
             if !self.is_empty() {
-                ctx.request_repaint();
+                crate::runtime::frame::request_repaint(ctx);
             }
             return state;
         }

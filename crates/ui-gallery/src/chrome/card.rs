@@ -358,7 +358,7 @@ impl StoryBody {
             if Button::new("Show dialog").show(ui).clicks == 0 {
                 return BodyShown::default();
             }
-            ui.ctx().request_repaint();
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
             state.show_dialog();
         }
         // A story that has not painted yet runs only in a pass that can still be discarded: what the shell's count finds
@@ -382,7 +382,7 @@ impl StoryBody {
         // The story's output of that run.
         let real = run.and_then(|run| run.output);
         if !runs {
-            ui.ctx().request_repaint();
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
         }
         if let Some((key, layers)) = self.inspect
             && let Some(recorded) = inspect::recorded(ui.ctx(), key)

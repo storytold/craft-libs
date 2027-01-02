@@ -169,7 +169,7 @@ impl BugReportDialog {
             self.held.answer(Err(words.failed.clone()));
             announce(ctx, words.failed.as_str(), Politeness::Assertive);
         }
-        ctx.request_repaint();
+        crate::runtime::frame::request_repaint(ctx);
     }
 
     /// Posts the sent toast, in the words of `env`, to the window `to`.

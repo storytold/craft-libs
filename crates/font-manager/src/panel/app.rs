@@ -1358,7 +1358,7 @@ impl FontsPanel {
                 Ok(Finished::SharedAtStart { changes, interrupted }) => {
                     if interrupted {
                         self.shared_at_start = false;
-                        ctx.request_repaint();
+                        craft_ui::runtime::frame::request_repaint(ctx);
                     }
                     for (family, change) in changes {
                         self.record_system_font_change(family_key(&family.source, &family.family), Some(change));
@@ -2155,7 +2155,7 @@ impl<'a> FontsPanelView<'a> {
             // A prompt's button goes away with the prompt, so the focus goes back to the list then.
             panel.asker = focus::focused_rec(ui.ctx()).filter(|_| stops.focused).map(|held| held.stop.id);
             panel.focus_consent = true;
-            ui.ctx().request_repaint();
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
         } else if real {
             panel.focus_consent = false;
         }
@@ -2163,7 +2163,7 @@ impl<'a> FontsPanelView<'a> {
             panel.tab_injected = panel.injected;
         }
         if panel.refused() != refused_before || panel.detail != shown_detail || panel.same_name.is_some() != named {
-            ui.ctx().request_repaint();
+            craft_ui::runtime::frame::request_repaint(ui.ctx());
         }
         panel.save_settings(host.as_ref());
         let apply = panel.applied.take().filter(|face| panel.applies(face));

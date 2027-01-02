@@ -1319,7 +1319,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             if shown.show_all {
                 // The menu stays open and shows every row from the next pass, without Show All Menu Items.
                 cx.core.memory.shown::<ShowHidden>(hidden_id).0 = true;
-                cx.core.ctx.request_repaint();
+                crate::runtime::frame::request_repaint(&cx.core.ctx);
             }
         }
     }

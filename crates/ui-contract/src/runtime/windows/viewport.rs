@@ -353,7 +353,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let before = makes_way(modal_lowers, yields_to_modal);
     let after = makes_way(state.modal_lowers(ctx, viewport), yields_to_owner_modal(ctx, viewport, os));
     if layers_after != (root_modal, popup) || before != after {
-        ctx.request_repaint();
+        crate::runtime::egui::repaint::request(ctx);
     }
     // A window opened hidden appears once its first pass ran; a window the app's state hides goes and comes back with
     // it. Visibility commands update the window after it opens. An app-modal dialog waits for the palettes and lifted
@@ -452,7 +452,7 @@ pub(super) fn raise_appeared(ctx: &Context, windows: &[ViewportId], open: &[View
         act(ctx, window, WindowAction::Raise);
     }
     if !later.is_empty() {
-        ctx.request_repaint();
+        crate::runtime::egui::repaint::request(ctx);
     }
 }
 

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::slice::from_ref;
 
 use proc_macro2::LineColumn;
-use syn::{Attribute, Fields, ForeignItem, GenericParam, Generics, Ident, Item, ItemStruct, ItemUse, Visibility};
+use syn::{Attribute, Block, Fields, ForeignItem, GenericParam, Generics, Ident, Item, ItemStruct, ItemUse, Stmt, Visibility};
 
 use super::for_tests;
 use crate::rules::flatten_use;
@@ -13,7 +13,7 @@ use crate::time_bounds::item_attrs;
 
 /// Rust keeps types and modules apart from values, so a constant does not hide a module of the same name.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Space {
+pub(crate) enum Space {
     Types,
     Values,
 }
@@ -54,10 +54,10 @@ struct Glob {
 /// Where the file starts. The name of a module never stands there.
 const FILE_START: LineColumn = LineColumn { line: 1, column: 0 };
 
-/// The names declared directly in a module, a block or a list of type parameters, excluding test code. A name with
-/// several meanings has them under different `cfg`s.
+/// The names declared directly in a module, a block or a list of type parameters. A name with several meanings has them
+/// under different `cfg`s.
 #[derive(Default)]
-pub(super) struct Frame {
+pub(crate) struct Frame {
     names: HashMap<(Space, String), Vec<Named>>,
     globs: Vec<Glob>,
     /// Where the module's name stands, or [`FILE_START`] for the file itself. `None` for a block or type parameters: a
@@ -66,13 +66,13 @@ pub(super) struct Frame {
 }
 
 /// A name without the `r#` of a raw identifier: `r#spawn` and `spawn` are the same name.
-pub(super) fn plain(name: &impl ToString) -> String {
+pub(crate) fn plain(name: &impl ToString) -> String {
     let name = name.to_string();
     name.strip_prefix("r#").map(str::to_owned).unwrap_or(name)
 }
 
 /// The segments of a path. The first one is empty when the path starts with `::`.
-pub(super) fn segments(path: &syn::Path) -> Vec<String> {
+pub(crate) fn segments(path: &syn::Path) -> Vec<String> {
     let root = path.leading_colon.map(|_| String::new());
     root.into_iter().chain(path.segments.iter().map(|segment| plain(&segment.ident))).collect()
 }
@@ -85,30 +85,31 @@ pub(super) fn imports(item: &ItemUse) -> Vec<(Option<String>, Vec<String>)> {
     found.into_iter().map(|(name, path)| (name.as_ref().map(plain), path.iter().map(plain).collect())).collect()
 }
 
-pub(super) fn has_cfg(attrs: &[Attribute]) -> bool {
+pub(crate) fn has_cfg(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| attr.path().is_ident("cfg"))
 }
 
 impl Frame {
-    pub(super) fn of_file(file: &syn::File) -> Self {
-        Self::of(file.items.iter(), Some(FILE_START))
+    pub(crate) fn of_file(file: &syn::File, include_tests: bool) -> Self {
+        Self::of(file.items.iter(), Some(FILE_START), include_tests)
     }
 
-    pub(super) fn of_module(module: &syn::ItemMod) -> Self {
-        Self::of(module.content.iter().flat_map(|(_, items)| items), Some(module.ident.span().start()))
+    pub(crate) fn of_module(module: &syn::ItemMod, include_tests: bool) -> Self {
+        Self::of(module.content.iter().flat_map(|(_, items)| items), Some(module.ident.span().start()), include_tests)
     }
 
-    pub(super) fn of_block<'i>(items: impl Iterator<Item = &'i Item>) -> Self {
-        Self::of(items, None)
+    pub(crate) fn of_block(block: &Block, include_tests: bool) -> Self {
+        let items = block.stmts.iter().filter_map(|stmt| if let Stmt::Item(item) = stmt { Some(item) } else { None });
+        Self::of(items, None, include_tests)
     }
 
-    fn of<'i>(items: impl Iterator<Item = &'i Item>, module: Option<LineColumn>) -> Self {
+    fn of<'i>(items: impl Iterator<Item = &'i Item>, module: Option<LineColumn>, include_tests: bool) -> Self {
         let mut frame = Self { module, ..Self::default() };
-        items.filter(|item| !for_tests(item_attrs(item))).for_each(|item| frame.add(item));
+        items.filter(|item| include_tests || !for_tests(item_attrs(item))).for_each(|item| frame.add(item, include_tests));
         frame
     }
 
-    pub(super) fn of_generics(generics: &Generics) -> Self {
+    pub(crate) fn of_generics(generics: &Generics, include_tests: bool) -> Self {
         let mut frame = Self::default();
         for param in &generics.params {
             let (attrs, name, space) = match param {
@@ -116,14 +117,14 @@ impl Frame {
                 GenericParam::Const(param) => (&param.attrs, &param.ident, Space::Values),
                 GenericParam::Lifetime(_) => continue,
             };
-            if !for_tests(attrs) {
+            if include_tests || !for_tests(attrs) {
                 frame.declare(name, space, has_cfg(attrs), &[]);
             }
         }
         frame
     }
 
-    fn add(&mut self, item: &Item) {
+    fn add(&mut self, item: &Item, include_tests: bool) {
         let conditional = has_cfg(item_attrs(item));
         let (name, space, vis) = match item {
             Item::Fn(i) => (&i.sig.ident, Space::Values, &i.vis),
@@ -135,7 +136,7 @@ impl Frame {
             Item::Trait(i) => (&i.ident, Space::Types, &i.vis),
             Item::TraitAlias(i) => (&i.ident, Space::Types, &i.vis),
             Item::Type(i) => (&i.ident, Space::Types, &i.vis),
-            _ => return self.add_names(item, conditional),
+            _ => return self.add_names(item, conditional, include_tests),
         };
         self.declare(name, space, conditional, from_ref(vis));
     }
@@ -151,10 +152,10 @@ impl Frame {
     }
 
     /// Adds the names of a module, an import or an `extern` block.
-    fn add_names(&mut self, item: &Item, conditional: bool) {
+    fn add_names(&mut self, item: &Item, conditional: bool, include_tests: bool) {
         match item {
             Item::Mod(i) => {
-                let meaning = if i.content.is_some() { Meaning::Module(Rc::new(Self::of_module(i))) } else { Meaning::Own };
+                let meaning = if i.content.is_some() { Meaning::Module(Rc::new(Self::of_module(i, include_tests))) } else { Meaning::Own };
                 self.insert(Space::Types, plain(&i.ident), Named { meaning, conditional, vis: vec![i.vis.clone()] });
             }
             Item::ExternCrate(i) => {
@@ -170,7 +171,7 @@ impl Frame {
                         ForeignItem::Type(i) => (&i.attrs, &i.ident, Space::Types, &i.vis),
                         _ => continue,
                     };
-                    if !for_tests(attrs) {
+                    if include_tests || !for_tests(attrs) {
                         self.declare(name, space, conditional || has_cfg(attrs), from_ref(vis));
                     }
                 }
@@ -218,6 +219,17 @@ pub(super) fn is_thread_item(frames: &[Rc<Frame>], hidden: usize, crate_root: bo
     search.too_deep || places.iter().any(|place| matches!(place, Place::Outside(path) if *path == ["std", "thread", name]))
 }
 
+/// Whether all meanings of `path` in this file name the given standard-library thread item.
+/// An exemption requires certainty, including when a `cfg` can change what the name means.
+pub(crate) fn resolves_to_thread_item(frames: &[Rc<Frame>], hidden: usize, path: &[String], space: Space, name: &str) -> bool {
+    let mut search = Search::new(false);
+    let found = if hidden == 0 { search.resolve(frames, path, space) } else { search.lexical(frames, hidden, path, space) };
+    !search.too_deep
+        && (hidden == 0 || found.settled)
+        && !found.places.is_empty()
+        && found.places.iter().all(|place| matches!(place, Place::Outside(path) if *path == ["std", "thread", name]))
+}
+
 /// Whether each module that `path` can name, written where the innermost of `frames` stands, is outside the file at a path
 /// that `matches`.
 pub(super) fn leads_outside(frames: &[Rc<Frame>], crate_root: bool, path: &[String], matches: impl Fn(&[String]) -> bool) -> bool {
@@ -227,7 +239,7 @@ pub(super) fn leads_outside(frames: &[Rc<Frame>], crate_root: bool, path: &[Stri
 }
 
 /// Whether an item or an import hides a local called `name` that was bound inside the first `outer` of `frames`.
-pub(super) fn hides_local(frames: &[Rc<Frame>], outer: usize, crate_root: bool, name: &str) -> bool {
+pub(crate) fn hides_local(frames: &[Rc<Frame>], outer: usize, crate_root: bool, name: &str) -> bool {
     Search::new(crate_root).lexical(frames, outer, &[name.to_owned()], Space::Values).settled
 }
 
@@ -508,13 +520,13 @@ fn outside_declares(path: &[String], space: Space) -> bool {
     let path: Vec<&str> = path.iter().map(String::as_str).collect();
     match path.as_slice() {
         ["std", "thread", "spawn" | "scope"] => space == Space::Values,
-        ["std"] | ["std", "thread"] | ["std", "thread", "Scope"] => space == Space::Types,
+        ["std"] | ["std", "thread"] | ["std", "thread", "Builder" | "Scope"] => space == Space::Types,
         _ => true,
     }
 }
 
 /// Whether the glob import of a module outside the file brings `name` into `space` as a name that leads to a thread.
 fn leads_to_a_thread(module: &[String], name: &str, space: Space) -> bool {
-    let known = *module == ["std"] && name == "thread" || *module == ["std", "thread"] && matches!(name, "spawn" | "scope" | "Scope");
+    let known = *module == ["std"] && name == "thread" || *module == ["std", "thread"] && matches!(name, "spawn" | "scope" | "Builder" | "Scope");
     known && outside_declares(&[module, &[name.to_owned()]].concat(), space)
 }

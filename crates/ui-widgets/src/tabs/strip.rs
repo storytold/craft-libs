@@ -1117,7 +1117,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
                     let next = anchor.saturating_add_signed(steps).min(last);
                     if next != anchor && (steps < 0 || report.hidden.iter().any(|&i| i > anchor)) {
                         first = Some(next);
-                        ctx.request_repaint();
+                        crate::runtime::frame::request_repaint(&ctx);
                     }
                 }
             }
