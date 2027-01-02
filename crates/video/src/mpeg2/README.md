@@ -30,12 +30,31 @@ for (i, au) in craft_video::mpeg2::access_units(&es).into_iter().enumerate() {
 let rest = dec.flush();
 let info = craft_video::mpeg2::probe(&es);                    // sequence header + extensions
 let au = craft_video::mpeg2::scan_access_unit(&es[..]);       // picture types without decoding
+let pts = craft_video::mpeg2::presentation_order(&heads, FieldPacking::FramePerUnit); // display order
 ```
 
 `decode` takes any chunk holding whole pictures (an access unit from a TS/PS/MXF/MOV sample).
 Pictures come out in display order (anchors are held until the next anchor) and carry the `pts`
 of the chunk their first field came in. `reset` forgets pictures but keeps the sequence
 parameters, so a random-access point without its own sequence header still decodes.
+
+`presentation_order` gives each stored access unit its display position from the picture
+headers' `temporal_reference`, for a container whose index has no usable order (an MXF index
+without temporal offsets, or one cut past its offsets). Each head must reach the end of its first
+picture's coding extension, because only that says whether the picture is a field; an MPEG-1
+picture has none, and its head must reach the first slice's start code. A head that stops short
+gives `None`: read more of each picture and call again. An extension that does not parse
+gives `None` too, since it may be the coding extension.
+
+The caller states how the track stores fields, as a `FieldPacking`; `presentation_order` does not
+infer it, and gives `None` when the heads contradict it. `FramePerUnit`: each access unit holds a
+frame picture or both fields of one frame. `FieldPerUnit`: each access unit holds one picture, and
+the two fields of a frame are two access units in a row. An MXF caller maps the picture
+descriptor's `FrameLayout` with the edit rate: an index entry that is one frame (layouts 0 full
+frame, 3 mixed fields and 4 segmented frame, and 1 separate fields at the frame rate) is
+`FramePerUnit`; an index entry that is one field (layout 2 single field, or 1 at twice the frame
+rate) is `FieldPerUnit`. `AccessUnitInfo::opens_closed_gop`
+says whether a GOP's leading B pictures decode without the previous GOP.
 
 ## Decoder
 
