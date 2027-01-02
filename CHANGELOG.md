@@ -3538,6 +3538,12 @@ Each is off, or as before, unless the app sets it.
 - A deferred window under a modal that loses and regains the focus between two of its passes hands it to the modal's
   window again. A window system of an app's own needs no change.
 
+### craft-docx: a Word 2003 XML file has empty paragraph defaults
+
+- `read_xml` sets `StyleSheet::default_para_present` for a Word 2003 XML Document, with empty paragraph defaults. That
+  format has none, but its files read like a `.docx` that leaves `w:pPrDefault` out, whose defaults are up to the
+  application. A `.docx` saved from one now has an empty `w:pPrDefault`. Run defaults and Flat OPC files read as before.
+
 ### craft-design-lint: `test/wheel-focus` knows which fixture a test reads, and `test/system-unwrap` is new
 
 - `test/wheel-focus` no longer takes a read of another fixture for a check of the wheel when the read goes through a local
