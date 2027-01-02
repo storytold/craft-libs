@@ -435,6 +435,8 @@ pub enum Action {
         path: String,
     },
     PlayMedia,
+    /// Nothing happens: the click neither follows a link nor moves the show on. Its sound still plays.
+    NoAction,
 }
 
 /// Can a link from a (possibly untrusted) deck be opened outside it, by the slide show or by

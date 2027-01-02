@@ -186,6 +186,17 @@ mod tests {
         assert_eq!(w.finish(), r#"<a:hlinkClick r:id="rId1" action="ppaction://hlinksldjump"/>"#);
     }
 
+    /// A click that does nothing still keeps the slide show from moving on.
+    #[test]
+    fn a_link_that_does_nothing_stays() {
+        let xml = r#"<a:hlinkClick xmlns:a="A" xmlns:r="R" r:id="" action="ppaction://noaction"/>"#;
+        let h = crate::read::hyperlink(&mut Part::new(), &parse(xml.as_bytes()).unwrap()).unwrap();
+        assert_eq!(h.action, Action::NoAction);
+        let mut w = craft_xml::Writer::new();
+        crate::write::hyperlink(&mut w, &mut Part::new(), "a:hlinkClick", &h);
+        assert_eq!(w.finish(), r#"<a:hlinkClick r:id="" action="ppaction://noaction"/>"#);
+    }
+
     #[test]
     fn a_theme_survives_writing_and_reading() {
         let mut t = Theme { name: "Round trip".into(), ..Theme::default() };

@@ -539,6 +539,8 @@ pub fn hyperlink(src: &mut dyn Source, h: &El) -> Option<Hyperlink> {
         Action::Program { path: rel.map(|r| r.target).unwrap_or_default() }
     } else if action.starts_with("ppaction://media") {
         Action::PlayMedia
+    } else if action.starts_with("ppaction://noaction") {
+        Action::NoAction
     } else if action.is_empty() || action.starts_with("ppaction://hlinkfile") {
         let r = rel?;
         if r.target.is_empty() {

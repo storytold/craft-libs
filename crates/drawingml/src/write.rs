@@ -476,6 +476,7 @@ pub fn hyperlink(w: &mut Writer, out: &mut dyn Sink, tag: &str, h: &Hyperlink) {
             (out.rel("hyperlink", path, true), Some("ppaction://program".into()))
         }
         Action::PlayMedia => (String::new(), Some("ppaction://media".into())),
+        Action::NoAction => (String::new(), Some("ppaction://noaction".into())),
     };
     let attrs = A::new()
         .a("r:id", rid)
