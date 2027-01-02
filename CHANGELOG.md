@@ -878,6 +878,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The crate does not turn on `serde_json`'s feature `raw_value`, with which other crates of the same build read some
   objects of a file as another value.
 
+### craft-automation: a control-channel call ends at one deadline however its reply arrives
+
+- `ControlClient` reads a reply under one deadline of `CALL_TIMEOUT`, counted from when the request has been sent. A
+  server that sent its reply a byte at a time, or sent lines for other calls without end, kept a call waiting for as
+  long as it liked, because the timeout counted from each read. The call now fails with "timed out waiting for the
+  reply" and closes the connection at the deadline. `call_until` asks `cancelled()` partway through a line too.
+
 ### craft-geom, craft-pathops: large, thin and finely cut paths keep their shape
 
 - `signed_area`, `polygon_area`, `SubPath::signed_area` and `SubPath::area` add up exactly and round once, so the area of

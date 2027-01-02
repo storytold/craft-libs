@@ -185,6 +185,39 @@ fn a_reply_cut_off_before_its_newline_is_a_lost_reply() {
     server.join().unwrap();
 }
 
+// A peer that sends a reply a byte at a time cannot keep a call waiting past its deadline, even when the line is
+// complete in the end: a client without the deadline would read the reply as Ok.
+#[trial]
+fn a_reply_sent_a_byte_at_a_time_ends_at_the_call_deadline() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        say(&mut stream, json!({"id": 1, "ok": true})).unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        // Each byte comes well inside the read timeout, so only a deadline for the whole line fails the call. The
+        // bytes take several times the call's deadline to send, then the reply is completed.
+        for _ in 0..100 {
+            if stream.write_all(b" ").is_err() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        say(&mut stream, json!({"id": 2, "ok": true})).ok();
+    });
+    let mut client = ControlClient::connect(addr, TOKEN).unwrap();
+    client.call_timeout = std::time::Duration::from_millis(300);
+    assert_eq!(client.call("engine.execute", json!({})), Err("timed out waiting for the reply".to_string()));
+    assert!(client.is_broken());
+    drop(client);
+    server.join().unwrap();
+}
+
 // A child process the client's program starts while it is connected gets no handle to the connection, so dropping
 // the client closes it for the server at once (#5346).
 #[trial]

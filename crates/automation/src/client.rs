@@ -1,6 +1,6 @@
 //! A JSON-lines client for integration tests and CLIs.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::SocketAddr;
 
 use serde_json::{Value, json};
@@ -45,6 +45,8 @@ pub struct ControlClient {
     /// The connection's one socket, read through this buffer; see [`ControlClient::socket`].
     reader: BufReader<std::net::TcpStream>,
     next_id: u64,
+    /// The most one call may take to be answered, however its reply arrives ([`CALL_TIMEOUT`]).
+    call_timeout: std::time::Duration,
 }
 
 impl ControlClient {
@@ -91,7 +93,7 @@ impl ControlClient {
     fn over(stream: std::net::TcpStream) -> std::io::Result<Self> {
         stream.set_read_timeout(Some(CALL_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
-        Ok(Self { broken: false, reader: BufReader::new(stream), next_id: 2 })
+        Ok(Self { broken: false, reader: BufReader::new(stream), next_id: 2, call_timeout: CALL_TIMEOUT })
     }
 
     /// The socket the reader reads, which requests are written to as well. A `try_clone` of it would be inheritable
@@ -210,24 +212,12 @@ impl ControlClient {
     }
 
     /// Reads reply lines until the one with `id`, or with a null id (the server's answer to an unparseable line or a
-    /// refused connection).
+    /// refused connection). The whole wait, the lines of other ids it skips and a line sent a byte at a time included,
+    /// ends at one deadline of [`CALL_TIMEOUT`] after the request has been sent.
     fn read_reply(&mut self, id: u64, cancelled: Option<&dyn Fn() -> bool>) -> Result<Value, Failure> {
-        let io = |e: std::io::Error| Failure::Io(e.to_string());
+        let deadline = std::time::Instant::now() + self.call_timeout;
         loop {
-            if let Some(cancelled) = cancelled {
-                self.wait_for_reply(cancelled)?;
-            }
-            let mut line = String::new();
-            let read = (&mut self.reader).take(MAX_REPLY_BYTES + 1).read_line(&mut line).map_err(io)?;
-            if read == 0 {
-                return Err(Failure::Io("connection closed".into()));
-            }
-            if read as u64 > MAX_REPLY_BYTES {
-                return Err(Failure::Io(format!("reply longer than {MAX_REPLY_BYTES} bytes")));
-            }
-            if !line.ends_with('\n') {
-                return Err(Failure::Io("reply cut off before its end".into()));
-            }
+            let line = self.read_line(deadline, cancelled)?;
             let mut reply: Value = serde_json::from_str(&line).map_err(|e| Failure::Io(format!("bad reply: {e}")))?;
             // A reply to an earlier request.
             if reply.get("id").is_some_and(|got| !got.is_null() && got != &json!(id)) {
@@ -247,36 +237,59 @@ impl ControlClient {
         }
     }
 
-    /// Waits until a reply line starts to arrive, asking `cancelled` between short reads, for at most
-    /// [`CALL_TIMEOUT`]. A cancel is a transport failure, so the connection closes and a late reply can't answer the
-    /// next call.
-    fn wait_for_reply(&self, cancelled: &dyn Fn() -> bool) -> Result<(), Failure> {
+    /// One reply line, with its newline, read before `deadline`: each wait on the socket is cut to the time left, so a
+    /// peer that sends a byte at a time cannot keep the call waiting past it. With `cancelled`, each wait is at most
+    /// `POLL` and `cancelled()` is asked after every wait that ends without data, also partway through a line. A cancel
+    /// is a transport failure, so the connection closes and a late reply can't answer the next call.
+    fn read_line(&mut self, deadline: std::time::Instant, cancelled: Option<&dyn Fn() -> bool>) -> Result<String, Failure> {
         const POLL: std::time::Duration = std::time::Duration::from_millis(100);
-        if !self.reader.buffer().is_empty() {
-            return Ok(());
-        }
         let io = |e: std::io::Error| Failure::Io(e.to_string());
-        let start = std::time::Instant::now();
-        self.socket().set_read_timeout(Some(POLL)).map_err(io)?;
+        let mut line: Vec<u8> = Vec::new();
         let outcome = loop {
-            match self.socket().peek(&mut [0]) {
-                Ok(_) => break Ok(()),
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break Err(Failure::Io(TIMED_OUT.into()));
+            }
+            let wait = if cancelled.is_some() { left.min(POLL) } else { left };
+            // macOS refuses the option once the peer has reset the connection, while a line it wrote before can still
+            // be read: the read below gives that line or the real error.
+            let _ = self.socket().set_read_timeout(Some(wait));
+            let buffered = match self.reader.fill_buf() {
+                Ok(buffered) => buffered,
+                // The wait ran out without data: the check at the top of the loop says whether the deadline has.
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                    if cancelled() {
+                    if cancelled.is_some_and(|is_cancelled| is_cancelled()) {
                         break Err(Failure::Io("cancelled".into()));
                     }
-                    if start.elapsed() >= CALL_TIMEOUT {
-                        break Err(io(e));
-                    }
+                    continue;
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => break Err(io(e)),
+            };
+            if buffered.is_empty() {
+                break Err(Failure::Io(if line.is_empty() { "connection closed" } else { "reply cut off before its end" }.into()));
+            }
+            let (take, done) = match buffered.iter().position(|b| *b == b'\n') {
+                Some(i) => (i + 1, true),
+                None => (buffered.len(), false),
+            };
+            line.extend_from_slice(buffered.get(..take).unwrap_or_default());
+            self.reader.consume(take);
+            if line.len() as u64 > MAX_REPLY_BYTES {
+                break Err(Failure::Io(format!("reply longer than {MAX_REPLY_BYTES} bytes")));
+            }
+            if done {
+                break String::from_utf8(line).map_err(|e| Failure::Io(format!("bad reply: {e}")));
             }
         };
-        self.socket().set_read_timeout(Some(CALL_TIMEOUT)).map_err(io)?;
+        // Back to the connection's usual wait for the next read.
+        let _ = self.socket().set_read_timeout(Some(self.call_timeout));
         outcome
     }
 }
+
+/// The error of a call whose reply did not arrive in time.
+const TIMED_OUT: &str = "timed out waiting for the reply";
 
 /// Why a round trip failed: the transport (the connection is then unusable) or an error reply.
 enum Failure {
