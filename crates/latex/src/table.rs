@@ -58,8 +58,9 @@ pub(super) fn source_text(toks: &[Tok]) -> String {
     s.trim().to_string()
 }
 
-/// A `tabular` body as a table.
-pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
+/// A `tabular` body as a table. Its cells read `\footnote` as text when `notes_as_text`
+/// (a table inside a note, title or author).
+pub(super) fn table(toks: &[Tok], spec: &str, depth: usize, notes_as_text: bool) -> FTable {
     let (spec_cols, widths) = spec_widths(spec);
     let mut has_rules = spec.contains('|');
     // Split rows at `\\` and cells at `&`, outside braces and nested environments.
@@ -149,6 +150,7 @@ pub(super) fn table(toks: &[Tok], spec: &str, depth: usize) -> FTable {
                 cell.covered = true;
             }
             if !cell.covered && depth < MAX_NEST {
+                sub.notes_as_text = notes_as_text;
                 sub.run(None);
                 let (blocks, _) = sub.finish();
                 cell.blocks = blocks;
