@@ -17,7 +17,8 @@ use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::overlay::{Dismiss, OverlayFit, SizeLimits, ViewportShare};
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, Cx, Edit as _, Entry, LeadSource, LeastHeight, LeastWidth, Overlay, OverlayUi, Overlays as _, Props as _,
-    Remember as _, SaveKey, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, WordSetCx as _, clicked,
+    Remember as _, SaveKey, SettledLead, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, WordSetCx as _, clicked,
+    lead_position,
 };
 use craft_ui::display::{Divider, Elide, Text};
 use craft_ui::layout::measure_slot;
@@ -36,9 +37,9 @@ use super::rank::{
     ui_list,
 };
 use super::{
-    FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
-    FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset,
-    POPUP, SIMILAR, Sample, SampleText, SearchLead, Typing, chosen_sample, infos_of, ui_language,
+    FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPick, FontPicker, FontPickerKind,
+    FontPickerSettings, FontPickerStyle, FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind,
+    HostFontRow, IndicFontPreset, POPUP, SIMILAR, Sample, SampleText, SearchLead, Typing, chosen_sample, infos_of, ui_language,
 };
 use crate::panel::faces::{self, Owner};
 use crate::panel::specimen::{FontSample, SampleFace};
@@ -59,7 +60,7 @@ const SAMPLE: ColumnKey = ColumnKey::new("sample");
 
 /// The headings of the `Plain` list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Heading {
+pub(super) enum Heading {
     Recent,
     /// Over the group of the families that cover the interface language's script.
     Language(FontScript),
@@ -69,7 +70,7 @@ enum Heading {
 /// Which gap a gap slot is: the one after a host group (before the next group or the families), the one after the
 /// recents, the one between the language's group and the other families, or the one after the emoji section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Gap {
+pub(super) enum Gap {
     Host(usize),
     Recents,
     Language,
@@ -102,7 +103,7 @@ struct Layout {
 /// What names a slot across passes. A family opening shifts the positions after it, so the list keys its rows by what
 /// they are and the lead stays on its row.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum SlotKey {
+pub(super) enum SlotKey {
     Gap(Gap),
     Heading(Heading),
     HostHeading(usize),
@@ -1347,12 +1348,17 @@ fn family_list<'a>(name: impl Into<Label>, enters_results: bool, no_lead: &'a mu
     if enters_results { list.keyboard_lead(Bind::bound(no_lead)) } else { list }
 }
 
-/// Shows `family` (in `style` for a style row) as the live preview, led by the pointer or by the keys; the pass reports
-/// it when the family or the style changes.
-fn show_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, (family, style): (String, Option<String>), by_pointer: bool) {
+/// Shows `family` (in `style` for a style row) as the live preview, led by the pointer on the row `pointed` or by the keys;
+/// the pass reports it when the family or the style changes.
+fn show_preview<'a>(
+    picker: &mut FontPicker<'a>,
+    cx: &mut Cx<'_, FontPicker<'a>>,
+    (family, style): (String, Option<String>),
+    pointed: Option<SlotKey>,
+) {
     let (ctx, owner) = (cx.stage().ctx().clone(), cx.base());
     let typing = cx.memory::<Typing>();
-    typing.lead_by_pointer = by_pointer;
+    typing.lead_row = pointed;
     typing.highlight = Some(family.clone());
     if typing.lead.as_ref() != Some(&family) || typing.lead_style != style {
         typing.lead = Some(family.clone());
@@ -1371,11 +1377,67 @@ fn previewed(slot: &Slot) -> Option<(String, Option<String>)> {
 /// Ends the live preview, if one runs; the pass reports the end.
 pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>) {
     let typing = cx.memory::<Typing>();
-    typing.lead_by_pointer = false;
+    typing.lead_row = None;
+    typing.rest_wait = None;
     typing.watch.disarm();
     typing.lead_style = None;
     if typing.lead.take().is_some() {
         picker.preview = Preview::Ended;
+    }
+}
+
+/// Brings the live preview in line with the rows `slots` and the pointer. A preview the pointer proposed ends when the
+/// pointer leaves the rows, and when the row it was on leaves the list, also where another row shows the same family (a
+/// recent one among all families). The collection keeps its lead on the row, so the pointer coming back to that row
+/// reports no move: the row under it proposes again. Nor does it report one when the pointer comes to its lead `lead_slot`
+/// from a row that proposed under a still pointer, so the preview of that row ends there too. A preview the keys led ends
+/// when no row shows its family (new results or a pending read left it out). The row under the pointer proposes in the pass
+/// that ends a preview, and its family is reported as rested after the tooltip delay, also while the pointer stays still.
+fn settle_preview<'a>(
+    picker: &mut FontPicker<'a>,
+    cx: &mut Cx<'_, FontPicker<'a>>,
+    slots: &[Slot],
+    over_rows: bool,
+    under_pointer: Option<SlotKey>,
+    lead_slot: Option<usize>,
+) {
+    let typing = cx.memory::<Typing>();
+    let led = typing.lead.is_some();
+    let on_lead = under_pointer.as_ref().filter(|row| lead_slot.and_then(|at| slots.get(at)).is_some_and(|slot| slot.matches_key(row)));
+    let ends = match (&typing.lead_row, typing.lead.as_deref()) {
+        (Some(row), _) => !over_rows || slot_of(slots, row).is_none() || on_lead.is_some_and(|lead| lead != row),
+        (None, Some(family)) => !slots.iter().any(|slot| slot.pick() == Some((family, typing.lead_style.as_deref()))),
+        (None, None) => false,
+    };
+    if ends {
+        end_preview(picker, cx);
+    }
+    let under_pointer = under_pointer.filter(|_| over_rows);
+    if (ends || !led)
+        && let Some(row) = &under_pointer
+        && let Some(shown) = slot_of(slots, row).and_then(previewed)
+    {
+        show_preview(picker, cx, shown, Some(row.clone()));
+    }
+    rest_preview(picker, cx, slots, under_pointer);
+}
+
+/// Reports the family that the pointer previews as rested once the pointer has been on its row for the tooltip delay. The
+/// collection times only the row of its lead, and a search can put another row under a still pointer. Another row starts
+/// the wait again, and so does the pointer leaving the row.
+fn rest_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, slots: &[Slot], under_pointer: Option<SlotKey>) {
+    let ctx = cx.response.ctx.clone();
+    let now = craft_ui::runtime::frame::clock(&ctx);
+    let typing = cx.memory::<Typing>();
+    let waited = typing.rest_wait.take();
+    let Some(row) = under_pointer.filter(|row| typing.lead_row.as_ref() == Some(row)) else { return };
+    let Some(family) = slot_of(slots, &row).and_then(Slot::family).filter(|family| !typing.rested.contains(*family)) else { return };
+    let due = waited.filter(|(held, _)| *held == row).map_or(now + craft_ui::contract::tooltip::DELAY, |(_, due)| due);
+    if now >= due {
+        rest(picker, cx, family);
+    } else {
+        typing.rest_wait = Some((row, due));
+        craft_ui::runtime::frame::request_repaint_after(&ctx, due - now);
     }
 }
 
@@ -1559,6 +1621,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let mut stars: Vec<(String, bool)> = Vec::new();
     let mut over_rows = false;
     let mut under_pointer: Option<SlotKey> = None;
+    let mut lead_slot: Option<usize> = None;
     let mut row_clicked = false;
     // The field's list keys go to the family list, not to the class column beside it.
     let families = cx.id.with("families");
@@ -1720,6 +1783,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                         .columns(columns.clone())
                         .header(false)
                         .selection(Bind::given(selection))
+                        .settled_lead(SettledLead::Silent)
                         .reset_scroll_on_open(has_recents)
                         .rows_stamp(stamp)
                         .show_items(ui, &source, &mut |_, item| match &slots[item.at] {
@@ -1781,11 +1845,13 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                                 line.cell_field(SAMPLE, sample, |_| {})
                             }
                         });
-                    over_rows = rows.response.contains_pointer();
                     // A pointer click or an accessibility click activated the row; Enter and Tab (a typed name) did not.
                     row_clicked = rows.activation_clicks > 0;
                     let pointer = craft_ui::runtime::pointer::hover_point_in(ui.ctx(), rows.response.rect);
+                    // A menu over the rows takes the pointer, as a layer of this window or in a popup window of its own.
+                    over_rows = pointer.is_some() && rows.response.contains_pointer();
                     under_pointer = pointer.and_then(|at| rows.shown.iter().find(|row| row.rect.contains(at)).map(|row| row.key.clone()));
+                    lead_slot = lead_position(ui.ctx(), rows.response.id);
                     events = rows.events;
                 };
                 // Whatever stands here, the rows or the text of an empty list, has the same room. The exact width wraps
@@ -1807,7 +1873,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 search_lead.moved_by(by);
                 if let Some(slot) = slot_of(&slots, &key) {
                     match previewed(slot) {
-                        Some(shown) => show_preview(picker, cx, shown, by == LeadSource::Pointer),
+                        Some(shown) => show_preview(picker, cx, shown, (by == LeadSource::Pointer).then_some(key)),
                         // A host row previews nothing, so the family the lead left stops showing.
                         None => end_preview(picker, cx),
                     }
@@ -1838,6 +1904,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     && matches!(&request.key, SlotKey::Family { .. } | SlotKey::Style { .. }) =>
             {
                 picked = Some(request.key);
+                row_clicked = true;
             }
             CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if part == SIMILAR => {
                 if let (Some(filters), Some(Slot::Family { row, .. })) = (filters.as_mut(), slot_of(&slots, &key)) {
@@ -1866,23 +1933,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.over_rows = over_rows;
     search_lead.keep(typing, stamp, open, !slots.is_empty());
     typing.unavailable = unavailable;
-    // A preview the pointer proposed ends when the pointer leaves the rows (a keyed row keeps its preview). The
-    // collection keeps its lead on the row, so the pointer coming back to that row reports no move: the row under it
-    // proposes again. A preview of a family the rows no longer show (new results or a pending read left it out) ends
-    // however it was led.
-    let (by_pointer, led, lead_gone) = {
-        let typing = cx.memory::<Typing>();
-        let gone = typing.lead.as_deref().is_some_and(|family| !slots.iter().any(|slot| slot.pick() == Some((family, typing.lead_style.as_deref()))));
-        (typing.lead_by_pointer, typing.lead.is_some(), gone)
-    };
-    if lead_gone || (by_pointer && !over_rows) {
-        end_preview(picker, cx);
-    } else if over_rows
-        && !led
-        && let Some(shown) = under_pointer.and_then(|key| slot_of(&slots, &key).and_then(previewed))
-    {
-        show_preview(picker, cx, shown, true);
-    }
+    settle_preview(picker, cx, &slots, over_rows, under_pointer, lead_slot);
     write_popup_settings(picker, cx, settings.as_ref(), &stars, preview_size, sample_key);
     if has_filters
         && filters != Some(narrowing)
@@ -1899,6 +1950,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         && !matches!(row.kind, HostFontKind::Notice)
     {
         picker.host_picked = Some(row.key.clone());
+        picker.picked_by = Some(FontPick::Row);
         end_preview(picker, cx);
         // A host pick writes no family, so a typed query goes back to the field's text.
         if drafting {
@@ -1920,7 +1972,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
         // A query typed and deleted again is no typed name: the family row is a row pick.
         // A click on a row, by pointer or by an assistive technology, is a row pick, whatever the query holds. A button
         // held elsewhere (in the field) activates no row, so Enter there still commits a typed name.
-        picker.picked_style = if typed_family { None } else { row_style(catalog, drafting && !query.trim().is_empty(), row_clicked, family, style) };
+        let drafts_name = drafting && !query.trim().is_empty();
+        picker.picked_style = if typed_family { None } else { row_style(catalog, drafts_name, row_clicked, family, style) };
+        let by_name = typed_family || (style.is_none() && drafts_name && !row_clicked);
+        picker.picked_by = Some(if by_name { FontPick::Typed } else { FontPick::Row });
         end_preview(picker, cx);
         // A press on a row can end a typed name first, and that commit may already have set this family. A typed query
         // the press held ends, so the field shows the picked family's name.

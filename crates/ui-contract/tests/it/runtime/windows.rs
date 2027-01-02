@@ -9630,6 +9630,150 @@ fn a_window_that_passes_the_pointer_covers_nothing() {
     }
 }
 
+/// A window reads no pointer where a popup window opened from it, or from that popup, lies, also when the window system
+/// reports the pointer's moves there to the window. It reads the pointer beside the popups, once they have closed, while
+/// a button that went down in it is held, under a popup that passes the pointer, and under one that is minimized or whose
+/// place the window system does not report. A move over a popup's edge needs a pass, though the window shows the same on
+/// both sides.
+#[trial]
+fn a_window_reads_no_pointer_under_the_popups_opened_from_it() {
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let placed = Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::splat(300.0));
+    let windows = on_x11();
+    windows.root_info(ViewportInfo { focused: Some(false), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    windows.child_info(ViewportInfo { focused: Some(true), inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
+    // Each layer opens from the body of the one before it, the first from the palette's.
+    let (layers, hover) = (RefCell::new(Vec::<Overlay>::new()), Cell::new(None));
+    let frames = |count: usize| {
+        after_frames(count, || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    hover.set(craft_ui::runtime::pointer::hover_point_in(ui.ctx(), Rect::from_min_size(Pos2::ZERO, placed.size())));
+                    let layers = layers.borrow();
+                    let layer = |at: usize| {
+                        let overlay = layer_at_the_menu(layers.get(at)?.clone());
+                        Some(Modal { common: Common::new(), props: ContainerProps::new().mount(Mount::Layer(overlay)) }.id_salt(at))
+                    };
+                    if let Some(outer) = layer(0) {
+                        outer.show(ui, |ui, _| {
+                            if let Some(inner) = layer(1) {
+                                inner.show(ui, |_, _| {});
+                            }
+                        });
+                    }
+                });
+            })
+        })
+    };
+    let palette = builder_titled(&frames(3), "tool").0;
+    windows.focus(palette);
+    let show = |overlays: Vec<Overlay>| {
+        layers.replace(overlays);
+        let out = frames(PAST_THE_WAIT);
+        let popups = out.builders.iter().map(|(id, _)| *id).filter(|id| ![ViewportId::ROOT, palette].contains(id));
+        let place = |popup: ViewportId| windows.facts(popup).inner_rect.expect("the popup's place").translate(-placed.min.to_vec2());
+        popups.map(|popup| (popup, place(popup))).collect::<Vec<_>>()
+    };
+    let send = |events: Vec<Event>| {
+        windows.send(palette, events);
+        frames(1);
+        hover.get()
+    };
+    let needs_pass = |from: Pos2, to: Pos2| craft_ui::runtime::pointer::move_needs_pass(&windows.ctx, palette, Some(from), to);
+    let [(_, outer), (_, inner)] = show(vec![Overlay::menu(), Overlay::menu()])[..] else { panic!("each menu shows in a popup window") };
+    let (on_outer, on_inner) = (outer.min + Vec2::splat(4.0), inner.max - Vec2::splat(4.0));
+    assert!(!inner.contains(on_outer) && !outer.contains(on_inner), "each point lies under one popup: {outer:?}, {inner:?}");
+    let beside = Pos2::new(280.0, 280.0);
+    assert_eq!(send(vec![moved(on_outer)]), None, "the popup opened from the window");
+    assert!(needs_pass(on_outer, beside), "a move out from under the popup");
+    assert!(!needs_pass(on_outer, on_outer + Vec2::splat(2.0)), "a move under the popup");
+    assert_eq!(send(vec![moved(on_inner)]), None, "the popup opened from that popup");
+    assert_eq!(send(vec![moved(beside)]), Some(beside), "beside the popups");
+
+    assert_eq!(send(vec![moved(on_outer)]), None);
+    assert!(show(vec![]).is_empty(), "the popups close");
+    assert_eq!(hover.get(), Some(on_outer), "the pointer is the window's once the popups have closed");
+    send(vec![Event::PointerGone]);
+    assert!(!needs_pass(on_outer, beside), "the same move with no popup over the window");
+    send(vec![moved(on_outer)]);
+    show(vec![Overlay::menu()]);
+    assert_eq!(hover.get(), None, "a popup opens over the still pointer");
+
+    show(vec![]);
+    send(vec![moved(beside), press(beside)]);
+    show(vec![Overlay::menu()]);
+    assert_eq!(send(vec![moved(on_outer)]), Some(on_outer), "the press that began in the window goes on");
+    assert_eq!(send(vec![release(on_outer)]), Some(on_outer), "and ends in it");
+    assert_eq!(send(vec![]), None, "after the release the pointer is the popup's");
+
+    let mut passive = Overlay::status(desktop, egui::Align2::LEFT_TOP);
+    passive.rank = craft_ui::runtime::overlay::Rank::Popup;
+    show(vec![]);
+    let [(_, popup)] = show(vec![passive])[..] else { panic!("the passive popup shows in a popup window") };
+    let at = popup.center();
+    assert_eq!(send(vec![moved(at)]), Some(at), "a popup that passes the pointer");
+
+    show(vec![]);
+    let [(popup, place)] = show(vec![Overlay::menu()])[..] else { panic!("the menu shows in a popup window") };
+    assert_eq!(send(vec![moved(place.center())]), None, "a popup at a reported place");
+    let popup_place = place.translate(placed.min.to_vec2());
+    let reported = Some(popup_place);
+    let minimized = ViewportInfo { minimized: Some(true), inner_rect: reported, outer_rect: reported, ..ViewportInfo::default() };
+    let placed_popup = ViewportInfo { inner_rect: reported, outer_rect: reported, ..ViewportInfo::default() };
+    for (info, opener_place, at, case) in [
+        (minimized, Some(placed), place.center(), "a minimized popup"),
+        (ViewportInfo::default(), Some(placed), place.center(), "a popup whose place is not reported"),
+        (placed_popup, None, popup_place.center(), "an opener whose place is not reported"),
+    ] {
+        windows.own_info(popup, info);
+        windows.child_info(ViewportInfo { focused: Some(true), inner_rect: opener_place, outer_rect: opener_place, ..ViewportInfo::default() });
+        windows.send(palette, vec![moved(at)]);
+        frames(2);
+        assert_eq!(hover.get(), Some(at), "{case}");
+    }
+}
+
+/// A window that lies in front of another window's popup reads the pointer there: the popup was not opened from it.
+#[trial]
+fn a_window_in_front_of_another_windows_popup_reads_the_pointer() {
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let placed = Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::splat(300.0));
+    let windows = on_x11();
+    windows.root_info(ViewportInfo { focused: Some(false), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    windows.child_info(ViewportInfo { focused: Some(true), inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
+    let (menu, hovers) = (Cell::new(false), Cell::new([None; 2]));
+    let hover = |ui: &egui::Ui| craft_ui::runtime::pointer::hover_point_in(ui.ctx(), Rect::from_min_size(Pos2::ZERO, placed.size()));
+    let frames = |count: usize| {
+        after_frames(count, || {
+            windows.frame(vec![], vec![], |ui| {
+                let (mut behind, mut front) = (None, None);
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    behind = hover(ui);
+                    if menu.get() {
+                        let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::menu())));
+                        Modal { common: Common::new(), props }.id_salt("menu").show(ui, |_, _| {});
+                    }
+                });
+                Palette::new("front", Some(WindowSpec::tool())).show(ui, |ui, _| front = hover(ui));
+                hovers.set([behind, front]);
+            })
+        })
+    };
+    let out = frames(3);
+    let (tool, front) = (builder_titled(&out, "tool").0, builder_titled(&out, "front").0);
+    windows.focus(tool);
+    menu.set(true);
+    let out = frames(PAST_THE_WAIT);
+    let popup = out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, tool, front].contains(id)).expect("the menu's window");
+    let at = windows.facts(popup).inner_rect.expect("the menu's place").center() - placed.min.to_vec2();
+    windows.focus(front);
+    windows.send(tool, vec![moved(at)]);
+    windows.send(front, vec![moved(at)]);
+    frames(1);
+    assert!(WindowHost::of(&windows.ctx).viewports_under(front, at).contains(&popup), "the menu shows there and takes the pointer");
+    assert_eq!(hovers.get(), [None, Some(at)], "the window that opened the menu, and the one in front of it");
+}
+
 /// A window the app opens with egui itself stands as its builder says: one that stays on top, or on Windows one the main
 /// window owns, lies over the focused main window. A hidden one, one that passes the pointer and one whose owner Windows
 /// minimized are not listed. Raising a window that stays on top leaves it there, until its builder names another level.

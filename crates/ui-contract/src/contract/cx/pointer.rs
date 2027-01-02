@@ -540,7 +540,7 @@ impl<C: Component> Cx<'_, C> {
     #[doc(hidden)]
     pub fn press_is_own(&self, press: &PressState) -> bool {
         let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return false };
-        let targets = pointer::pass_pointer(&self.ctx).press_targets;
+        let targets = pointer::targets_of(&self.ctx, start);
         let under = pointer::under_at(&self.ctx, pointer::press_viewport_origin(&self.ctx, start), targets).press;
         [under.click, under.drag].into_iter().flatten().all(|(winner, _)| winner.owner == self.id)
             && ![targets.click, targets.drag].into_iter().flatten().any(|widget| pointer::foreign_target(&self.ctx, widget))
@@ -552,7 +552,7 @@ impl<C: Component> Cx<'_, C> {
     #[doc(hidden)]
     pub fn press_under_hover(&self, press: &PressState) -> bool {
         let Some(start) = press.phase.start() else { return false };
-        let targets = pointer::pass_pointer(&self.ctx).press_targets;
+        let targets = pointer::targets_of(&self.ctx, start);
         let top = pointer::under_at(&self.ctx, pointer::press_viewport_origin(&self.ctx, start), targets).hover_top;
         top.is_some_and(|(winner, _)| winner.owner != self.id && winner.sense.contains(Sense::HOVER))
     }

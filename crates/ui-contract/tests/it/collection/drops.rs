@@ -1,15 +1,18 @@
 //! Drop kinds: a list takes a drag that started elsewhere, of its declared payload type, onto a row or into a gap.
 
-use super::kit::{Dismissed, List, Row, Words};
+use super::kit::{Dismissed, List, ROW_H, Row, Words};
+use craft_behavior::{DisplayOrder, ItemSource, SizeHint};
 use craft_ui::contract::{
-    CollectionEvent, CollectionResponse, DropAt, DropKind, DropMark, DropPlace, ListDrag, PendingDrop, Props as _, SelectMode, ShowCollection as _,
+    CollectionEvent, CollectionResponse, ContainerProps, DropAt, DropKind, DropMark, DropPlace, ListDrag, PendingDrop, Props as _, Scroll,
+    SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::runtime::drag;
-use craft_ui::testing::layout::in_region;
+use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
+use craft_ui_test_kit::body::Slab;
 use egui::{Pos2, Rect, Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 const SIZE: Vec2 = Vec2::new(150.0, 100.0);
 
@@ -252,4 +255,70 @@ fn rows_from_another_list_keep_the_gap_last_shown_during_edge_scroll() {
         assert_eq!(landed.len(), 1, "one drop at tick {ticks}");
         assert_eq!(landed[0].0, preview, "the gap seen before release is the one delivered at tick {ticks}");
     }
+}
+
+/// Rows of which the first has no height.
+struct HiddenFirst;
+
+impl DisplayOrder<usize> for HiddenFirst {
+    fn len(&self) -> usize {
+        40
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.len()).then_some(*key)
+    }
+}
+
+impl ItemSource<usize> for HiddenFirst {
+    fn size_hint(&self, at: usize) -> SizeHint {
+        SizeHint::Height(if at == 0 { 0.0 } else { ROW_H })
+    }
+}
+
+/// A list whose first row is hidden takes the edge step of a drop held at its end and of the release there: the scroll
+/// body around it stays, and the rows land at the gap last shown.
+#[trial]
+fn a_drop_at_the_edge_of_a_list_with_a_hidden_first_row_leaves_the_body_around_it() {
+    let source_words = Words::flat(&["a", "b"]);
+    // Four shown rows fill the body's view, so the pointer is in the edge band of the list and of the body.
+    let (origin, view) = (Pos2::new(200.0, 10.0), Vec2::new(SIZE.x, 4.0 * ROW_H));
+    let edge = origin + Vec2::new(SIZE.x / 2.0, view.y - 5.0);
+    let (source, target, body_top) = (Run::default(), Run::default(), Cell::new(0.0f32));
+    let mut frames = Frames::new();
+    let mut draw = |ui: &mut Ui| {
+        show(ui, List::new(SelectMode::Single).reorder(), "source", Pos2::new(10.0, 10.0), &source_words, &source);
+        in_region(ui, Rect::from_min_size(origin, view), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("body").show(ui, |ui, _| {
+                body_top.set(ui.next_widget_position().y);
+                let between = DropKind::new(DropPlace::Between, |_: &ListDrag<usize>, _: &DropAt<usize>| true);
+                let list = List::new(SelectMode::Single).sized().rows(1, Some(5)).takes_drop(between).id_salt("target");
+                target.take(list.show_items(ui, &HiddenFirst, &mut |_, _| Row::new()));
+                for _ in 0..20 {
+                    Block::new(Vec2::new(SIZE.x, ROW_H)).show(ui);
+                }
+            });
+        });
+    };
+    frames.idle(3, &mut draw);
+    let rest = body_top.get();
+    drag_to(&mut frames, source.row(0).center(), edge, &mut draw);
+    let gap = |run: &Run| match &*run.pending.borrow() {
+        Some(PendingDrop::Drop(DropAt::Gap { insert, .. })) => *insert,
+        other => panic!("the held rows have a pending gap: {other:?}"),
+    };
+    let first = gap(&target);
+    frames.idle(60, &mut draw);
+    let preview = target.pending.borrow().clone();
+    assert_ne!(gap(&target), first, "a drop held at the end scrolls the list");
+    assert!((body_top.get() - rest).abs() < 0.5, "the body stays while the list scrolls: {rest} -> {}", body_top.get());
+    release_at(&mut frames, edge, &mut draw);
+    assert!((body_top.get() - rest).abs() < 0.5, "the body stays at the release: {rest} -> {}", body_top.get());
+    let landed = target.drops::<ListDrag<usize>>();
+    assert_eq!(landed.len(), 1, "the release delivers one drop");
+    assert_eq!(Some(PendingDrop::Drop(landed[0].0.clone())), preview, "the rows land at the gap last shown");
 }

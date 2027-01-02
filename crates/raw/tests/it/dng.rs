@@ -239,6 +239,14 @@ pub(super) fn dng_with(raw: IfdBuilder, order: ByteOrder, extra: impl FnOnce(&mu
     TiffWriter::new(order, false).write(&[ifd0]).unwrap()
 }
 
+/// A DNG of 8 x 8 pixels in one strip that holds the JPEG of [`craft_testkit::jpeg::gray`].
+pub(super) fn gray_lossy_dng(factors: [u8; 3], scans: &[&[u8]]) -> Vec<u8> {
+    let mut raw = base_ifd(8, 8, 8, 3, false);
+    raw.set(t::COMPRESSION, Value::Short(vec![compression::LOSSY_JPEG]));
+    raw.set_image(ImageData::Strips { rows_per_strip: 8, strips: vec![craft_testkit::jpeg::gray(factors, scans)] });
+    dng(raw, ByteOrder::Little)
+}
+
 pub(super) fn pattern(w: usize, h: usize, cpp: usize, bits: u32) -> Vec<u16> {
     let max = (1u32 << bits) - 1;
     (0..w * h * cpp).map(|i| ((i as u32).wrapping_mul(2654435761u32) >> 7) % (max + 1)).map(|v| v as u16).collect()

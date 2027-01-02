@@ -65,6 +65,92 @@ fn character_font_source_forwards_the_sample_text_dropdown() {
     assert_eq!(settings.borrow().sample_text.as_deref(), Some("digits"));
 }
 
+/// Each view with a family field says what its font picker picked, a family or the host's row, and how: an arrow key on the
+/// closed field is a step, and a click in the open list picks a row.
+#[cfg(feature = "font-picker")]
+#[trial]
+fn the_type_controls_say_how_the_family_was_picked() {
+    use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
+    use craft_font_manager::picker::{FontPick, HostFontGroup, HostFontRow};
+    use craft_font_manager::{Catalog, FontEnv};
+    use craft_text::ui::character::{
+        CharacterChange, FontPickerSource, FormatText, FormatTextChange, ParagraphValues, StyleAttribute, StyleOptionValues, StyleOptionsChange,
+        TextStyleOptions,
+    };
+    use craft_text::ui::type_bar::{TypeBar, TypeBarChange};
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+    #[derive(Clone, Copy, Debug)]
+    enum View {
+        Character,
+        TypeBar,
+        FormatText,
+        StyleOptions,
+    }
+
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    catalog.add_bytes(include_bytes!("../../../ui-contract/fonts/inter/Inter-Regular.ttf").to_vec(), Source::Bundled, &Limits::default()).unwrap();
+    catalog.rescan();
+    for view in [View::Character, View::TypeBar, View::FormatText, View::StyleOptions] {
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let (sink, catalog) = (picks.clone(), catalog.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { family: Some("Missing Family".into()), ..CharacterValues::default() };
+            let rows = [HostFontRow::action("load", "Load font file")];
+            let groups = [HostFontGroup::new(None, &rows)];
+            let (paragraph, source) = (ParagraphValues::default(), FontPickerSource::new(&catalog).host(&groups));
+            let inter = CharacterChange::Family("Inter".into());
+            let (to_inter, host, by) = match view {
+                View::Character => {
+                    let out = CharacterControls::new("Character", &values, &[], &[]).font_picker(source).show(ui);
+                    (out.edits.iter().any(|edit| edit.value() == Some(&inter)), out.host_picked, out.family_picked_by)
+                }
+                View::TypeBar => {
+                    let out = TypeBar::new(&values, &paragraph, &[], &[]).font_picker(source).show(ui);
+                    let inter = TypeBarChange::Character(inter);
+                    (out.edits.iter().any(|edit| edit.value() == Some(&inter)), out.host_picked, out.family_picked_by)
+                }
+                View::FormatText => {
+                    let out = FormatText::new("Format text", &values, &paragraph, &[]).font_picker(source).show(ui);
+                    let inter = FormatTextChange::Character(inter);
+                    let host = out.edits.iter().find_map(|edit| match edit.value() {
+                        Some(FormatTextChange::HostFont(key)) => Some(key.clone()),
+                        _ => None,
+                    });
+                    (out.edits.iter().any(|edit| edit.value() == Some(&inter)), host, out.family_picked_by)
+                }
+                View::StyleOptions => {
+                    let mut style = StyleOptionValues::new("Emphasis", values);
+                    style.included = vec![StyleAttribute::Font];
+                    let out = TextStyleOptions::new("Style options", &style, &[StyleAttribute::Font], &[], &[]).font_picker(source).show(ui);
+                    let inter = StyleOptionsChange::Character(inter);
+                    (out.edits.iter().any(|edit| edit.value() == Some(&inter)), out.host_picked, out.family_picked_by)
+                }
+            };
+            if to_inter || host.is_some() || by.is_some() {
+                sink.borrow_mut().push((to_inter.then(|| "Inter".to_owned()).or(host), by));
+            }
+        });
+        fixture.window(vec2(1200.0, 800.0)).settle();
+        let picked = |what: &str, by: FontPick| [(Some(what.to_owned()), Some(by))];
+        let field = fixture.by_label("Font family").expect("the family field");
+        fixture.click(&field).settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        // The family of the text is not listed: a step up reaches the last row and a step down the first, the host's.
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(picks.take(), picked("Inter", FontPick::Step), "{view:?}: an arrow key");
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(picks.take(), picked("load", FontPick::Step), "{view:?}: an arrow key onto the host's row");
+        for (label, what) in [("Inter", "Inter"), ("Load font file", "load")] {
+            fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+            let row = fixture.by_label(label).expect("the row in the open list");
+            fixture.click(&row).settle();
+            assert_eq!(picks.take(), picked(what, FontPick::Row), "{view:?}: the row {label}");
+        }
+    }
+}
+
 /// The leading edits typing `text` into a Leading field shown in picas, with bare numbers read in `bare`.
 fn leading_typed_in_picas(
     bare: Option<craft_ui::runtime::env::UnitKind>,

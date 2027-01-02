@@ -6258,6 +6258,7 @@ dependencies = [
  "craft-testkit",
  "craft-theme",
  "craft-ui",
+ "craft-zip",
  "dunce",
  "ed25519-dalek",
  "egui",
