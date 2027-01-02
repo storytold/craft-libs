@@ -571,6 +571,15 @@ impl SelectMaskWorkspace {
                         continue;
                     }
                     match command {
+                        // History waits for a canvas gesture or panel edit to settle. Keep Select All a separate step.
+                        SelectMaskCommands::SelectAll if fired.phase == FirePhase::Press && !work.canvas.busy() && !work.panel_open => {
+                            // One additive lasso uses the same undo and OK paths as a hand-drawn selection.
+                            let size = source.image().size();
+                            let (w, h) = (f64::from(size.width), f64::from(size.height));
+                            let all = SelectMaskEdit::lasso(vec![[0., 0.], [w, 0.], [w, h], [0., h]], EditMode::Add);
+                            work.absorb_edit(&ctx, all);
+                            work.settle(false);
+                        }
                         SelectMaskCommands::Smaller | SelectMaskCommands::Larger if work.tool.brushes() => {
                             work.options.sizes.step(work.tool, command == SelectMaskCommands::Larger);
                         }
