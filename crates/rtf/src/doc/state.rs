@@ -235,6 +235,9 @@ pub(super) struct St {
     pub(super) ilvl: u8,
     pub(super) outline: Option<u8>,
     pub(super) pagebb: bool,
+    /// `\contextualspace`: suppress space between paragraphs of the same style; `None` until
+    /// the file says, and reset by `\pard`.
+    pub(super) contextual: Option<bool>,
     /// Widow control for this paragraph: `\widctlpar` on, `\nowidctlpar` off, none set
     /// follows the document-level `\widowctrl` (`w:widowControl`).
     pub(super) widctlpar: Option<bool>,
@@ -283,6 +286,7 @@ impl Default for St {
             ilvl: 0,
             outline: None,
             pagebb: false,
+            contextual: None,
             widctlpar: None,
             widow_doc: false,
             field: None,

@@ -9,6 +9,9 @@ mod egui_fork;
 #[cfg(all(feature = "docx", feature = "rtf-doc", feature = "wordmodel"))]
 mod rtf_docx_columns;
 
+#[cfg(all(feature = "doc-binary", feature = "rtf-doc", feature = "wordmodel"))]
+mod rtf_doc_binary_styles;
+
 mod families;
 mod features;
 mod font_subset;

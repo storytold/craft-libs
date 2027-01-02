@@ -32,6 +32,7 @@ impl Reader {
             out.font = out.font.or(d.font);
             out.rtl = out.rtl.or(d.rtl);
             out.widow = out.widow.or(d.widow);
+            out.contextual = out.contextual.or(d.contextual);
             cur = d.based_on;
         }
         out
@@ -85,18 +86,31 @@ impl Reader {
         Kind::Normal
     }
 
-    /// The paragraph formatting of `st` (kind, alignment, page break, spacing, borders, list).
-    pub(super) fn para_props(&self, st: &St) -> Para {
+    /// The current paragraph formatting (kind, alignment, page break, spacing, borders, list).
+    pub(super) fn para_props(&mut self) -> Para {
+        let st = &self.st;
         let mut p = Para::new(self.para_kind(st));
         p.align = st.align;
+        let style_def = self.file_style(st.style);
         // Direct `\rtlpar`/`\ltrpar` wins over the style's direction.
-        p.rtl = st.rtldir.or_else(|| self.file_style(st.style).rtl).unwrap_or(false);
+        p.rtl = st.rtldir.or(style_def.rtl).unwrap_or(false);
         p.page_break = st.pagebb;
         // The widow words carry the state: the paragraph's own `\widctlpar`/`\nowidctlpar`
         // wins, then its style's, then the document-level `\widowctrl` (which `\pard` leaves
         // alone) decides — off by default, not every paragraph importing as on (#7098).
         let x = p.extra.get_or_insert_with(Default::default);
-        x.widow_control = Some(st.widctlpar.or_else(|| self.file_style(st.style).widow).unwrap_or(st.widow_doc));
+        x.widow_control = Some(st.widctlpar.or(style_def.widow).unwrap_or(st.widow_doc));
+        // Keep the source number until we know whether this document needs to distinguish
+        // styles. A paragraph without the switch can still be next to one that sets it.
+        // A plain flow can't register styles, so there the switch would also take the space
+        // between different ones.
+        if self.marks_on {
+            x.contextual_spacing = st.contextual.or(style_def.contextual);
+            self.contextual_spacing |= x.contextual_spacing == Some(true);
+            if st.style > 0 && self.styles.contains_key(&st.style) {
+                x.style = Some(st.style.to_string());
+            }
+        }
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
         if let Some(ls) = st.ls {
@@ -152,6 +166,8 @@ pub(super) struct StyleDef {
     pub(super) rtl: Option<bool>,
     /// `\widctlpar` (`Some(true)`) or `\nowidctlpar`: the widow control the style sets.
     pub(super) widow: Option<bool>,
+    /// `\contextualspace` (`Some(true)`) or `\contextualspace0`: same-style spacing suppression.
+    pub(super) contextual: Option<bool>,
 }
 
 /// Clear from `f` the formatting a paragraph of kind `kind` gets from its style, whose
@@ -222,6 +238,7 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "pagebb"
             | "widowctrl"
             | "widctlpar"
+            | "contextualspace"
             | "nowidctlpar"
             | "rtlpar"
             | "ltrpar"

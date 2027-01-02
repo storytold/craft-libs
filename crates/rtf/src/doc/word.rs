@@ -282,6 +282,7 @@ impl Reader {
             "s" => self.st.style = pv,
             "outlinelevel" => self.st.outline = Some(pv.clamp(0, 9) as u8),
             "pagebb" => self.st.pagebb = on,
+            "contextualspace" => self.st.contextual = Some(on),
             "widowctrl" => self.st.widow_doc = on,
             "widctlpar" => self.st.widctlpar = Some(on),
             "nowidctlpar" => self.st.widctlpar = Some(false),
@@ -516,6 +517,7 @@ impl Reader {
                     "f" => def.font = Some(value),
                     "rtlpar" | "rtldir" => def.rtl = Some(true),
                     "ltrpar" | "ltrdir" => def.rtl = Some(false),
+                    "contextualspace" => def.contextual = Some(on),
                     "widctlpar" => def.widow = Some(true),
                     "nowidctlpar" => def.widow = Some(false),
                     _ => {}
