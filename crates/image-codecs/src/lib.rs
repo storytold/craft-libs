@@ -35,6 +35,7 @@ pub mod jpeg_inks;
 pub mod jpeg_probe;
 pub mod jpeg_sef;
 mod lab;
+pub mod macbinary;
 mod options;
 pub mod orientation;
 pub mod png_probe;
