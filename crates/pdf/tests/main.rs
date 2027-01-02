@@ -17,6 +17,8 @@ mod interpretation;
 mod knockout;
 mod knockout_backdrop;
 mod knockout_shape;
+#[path = "optional_content/main.rs"]
+mod optional_content;
 mod plates;
 mod print_color;
 mod settings;
