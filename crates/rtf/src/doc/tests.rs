@@ -2360,6 +2360,89 @@ fn backslashes_in_a_link_round_trip() {
     }
 }
 
+/// Synthetic document with one linked paragraph, optionally followed by a bookmarked target paragraph.
+fn doc_with_link(target: &str, bookmark: Option<&str>) -> Document {
+    use craft_wordmodel::props::CharProps;
+    let link_para = Paragraph::with_text("Go", CharProps { link: Some(target.into()), ..Default::default() });
+    let mut paras = vec![link_para];
+    if let Some(name) = bookmark {
+        let mut target_para = Paragraph::with_text("Target", CharProps::default());
+        target_para.insert_object(0, InlineObject::BookmarkStart { name: name.into() }, &CharProps::default()).unwrap();
+        let end = target_para.text.len();
+        target_para.insert_object(end, InlineObject::BookmarkEnd { name: name.into() }, &CharProps::default()).unwrap();
+        paras.push(target_para);
+    }
+    doc_with(paras, Vec::new())
+}
+
+#[test]
+fn internal_bookmark_link_emits_l_switch() {
+    let exported = export(&doc_with_link("#Cafe", None));
+    assert!(exported.contains(r#"{\field{\*\fldinst{HYPERLINK \\l "Cafe"}}{\fldrslt{"#), "{exported}");
+    assert!(!exported.contains(r##"HYPERLINK "#Cafe""##), "{exported}");
+}
+
+#[test]
+fn internal_bookmark_link_and_bookmark_round_trip() {
+    for name in ["Cafe", "Café", "見出し"] {
+        let href = format!("#{name}");
+        let exported = export(&doc_with_link(&href, Some(name)));
+        let escaped = esc(name);
+        assert!(exported.contains(&format!(r#"{{\*\fldinst{{HYPERLINK \\l "{escaped}"}}}}"#)), "{name}: {exported}");
+        assert!(exported.contains(&format!(r#"{{\*\bkmkstart {escaped}}}{{\*\bkmkend {escaped}}}"#)), "{name}: {exported}");
+
+        let back = import(exported.as_bytes()).unwrap();
+        let paras = doc_paras(&back);
+        assert_eq!(paras.len(), 2, "{name}");
+        let read_link = paras[0].runs.iter().find_map(|r| r.props.link.as_deref());
+        assert_eq!(read_link, Some(href.as_str()), "{name}: {exported}");
+        let has_start = paras[1].objects.iter().any(|o| matches!(o, InlineObject::BookmarkStart { name: n } if n == name));
+        let has_end = paras[1].objects.iter().any(|o| matches!(o, InlineObject::BookmarkEnd { name: n } if n == name));
+        assert!(has_start && has_end, "{name}: {:?}", paras[1].objects);
+    }
+}
+
+#[test]
+fn hyperlink_export_edge_cases_and_safety() {
+    let first_link = |d: &Document| d.body.iter().find_map(|b| b.as_para()?.runs.iter().find_map(|r| r.props.link.clone()));
+
+    // Edge cases that must keep their exact link unchanged across export and import.
+    for (target, expect_l_switch) in [
+        ("#Section 1", true),
+        (r#"#say "hi""#, true),
+        (r#"#a\b\"#, true),
+        ("#50% off", true),
+        ("#a%20b", true),
+        ("#naïve-東京", true),
+        ("#", false),
+        ("# Cafe", false),
+        ("#\u{00A0}Cafe", false),
+        ("##Cafe", false),
+        ("https://example.com/page#Cafe", false),
+        ("docs/guide.html#s2", false),
+    ] {
+        let exported = export(&doc_with_link(target, None));
+        assert_eq!(exported.contains(r"HYPERLINK \\l "), expect_l_switch, "target={target:?}: {exported}");
+        let back = import(exported.as_bytes()).unwrap();
+        assert_eq!(first_link(&back).as_deref(), Some(target), "target={target:?}: {exported}");
+    }
+
+    // Trailing whitespace keeps today's form rather than emitting `\l`.
+    for target in ["#Cafe ", "#Cafe\u{00A0}"] {
+        let exported = export(&doc_with_link(target, None));
+        assert!(!exported.contains(r"HYPERLINK \\l "), "target={target:?}: {exported}");
+        assert!(exported.contains(r##"HYPERLINK "#"##), "target={target:?}: {exported}");
+    }
+
+    // Unsafe targets stay refused by `is_safe_href`, including `#`-prefixed ones.
+    for unsafe_target in ["javascript:alert(1)", "#\u{0085}Cafe"] {
+        let exported = export(&doc_with_link(unsafe_target, None));
+        assert!(!exported.contains("HYPERLINK"), "target={unsafe_target:?}: {exported}");
+        let back = import(exported.as_bytes()).unwrap();
+        assert_eq!(first_link(&back), None, "target={unsafe_target:?}");
+    }
+}
+
 #[test]
 fn distributed_alignment_round_trips() {
     let rtf = br"{\rtf1\ansi\pard\qd Distributed\par\pard\qj Justified\par}";

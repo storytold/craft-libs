@@ -312,6 +312,23 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
 
 pub(super) const HEAD_SIZES: [f32; 6] = [20.0, 16.0, 14.0, 12.0, 12.0, 11.0];
 
+/// The bookmark name of an internal `#name` link when our RTF reader (`word::hyperlink`) reads
+/// `HYPERLINK \l "<name>"` back as the exact same link. The reader trims whitespace from the `\l`
+/// argument and strips leading `#`, and `esc` drops ASCII control characters and U+2028, so links
+/// with any of those keep the plain `HYPERLINK "<target>"` form.
+fn internal_link_bookmark(link: &str) -> Option<&str> {
+    let name = link.strip_prefix('#')?;
+    if name.is_empty()
+        || name.starts_with('#')
+        || name.starts_with(char::is_whitespace)
+        || name.ends_with(char::is_whitespace)
+        || name.chars().any(|c| c.is_ascii_control() || c == '\u{2028}')
+    {
+        return None;
+    }
+    Some(name)
+}
+
 /// Whether `f` is hidden text (`\v`).
 fn hidden(f: &Fmt) -> bool {
     f.extra.as_ref().and_then(|x| x.hidden).unwrap_or(false)
@@ -504,8 +521,12 @@ impl Writer {
         match f.link.as_deref().filter(|l| craft_wordmodel::link::is_safe_href(l)) {
             Some(l) => {
                 // In a field's quotes `\\` is one backslash; a quote is stored as `%22`.
-                let target = l.replace('\\', "\\\\").replace('"', "%22");
-                out.push_str(&format!("{{\\field{{\\*\\fldinst{{HYPERLINK \"{}\"}}}}{{\\fldrslt{{{}}}}}}}", esc(&target), body));
+                let (switch, raw) = match internal_link_bookmark(l) {
+                    Some(name) => ("\\\\l ", name),
+                    None => ("", l),
+                };
+                let target = raw.replace('\\', "\\\\").replace('"', "%22");
+                out.push_str(&format!("{{\\field{{\\*\\fldinst{{HYPERLINK {switch}\"{}\"}}}}{{\\fldrslt{{{}}}}}}}", esc(&target), body));
             }
             None => out.push_str(&body),
         }
