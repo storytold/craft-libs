@@ -3,13 +3,38 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-/// A `Command` that won't flash a console window on Windows, and clears AppImage-injected
-/// environment variables that corrupt system helper binaries and external applications.
+static CHILD_ENV: OnceLock<fn(&mut Command)> = OnceLock::new();
+
+/// Sets a process-wide filter for the environment of every child process this crate starts
+/// through [`command`] (the update helper, the restart helper, the file manager, and other
+/// helpers), as well as the Windows update helper's restart of the updated app.
+///
+/// An app calls this once at startup to strip its own one-run environment variables (just as this
+/// crate strips the pretend-version variable) so they are not inherited by helpers or the
+/// relaunched app. Only the first call takes effect; any later call is ignored.
+///
+/// The Windows update helper is a separate process: it applies the filter when it starts the
+/// updated app only if the app registers it there too, before calling `self_update::finish`.
+/// Variables the filter removed when the helper was started are already absent from its
+/// environment, so the updated app does not inherit them either way.
+pub fn set_child_env(filter: fn(&mut Command)) {
+    let _ = CHILD_ENV.set(filter);
+}
+
+/// Applies the filter registered with [`set_child_env`], if any.
+pub(crate) fn apply_child_env(cmd: &mut Command) {
+    if let Some(filter) = CHILD_ENV.get() {
+        filter(cmd);
+    }
+}
+
+/// A `Command` that won't flash a console window on Windows, clears AppImage-injected
+/// environment variables that corrupt system helper binaries and external applications, and
+/// applies any filter set with [`set_child_env`].
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    #[allow(unused_mut)]
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -19,6 +44,7 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     }
     #[cfg(unix)]
     clean_appimage_env(&mut cmd);
+    apply_child_env(&mut cmd);
     cmd
 }
 
