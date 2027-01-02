@@ -411,7 +411,7 @@ pub fn transition_effect(catalog: &dyn Catalog, name: &str, audio: bool, report:
         return d.instance();
     }
     let want = if audio { EffectKind::AudioTransition } else { EffectKind::VideoTransition };
-    if let Some(d) = catalog.effect_by_name(name.trim()).filter(|d| d.kind == want) {
+    if let Some(d) = catalog.effect_by_name_of_kind(name.trim(), want) {
         return d.instance();
     }
     let fallback = if audio { "constant_power" } else { "cross_dissolve" };

@@ -862,6 +862,16 @@ pub enum EffectKind {
     AudioTransition,
 }
 
+impl EffectKind {
+    /// The kind of clip effect (not transition) that applies to a track of `kind`.
+    pub fn of_track(kind: TrackKind) -> Self {
+        match kind {
+            TrackKind::Video => Self::Video,
+            TrackKind::Audio => Self::Audio,
+        }
+    }
+}
+
 /// What the formats need to know about an effect.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectDef {
@@ -908,6 +918,11 @@ pub trait Catalog {
     fn effect(&self, id: &str) -> Option<EffectDef>;
     /// The effect a document names (its [`EffectDef::name`], or a name the application also answers to).
     fn effect_by_name(&self, name: &str) -> Option<EffectDef>;
+    /// The effect of this `kind` a document names. An application with a transition and an effect
+    /// of one name overrides this to answer for each kind; by default it filters [`Catalog::effect_by_name`].
+    fn effect_by_name_of_kind(&self, name: &str, kind: EffectKind) -> Option<EffectDef> {
+        self.effect_by_name(name).filter(|d| d.kind == kind)
+    }
     /// The fixed effects a new clip on a track of `kind` starts with.
     fn intrinsic(&self, kind: TrackKind) -> Vec<EffectInstance>;
     /// A generator a document names, when it is one of the application's own.

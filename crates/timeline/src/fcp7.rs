@@ -23,8 +23,8 @@ use crate::build::{
     label_from, param, param_modified, set_param, settings_for, standard_effects, transition_effect, transition_name, unscaled,
 };
 use crate::interchange::{
-    BinId, ClipId, EffectInstance, Generator, Interpolation, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaKind, Param,
-    ParamValue, Project, Sequence, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, Vec2,
+    BinId, ClipId, EffectInstance, EffectKind, Generator, Interpolation, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaKind,
+    Param, ParamValue, Project, Sequence, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, Vec2,
 };
 use crate::path::{file_name, path_to_file_url, resolve_path, resolve_url};
 use crate::rate::{MAX_RATE, frames_round, on_frame, rate_from_timebase, timebase};
@@ -636,7 +636,7 @@ impl<'a> Imp<'a, '_, '_> {
         ti.markers = read_markers(c, rate, &mut self.b);
         let src_frame = self.source_frame(item).unwrap_or(frame);
         for f in c.children().filter(|x| x.has_tag_name("filter")) {
-            self.filter(&mut ti, f, rate, frame, src_frame);
+            self.filter(&mut ti, kind, f, rate, frame, src_frame);
         }
         let refs: Vec<String> = children(c, "link").filter_map(|l| child_text(l, "linkclipref")).map(str::to_string).collect();
         Some((ti, refs))
@@ -759,7 +759,7 @@ impl<'a> Imp<'a, '_, '_> {
         }
     }
 
-    fn filter(&mut self, ti: &mut TrackItem, f: Node, rate: FrameRate, frame: (u32, u32), src: (u32, u32)) {
+    fn filter(&mut self, ti: &mut TrackItem, kind: TrackKind, f: Node, rate: FrameRate, frame: (u32, u32), src: (u32, u32)) {
         let Some(e) = child(f, "effect") else { return };
         let enabled = child_bool(f, "enabled").unwrap_or(true);
         let id = child_text(e, "effectid").unwrap_or("");
@@ -818,7 +818,10 @@ impl<'a> Imp<'a, '_, '_> {
             }
             _ => {
                 let catalog = self.b.catalog;
-                let def = catalog.effect(id).filter(|d| !d.intrinsic).or_else(|| catalog.effect_by_name(name).filter(|d| !d.intrinsic));
+                let def = catalog
+                    .effect(id)
+                    .filter(|d| !d.intrinsic)
+                    .or_else(|| catalog.effect_by_name_of_kind(name, EffectKind::of_track(kind)).filter(|d| !d.intrinsic));
                 let Some(def) = def else {
                     self.report.warn_limited(self.report_limit, format!("effect \"{name}\" is not supported and was skipped"));
                     return;

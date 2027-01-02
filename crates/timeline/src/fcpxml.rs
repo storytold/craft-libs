@@ -24,8 +24,8 @@ use crate::build::{
     kind_from_ext, param, param_modified, scaled, set_param, settings_for, standard_effects, transition_effect, transition_name,
 };
 use crate::interchange::{
-    BinId, Catalog, ClipId, EffectInstance, Interpolation, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaKind, Param,
-    ParamValue, Project, Sequence, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, Vec2,
+    BinId, Catalog, ClipId, EffectInstance, EffectKind, Interpolation, ItemId, ItemKind, Keyframe, Label, Marker, MarkerId, MarkerKind, MediaKind,
+    Param, ParamValue, Project, Sequence, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId, Vec2,
 };
 use crate::path::{file_name, path_to_file_url, resolve_path, resolve_url};
 use crate::rates::FrameRate;
@@ -1156,7 +1156,7 @@ impl<'a> Imp<'a, '_, '_> {
                 }
                 ("filter-video", TrackKind::Video) | ("filter-audio", TrackKind::Audio) => {
                     let name = filter_name(a, &self.effects);
-                    match self.b.catalog.effect_by_name(&name).filter(|d| !d.intrinsic) {
+                    match self.b.catalog.effect_by_name_of_kind(&name, EffectKind::of_track(kind)).filter(|d| !d.intrinsic) {
                         Some(d) => {
                             let mut inst = d.instance();
                             inst.enabled = flag(a, "enabled").unwrap_or(true);
@@ -1213,7 +1213,7 @@ fn filter_name(element: Node, effects: &HashMap<String, String>) -> String {
 fn report_audio_adjustments(element: Node, effects: &HashMap<String, String>, catalog: &dyn Catalog, report: &mut Report, limit: Option<usize>) {
     for filter in children(element, "filter-audio") {
         let name = filter_name(filter, effects);
-        if catalog.effect_by_name(&name).filter(|d| !d.intrinsic).is_none() {
+        if catalog.effect_by_name_of_kind(&name, EffectKind::Audio).filter(|d| !d.intrinsic).is_none() {
             report.warn_limited(limit, format!("effect \"{name}\" is not supported and was skipped"));
         }
     }
@@ -1282,7 +1282,8 @@ struct Exp<'a, 'r> {
     formats: Vec<(String, FrameRate, u32, u32)>,
     assets: HashMap<ItemId, Res>,
     medias: HashMap<ItemId, Res>,
-    effects: HashMap<String, Res>,
+    /// Effect resources by name and identifier: a transition and a filter can share a name.
+    effects: HashMap<(String, String), Res>,
     next: usize,
     /// Resource XML fragments, written before the library.
     res_out: Vec<String>,
@@ -1423,7 +1424,8 @@ impl Exp<'_, '_> {
     }
 
     fn effect(&mut self, name: &str, id_hint: &str) -> String {
-        if let Some(r) = self.effects.get(name) {
+        let key = (name.to_string(), id_hint.to_string());
+        if let Some(r) = self.effects.get(&key) {
             return r.id.clone();
         }
         let id = self.rid();
@@ -1433,7 +1435,7 @@ impl Exp<'_, '_> {
             escape_attr(self.opts.namespace),
             escape_attr(id_hint)
         ));
-        self.effects.insert(name.to_string(), Res { id: id.clone() });
+        self.effects.insert(key, Res { id: id.clone() });
         id
     }
 

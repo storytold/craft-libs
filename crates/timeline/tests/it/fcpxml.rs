@@ -1328,3 +1328,29 @@ fn a_time_map_too_slow_to_tell_from_zero_is_a_freeze() {
         assert!(clip.speed > 0.0, "{value}: speed {}", clip.speed);
     }
 }
+
+/// A transition and a clip filter with one name each import as their own kind (storytold/craft-libs#9353).
+#[trial]
+fn transition_and_filter_of_one_name_import_as_their_kinds() {
+    let xml = r#"<fcpxml version="1.10"><resources>
+      <format id="f" frameDuration="1/30s" width="1920" height="1080"/>
+      <asset id="a" name="Slide A" start="0s" duration="10s" hasVideo="1" format="f"><media-rep kind="original-media" src="file:///a.jpg"/></asset>
+      <asset id="b" name="Slide B" start="0s" duration="10s" hasVideo="1" format="f"><media-rep kind="original-media" src="file:///b.jpg"/></asset>
+    </resources><project name="Swirl"><sequence format="f" tcStart="0s"><spine>
+      <video ref="a" name="First" offset="0s" duration="10s"><filter-video name="Swirl"/></video>
+      <transition name="Swirl" offset="19/2s" duration="1s"/>
+      <video ref="b" name="Second" offset="10s" duration="10s"/>
+    </spine></sequence></project></fcpxml>"#;
+    let mut report = Report::default();
+    let opts = craft_timeline::ImportOptions { catalog: &CollidingCatalog, ..iopts(None) };
+    let imp = craft_timeline::fcpxml::import(xml, &opts, &mut report).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    let seq = imp.project.sequence(only_seq(&imp)).unwrap();
+    assert_eq!(seq.video_tracks[0].transitions[0].effect.effect, "swirl_transition");
+    assert!(seq.video_tracks[0].items[0].effect("swirl_effect").is_some());
+
+    // Export writes one effect resource for each, though they share a name.
+    let out = ExportOptions { catalog: &CollidingCatalog, ..xopts() };
+    let text = craft_timeline::fcpxml::export(&imp.project, only_seq(&imp), &out, &mut report).unwrap();
+    assert!(text.contains(".swirl_transition\"") && text.contains(".swirl_effect\""), "{text}");
+}
