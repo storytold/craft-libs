@@ -59,6 +59,34 @@ fn escape_in_the_go_to_kind_list_puts_the_target_back() {
     }
 }
 
+/// The app gives other names while the list of targets is open. Escape puts back the name from before, wherever it stands
+/// now. When that name is gone, the previewed one stays.
+#[trial]
+fn escape_in_the_target_list_puts_the_name_back_after_the_names_changed() {
+    let bookmarks = |names: &[&str]| vec![GoToKind::named("Bookmark", names.iter().map(|name| (*name).to_owned()).collect(), "No bookmarks")];
+    for (names, want) in [(["Gamma", "Beta", "Alpha"], "Alpha"), (["Gamma", "Beta", "Delta"], "Beta")] {
+        let kinds = bookmarks(&["Alpha", "Beta", "Gamma"]);
+        let dialog = Rc::new(RefCell::new(FindReplaceDialog::new("", FindTab::GoTo).go_to_kinds(kinds)));
+        let shown = dialog.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+        });
+        fixture.settle();
+        let target = || dialog.borrow().json_fields().expect("the dialog lists its fields")["goToTarget"].clone();
+        assert_eq!(target(), json!("Alpha"), "the first name is the target");
+        // The list of kinds comes first.
+        let list = fixture.by_role(Role::COMBO_BOX)[1];
+        fixture.click(&list).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(target(), json!("Beta"), "the arrow key previews the next name");
+        dialog.borrow_mut().set_go_to_kinds(bookmarks(&names));
+        fixture.settle();
+        assert_eq!(target(), json!("Beta"), "the previewed name stays with the names {names:?}");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(target(), json!(want), "Escape with the names {names:?}");
+    }
+}
+
 #[trial]
 fn find_fields_set_by_automation_reach_the_next_request() {
     let dialog = Rc::new(RefCell::new(

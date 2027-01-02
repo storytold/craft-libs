@@ -5,6 +5,8 @@ use craft_behavior::{CancelReason, EditEvent, GestureId, Mixed};
 use craft_text::ui::ruler::{TabAlign, TabLeader, TabStop};
 use craft_text::ui::tabs_dialog::{TabStopsDialog, TabStopsResult};
 use craft_ui::dialog::{DialogResult, DialogStack, StackDialog as _};
+use craft_ui::runtime::access::Role;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
@@ -106,6 +108,42 @@ fn editing_a_stop_position_stages_a_clear_and_a_set_and_the_selection_follows_it
     let merged = result.borrow().clone().expect("OK answered");
     assert_eq!(merged.stops, vec![stop(144.0, TabAlign::Right, TabLeader::Dot)], "two stops on one position merge, the edited one winning");
     assert_eq!(merged.cleared, vec![72.0]);
+}
+
+/// Assistive technology changes two rows in one frame, and the first row moves onto the second. Both changes reach their
+/// own rows before the two stops merge, and the moved stop wins.
+#[trial]
+fn changes_of_two_rows_in_one_frame_reach_their_own_rows_when_stops_merge() {
+    let left = |position| stop(position, TabAlign::Left, TabLeader::None);
+    let stops = vec![left(72.0), stop(144.0, TabAlign::Right, TabLeader::None), left(216.0)];
+    // The place of Center in the Alignment list, and a position.
+    let changes = [("Alignment", 1.0, stop(216.0, TabAlign::Center, TabLeader::None)), ("Tab stop position:", 300.0, left(300.0))];
+    for (label, value, changed) in changes {
+        let (mut fixture, dialog, _) = shown(TabStopsDialog::new(stops.clone(), 36.0));
+        let role = if label == "Alignment" { Role::COMBO_BOX } else { Role::SPIN_BUTTON };
+        let third = fixture.by_role(role).into_iter().filter(|field| fixture.tree().name_of(field.node) == Some(label)).nth(2);
+        let third = third.expect("the field of the third row");
+        let first = fixture.by_label("Tab stop position:").expect("the position of the first row");
+        let requests = [(144.0, &first), (value, &third)];
+        fixture.frame(requests.map(|(value, field)| access_request_on(AccessActionKind::SetValue(value), field)).to_vec()).idle(4);
+        assert_eq!(dialog.borrow_mut().result().stops, [left(144.0), changed], "{label}");
+    }
+}
+
+/// Assistive technology moves the first stop past the second and selects the second in one frame. The selection is on the
+/// second stop, which is now the first row.
+#[trial]
+fn a_row_selected_in_the_frame_of_a_move_stays_selected_in_its_new_place() {
+    let stops = [72.0, 144.0, 216.0].map(|at| stop(at, TabAlign::Left, TabLeader::None));
+    let (mut fixture, dialog, _) = shown(TabStopsDialog::new(stops.to_vec(), 36.0));
+    let first = fixture.by_label("Tab stop position:").expect("the position of the first row");
+    let second = fixture.by_label("144 pt").expect("the second row");
+    let requests = [(AccessActionKind::SetValue(180.0), &first), (AccessActionKind::Click, &second)];
+    fixture.frame(requests.map(|(action, target)| access_request_on(action, target)).to_vec()).idle(4);
+    let positions: Vec<f32> = dialog.borrow_mut().result().stops.iter().map(|stop| stop.position).collect();
+    assert_eq!(positions, [144.0, 180.0, 216.0], "the first stop moved past the second");
+    let fields = dialog.borrow().json_fields().expect("the dialog lists its fields");
+    assert_eq!(fields["selected"], json!(0), "the stop at 144 pt is selected");
 }
 
 /// A position that is cleared stays cleared when a typed number only passes it: a longer number follows, or Escape ends

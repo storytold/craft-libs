@@ -31,7 +31,7 @@ use craft_ui::text::{NumberField, NumberOutput};
 use egui::{Response, Ui};
 
 use crate::setup::{
-    DocumentGrid, GridKind, MARGIN_PRESETS, MAX_GRID_COUNT, MAX_PAGE_SIDE, MIN_PAGE_SIDE, MarginPreset, Orientation, PAPER_SIZES, PageSetup,
+    DocumentGrid, GridKind, MARGIN_PRESETS, MAX_GRID_COUNT, MAX_PAGE_SIDE, MIN_PAGE_SIDE, MarginPreset, Margins, Orientation, PAPER_SIZES, PageSetup,
     PageVerticalAlign, PaperSize, paper_named,
 };
 
@@ -177,15 +177,21 @@ enum PaperChoice {
 #[derive(Clone, Default)]
 struct CustomSize(bool);
 
-/// The setup as the dialog's last click on an orientation left it. A swapped size does not tell whether the margins turned
-/// with the page where the margins look the same either way.
-#[derive(Clone, Default)]
-struct Turned(Option<PageSetup>);
+/// The orientation, the width, the height and the margins as the dialog's last click on an orientation left them. A swapped
+/// size does not tell whether the margins turned with the page where the margins look the same either way.
+#[derive(Clone, Default, PartialEq)]
+struct Turned(Option<(Orientation, f64, f64, Margins)>);
 
 impl Turned {
-    /// Whether the dialog's own orientation control gave `setup`.
+    /// The values of `setup` that a turn of the page changes.
+    fn of(setup: &PageSetup) -> Self {
+        Turned(Some((setup.orientation, setup.width, setup.height, setup.margins)))
+    }
+
+    /// Whether the dialog's own orientation control turned the page to the one of `setup`. Mirrored margins and the other
+    /// values that a turn leaves alone do not count.
     fn gave(form: &mut FormCx<'_, '_>, setup: &PageSetup) -> bool {
-        form.memory::<Turned>().0.as_ref() == Some(setup)
+        *form.memory::<Turned>() == Turned::of(setup)
     }
 }
 
@@ -365,7 +371,7 @@ impl Rows<'_> {
             });
             if let Some(orientation) = group.output.value().copied() {
                 setup.set_orientation(orientation);
-                form.memory::<Turned>().0 = Some(setup.clone());
+                *form.memory::<Turned>() = Turned::of(setup);
             }
         });
     }

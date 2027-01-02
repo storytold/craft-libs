@@ -194,6 +194,33 @@ fn a_last_page_set_while_the_first_is_typed_stays() {
     assert_eq!(range(), PageRange { to: Some(12), ..start });
 }
 
+/// The app sets To while From is typed and later sets it back to the page that From raised it to. Escape restores From and
+/// keeps the To of the app.
+#[trial]
+fn a_last_page_that_the_app_sets_back_while_the_first_is_typed_stays() {
+    let start = PageRange { scope: PageScope::Range, from: 3, to: Some(5), subset: Subset::All };
+    let range = Rc::new(Cell::new(start));
+    let shown = range.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        if let Some(next) = PageRangeOptions::new("Pages", shown.get(), 12).show(ui).changed {
+            shown.set(next);
+        }
+    });
+    fixture.settle();
+    let from = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the From field");
+    fixture.click(&from).key(Key::A, Modifiers::COMMAND).type_text("9").settle();
+    let typed = PageRange { from: 9, to: Some(9), ..start };
+    assert_eq!(range.get(), typed, "From raises To");
+    for to in [12, 9] {
+        let set = PageRange { to: Some(to), ..typed };
+        range.set(set);
+        fixture.settle();
+        assert_eq!(range.get(), set, "the range of the app stays");
+    }
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(range.get(), PageRange { to: Some(9), ..start });
+}
+
 /// Assistive technology sets a page in the frame in which the typed page is deleted. The set page counts from the pages that
 /// the deletion put back, also where it is the page that the field showed before that frame.
 #[trial]

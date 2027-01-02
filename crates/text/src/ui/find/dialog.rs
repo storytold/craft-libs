@@ -821,14 +821,14 @@ fn target_row(ui: &mut Ui, kind: &GoToKind, target: &mut String, wants_focus: bo
             Some(at) => {
                 // The field always names one of the names, so Go To has a target before the user picks.
                 target.clone_from(&names[at]);
-                let entries: Vec<Entry<usize>> = names.iter().enumerate().map(|(at, name)| Entry::new(at, name.clone())).collect();
-                let edit = Select::new(label(), Bind::given(at), &entries).show(ui);
+                // The entries stand for names and not for places, because the app can reorder the names while the list is open.
+                let entries: Vec<Entry<String>> = names.iter().map(|name| Entry::new(name.clone(), name.clone())).collect();
+                let edit = Select::new(label(), Bind::given(target.clone()), &entries).show(ui);
                 if wants_focus {
                     is_focused = focus::request(ui.ctx(), FocusTarget::Id(edit.response.id));
                 }
-                if let Some(&picked) = edit.events.landed()
-                    && let Some(name) = names.get(picked)
-                {
+                // A cancel can give back a name that the app has removed since. The target then stays.
+                if let Some(name) = edit.events.landed().filter(|name| names.contains(name)) {
                     target.clone_from(name);
                 }
             }
