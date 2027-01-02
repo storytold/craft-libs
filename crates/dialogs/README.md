@@ -136,6 +136,11 @@ self.dialogs.show_pending(Some(frame));
 | Save | sheet on the parent window | modal owned by the parent |
 | Message | sheet on the parent window | modal owned by the parent |
 
+In a Wayland session an app whose window runs through XWayland gets Open, Folder and Save dialogs
+without a parent window, except on GNOME, whose compositor attaches them. On Linux and the BSDs a file
+dialog that ends without a file writes an `info` line to the log. A Save that the user ends with Cancel
+in the portal's dialog, or that the app cancels, writes none.
+
 On macOS, Open and Folder follow native apps: `-[NSOpenPanel beginWithCompletionHandler:]`
 shows a panel the user can move away from the window, and the window keeps working. A sheet stays
 centred on its window when the window is resized, which feels wrong for Open. rfd 0.17.2 can't
