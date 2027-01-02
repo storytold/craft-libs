@@ -5949,6 +5949,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   pixels are all clear: of a color the object has none of, or left clear by the bitmap's mask. It still reads as an
   `Object::Clip`.
 
+### craft-print: the wheel scrolls the Print dialog also while Copies has the focus
+
+- In `PrintDialog` and `HostedPrint` the wheel over the settings scrolls them and never changes a number or a list
+  (`WheelScope::Scroll`), the app's own sections included. Copies has the focus when the dialog opens. The wheel over
+  it changed the number of copies, and once it was clicked, the wheel over any row did (photocraft#34880).
+
 ### craft-print: a page that fails to print on Windows is named in the error
 
 - On the XPS route, the error for a page that Windows could not draw or add to the print job has the page's number and

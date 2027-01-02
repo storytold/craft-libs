@@ -19,7 +19,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ListRow;
 use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::patterns::form_dialogs::{
-    DialogFields, FieldValue, FormDialog, HostRequests, PagerStep, PanePager, Param, ParamKind, ParamRows, SectionList, set_color_field,
+    DialogFields, FieldValue, FormCx, FormDialog, HostRequests, PagerStep, PanePager, Param, ParamKind, ParamRows, SectionList, set_color_field,
     set_param_field,
 };
 use craft_ui::patterns::presets::{
@@ -27,7 +27,7 @@ use craft_ui::patterns::presets::{
     PresetWords,
 };
 use craft_ui::primitives::{ContentPainterCx, TextRun, Wrap, fill_polygon};
-use craft_ui::runtime::env::{Env, Label, Message};
+use craft_ui::runtime::env::{Env, Label, Message, WheelScope, with_env};
 use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::requests::HostAnswer;
@@ -1190,7 +1190,7 @@ impl<'a> PrintDialog<'a> {
         let mut preview_step = None;
         let mut printer_chosen = None;
         let mut turned = None;
-        let shown = form.show(ui, |ui, form, values| {
+        let mut body = |ui: &mut Ui, form: &mut FormCx<'_, '_>, values: &mut DialogFields| {
             moved = EditEvents::new();
             refresh = false;
             setup = false;
@@ -1443,7 +1443,9 @@ impl<'a> PrintDialog<'a> {
             };
             *form.memory::<Own>() = own;
             accepted
-        });
+        };
+        // The wheel scrolls the settings and never changes one, also over the focused Copies (photocraft#34880).
+        let shown = form.show(ui, |ui, form, values| with_env(ui, |set| set.wheel = Some(WheelScope::Scroll), |ui| body(ui, form, values)));
         let finish = if shown.accepted.is_some() {
             Some(PrintFinish::Print)
         } else if !document && shown.picked == Some(DONE_BUTTON) {
