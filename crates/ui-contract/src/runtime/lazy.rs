@@ -531,6 +531,8 @@ pub(crate) struct Place {
     pub(crate) parent: Id,
     pub(crate) layout: Layout,
     pub(crate) pixels_per_point: f32,
+    /// The step of the layer's scale (`areas::layer_step`): the run's pictures are made for the pixels they cover at it.
+    pub(crate) layer_step: f32,
     /// The font atlas the run's text points into (`Fonts::atlas_generation`): egui clears the atlas when it fills up
     /// and rebuilds it for new text options, and a kept galley's glyphs then name other glyphs.
     pub(crate) atlas: u64,
@@ -581,7 +583,7 @@ impl Place {
     }
 
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
-    /// its size, layer, parent, layout, scale, font atlas, AccessKit state and mapping, opacity, disabled fade, overlay exit state, flow,
+    /// its size, layer, parent, layout, scale, the layer's scale step, font atlas, AccessKit state and mapping, opacity, disabled fade, overlay exit state, flow,
     /// and environment match the run. A pinned record replays only at the room and clip of its run (`Record::pinned`). Any
     /// other record moves by the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
     /// there gives) and, for a move, the record holds nothing a move cannot place (`Record::movable`: no paint
@@ -604,6 +606,7 @@ impl Place {
             && now.parent == self.parent
             && now.layout == self.layout
             && now.pixels_per_point == self.pixels_per_point
+            && now.layer_step == self.layer_step
             && now.atlas == self.atlas
             && now.access == self.access
             && now.access_map == self.access_map

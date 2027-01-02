@@ -229,6 +229,17 @@ fn a_device_pixel_picture_keeps_one_texel_to_a_pixel_at_every_scale() {
     }
 }
 
+/// A `DevicePixels` picture keeps its whole image in a rect smaller than the image.
+#[trial]
+fn a_device_pixel_picture_in_a_smaller_rect_keeps_its_whole_image() {
+    let rect = Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(SIDE as f32 / 2.0));
+    let mut fixture = Fixture::new(move |ui| {
+        Picture::new("Gradient", 1, image).extent(PictureSize::DevicePixels).show_at(ui, rect);
+    });
+    fixture.settle();
+    assert_eq!(picture_textures(fixture.ctx()), vec![([SIDE; 2], SIDE * SIDE * 4)], "one texture, of the whole image");
+}
+
 /// A `DevicePixels` picture measures its image, but not while it shows an empty face: the image is made once the face
 /// is gone.
 #[trial]
@@ -443,6 +454,250 @@ fn picture_textures(ctx: &egui::Context) -> Vec<([usize; 2], usize)> {
     let manager = ctx.tex_manager();
     let manager = manager.read();
     manager.allocated().filter(|(_, meta)| meta.name.contains("picture")).map(|(_, meta)| (meta.size, meta.bytes_used())).collect()
+}
+
+/// The color images uploaded for a picture of `image` shown in a square of `side` points at `scale`, those with the
+/// sides of `image` or of the picture's device pixels.
+fn uploads_of(image: &ColorImage, side: f32, scale: f32) -> Vec<ColorImage> {
+    let source = image.clone();
+    let rect = Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(side));
+    let mut fixture = Fixture::new(move |ui| {
+        Picture::new("Icon", 1, || source.clone()).show_at(ui, rect);
+    });
+    fixture.room(Vec2::splat(300.0)).pixels_per_point(scale).record_paint().idle(3);
+    let sizes: Vec<_> = picture_textures(fixture.ctx()).into_iter().map(|(size, _)| size).collect();
+    let uploaded = std::mem::take(&mut fixture.take_paint().expect("the frames were recorded").textures_delta.set);
+    let images = uploaded.values().flatten().map(|delta| match &delta.image {
+        egui::ImageData::Color(image) => (**image).clone(),
+    });
+    images.filter(|image| sizes.contains(&image.size)).collect()
+}
+
+/// An image larger than it is drawn is averaged down to its device pixels at each display scale, at its own aspect. One
+/// that is no larger keeps its pixels.
+#[trial]
+fn a_large_image_is_averaged_to_the_pixels_it_is_drawn_on() {
+    // Stripes one pixel wide: a texel that reads single pixels is black or white, an average is grey.
+    let striped = |size: [usize; 2]| {
+        let stripe = |at: usize| if at % size[0] % 2 == 0 { Color32::WHITE } else { Color32::BLACK };
+        ColorImage::new(size, (0..size[0] * size[1]).map(stripe).collect())
+    };
+    let grey = |size| ColorImage::filled(size, Color32::from_gray(128));
+    let cases = [
+        ([128, 128], 1.0, grey([16, 16])),
+        ([128, 128], 2.0, grey([32, 32])),
+        ([128, 64], 1.0, grey([16, 8])),
+        ([64, 128], 1.0, grey([8, 16])),
+        // A line that would be thinner than a pixel keeps one.
+        ([128, 2], 1.0, grey([16, 1])),
+        ([16, 16], 1.0, striped([16, 16])),
+        ([8, 8], 2.0, striped([8, 8])),
+    ];
+    for (size, scale, expected) in cases {
+        let uploads = uploads_of(&striped(size), 16.0, scale);
+        assert_eq!(uploads.len(), 1, "{size:?} at {scale}x uploads one image");
+        assert_eq!((uploads[0].size, &uploads[0].pixels), (expected.size, &expected.pixels), "{size:?} at {scale}x");
+    }
+}
+
+/// An image no larger than it is drawn is made once whatever size it is drawn at. A larger one is made once for each
+/// size, and again for a new revision.
+#[trial]
+fn an_image_is_made_again_only_for_a_size_it_is_averaged_to() {
+    let (shown, made) = (Rc::new(Cell::new((48.0_f32, 1_u64))), Rc::new(Cell::new(0)));
+    let (side, count) = (Rc::clone(&shown), Rc::clone(&made));
+    let mut fixture = Fixture::new(move |ui| {
+        let (side, revision) = side.get();
+        let source = || {
+            count.set(count.get() + 1);
+            image()
+        };
+        let picture = Picture::new("Icon", 1, source).revision(craft_ui::primitives::Revision::new(revision));
+        picture.show_at(ui, Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(side)));
+    });
+    fixture.room(Vec2::splat(300.0));
+    let steps = [
+        ("larger than the image", (48.0, 1), 1),
+        ("larger still", (64.0, 1), 1),
+        ("half the image", (16.0, 1), 2),
+        ("a quarter of it", (8.0, 1), 3),
+        ("half again", (16.0, 1), 3),
+        ("large again", (48.0, 1), 3),
+        ("half at a new revision", (16.0, 2), 4),
+    ];
+    for (what, drawn, expected) in steps {
+        shown.set(drawn);
+        fixture.idle(3);
+        assert_eq!(made.get(), expected, "{what}");
+    }
+}
+
+/// An averaged image is drawn at the aspect of the image it was made from, also where a side is less than one texel.
+#[trial]
+fn an_averaged_image_is_drawn_at_its_own_aspect() {
+    let rect = Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(16.0));
+    for (size, shown) in [([128, 2], vec2(16.0, 0.25)), ([2, 128], vec2(0.25, 16.0)), ([128, 85], vec2(16.0, 10.625))] {
+        let mut fixture = Fixture::new(move |ui| {
+            Picture::new("Icon", 1, || ColorImage::filled(size, Color32::WHITE)).show_at(ui, rect);
+        });
+        fixture.room(Vec2::splat(300.0)).settle();
+        let drawn = pictures(&fixture.frame_shapes());
+        assert_eq!(drawn.len(), 1, "{size:?}: one picture");
+        let off = drawn[0].size() - shown;
+        assert!(off.x.abs() < 0.01 && off.y.abs() < 0.01, "{size:?} is drawn {:?}, not {shown:?}", drawn[0].size());
+    }
+}
+
+/// A slot that changes only beside the fitted image keeps the averaged image.
+#[trial]
+fn a_slot_that_grows_beside_the_image_makes_it_once() {
+    let (width, made) = (Rc::new(Cell::new(20.0_f32)), Rc::new(Cell::new(0)));
+    let (shown, count) = (Rc::clone(&width), Rc::clone(&made));
+    let mut fixture = Fixture::new(move |ui| {
+        let source = || {
+            count.set(count.get() + 1);
+            image()
+        };
+        Picture::new("Icon", 1, source).show_at(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(shown.get(), 16.0)));
+    });
+    fixture.room(Vec2::splat(300.0));
+    for slot in [20.0, 30.0, 40.0] {
+        width.set(slot);
+        fixture.idle(3);
+        assert_eq!(made.get(), 1, "in a slot {slot} points wide");
+    }
+}
+
+/// On a layer the context enlarges, an image is averaged for the pixels it covers there, in steps of two.
+#[trial]
+fn an_image_on_an_enlarged_layer_keeps_the_detail_shown() {
+    for (zoom, side) in [(1.0, 16), (1.5, 32), (2.0, 32), (4.0, 64), (16.0, 128)] {
+        let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(zoom));
+            let rect = Rect::from_min_size(pos2(1.0, 1.0), Vec2::splat(16.0));
+            Picture::new("Icon", 1, || ColorImage::filled([128, 128], Color32::WHITE)).show_at(ui, rect);
+        });
+        fixture.room(Vec2::splat(300.0)).settle();
+        let sizes: Vec<_> = picture_textures(fixture.ctx()).into_iter().map(|(size, _)| size).collect();
+        assert_eq!(sizes, vec![[side, side]], "at zoom {zoom}");
+    }
+}
+
+/// A memoized picture is averaged again when its layer is enlarged, also with no AccessKit nodes to move.
+#[trial]
+fn a_memoized_picture_follows_the_scale_of_its_layer() {
+    #[derive(MemoProps)]
+    struct Icon {
+        side: u32,
+    }
+
+    fn icon(props: &mut Icon, ui: &mut egui::Ui) {
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(props.side as f32));
+        Picture::new("Icon", 1, || ColorImage::filled([128, 128], Color32::WHITE)).show_at(ui, rect);
+    }
+
+    // The store gives two pictures a texture of their own and puts a third on a shared page, so each zoom has its fixture.
+    for (scale, side) in [(2.0, 32), (4.0, 64)] {
+        let zoom = Rc::new(Cell::new(1.0_f32));
+        let shown = Rc::clone(&zoom);
+        let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(shown.get()));
+            MemoView::new("icon", Icon { side: 16 }, icon).show(ui);
+        });
+        fixture.ctx().disable_accesskit();
+        fixture.room(Vec2::splat(300.0)).idle(4);
+        let sizes = |ctx: &egui::Context| picture_textures(ctx).into_iter().map(|(size, _)| size).collect::<Vec<_>>();
+        assert_eq!(sizes(fixture.ctx()), [[16, 16]], "before the zoom");
+        zoom.set(scale);
+        fixture.idle(4);
+        let after = sizes(fixture.ctx());
+        assert!(after.contains(&[side, side]), "at zoom {scale}: {after:?}");
+    }
+}
+
+/// A picture that leaves `DevicePixels` for a rect its whole image suits draws the texture it has.
+#[trial]
+fn a_picture_shown_whole_first_is_not_made_again_for_a_larger_rect() {
+    let (whole, made) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(0)));
+    let (shown, count) = (Rc::clone(&whole), Rc::clone(&made));
+    let mut fixture = Fixture::new(move |ui| {
+        let source = || {
+            count.set(count.get() + 1);
+            image()
+        };
+        let picture = Picture::new("Icon", 1, source);
+        let picture = if shown.get() { picture.extent(PictureSize::DevicePixels) } else { picture };
+        picture.show_at(ui, Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(48.0)));
+    });
+    fixture.room(Vec2::splat(300.0)).idle(3);
+    whole.set(false);
+    fixture.idle(3);
+    assert_eq!(made.get(), 1, "the image is made once");
+}
+
+/// An image past the device's texture limit is averaged from its own pixels, also after it was shown whole and reduced
+/// to the limit.
+#[trial]
+fn an_image_past_the_texture_limit_is_averaged_from_its_own_pixels() {
+    let whole = Rc::new(Cell::new(true));
+    let shown = Rc::clone(&whole);
+    let mut fixture = Fixture::new(move |ui| {
+        let most = craft_ui::primitives::texture_side(ui.ctx()) as usize;
+        let picture = Picture::new("Strip", 1, || ColorImage::filled([most + 2, 4], Color32::WHITE));
+        let picture = if shown.get() { picture.extent(PictureSize::DevicePixels) } else { picture };
+        picture.show_at(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2((most * 3 / 4) as f32, 16.0)));
+    });
+    fixture.room(vec2(5000.0, 100.0)).settle();
+    whole.set(false);
+    fixture.settle();
+    let most = craft_ui::primitives::texture_side(fixture.ctx()) as usize;
+    let sizes: Vec<_> = picture_textures(fixture.ctx()).into_iter().map(|(size, _)| size).collect();
+    assert!(sizes.contains(&[most * 3 / 4, 3]), "the strip is averaged to its drawn size: {sizes:?}");
+}
+
+/// An image without pixels draws nothing and makes no texture, from `new` at each size and from `sized`.
+#[trial]
+fn an_image_without_pixels_draws_nothing() {
+    for size in [[0, 64], [64, 0], [0, 0]] {
+        let mut fixture = Fixture::new(move |ui| {
+            let empty = move || ColorImage::filled(size, Color32::WHITE);
+            let rect = Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(16.0));
+            Picture::new("Icon", 1, empty).show_at(ui, rect);
+            Picture::new("Whole", 2, empty).extent(PictureSize::DevicePixels).show(ui);
+            Picture::sized("Sized", 3, move |_| empty()).show_at(ui, rect);
+        });
+        fixture.room(Vec2::splat(300.0)).idle(3);
+        assert!(pictures(&fixture.frame_shapes()).is_empty(), "{size:?} draws nothing");
+        assert!(picture_textures(fixture.ctx()).is_empty(), "{size:?} makes no texture");
+    }
+}
+
+/// A `Fill` or `Fit` picture in a column sized by its content shows across the column, and the column is as tall as the
+/// picture shows: what follows lies below it and inside the column.
+#[trial]
+fn a_picture_that_fills_a_content_sized_column_shows_whole() {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Stack;
+    for extent in [PictureSize::Fill, PictureSize::Fit] {
+        let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+        let out = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            let column = Stack::new().show(ui, |ui, _| {
+                let preview = Picture::painter("Preview", ThumbAspect::new(2, 1), |_, _| ()).extent(extent).show(ui).rect;
+                let wide = Picture::painter("Wide", ThumbAspect::new(20, 1), |_, _| ()).show(ui).rect;
+                out.set([preview, wide, Rect::NOTHING]);
+            });
+            let [preview, wide, _] = out.get();
+            out.set([preview, wide, column.output.rect]);
+        });
+        fixture.room(Vec2::splat(800.0)).settle();
+        let [preview, wide, column] = seen.get();
+        let dump = format!("{extent:?}: preview {preview:?}, wide {wide:?}, column {column:?}");
+        assert!(wide.width() > 100.0 && (preview.width() - wide.width()).abs() < 1.0, "the preview is as wide as the column: {dump}");
+        assert!((preview.width() / preview.height() - 2.0).abs() < 0.05, "it keeps its aspect: {dump}");
+        assert!(wide.top() >= preview.bottom() - 0.5, "what follows lies below it: {dump}");
+        assert!(column.expand(0.5).contains_rect(preview) && column.expand(0.5).contains_rect(wide), "the column holds both: {dump}");
+    }
 }
 
 /// One SVG picture holds a texture of its drawn size, not a shared page; at another scale its second size too.
