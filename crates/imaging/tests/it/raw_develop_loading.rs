@@ -198,6 +198,31 @@ fn a_raw_whose_settings_were_reported_while_it_loaded_is_reported_again_with_the
         assert_eq!(has.0, 0.5, "{field}: the file's settings");
         assert_eq!(told(&host), Some(has), "{field}: the app holds what the workspace has");
     }
+    // The raw shown while it loads, and left for another before it has loaded: the app keeps its settings and demosaic then.
+    for (field, value, reports, given) in [
+        ("demosaic", json!("mhc"), true, true),
+        ("demosaic", json!("mhc"), true, false),
+        ("demosaic", json!("ahd"), false, true),
+        ("label", json!("review"), false, false),
+    ] {
+        let (host, mut fixture) = opened([Ready, Loading, Loading]);
+        if given {
+            // A placeholder with settings of its own, which the raw is shown with.
+            let placeholder = RawFilmItem::new("two.NEF").state(Loading).settings(settings(0.0)).demosaic(Demosaic::Ahd);
+            with(&host, |workspace| workspace.set_item(1, placeholder, NameInput::new("two.NEF")));
+        }
+        with(&host, |workspace| workspace.show_item(1, settings(0.0), settings(0.0), Some(Demosaic::Ahd)));
+        fixture.idle(4);
+        set(&host, &mut fixture, field, value.clone());
+        with(&host, |workspace| workspace.show_item(0, settings(0.0), settings(0.0), Some(Demosaic::Ahd)));
+        fixture.idle(4);
+        assert_eq!(told(&host), None, "{field} {value}: the raw shown is not reported as another one");
+        with(&host, |workspace| workspace.set_item(1, opens(), NameInput::new("two.NEF")));
+        fixture.idle(4);
+        let has = with(&host, |workspace| (workspace.item_settings(1).map_or(0.0, |settings| settings.exposure), workspace.items()[1].demosaic));
+        assert_eq!(has, (0.5, Some(if reports { Demosaic::Mhc } else { Demosaic::Bilinear })), "{field} {value}: the choice stays");
+        assert_eq!(told(&host), reports.then_some(has), "{field} {value}: the app holds what the workspace has");
+    }
     // A raw nothing was reported of is the app's own news.
     let (host, mut fixture) = opened([Ready, Loading, Loading]);
     with(&host, |workspace| workspace.set_item(1, opens(), NameInput::new("two.NEF")));

@@ -699,8 +699,9 @@ impl RawDevelopWorkspace {
     /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
         let left = self.current;
-        // The app keeps what the edits of the raw left behind reported, also when they were undone.
-        if self.history.can_undo() || self.history.can_redo() {
+        // Changing demosaic alone creates no history step. The app still needs the file settings when the raw arrives.
+        let demosaic_changed = self.came.get(left).is_some_and(|came| came.demosaic != self.demosaic);
+        if demosaic_changed || self.history.can_undo() || self.history.can_redo() {
             self.reported.insert(left, (self.settings.clone(), self.demosaic));
         }
         let items = Arc::make_mut(&mut self.items);
@@ -908,7 +909,8 @@ impl RawDevelopWorkspace {
         if let Some(input) = self.save_inputs.get_mut(index) {
             *input = Some(save_input);
         }
-        let edited = index != self.current && *held != tile.settings;
+        // Showing a placeholder can fill in default settings without the photographer making an edit.
+        let edited = index != self.current && *held != tile.settings && held.clone().unwrap_or_default() != tile.settings.clone().unwrap_or_default();
         let moved = tile.settings != item.settings;
         if moved {
             let mut last = None;
