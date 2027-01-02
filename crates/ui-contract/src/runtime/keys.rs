@@ -622,6 +622,9 @@ pub(crate) struct Stage {
     canvas_space_down: bool,
     /// The modifiers of the last Escape of the pass that became a `Cancel`.
     escape_mods: Option<Mods>,
+    /// A reader of the window's intents was offered the focused stop's unused Escape in this pass
+    /// (`intents::offer_window_intents`), so the app has had that press, taken or not.
+    cancel_offered: bool,
     /// The Escapes that windows opened from this one handed on (`intents::hand_on_cancel`) and the ones a focused control
     /// of this window let go of (`intents::release_on_escape`), by their modifiers: the next pass's `Cancel`s.
     handed_cancels: Vec<Mods>,

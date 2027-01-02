@@ -19,8 +19,10 @@ use std::rc::Rc;
 enum Reads {
     /// Only while no control has the keyboard, as an app does whose own keys wait for a focused widget.
     Unfocused,
-    /// Last in every pass.
+    /// Last in every pass, and takes it.
     Always,
+    /// Last in every pass, acting on it without taking it.
+    Peeks,
 }
 
 /// What the host of [`window`] got: how many window `Cancel`s, and whether Shift was held at the last one.
@@ -39,8 +41,18 @@ fn window(reads: Reads) -> (Fixture, Rc<Got>) {
         Checkbox::new(Bind::given(false)).label("Only layers with objects").show(ui);
         let entries = [Entry::new(0_u8, "Left"), Entry::new(1_u8, "Right")];
         Select::new("Side", Bind::given(0_u8), &entries).show(ui);
-        let reads = matches!(reads, Reads::Always) || focused_rec(ui.ctx()).is_none();
-        if reads && with_window_intents(ui.ctx(), false, |window| window.take(Intent::Cancel)) {
+        let mut got = false;
+        match reads {
+            Reads::Unfocused if focused_rec(ui.ctx()).is_some() => {}
+            Reads::Unfocused | Reads::Always => got = with_window_intents(ui.ctx(), false, |window| window.take(Intent::Cancel)),
+            Reads::Peeks => {
+                with_window_intents(ui.ctx(), false, |window| {
+                    got = window.untaken(&Intent::Cancel);
+                    false
+                });
+            }
+        }
+        if got {
             seen.cancels.set(seen.cancels.get() + 1);
             seen.shift.set(escape_mods(ui.ctx()).map(|mods| mods.shift));
         }
@@ -56,11 +68,11 @@ fn focus(fixture: &mut Fixture, label: &str) {
     assert!(fixture.focused_stop().is_some(), "{label} has the keyboard");
 }
 
-/// One Escape on a button, a check box or a closed dropdown reaches the host once, whenever the host reads it, and
-/// leaves nothing focused.
+/// One Escape on a button, a check box or a closed dropdown reaches the host once, whenever and however the host
+/// reads it: a host that was offered the press in its own pass is not offered it again in the next.
 #[trial]
 fn escape_on_a_control_with_nothing_to_cancel_reaches_the_host_once() {
-    for reads in [Reads::Unfocused, Reads::Always] {
+    for reads in [Reads::Unfocused, Reads::Always, Reads::Peeks] {
         for label in ["Pick Objects", "Only layers with objects", "Side"] {
             let (mut fixture, got) = window(reads);
             focus(&mut fixture, label);

@@ -441,6 +441,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         stage.modal_open = modal;
         stage.keyboard_popup = keyboard_popup;
         stage.escape_mods = cancel_mods;
+        stage.cancel_offered = false;
         stage.alt_tapped = alt_tapped;
     });
     take_from_opener(ctx, batch.place + 1);
