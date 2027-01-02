@@ -4,7 +4,7 @@
 use craft_behavior::{AccessAction, Input, Intent, PartKey, PartRef, Sense};
 use craft_ui::contract::{Access, Common, Component, Cx, Focus as _, MeasureCx, Name, Numeric, PartsCx, Props as _, Role, Show as _};
 use craft_ui::runtime::access::{SubDecl, SubNode, report_sub};
-use craft_ui::runtime::focus::KeyUse;
+use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
@@ -66,7 +66,12 @@ impl Component for Level<'_> {
     type Output = egui::Response;
 
     fn keys(&self) -> KeyUse {
-        KeyUse::of(Input::Pointer)
+        KeyUse::of(Input::Pointer).with_activate(ActivateKeys::Neither)
+    }
+
+    /// The parts cover the root, so a click never reaches it.
+    fn sense(&self) -> Sense {
+        Sense::empty()
     }
 
     fn style(_: &StyleCx<'_>, _: LevelStyleKey) -> PlainStyle {

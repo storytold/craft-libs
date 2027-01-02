@@ -83,6 +83,42 @@ fn a_set_value_request_sets_an_offset_handle() {
     assert_eq!(host.borrow().handles[0].value, dragged);
 }
 
+/// Assistive technology steps the handle it names by the step the handle shows, down to its least, whichever handle has
+/// the focus. A step during a drag is dropped.
+#[trial]
+fn an_increment_or_decrement_steps_the_offset_handle_it_names() {
+    let (mut fixture, host) = rig(4.0, 10.0, false);
+    host.borrow_mut().handles.push(OffsetHandle::new(2, "Spread", 1.5, 40.0, OffsetMark::Diamond, OffsetPlace::Bottom).min(0.0));
+    fixture.settle();
+    let (feather, spread) = (fixture.by_label("Feather").expect("handle"), fixture.by_label("Spread").expect("handle"));
+    fixture.access(AccessActionKind::Focus, &feather).settle();
+    let values = |host: &Rc<RefCell<Host>>| host.borrow().handles.iter().map(|handle| handle.value).collect::<Vec<_>>();
+    for (action, expected) in [
+        (AccessActionKind::Increment, 2.5),
+        (AccessActionKind::Decrement, 1.5),
+        (AccessActionKind::Decrement, 0.5),
+        (AccessActionKind::Decrement, 0.0),
+        (AccessActionKind::Decrement, 0.0),
+    ] {
+        fixture.access(action, &spread).settle();
+        assert_eq!(values(&host), [20.0, expected]);
+    }
+    assert_eq!(host.borrow().events, [EditKind::Set; 4], "a step at the least is no edit");
+
+    host.borrow_mut().handles[1].value = -4.0;
+    fixture.settle();
+    fixture.access(AccessActionKind::Decrement, &spread).settle();
+    assert_eq!(values(&host), [20.0, -4.0], "a Decrement never raises a value below the least");
+    fixture.access(AccessActionKind::Increment, &spread).settle();
+    assert_eq!(values(&host), [20.0, 0.0]);
+
+    let from = fixture.by_label("Feather").expect("handle").center();
+    fixture.drag_hold_at(from, vec2(0.0, -20.0));
+    let dragged = values(&host);
+    fixture.access(AccessActionKind::Increment, &spread).settle();
+    assert_eq!(values(&host), dragged);
+}
+
 /// A handle whose outline is gone takes no value and is no slider, and works again once the outline is back.
 #[trial]
 fn a_set_value_request_for_a_handle_without_an_outline_is_dropped() {

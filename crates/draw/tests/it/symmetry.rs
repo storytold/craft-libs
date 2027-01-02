@@ -249,8 +249,8 @@ fn the_handles_move_the_centre_and_turn_in_steps_with_shift() {
     assert_eq!(turned.center, moved.center, "turning keeps the centre");
 }
 
-/// Assistive technology sets the rotation handle's angle about the same centre; a request during a drag is dropped, and
-/// a read-only control offers no value to set.
+/// Assistive technology sets and steps the rotation handle's angle about the same centre, past 360 degrees too; a
+/// request during a drag is dropped, and a read-only control offers no value to set.
 #[trial]
 fn a_set_value_request_turns_the_axes() {
     use craft_draw::ui::symmetry::SymmetryHandles;
@@ -278,12 +278,28 @@ fn a_set_value_request_turns_the_axes() {
         fixture.access(AccessActionKind::SetValue(asked), &handle).settle();
         assert_eq!((symmetry.borrow().rotation, symmetry.borrow().center), (expected, start.center), "{asked}");
     }
+    // The centre has the focus: the request names the handle, and only the axes turn.
+    let centre = fixture.by_role(Role::BUTTON)[0];
+    fixture.access(AccessActionKind::Focus, &centre).settle();
+    for (before, action, expected) in [
+        (75.0, AccessActionKind::Increment, 76.0),
+        (75.0, AccessActionKind::Decrement, 74.0),
+        (0.0, AccessActionKind::Decrement, 359.0),
+        (359.5, AccessActionKind::Increment, 0.5),
+    ] {
+        symmetry.borrow_mut().rotation = before;
+        fixture.settle();
+        fixture.access(action, &handle).settle();
+        assert_eq!((symmetry.borrow().rotation, symmetry.borrow().center), (expected, start.center), "{action:?} at {before}");
+    }
 
     let from = fixture.by_role(Role::SLIDER)[0].center();
     fixture.drag_hold_at(from, egui::vec2(20.0, 20.0));
     let dragged = symmetry.borrow().rotation;
-    fixture.access(AccessActionKind::SetValue(200.0), &handle).settle();
-    assert_eq!(symmetry.borrow().rotation, dragged);
+    for action in [AccessActionKind::SetValue(200.0), AccessActionKind::Increment] {
+        fixture.access(action, &handle).settle();
+        assert_eq!(symmetry.borrow().rotation, dragged, "{action:?} during a drag");
+    }
     fixture.release_at(from + egui::vec2(20.0, 20.0));
 
     symmetry.borrow_mut().rotation = 360.0;

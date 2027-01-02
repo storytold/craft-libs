@@ -186,6 +186,11 @@ impl Component for Gauges {
         PlainStyle::default()
     }
 
+    /// The member covers the list, so a click never reaches the list's root.
+    fn sense(&self) -> Sense {
+        Sense::FOCUS
+    }
+
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
         cx.collection_response()
     }
