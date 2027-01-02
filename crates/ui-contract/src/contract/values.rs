@@ -811,7 +811,7 @@ impl<T> EditResponse<T> {
 struct EditStart<S> {
     /// The running gesture.
     gesture: Option<GestureId>,
-    /// The state that a cancel puts back and the state that the gesture's last event left.
+    /// The state that a cancel puts back and the state that the last call left.
     kept: Option<(S, S)>,
 }
 
@@ -823,9 +823,10 @@ impl<S> Default for EditStart<S> {
 
 /// Writes `events`, the pass's edit by the component `id`, to `state`: `apply` writes each value they carry, in order. The
 /// state from before a gesture is kept until the gesture ends, also past a value set in one step, and a cancel that has a
-/// value from before the edit puts it back. When something else changed the state since the gesture's last event,
+/// value from before the edit puts it back. When something else changed the state since the last call,
 /// `merged(start, left, now)` gives the state that a cancel puts back from then on: `start` is the one kept so far, `left`
-/// the one that the last event left and `now` the current one. [`newer_or_start`] keeps a changed state as a whole.
+/// the one that the last call left and `now` the current one. [`newer_or_start`] keeps a changed state as a whole. Call it
+/// in every pass, also without events: something else can change the state and later set it back to what the edit had left.
 /// A cancel whose gesture's beginning was not seen applies its value from before the edit. A cancel with no value from
 /// before leaves the state as it is, and so does the commit or the cancel of an earlier gesture while a later one runs.
 /// The kept state belongs to the `id` and the type of the state.
@@ -839,11 +840,17 @@ pub fn apply_edit<S: Clone + PartialEq + Send + Sync + 'static, T>(
     merged: impl Fn(&S, &S, &S) -> S,
     mut apply: impl FnMut(&mut S, &T),
 ) -> Applied {
+    let slot = crate::runtime::memory::sub(id, "edit-start");
     if events.is_empty() {
+        // A component that runs no edit keeps no slot.
+        let EditStart { gesture, kept } = MemoryStage::peek_session::<EditStart<S>>(ctx, slot);
+        if let Some((start, left)) = kept.filter(|(_, left)| *left != *state) {
+            let kept = Some((merged(&start, &left, state), state.clone()));
+            crate::runtime::memory::with_session(ctx, slot, |edit: &mut EditStart<S>| *edit = EditStart { gesture, kept });
+        }
         return Applied::Unchanged;
     }
     let held = state.clone();
-    let slot = crate::runtime::memory::sub(id, "edit-start");
     let EditStart { mut gesture, mut kept } = crate::runtime::memory::with_session(ctx, slot, |edit: &mut EditStart<S>| std::mem::take(edit));
     if let Some((start, left)) = &mut kept
         && *state != *left

@@ -672,6 +672,54 @@ fn a_zoom_set_by_a_command_during_a_zoom_edit_stays() {
     assert!((view.borrow().zoom_percent() - stepped).abs() < 1e-6, "{:?} keeps {stepped}", view.borrow());
 }
 
+/// A picture of 8 × 8 pixels, which a fitted view shows at the greatest zoom of a fit, 400 %.
+struct Small;
+
+impl RasterSource for Small {
+    fn size(&self) -> PixelSize {
+        PixelSize::new(8, 8)
+    }
+
+    fn revision(&self) -> Revision {
+        Revision::new(1)
+    }
+
+    fn damage(&self, _: Revision) -> Option<PixelRect> {
+        None
+    }
+
+    fn read(&self, _: PixelRect, _: u32, out: &mut ColorImage) {
+        out.pixels.fill(Color32::from_gray(GREY));
+    }
+}
+
+/// The app fits the view while the zoom of the fit is typed. The field shows the same number before and after the fit, and
+/// Escape leaves the view fitted.
+#[trial]
+fn a_fit_by_the_app_during_a_zoom_edit_stays() {
+    use craft_ui::canvas::ViewCommands;
+
+    let view = Rc::new(RefCell::new(FullWindowView::new()));
+    let shown = Rc::clone(&view);
+    let mut framing = PreviewFraming::default();
+    let mut fixture = Fixture::new(move |ui| {
+        FillPreviewPane::new(&mut shown.borrow_mut(), &mut framing, &Pending::Loading { progress: None }, &Small).show(ui);
+    });
+    fixture.room(vec2(420.0, 500.0)).settle();
+    view.borrow_mut().set_device_zoom(2.0);
+    fixture.settle();
+    let held = || (view.borrow().zoom_percent().round(), view.borrow().is_fit());
+    assert_eq!(held(), (200.0, false), "the view starts at a zoom of its own");
+    let field = fixture.by_label("Zoom").expect("the preview zoom field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("400").settle();
+    assert_eq!(held(), (400.0, false), "the typed zoom applies");
+    view.borrow_mut().apply(ViewCommands::FitOnScreen);
+    fixture.settle();
+    assert_eq!(held(), (400.0, true), "the fit gives the same number");
+    fixture.key(Key::Escape, NONE).settle();
+    assert_eq!(held(), (400.0, true), "Escape leaves the view fitted");
+}
+
 /// Queued explicit zoom commands retain their direction after the canvas moves outside their bounds.
 #[trial]
 fn fill_preview_queued_zoom_never_reverses_an_out_of_range_view() {

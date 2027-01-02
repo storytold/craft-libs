@@ -4215,6 +4215,26 @@ fn escape_in_a_row_keeps_a_newer_value_of_a_linked_key() {
     }
 }
 
+/// The app changes the value that a row's change rule wrote and then sets it back to what the rule wrote. Escape keeps that
+/// value, which is the one that the app set last.
+#[trial]
+fn escape_in_a_row_keeps_a_linked_value_that_the_app_set_back() {
+    let start = DialogFields::from_pairs([("row", FieldValue::Text("a".to_owned())), ("linked", FieldValue::Text("old".to_owned()))]);
+    let values = Rc::new(RefCell::new(start));
+    let (mut fixture, _) = logged_rows(vec![Param::new("row", "Row", ParamKind::text("a")).on_change(link_from_row)], &values, false);
+    let field = fixture.by_label("Row").expect("the text row");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("typed").settle();
+    for linked in ["from the app", "for typed"] {
+        values.borrow_mut().set("linked", FieldValue::Text(linked.to_owned()));
+        fixture.settle();
+        assert_eq!(values.borrow().text("linked"), Some(linked), "the value of the app shows");
+    }
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    let held = (values.borrow().text("row").map(str::to_owned), values.borrow().text("linked").map(str::to_owned));
+    assert_eq!(held, (Some("a".to_owned()), Some("for typed".to_owned())));
+}
+
 fn newer_linked_value_stays(types_on: bool) {
     let start = DialogFields::from_pairs([("row", FieldValue::Text("a".to_owned())), ("linked", FieldValue::Text("old".to_owned()))]);
     let values = Rc::new(RefCell::new(start));

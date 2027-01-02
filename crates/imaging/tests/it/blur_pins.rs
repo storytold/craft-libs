@@ -222,6 +222,35 @@ fn escape_in_the_amount_field_changes_only_the_pin_that_was_edited() {
     }
 }
 
+/// The app removes the first pin, or replaces it, while its amount is typed. The pin that is then at its index has the typed
+/// amount too, and Escape leaves that pin alone.
+#[trial]
+fn escape_leaves_a_pin_that_took_the_place_of_the_edited_one() {
+    let remove = |pins: &mut BlurPins| {
+        pins.pins.remove(0);
+    };
+    let replace = |pins: &mut BlurPins| pins.pins[0] = BlurPin::new(0.9, 0.9, 30.0);
+    let changes: [(&str, fn(&mut BlurPins), &[f64]); 2] = [("removes", remove, &[30.0]), ("replaces", replace, &[30.0, 30.0])];
+    for (case, change, expected) in changes {
+        let pins = Rc::new(RefCell::new(pins_of(BlurKind::Field, &[15.0, 30.0])));
+        let shown = Rc::clone(&pins);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = BlurPinsPanel::new(&mut shown.borrow_mut()).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON)[0];
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("30").settle();
+        assert_eq!(pins.borrow().pins[0].amount, 30.0, "the typed amount shows at once");
+        change(&mut pins.borrow_mut());
+        assert_eq!(pins.borrow().selected, Some(0), "the app {case} the pin and keeps the selected index");
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let amounts = pins.borrow().pins.iter().map(|pin| pin.amount).collect::<Vec<_>>();
+        assert_eq!(amounts, expected, "the app {case} the pin");
+    }
+}
+
 /// Assistive technology sets a pin's amount, up to its kind's most, and selects the pin; a request during a drag is
 /// dropped.
 #[trial]

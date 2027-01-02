@@ -302,20 +302,23 @@ fn select_mask_preview_is_asked_for_only_when_it_changes() {
     assert_eq!(jobs.load(Ordering::SeqCst), first + 2, "a document edit asks for a new preview of the same request");
 }
 
-/// Escape in the Opacity field puts the view's opacity back. After the app showed another view with the typed opacity, it
-/// leaves that view alone.
+/// Escape in the Opacity field puts the view's opacity back with its fraction, in the state and in the change that the app
+/// gets. After the app showed another view with the typed opacity, it leaves that view alone.
 #[trial]
 fn escape_in_the_opacity_field_changes_only_the_view_that_was_edited() {
     let (edited, other) = (MaskViewMode::Overlay, MaskViewMode::OnBlack);
-    for (app_switches, expected) in [(false, [Some(50.0), Some(70.0)]), (true, [Some(70.0), Some(70.0)])] {
+    for (app_switches, expected) in [(false, [Some(50.25), Some(70.0)]), (true, [Some(70.0), Some(70.0)])] {
         let mut start = MaskViewState::default();
         start.apply(MaskViewChange::Mode(edited));
-        start.set_opacity(edited, 50.0);
+        start.apply(MaskViewChange::Opacity(edited, 50.25));
         start.set_opacity(other, 70.0);
         let state = Rc::new(RefCell::new(start));
-        let shown = Rc::clone(&state);
+        let last = Rc::new(RefCell::new(None));
+        let (shown, reported) = (Rc::clone(&state), Rc::clone(&last));
         let mut fixture = Fixture::new(move |ui| {
-            let _ = MaskViewControls::new(&mut shown.borrow_mut()).show(ui);
+            if let Some(change) = MaskViewControls::new(&mut shown.borrow_mut()).show(ui).changed {
+                *reported.borrow_mut() = Some(change);
+            }
         });
         fixture.settle();
         let field = fixture.by_role(Role::SPIN_BUTTON)[0];
@@ -329,6 +332,8 @@ fn escape_in_the_opacity_field_changes_only_the_view_that_was_edited() {
         fixture.key(Key::Escape, Modifiers::NONE).settle();
         let opacities = [edited, other].map(|mode| state.borrow().opacity(mode));
         assert_eq!(opacities, expected, "the app shows another view: {app_switches}");
+        let change = expected[0].map(|percent| MaskViewChange::Opacity(edited, percent));
+        assert_eq!(*last.borrow(), change, "the last change that the app gets");
     }
 }
 

@@ -1221,6 +1221,40 @@ fn image_size_resample_off_width_in_centimetres_changes_only_the_resolution() {
     assert!((answered.pixels_per_inch - 36.0028).abs() < 1e-3);
 }
 
+/// Image Size in inches with Resample and the link on. Automation sets the width while a resolution is typed, or the
+/// resolution while a width is typed. Escape puts back the typed number and keeps the one that automation set, so the
+/// pixels are the ones that give both.
+#[trial]
+fn a_size_that_automation_sets_during_an_edit_of_the_resolution_keeps_its_length() {
+    for (label, typed, field, value, [width, resolution], side) in [
+        ("Resolution", "200", "width", 2.0, [2.0, 100.0], 200),
+        // 200.98 and 100.49 pixels: the pixels come from the length and not from the pixels that it gave before.
+        ("Resolution", "200", "width", 1.0049, [1.0049, 100.0], 100),
+        ("Width", "2", "resolution", 200.0, [1.0, 200.0], 200),
+    ] {
+        let case = format!("{label} {typed}, then {field} {value}");
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host);
+        let values = ImageSizeValues::new(PixelSize::new(100, 100)).pixels_per_inch(100.0).unit(UnitKind::Inches);
+        host.borrow_mut().open(image_size_of(values));
+        fixture.settle();
+        let number = |key: &str| open_fields(&host)[key].as_f64().unwrap_or(f64::NAN);
+        assert!((number("width") - 1.0).abs() < 1e-9 && (number("resolution") - 100.0).abs() < 1e-9, "{case}: the start");
+        let target = fixture.by_label(label).expect("the edited field");
+        fixture.click(&target).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+        set_open_field(&mut fixture, &host, field, json!(value));
+        assert!((number(field) - value).abs() < 1e-9, "{case}: the number of automation applies");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!((number("width") - width).abs() < 1e-9, "{case}: the width is {}", number("width"));
+        assert!((number("resolution") - resolution).abs() < 1e-9, "{case}: the resolution is {}", number("resolution"));
+        let ctx = fixture.ctx().clone();
+        assert!(host.borrow_mut().confirm::<HostedImageSize>(&ctx), "{case}: OK is enabled");
+        let answered = host.borrow_mut().take::<HostedImageSize>().and_then(DialogResult::ok).expect("OK answers");
+        assert_eq!(answered.size, PixelSize::new(side, side), "{case}");
+    }
+}
+
 /// Not measured, so today's behaviour stays: Resample off reached without the checkbox (automation's `"resample":
 /// null`, or a dialog opened with it off) keeps Pixels with the sides greyed, and a Columns width beside a Pixels
 /// height keeps the shared unit. Canvas Size always resamples, so its menus keep Pixels pickable.

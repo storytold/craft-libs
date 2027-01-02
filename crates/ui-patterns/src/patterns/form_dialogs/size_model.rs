@@ -3,7 +3,7 @@
 //! `LinkedSize` through `UnitSelect` rows, one per field.
 
 use crate::runtime::env::{ColumnSize, UnitKind};
-use craft_behavior::{EditEvents, EditedPart, PixelSize};
+use craft_behavior::{EditEvents, EditedPart, PixelSize, newer_or_start};
 use std::ops::RangeInclusive;
 
 /// The engine's greatest document side, in pixels.
@@ -197,13 +197,20 @@ impl SizePart {
     /// The part `start` with what another control changed since the edit `left` the part, where `now` is the current part.
     /// The flag `linked` is true when the sides were linked for that change.
     pub(super) fn merged(start: &Self, left: &Self, now: &Self, linked: bool) -> Self {
-        let current = merged_pixels(start.current, left.current, now.current, linked);
-        let typed = if now.typed == left.typed { &start.typed } else { &now.typed };
+        let moved = SizePart { ppi: newer_or_start(&start.ppi, &left.ppi, &now.ppi), ..now.clone() };
+        Self::merged_as(start, left, now, &moved, linked)
+    }
+
+    /// [`merged`](Self::merged) where the part `moved` stands for `now` at the resolution that the result has.
+    fn merged_as(start: &Self, left: &Self, now: &Self, moved: &Self, linked: bool) -> Self {
+        let is_same = [left.current.width == now.current.width, left.current.height == now.current.height];
+        let current = merged_sides(start.current, is_same, moved.current, linked);
+        let typed = if now.typed == left.typed { &start.typed } else { &moved.typed };
         // A side typed in the meantime describes the merged size too: only the other side differs.
-        let typed = typed.clone().map(|typed| if typed.size == now.current { Typed { size: current, ..typed } } else { typed });
+        let typed = typed.clone().map(|typed| if typed.size == moved.current { Typed { size: current, ..typed } } else { typed });
         SizePart {
             current,
-            ppi: if now.ppi == left.ppi { start.ppi } else { now.ppi },
+            ppi: moved.ppi,
             typed,
             edited_side: if now.edited_side == left.edited_side { start.edited_side } else { now.edited_side },
             multiple_sides_edited: if now.multiple_sides_edited == left.multiple_sides_edited {
@@ -218,12 +225,13 @@ impl SizePart {
 /// The size `start` with the sides that differ between `left` and `now`. A change of `linked` sides sets both of them, also
 /// where one is rounded to the pixels that it had, so the result is then `now`.
 pub(super) fn merged_pixels(start: PixelSize, left: PixelSize, now: PixelSize, linked: bool) -> PixelSize {
-    if linked && now != left {
-        return now;
-    }
-    let width = if now.width == left.width { start.width } else { now.width };
-    let height = if now.height == left.height { start.height } else { now.height };
-    PixelSize::new(width, height)
+    merged_sides(start, [left.width == now.width, left.height == now.height], now, linked)
+}
+
+/// The size `start` with the sides of `now` that did not stay the same. The width comes first in `is_same`.
+fn merged_sides(start: PixelSize, is_same: [bool; 2], now: PixelSize, linked: bool) -> PixelSize {
+    let [width, height] = if linked { [is_same[0] && is_same[1]; 2] } else { is_same };
+    PixelSize::new(if width { start.width } else { now.width }, if height { start.height } else { now.height })
 }
 
 impl LinkedSize {
@@ -249,6 +257,39 @@ impl LinkedSize {
         self.multiple_sides_edited = multiple_sides_edited;
     }
 
+    /// What a cancel puts back after another control changed the part `left` of the edit to `now`: see [`SizePart::merged`].
+    /// With Resample on and a physical unit the pixels follow the resolution, so the sides are compared and merged as
+    /// lengths: a length set during an edit of the resolution stays that length at the resolution from before the edit, and
+    /// the length from before an edit comes back at a resolution set during it.
+    fn merged(&self, start: &SizePart, left: &SizePart, now: &SizePart) -> SizePart {
+        let ppi = newer_or_start(&start.ppi, &left.ppi, &now.ppi);
+        let followed = SizePart { current: self.at_resolution(left, now.ppi).current, ..left.clone() };
+        let mut moved = self.at_resolution(now, ppi);
+        let typed = now.typed.as_ref().filter(|typed| {
+            let stands = typed.size == now.current && typed.ppi == now.ppi;
+            stands && typed.unit == self.side_unit(typed.side) && typed.relative == self.relative && now.typed != left.typed
+        });
+        if let Some(typed) = typed.filter(|_| self.resampling && ppi != now.ppi) {
+            // The typed length gives the pixels without the rounding of the ones that it gave before.
+            let mut size = self.clone();
+            size.put(moved);
+            size.edit(typed.side, typed.value);
+            moved = size.part();
+        }
+        SizePart::merged_as(&self.at_resolution(start, ppi), &followed, now, &moved, self.is_linked())
+    }
+
+    /// `part` after the resolution is set to `ppi` pixels per inch.
+    fn at_resolution(&self, part: &SizePart, ppi: f64) -> SizePart {
+        if part.ppi == ppi {
+            return part.clone();
+        }
+        let mut size = self.clone();
+        size.put(part.clone());
+        size.resolve(ppi);
+        size.part()
+    }
+
     /// Applies the `events` of the width, height or resolution field whose running gesture is in `edited`. A typed number
     /// goes through `set`. A canceled or empty edit puts back the exact size from before it, and keeps what another field
     /// changed in the meantime.
@@ -260,8 +301,7 @@ impl LinkedSize {
         set: impl Fn(&mut LinkedSize, f64),
     ) {
         let mut part = self.part();
-        let linked = self.is_linked();
-        edited.take_in(&part, |start, left, now| SizePart::merged(start, left, now, linked));
+        edited.take_in(&part, |start, left, now| self.merged(start, left, now));
         let base = self.clone();
         let wrote = edited.land(events, empty, &mut part, |part, number| {
             let mut size = base.clone();
@@ -639,7 +679,11 @@ impl LinkedSize {
         if !value.is_finite() {
             return;
         }
-        let ppi = (value * self.resolution_factor()).clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
+        self.resolve((value * self.resolution_factor()).clamp(*PPI_RANGE.start(), *PPI_RANGE.end()));
+    }
+
+    /// Sets the resolution to `ppi` pixels per inch, with the pixels that follow it ([`set_resolution`](Self::set_resolution)).
+    fn resolve(&mut self, ppi: f64) {
         let old = self.ppi;
         if self.resampling && !is_pixel_unit(self.unit) && old > 0.0 {
             let pixels = |side: Side| self.paper_side(side).map_or(pixels_along(self.current, side) * ppi / old, |inches| inches * ppi);

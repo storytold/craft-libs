@@ -29,6 +29,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The crop bar, free transform, the pins of Puppet Warp, the Columns dialog and the lists above keep a change that the app
   makes during an edit, also of a value that the edited control does not show. Before, the end of the edit put back the
   values from before the change.
+- `EditedPart::land_merged` also gives the merged part when a change by another control ends the edit, and
+  `EditedPart::stored_as` tells it how the app rounds what it stores. `apply_edit`, `take_in` and `land_entry` see every
+  change of the app when they run in each pass, also one that the app takes back later.
+- `MaskViewState::apply` stores the opacity of a `MaskViewChange::Opacity` with its fraction, so a canceled edit gives back
+  the exact opacity. `MaskViewState::set_opacity` rounds it as before.
 
 ### craft-behavior, craft-color-ui, craft-draw, craft-imaging, craft-layers, craft-pages, craft-print, craft-review, craft-table, craft-text, craft-timeline, craft-ui-canvas, craft-ui-contract, craft-ui-patterns, craft-ui-widgets: a number field left empty keeps its value
 

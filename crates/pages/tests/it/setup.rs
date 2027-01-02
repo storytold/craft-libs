@@ -248,19 +248,28 @@ fn mirror_margins_checked_during_a_width_edit_stays_when_the_field_is_left_empty
 }
 
 /// A change by another control during an edit stays when the edited field is left empty: a bottom margin set while Top is
-/// typed, and a page turned while Width is typed. The number of the edited field is the one from before the typing, and
-/// the whole page is turned.
+/// typed, and a page turned while Width or Top is typed. The number of the edited field is the one from before the typing,
+/// and the whole page is turned. A turn that gives the edited field another number ends the edit at once.
 #[trial]
 fn a_margin_or_a_turn_during_an_edit_stays_when_the_field_is_left_empty() {
     let margins = Margins { top: 50.0, bottom: 60.0, left: 70.0, right: 80.0 };
     let start = PageSetup { width: 600.123_456, height: 800.0, margins, ..PageSetup::default() };
-    let mut turned = start.clone();
-    turned.set_orientation(Orientation::Landscape);
+    // The typed 3 inches make the top margin equal to the others.
+    let even = PageSetup { margins: Margins { top: 50.0, bottom: 216.0, left: 216.0, right: 216.0 }, ..start.clone() };
+    let turned = |setup: &PageSetup| {
+        let mut turned = setup.clone();
+        turned.set_orientation(Orientation::Landscape);
+        turned
+    };
     // The bottom margin is set to 2 inches.
     let set = PageSetup { margins: Margins { bottom: 144.0, ..margins }, ..start.clone() };
-    for (label, other, action, want) in
-        [("Top", "Bottom", AccessActionKind::SetValue(2.0), set), ("Width", "Landscape", AccessActionKind::Click, turned)]
-    {
+    let click = AccessActionKind::Click;
+    for (label, other, action, start, want, ends) in [
+        ("Top", "Bottom", AccessActionKind::SetValue(2.0), start.clone(), set, false),
+        ("Width", "Landscape", click, start.clone(), turned(&start), true),
+        ("Top", "Landscape", click, start.clone(), turned(&start), true),
+        ("Top", "Landscape", click, even.clone(), turned(&even), false),
+    ] {
         let state = Rc::new(RefCell::new(start.clone()));
         let seen = Rc::clone(&state);
         let mut fixture = Fixture::new(move |ui| {
@@ -274,9 +283,36 @@ fn a_margin_or_a_turn_during_an_edit_stays_when_the_field_is_left_empty() {
         assert_ne!(*state.borrow(), start, "{label}: the typed number applies");
         // The other control takes the focus. It returns in the same frame, so the typing stays open.
         fixture.frame(vec![access_request_on(action, &other), access_request_on(AccessActionKind::Focus, &field)]).settle();
+        assert_eq!(*state.borrow() == want, ends, "{label}: the turn gives the field another number: {:?}", state.borrow());
         fixture.key(Key::A, Modifiers::COMMAND);
         fixture.frame([Key::Backspace, Key::Tab].map(|key| key_press(key, Modifiers::NONE)).to_vec()).settle();
         assert_eq!(*state.borrow(), want, "{label}");
+    }
+}
+
+/// The app swaps the width and the height while the top margin is typed, which does not turn the margins. Escape puts the
+/// top margin back in its place, also where the typed margins are all equal.
+#[trial]
+fn a_size_that_the_app_swaps_during_a_margin_edit_leaves_the_margins_in_their_places() {
+    for others in [[60.0, 70.0, 80.0], [216.0; 3]] {
+        let [bottom, left, right] = others;
+        let margins = Margins { top: 50.0, bottom, left, right };
+        let start = PageSetup { width: 600.0, height: 800.0, margins, ..PageSetup::default() };
+        let state = Rc::new(RefCell::new(start.clone()));
+        let seen = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            PageSetupDialog::new(Bind::bound(&mut *seen.borrow_mut())).opened(Bind::given(true)).show(ui);
+        });
+        fixture.room(Vec2::new(1120.0, 1100.0)).settle();
+        let top = fixture.by_label("Top").expect("the Top field");
+        fixture.click(&top).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3").settle();
+        assert_eq!(state.borrow().margins, Margins { top: 216.0, ..margins }, "{others:?}: the typed margin applies");
+        state.borrow_mut().set_size(800.0, 600.0);
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let want = PageSetup { width: 800.0, height: 600.0, orientation: Orientation::Landscape, ..start };
+        assert_eq!(*state.borrow(), want, "{others:?}");
     }
 }
 

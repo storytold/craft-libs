@@ -186,6 +186,11 @@ fn a_cancel_keeps_the_value_that_the_app_changed_and_puts_the_other_back() {
             (1, 5),
         ),
         ("the name", vec![(None, vec![begin(1, 1), update(2)]), (Some((5, 20)), vec![escape()])], (5, 7)),
+        (
+            "the size, and then the one that the edit had left",
+            vec![(None, vec![begin(1, 1), update(2)]), (Some((2, 5)), vec![]), (Some((2, 20)), vec![]), (None, vec![escape()])],
+            (1, 20),
+        ),
     ];
     for (case, passes, state) in cases {
         assert_eq!(run(passes, each), (state, Applied::Restored), "{case}");

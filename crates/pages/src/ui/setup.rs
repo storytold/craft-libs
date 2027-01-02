@@ -177,6 +177,18 @@ enum PaperChoice {
 #[derive(Clone, Default)]
 struct CustomSize(bool);
 
+/// The setup as the dialog's last click on an orientation left it. A swapped size does not tell whether the margins turned
+/// with the page where the margins look the same either way.
+#[derive(Clone, Default)]
+struct Turned(Option<PageSetup>);
+
+impl Turned {
+    /// Whether the dialog's own orientation control gave `setup`.
+    fn gave(form: &mut FormCx<'_, '_>, setup: &PageSetup) -> bool {
+        form.memory::<Turned>().0.as_ref() == Some(setup)
+    }
+}
+
 /// `value` rounded to `places` decimals.
 fn rounded(value: f64, places: usize) -> f64 {
     let scale = 10f64.powi(i32::try_from(places).unwrap_or(0));
@@ -216,24 +228,32 @@ struct Length {
 
 /// Runs the events of the number field `key` of the dialog in order: `write` puts their values into the setup. A cancel,
 /// or an edit that ends with the field empty, puts back what the edit changed. What another control changed in the
-/// meantime stays.
+/// meantime stays, also when that change ends the edit.
 fn apply(form: &mut FormCx<'_, '_>, key: &'static str, setup: &mut PageSetup, field: &NumberOutput, write: impl Fn(&mut PageSetup, f64)) {
+    let turned_here = Turned::gave(form, setup);
     let edited = form.memory_at::<EditedPart<PageSetup>>(key);
-    edited.take_in(setup, merged);
-    edited.land(&field.edit.events, field.empty_draft, setup, write);
+    let merged = |start: &PageSetup, left: &PageSetup, now: &PageSetup| merged(start, left, now, turned_here);
+    edited.land_merged(&field.edit.events, field.empty_draft, setup, merged, write);
 }
 
 /// The setup that a cancel puts back after another control changed `left`, the setup of the running edit, to `now`: the
-/// setup `now`, with each length and count from the `start` of the edit where the other control left it alone. After a
-/// click on the other orientation, the size and the margins of `start` are turned the same way. In every other case the
+/// setup `now`, with each length and count from the `start` of the edit where the other control left it alone. When the
+/// other control turned the page, the size and the margins of `start` are turned the same way. In every other case the
 /// orientation follows the merged size.
-fn merged(start: &PageSetup, left: &PageSetup, now: &PageSetup) -> PageSetup {
+///
+/// A size that only changed its sides is no turn: the margins then stay in their places. Where the margins of `left` are
+/// the same turned and unturned, `turned_here` tells that the dialog's own control turned the page.
+fn merged(start: &PageSetup, left: &PageSetup, now: &PageSetup, turned_here: bool) -> PageSetup {
     let (mut start, mut left, mut next) = (start.clone(), left.clone(), now.clone());
     if left.orientation != now.orientation {
         let mut turned = left.clone();
         turned.set_orientation(now.orientation);
-        if turned.width == now.width && turned.height == now.height {
+        if turned.width == now.width && turned.height == now.height && turned.margins == now.margins {
+            let margins = start.margins;
             start.set_orientation(now.orientation);
+            if left.margins == turned.margins && !turned_here {
+                start.margins = margins;
+            }
             left = turned;
         }
     }
@@ -333,7 +353,7 @@ impl Rows<'_> {
     }
 
     /// The Orientation section.
-    fn orientation(&self, ui: &mut Ui, setup: &mut PageSetup) {
+    fn orientation(&self, ui: &mut Ui, form: &mut FormCx<'_, '_>, setup: &mut PageSetup) {
         let words = self.words;
         section(ui, &words.orientation, |ui| {
             let after = SideLabel::new().layout(FieldLayout::After);
@@ -345,6 +365,7 @@ impl Rows<'_> {
             });
             if let Some(orientation) = group.output.value().copied() {
                 setup.set_orientation(orientation);
+                form.memory::<Turned>().0 = Some(setup.clone());
             }
         });
     }
@@ -413,6 +434,7 @@ impl Rows<'_> {
         let words = self.words;
         let named = paper_named(papers, setup.width, setup.height).and_then(|paper| papers.iter().position(|other| other == paper));
         let custom = form.memory::<CustomSize>().0;
+        let turned_here = Turned::gave(form, setup);
         let choice = match named {
             Some(index) if !custom => PaperChoice::Named(index),
             _ => PaperChoice::Custom,
@@ -427,8 +449,9 @@ impl Rows<'_> {
             let entry = edited.entry(choice, |left| left.2, |choice| *choice == PaperChoice::Custom);
             let picked = Select::new(words.paper_size.clone(), Bind::given(entry), &entries).show(ui);
             // Escape keeps what another control set while the list was open, and turns the paper when that control did.
-            let merged =
-                |start: &Held, left: &Held, now: &Held| (merged(&start.0, &left.0, &now.0), newer_or_start(&start.1, &left.1, &now.1), start.2);
+            let merged = |start: &Held, left: &Held, now: &Held| {
+                (merged(&start.0, &left.0, &now.0, turned_here), newer_or_start(&start.1, &left.1, &now.1), start.2)
+            };
             let mut next = (setup.clone(), custom, choice);
             let wrote = edited.land_entry(&picked.events, &mut next, merged, |(setup, custom, entry), choice| {
                 *entry = choice;
@@ -690,7 +713,7 @@ impl<'a> PageSetupDialog<'a> {
         }
         dialog.show(ui, |ui, form, setup| {
             let margins = rows.margins(ui, form, setup, document_setup);
-            rows.orientation(ui, setup);
+            rows.orientation(ui, form, setup);
             // Page Setup's Paper rows sit in the Pages section; Document Setup's are a section of their own.
             let pages = rows.pages(ui, form, setup, document_setup, papers);
             let paper = !document_setup || rows.paper(ui, form, setup, papers);

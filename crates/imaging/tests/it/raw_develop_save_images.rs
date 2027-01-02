@@ -140,6 +140,18 @@ fn a_number_that_the_app_sets_while_the_preset_list_is_open_stays() {
     harness.fixture.key(Key::Escape, Modifiers::NONE).settle();
     start["begin"] = json!(9);
     assert_eq!(options(&harness), start);
+
+    // The app lowers the quality and then sets the one of the preset again. That quality stays too.
+    harness.click(Role::COMBO_BOX, "Preset");
+    harness.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let of_preset = options(&harness)["quality"].clone();
+    assert_ne!(of_preset, start["quality"], "the preset has a quality of its own");
+    for quality in [json!(3), of_preset.clone()] {
+        harness.set("saveOptions", json!({"quality": quality})).expect("the window takes the quality");
+    }
+    harness.fixture.key(Key::Escape, Modifiers::NONE).settle();
+    start["quality"] = of_preset;
+    assert_eq!(options(&harness), start, "the last quality of the app");
 }
 
 #[trial]

@@ -561,12 +561,14 @@ pub fn newer_or_start<T: Clone + PartialEq>(start: &T, left: &T, now: &T) -> T {
     if now == left { start.clone() } else { now.clone() }
 }
 
-/// The running gesture of an [`EditedPart`]: the part as it was at the start, and as the latest event left it.
+/// The running gesture of an [`EditedPart`]: the part that a cancel puts back, the part as it was seen last, and the part as
+/// the latest event left it.
 #[derive(Clone, Debug, PartialEq)]
 struct Running<P> {
     id: GestureId,
     start: P,
     left: P,
+    applied: P,
 }
 
 impl<P> Default for EditedPart<P> {
@@ -577,14 +579,49 @@ impl<P> Default for EditedPart<P> {
 
 impl<P: Clone + PartialEq> EditedPart<P> {
     /// Takes in a change that another control made to the part while the field's gesture runs, so that a later cancel keeps
-    /// it. `now` is the current part. When it differs from the part that the gesture's latest event left,
-    /// `merged(start, left, now)` gives the part that a cancel puts back from then on. Call it before
-    /// [`land`](Self::land) where several fields edit the same part.
+    /// it. `now` is the current part. When it differs from the part that the gesture's latest event or the latest call left,
+    /// `merged(start, left, now)` gives the part that a cancel puts back from then on. Call it in every pass before
+    /// [`land`](Self::land), also in a pass without an event: a control can change the part and later set it back to what
+    /// the field had left.
     pub fn take_in(&mut self, now: &P, merged: impl FnOnce(&P, &P, &P) -> P) {
         if let Some(running) = self.0.as_mut().filter(|running| running.left != *now) {
             running.start = merged(&running.start, &running.left, now);
             running.left = now.clone();
         }
+    }
+
+    /// Notes that the app holds the part that the latest event left as `now`, for an app that rounds or limits what it
+    /// stores. The next [`take_in`](Self::take_in) then finds no change of the app in it.
+    pub fn stored_as(&mut self, now: &P) {
+        if let Some(running) = &mut self.0 {
+            running.left = now.clone();
+        }
+    }
+
+    /// Applies the `events` of a number field as [`land`](Self::land) does, to a part of several values that other controls
+    /// change too. `merged` has the meaning that it has in [`take_in`](Self::take_in). When such a change ends the gesture
+    /// ([`CancelReason::HostChanged`]), the part becomes the merged one: the change stays, and the values that only the
+    /// field changed are the ones from before the edit.
+    pub fn land_merged<T: Copy>(
+        &mut self,
+        events: &EditEvents<Option<T>>,
+        empty: bool,
+        part: &mut P,
+        merged: impl FnOnce(&P, &P, &P) -> P,
+        set: impl Fn(&mut P, T),
+    ) -> bool {
+        let changed = self.0.as_ref().filter(|running| running.left != *part).map(|running| running.id);
+        self.take_in(part, merged);
+        let ends = |event: &EditEvent<Option<T>>| match event {
+            EditEvent::Cancel { id, reason, before } => Some(*id) == changed && *reason == CancelReason::HostChanged && before.is_none(),
+            _ => false,
+        };
+        let ended = self.0.as_ref().filter(|_| events.iter().any(ends)).map(|running| running.start.clone());
+        let is_merged = ended.is_some();
+        if let Some(start) = ended {
+            *part = start;
+        }
+        self.land(events, empty, part, set) || is_merged
     }
 
     /// Applies the `events` of a number field as [`land`](Self::land) does, to a part that the app can also change while
@@ -596,8 +633,8 @@ impl<P: Clone + PartialEq> EditedPart<P> {
     }
 
     /// Applies the `events` of a list whose entries each set several values of `part`: `set` writes an entry. When the app
-    /// changed the part since the gesture's last event, a cancel puts back what `merged(start, left, now)` gives, as
-    /// [`take_in`](Self::take_in) describes. Returns true when an event wrote the part.
+    /// changed the part since the last call, a cancel puts back what `merged(start, left, now)` gives, as
+    /// [`take_in`](Self::take_in) describes. Call it in every pass. Returns true when an event wrote the part.
     pub fn land_entry<T: Copy>(
         &mut self,
         events: &EditEvents<T>,
@@ -605,11 +642,10 @@ impl<P: Clone + PartialEq> EditedPart<P> {
         merged: impl FnOnce(&P, &P, &P) -> P,
         set: impl Fn(&mut P, T),
     ) -> bool {
-        // Without an event, the part that the last entry left stays the one that `entry` reads.
+        self.take_in(part, merged);
         if events.is_empty() {
             return false;
         }
-        self.take_in(part, merged);
         self.land(&events.clone().map(Some), false, part, set)
     }
 
@@ -620,7 +656,7 @@ impl<P: Clone + PartialEq> EditedPart<P> {
     /// values back.
     pub fn entry<E>(&self, now: E, of: impl FnOnce(&P) -> E, is_custom: impl FnOnce(&E) -> bool) -> E {
         match &self.0 {
-            Some(running) if is_custom(&now) => of(&running.left),
+            Some(running) if is_custom(&now) => of(&running.applied),
             _ => now,
         }
     }
@@ -655,7 +691,7 @@ impl<P: Clone> EditedPart<P> {
             match event {
                 EditEvent::Begin { id, label, doc_key, .. } => {
                     let start = part(whole).clone();
-                    self.0 = Some(Running { id: *id, left: start.clone(), start });
+                    self.0 = Some(Running { id: *id, left: start.clone(), applied: start.clone(), start });
                     lifted.push(EditEvent::begin(*id, Mixed::Same(whole.clone()), label.clone(), *doc_key));
                 }
                 EditEvent::Update { id, value } => {
@@ -665,7 +701,8 @@ impl<P: Clone> EditedPart<P> {
                         Some(number) if !emptied => set(whole, *number),
                         _ => *part(whole) = start.clone(),
                     }
-                    self.0 = Some(Running { id: *id, start, left: part(whole).clone() });
+                    let left = part(whole).clone();
+                    self.0 = Some(Running { id: *id, start, applied: left.clone(), left });
                     lifted.push(EditEvent::update(*id, whole.clone()));
                 }
                 EditEvent::Commit { id, after, .. } => {
@@ -1137,8 +1174,8 @@ mod tests {
         let held = Mixed::Same(1);
         let escape = || EditEvents::from(EditEvent::cancel(ID, CancelReason::Escape, Some(held)));
         let (mut edited, mut part) = (EditedPart::default(), [1, 10, 10]);
-        let opened = [EditEvent::begin(ID, held, "Preset".into(), None), EditEvent::update(ID, 2)];
-        assert!(edited.land_entry(&opened.into_iter().collect(), &mut part, merged, set));
+        let opened = || [EditEvent::begin(ID, held, "Preset".into(), None), EditEvent::update(ID, 2)];
+        assert!(edited.land_entry(&opened().into_iter().collect(), &mut part, merged, set));
         assert_eq!(part, [2, 20, 20]);
 
         part = [0, 20, 5];
@@ -1148,5 +1185,61 @@ mod tests {
         assert!(edited.land_entry(&escape(), &mut part, merged, set));
         assert_eq!(part, [0, 10, 5], "the value of the app stays and the other one is back");
         assert_eq!(shown(&edited, &part), 0, "without a gesture the list shows the current entry");
+
+        // The app changes the third number and sets it back to the one of the entry.
+        let (mut edited, mut part) = (EditedPart::default(), [1, 10, 10]);
+        edited.land_entry(&opened().into_iter().collect(), &mut part, merged, set);
+        for third in [5, 20] {
+            part[2] = third;
+            assert!(!edited.land_entry(&EditEvents::new(), &mut part, merged, set));
+        }
+        assert!(edited.land_entry(&escape(), &mut part, merged, set));
+        assert_eq!(part, [1, 10, 20], "the last value of the app stays");
+    }
+
+    /// Another control changes one value of a part while a field edits another. When the field's own number changes with it,
+    /// the edit ends without a value from before, and the part is the merged one. An Undo, or a cancel without such a
+    /// change, leaves the part as it is.
+    #[test]
+    fn a_change_that_ends_an_edit_gives_back_what_only_the_edit_changed() {
+        type Pair = [i32; 2];
+        // A turn swaps the two numbers, so the number from before the edit comes back in the other place.
+        let merged = |start: &Pair, _: &Pair, _: &Pair| [start[1], start[0]];
+        let set = |pair: &mut Pair, number: i32| pair[0] = number;
+        let held = Mixed::Same(Some(4));
+        for (reason, before, turns, left) in [
+            (CancelReason::HostChanged, None, true, [8, 4]),
+            (CancelReason::HostChanged, None, false, [7, 8]),
+            (CancelReason::UndoDuringGesture, None, true, [8, 7]),
+            (CancelReason::Escape, Some(held), true, [8, 4]),
+            (CancelReason::Escape, Some(held), false, [4, 8]),
+        ] {
+            let (mut edited, mut pair) = (EditedPart::default(), [4, 8]);
+            let typed = [EditEvent::begin(ID, held, "Width".into(), None), EditEvent::update(ID, Some(7))];
+            assert!(edited.land_merged(&typed.into_iter().collect(), false, &mut pair, merged, set));
+            assert_eq!(pair, [7, 8]);
+            if turns {
+                pair.swap(0, 1);
+            }
+            let wrote = edited.land_merged(&EditEvent::cancel(ID, reason, before).into(), false, &mut pair, merged, set);
+            assert_eq!((pair, wrote), (left, left != [7, 8] && left != [8, 7]), "{reason:?}, turned: {turns}");
+        }
+    }
+
+    /// The app rounds a typed number to fives. That is no change of the app, so a cancel gives the number from before.
+    #[test]
+    fn a_part_that_the_app_stores_rounded_is_no_change_of_the_app() {
+        let held = Mixed::Same(Some(4));
+        let set = |part: &mut i32, number: i32| *part = number;
+        for (app, left) in [(None, 4), (Some(9), 9)] {
+            let (mut edited, mut part) = (EditedPart::default(), 4);
+            let typed = [EditEvent::begin(ID, held, "Gain".into(), None), EditEvent::update(ID, Some(7))];
+            edited.land_whole(&typed.into_iter().collect(), false, &mut part, set);
+            part = 5;
+            edited.stored_as(&part);
+            part = app.unwrap_or(part);
+            edited.land_whole(&EditEvent::cancel(ID, CancelReason::Escape, Some(held)).into(), false, &mut part, set);
+            assert_eq!(part, left, "the app sets {app:?}");
+        }
     }
 }

@@ -155,6 +155,9 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
     Divider::vertical().show(ui);
     if let Some(i) = picked {
         let pin = pins[i];
+        // An edit ends without a change when the bar shows another pin, also one that took the place of the edited pin in the
+        // list. The attachment point of a pin never moves, so it tells the pins apart.
+        let target = (i, pin.rest.x.to_bits(), pin.rest.y.to_bits());
         captioned(ui, &words.pin_depth, |ui| {
             // The two buttons side by side, so the bar's line stays one control high.
             Row::new().show(ui, |ui, _| {
@@ -167,8 +170,7 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         });
         let rotations = [Entry::new(false, words.auto.clone()), Entry::new(true, words.fixed.clone())];
         captioned(ui, &words.rotate, |ui| {
-            // An edit ends without a change when the bar shows another pin.
-            let picked = Select::new(words.rotate.clone(), Bind::given(pin.angle.is_some()), &rotations).edit_target(i).show(ui);
+            let picked = Select::new(words.rotate.clone(), Bind::given(pin.angle.is_some()), &rotations).edit_target(target).show(ui);
             let mut angle = pin.angle;
             let applied = picked.apply_to(&mut angle, |angle, fixed| {
                 if *fixed != angle.is_some() {
@@ -182,7 +184,7 @@ fn body(ui: &mut Ui, session: &PinWarpSession, words: &PinWarpBarWords, notice: 
         if let Some(angle) = pin.angle {
             captioned(ui, &words.rotation, |ui| {
                 let field = NumberField::new(words.rotation.clone(), Bind::given(Some(angle))).range(ROTATION).unit_kind(UnitKind::Degrees);
-                let field = field.edit_target(i).show(ui);
+                let field = field.edit_target(target).show(ui);
                 // A field left empty keeps the pin's angle.
                 let turned = |angle: f64| with_pin(pins, i, Pin { angle: Some(angle), ..pin });
                 edits.extend(field.edit.events.filter_map_or_cancel(|angle| angle).map(turned).into_iter().map(PinEdit::Pins));

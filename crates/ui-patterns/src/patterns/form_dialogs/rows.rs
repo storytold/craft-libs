@@ -1638,7 +1638,7 @@ impl<'p> Pass<'p> {
     /// the row's own, a number of its point, grid or color, or one that the rule wrote.
     fn put(&mut self, ui: &Ui, line: &Line<'_>, control: Id, events: &EditEvents<FieldValue>) {
         if events.is_empty() {
-            return;
+            return self.take_in(ui, line, control);
         }
         let (key, param) = (line.key, line.param);
         let ruled = param.has_change_rule();
@@ -1685,6 +1685,20 @@ impl<'p> Pass<'p> {
             self.memo.linked.insert(control, linked);
         }
         self.settled = Some(self.work.get(key).cloned());
+    }
+
+    /// Takes in what something else changed in a pass without an event of the edit that `control` runs, so that a cancel
+    /// keeps the row's own value and the values that its change rule wrote, also when they are set back later.
+    fn take_in(&mut self, ui: &Ui, line: &Line<'_>, control: Id) {
+        let Some(linked) = self.memo.linked.get_mut(&control) else { return };
+        for (key, kept) in &mut linked.keys {
+            let now = slot(&self.work, key);
+            if kept.left != now {
+                *kept = LinkedKey { start: now.clone(), left: now };
+            }
+        }
+        let mut row = RowValues { key: line.key.to_owned(), fields: self.work.clone() };
+        apply_edit(ui.ctx(), control, &EditEvents::<FieldValue>::new(), &mut row, RowValues::merged, |_, _| {});
     }
 
     /// Lifts the events the control of the row `param` noted to edits of the whole values: each carries the values around
