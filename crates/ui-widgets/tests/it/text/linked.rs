@@ -5,11 +5,11 @@
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::buttons::ToggleButtonStyle;
 use craft_ui::contract::{
-    Bind, CaptionColumn, Change, InspectorLabelColumn, LabelScheme, LeastWidth, Props as _, Role, Show as _, ShowContainer as _, Sizing,
+    Bind, CaptionColumn, Change, InspectorLabelColumn, LabelScheme, LeastWidth, Props as _, Role, Show as _, ShowContainer as _, Sizing, Validity,
 };
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
-use craft_ui::runtime::env::with_env;
+use craft_ui::runtime::env::{Message, with_env};
 use craft_ui::style::Adjust;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
@@ -386,6 +386,46 @@ fn a_number_set_while_the_other_field_is_typed_stays() {
             fixture.key(Key::Backspace, Modifiers::NONE).key(Key::Backspace, Modifiers::NONE).settle();
         }
         assert_eq!(values.get(), left, "{case}");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(values.get(), left, "{case}, after Escape");
+    }
+}
+
+/// A number that the binding refuses takes no other edit of its frame with it: a number set in the other field applies,
+/// and the other field gets its number back when its text is deleted.
+#[trial]
+fn a_refused_number_leaves_the_other_edit_of_its_frame() {
+    for (is_deleted, left) in [(false, same(40.0, 80.0)), (true, same(50.0, 80.0))] {
+        for refused in [0, 1] {
+            let case = format!("refused in field {refused}, deleted: {is_deleted}");
+            let at = 1 - refused;
+            // The pair in the order of the fields, when the field `at` is the one that starts at 50.
+            let in_order = |parts: Parts| if at == 0 { parts } else { [parts[1], parts[0]] };
+            let values: Values = Rc::new(Cell::new(in_order(same(50.0, 80.0))));
+            let shown = values.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut current = shown.get();
+                let bind = Bind::bound(&mut current).check(|parts: &Parts| {
+                    let is_high = parts.iter().any(|part| matches!(part, Mixed::Same(Some(number)) if *number > 85.0));
+                    if is_high { Validity::Refuse(Message::new("Too high")) } else { Validity::Ok }
+                });
+                LinkedFields::new("Size", bind, Bind::given(false)).range(0.0..=100.0).show(ui);
+                shown.set(current);
+            });
+            fixture.settle();
+            let fields = fixture.by_role(Role::SPIN_BUTTON);
+            assert_eq!(fields.len(), 2, "{case}");
+            let high = access_request_on(AccessActionKind::SetValue(90.0), &fields[refused]);
+            if is_deleted {
+                fixture.click(&fields[at]).key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+                assert_eq!(values.get(), in_order(same(5.0, 80.0)), "{case}: the typed number applies");
+                let back = access_request_on(AccessActionKind::Focus, &fields[at]);
+                fixture.frame(vec![high, back, key_press(Key::Backspace, Modifiers::NONE)]).settle();
+            } else {
+                fixture.frame(vec![high, access_request_on(AccessActionKind::SetValue(40.0), &fields[at])]).settle();
+            }
+            assert_eq!(values.get(), in_order(left), "{case}");
+        }
     }
 }
 

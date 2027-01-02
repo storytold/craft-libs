@@ -12,6 +12,7 @@ use crate::contract::{
 };
 use crate::form::slider_field::grown_caption;
 use crate::form::{FieldDecimals, SliderField, SliderFieldLayout, SliderFieldOutput};
+use crate::pickers::hover_preview;
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{EditEvent, EditEvents, Flow, IconId, Metrics, Mixed, Proposal, Sense};
@@ -277,27 +278,25 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
     }
 
     /// Adopts the edits that the shown fields `children` report in this pass. The first is built from `base`, and each
-    /// later one from the parts that the one before it left. An edit that goes on after the pass comes last, so its later
-    /// values are built from the parts of the others. `lines` is the number of value fields that show.
+    /// later one from the parts that the one before it left in the binding. A field whose text is deleted comes first, so
+    /// that the edits of the others stay. An edit that goes on after the pass comes last, so its later values are built
+    /// from the parts of the others. `lines` is the number of value fields that show.
     fn adopt_edits(&mut self, cx: &Cx<'_, Self>, children: &[Part], base: Parts<N>, linked: bool, lines: usize) {
         let mode = self.mode;
         let ranges: [RangeInclusive<f64>; N] = std::array::from_fn(|i| self.range_of(i));
-        let (running, ended): (Vec<_>, Vec<_>) = children.iter().enumerate().partition(|(_, child)| child.is_running());
+        let mut ordered: Vec<(usize, &Part)> = children.iter().enumerate().filter(|(_, child)| child.edited()).collect();
+        ordered.sort_by_key(|(_, child)| (!child.empty_draft(), child.is_running()));
         let mut held = base;
-        for (at, child) in ended.into_iter().chain(running) {
+        for (at, child) in ordered {
             // A field whose text is deleted reports its value from before the typing. Every other field goes back with it.
             let emptied = child.empty_draft();
-            if emptied && !self.empty_draft {
-                // The edit of another field is built from those values, so it gives them back itself.
-                continue;
-            }
             let (changed, scale) = self.view(lines, at);
             let unscaled = |value: f64| scale.map_or(value, |(base, _)| base * value / 100.0);
             let start = held;
             let parts = |value: Option<f64>| {
                 if emptied { start } else { follow(mode, linked, start, changed, value.map(unscaled), &ranges) }
             };
-            held = match child {
+            let left = match child {
                 Part::Number(out) => {
                     cx.adopt(&out.edit, &start, |value: &Option<f64>, mine| *mine = parts(*value));
                     landed_parts(&out.edit.events, start, |value| parts(*value))
@@ -310,6 +309,8 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             if child.is_running() {
                 self.gesture_base = Some(start);
             }
+            // The binding can replace or refuse the parts. Refused ones leave the parts from before the edit.
+            held = hover_preview::accepted(&mut self.values, left).unwrap_or(start);
         }
     }
 
