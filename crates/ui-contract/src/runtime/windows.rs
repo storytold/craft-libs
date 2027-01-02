@@ -28,6 +28,8 @@ pub use crate::runtime::egui::injected::{InjectedPointer, Released};
 pub use crate::runtime::egui::screenshot::{ScreenshotError, ScreenshotFacts, ScreenshotSlot};
 
 mod band;
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod beside_tests;
 mod hit;
 mod host;
 pub(crate) mod lift;
@@ -823,6 +825,8 @@ pub(crate) struct Record {
     builder: Option<egui::ViewportBuilder>,
     /// The viewport that opened this window.
     owner: Option<ViewportId>,
+    /// For a window beside its opener's modal: the root frame it opened in and the last one it showed in.
+    beside: Option<(u64, u64)>,
     /// Whether the builder names the current opener as its owner (`spec::owned_by_opener`). Once true, this stays
     /// true until the viewport closes or becomes a document, even if the current opener is a windowless root. A popup
     /// window is the exception: its host decides it in each pass.
@@ -2520,6 +2524,26 @@ fn in_family(ctx: &Context, viewport: ViewportId, window: ViewportId) -> bool {
     }
     false
 }
+
+/// For a window that stands beside its opener's modal (`Overlay::beside_modal`), or a popup window opened from one at
+/// any depth: the opener and the root frame the beside window opened in. A modal of the opener that opened no later
+/// does not block it. A lifted layer's window is not a popup here: it hands its input to its opener first.
+pub(crate) fn beside_modal(ctx: &Context, viewport: ViewportId) -> Option<(ViewportId, u64)> {
+    let mut at = viewport;
+    for _ in 0..MAX_POPUP_DEPTH {
+        let (found, opener) = PerViewport::<Record>::with_existing(ctx, at, |record| {
+            (record.owner.zip(record.beside.map(|(opened, _)| opened)), record.opener.filter(|_| !record.lifted))
+        })?;
+        if found.is_some() {
+            return found;
+        }
+        at = opener?;
+    }
+    None
+}
+
+/// How many popup windows deep [`beside_modal`] looks for the window they were opened from.
+const MAX_POPUP_DEPTH: usize = 16;
 
 /// The windows whose modals `viewport` counts as its own, starting with itself and following popup openers up to
 /// the first popup beneath a modal.

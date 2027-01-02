@@ -744,6 +744,7 @@ fn open_lift(ctx: &Context, lift: &LiftWindow, mut body: impl FnMut(&mut egui::U
         moved_by_app: false,
         fits_opener: false,
         app_modal: false,
+        beside_modal: false,
     };
     let pointed = cursor::for_lift(ctx);
     let own_since = || PerViewport::<Record>::with(ctx, window, |record| record.in_front_since);

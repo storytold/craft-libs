@@ -41,6 +41,10 @@ pub(crate) struct ViewportOpen<'a> {
     pub fits_opener: bool,
     /// Whether the window holds an app-modal layer. It appears after the palettes and lifted layers it lowers.
     pub app_modal: bool,
+    /// Whether the window takes input beside the modal open in its opener ([`Overlay::beside_modal`]).
+    ///
+    /// [`Overlay::beside_modal`]: crate::contract::Overlay::beside_modal
+    pub beside_modal: bool,
 }
 
 /// Who sizes a viewport mount's window once it opened.
@@ -142,6 +146,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         }
         record.x11_owner = x11_owner;
         record.owner = Some(owner);
+        // The frame the window opened in, kept while it shows in each frame.
+        record.beside = open.beside_modal.then(|| {
+            let since = record.beside.filter(|(_, seen)| seen.saturating_add(1) >= frame).map_or(frame, |(since, _)| since);
+            (since, frame)
+        });
         record.kind = Some(spec.kind);
         record.passes_pointer = spec.passes_pointer;
         record.chrome = Some(chrome);
@@ -1076,6 +1085,7 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
         moved_by_app: false,
         fits_opener: false,
         app_modal: false,
+        beside_modal: false,
     };
     show_viewport(ctx, &mount, body);
 }
