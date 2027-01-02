@@ -9,7 +9,7 @@ use crate::primitives::{Glyph, IconSpec, PaintShape, TextureCache};
 use crate::runtime::access::Name;
 use crate::runtime::env::Label;
 use crate::runtime::windows::WindowHit;
-use crate::style::{ComponentStyle, IconLook, StyleColor, StyleCx, UiTokens};
+use crate::style::{ComponentStyle, IconLook, StyleColor, StyleCx, SurfaceKind, UiTokens};
 use craft_behavior::{Metrics, PartKey, Sense};
 use craft_theme::{Stateful, States};
 use egui::emath::GuiRounding as _;
@@ -254,6 +254,9 @@ pub struct CaptionButton {
     /// Whether the caption is the close button, which the families colour apart.
     #[style_key]
     close: bool,
+    /// The surface of the bar the button stands on, whose colour Breeze's lit glyphs take.
+    #[style_key]
+    ground: SurfaceKind,
     /// Whether the window is maximized: Maximize then shows the restore glyph and the restore name.
     #[prop]
     maximized: bool,
@@ -273,10 +276,17 @@ impl CaptionButton {
             caption,
             face: Face::of(family),
             close: matches!(caption, Caption::Close),
+            ground: SurfaceKind::MenuBar,
             maximized: false,
             outermost: None,
             icons: None,
         }
+    }
+
+    /// The button on a bar of `surface`, in place of the menu bar's.
+    pub(super) fn on(mut self, surface: SurfaceKind) -> Self {
+        self.ground = surface;
+        self
     }
 
     fn word<'w>(&self, labels: &'w ShellWords) -> Option<&'w Label> {
@@ -318,6 +328,7 @@ impl Component for CaptionButton {
             Face::Breeze => CaptionFamily::Breeze,
             Face::Generic => CaptionFamily::Generic,
         });
+        let ground = key.ground.fill_token().map_or(colors.surface.menu_bar, |token| colors.get(token));
         // A window that is not active tints the glyphs until the pointer lights the button.
         let resting = if cx.active { normal } else { cx.color(colors.text.faint) };
         let (hover, pressed) = (cx.color(colors.state.hover), cx.color(colors.state.pressed));
@@ -330,7 +341,7 @@ impl Component for CaptionButton {
             (Face::Adwaita, _) => (states(cx.color(colors.text.normal.with_alpha(ADWAITA_DISC_ALPHA)), hover, pressed), normal),
             // KWin inverts a lit button: the disc takes the glyph colour (Close its red) and the glyph the bar's.
             (Face::Breeze, true) => (states(transparent, close, close_pressed), close_text),
-            (Face::Breeze, false) => (states(transparent, normal, cx.color(colors.text.muted)), cx.color(colors.surface.menu_bar)),
+            (Face::Breeze, false) => (states(transparent, normal, cx.color(colors.text.muted)), cx.color(ground)),
         };
         let glyph = IconLook::new(
             if key.face.round() { ROUND_GLYPH } else { WINDOWS_GLYPH },

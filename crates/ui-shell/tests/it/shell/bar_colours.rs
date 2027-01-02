@@ -7,8 +7,11 @@ use craft_ui::contract::{ShowContainer as _, Tracked};
 use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::runtime::env::{RootEnv, WindowKey};
-use craft_ui::shell::{AppShell, Slot, Title, TitleBar};
+use craft_ui::shell::{AppShell, Caption, CaptionFamily, Captions, Frame, Slot, Title, TitleBar};
+use craft_ui::style::SurfaceKind;
+use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
+use egui::epaint::ColorMode;
 use egui::{Color32, Rect, Shape, Ui, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -23,9 +26,8 @@ const STATUS_BAR: Color32 = Color32::from_rgb(0x4a, 0x1a, 0x5a);
 /// The places `show` draws, by name.
 type Places = Vec<(&'static str, Rect)>;
 
-/// The colour that shows at each place of `show` under a theme that sets the chrome and, when `own`, each bar too: the
-/// last fill that covers the whole place.
-fn shown(own: bool, show: impl Fn(&mut Ui) -> Places + 'static) -> Vec<(&'static str, Option<Color32>)> {
+/// The app's environment under a theme that sets the chrome and, when `own`, each bar too.
+fn themed(own: bool) -> RootEnv {
     let base = craft_theme::builtins().iter().find(|theme| theme.id.as_str() == craft_theme::SUITE_DEFAULT);
     let mut theme = base.expect("the suite's default theme").clone();
     let bars = [
@@ -36,11 +38,15 @@ fn shown(own: bool, show: impl Fn(&mut Ui) -> Places + 'static) -> Vec<(&'static
     ];
     let set = bars.into_iter().filter(|_| own).chain([(ColorToken::SurfaceChrome, CHROME)]);
     theme.pins.dark.colors.extend(set.map(|(token, color)| (token, Rgba(color.to_array()))));
+    RootEnv::new().library_theme(Arc::new(theme)).mode(ModeChoice::Dark)
+}
 
+/// The colour that shows at each place of `show` under [`themed`]: the last fill that covers the whole place.
+fn shown(own: bool, show: impl Fn(&mut Ui) -> Places + 'static) -> Vec<(&'static str, Option<Color32>)> {
     let places = Rc::new(RefCell::new(Places::new()));
     let seen = Rc::clone(&places);
     let mut fixture = Fixture::new(move |ui| *seen.borrow_mut() = show(ui));
-    fixture.root(RootEnv::new().library_theme(Arc::new(theme)).mode(ModeChoice::Dark));
+    fixture.root(themed(own));
     fixture.room(Vec2::new(600.0, 400.0)).settle();
     let fills: Vec<(Rect, Color32)> = fixture
         .frame_shapes()
@@ -94,4 +100,27 @@ fn each_slots_pane_paints_the_colour_of_the_bar_it_holds() {
         [("options", OPTIONS_BAR), ("rail", TOOL_BAR), ("ribbon", CHROME), ("status", STATUS_BAR), ("title", MENU_BAR), ("tools", TOOL_BAR)];
     assert_eq!(own, expected.map(|(name, color)| (name, Some(color))));
     assert!(shown(false, panes).iter().all(|(_, color)| *color == Some(CHROME)), "a theme that sets the chrome alone");
+}
+
+/// A lit KDE window button cuts its glyph out of its disc in the colour of the bar it stands on, also when the host
+/// gives the bar another surface.
+#[trial]
+fn a_lit_window_buttons_glyph_takes_the_colour_of_its_bar() {
+    for (surface, color) in [(SurfaceKind::MenuBar, MENU_BAR), (SurfaceKind::Chrome, CHROME)] {
+        let mut fixture = Fixture::new(move |ui| {
+            let layout = craft_window::Layout { left: Vec::new(), right: vec![Caption::Minimize, Caption::Close] };
+            let frame = Frame::Integrated(Captions { family: CaptionFamily::Breeze, layout });
+            TitleBar::new().frame(frame).surface(surface).show_titled(ui, Title::new("Landscape"), |_, _| {}, |_, _| {});
+        });
+        fixture.root(themed(true)).room(Vec2::new(600.0, 60.0)).settle();
+        let button = fixture.by_label("Minimize").expect("the Minimize button").rect;
+        fixture.frame(vec![moved(button.center())]);
+        fixture.settle();
+        // The Breeze glyph is an open line, so its colour is the path's stroke.
+        let glyph = fixture.frame_shapes().into_iter().find_map(|shape| match shape {
+            Shape::Path(path) if button.contains_rect(path.visual_bounding_rect()) => Some(path.stroke.color),
+            _ => None,
+        });
+        assert_eq!(glyph, Some(ColorMode::Solid(color)), "on {surface:?} the glyph has the bar's colour");
+    }
 }

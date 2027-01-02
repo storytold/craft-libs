@@ -11,6 +11,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   themes look the same. A bar given a surface with `surface` keeps it.
 - `AppShell` paints the same colour over the whole slot under the title bar, the options bar and the status bar, and
   the tool bar's under a start or end slot. A top or bottom slot of the app's own stays on `surface.chrome`.
+- The flat row of a docked tool rail, with its grip, and the tight header strip of the media bin take the tool bar's
+  colour. KDE's lit window buttons cut their glyph out in the colour of the surface they stand on.
 - New `SurfaceKind::MenuBar`, `OptionsBar`, `ToolBar` and `StatusBar`, for a bar an app draws itself. They look like
   `SurfaceKind::Chrome` but for the colour. `SurfaceKind::ALL` now has 20 kinds.
 
