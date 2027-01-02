@@ -12,6 +12,7 @@ use crate::text::{InvalidZoom, ZoomField};
 use crate::value_drag::{Slider, SliderScale};
 use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::Size;
+use craft_behavior::nav::LARGE_STEPS;
 use craft_behavior::{CanvasView, EditEvent, EditEvents, IconId, Mixed, Proposal, ZoomScheme};
 use egui::{Id, Response, Ui, Vec2};
 
@@ -46,8 +47,8 @@ impl Outcome for NavigatorZoomRowOutput {
 /// - Zoom Out and Zoom In are the [`ViewCommands::ZoomOut`] and [`ViewCommands::ZoomIn`] commands: label, chord, enabled
 ///   state and action come from the active canvas, which steps its view and reports the ease under Animated Zoom in
 ///   [`CanvasOutput`](crate::canvas::CanvasOutput).
-/// - The slider is logarithmic over the same range, so equal distances are equal ratios and it always holds the
-///   current zoom. It follows the interface direction like every slider, so in right-to-left the value grows toward
+/// - The slider puts 100 % halfway along the track when the range spans it. Distances on each half
+///   are logarithmic. It follows the interface direction like every slider, so in right-to-left the value grows toward
 ///   the left, where Zoom In sits.
 /// - Every zoom goes through [`ZoomScheme::clamp`] and keeps the view's centre.
 /// - A disabled container around the row disables its field, buttons and slider.
@@ -101,13 +102,34 @@ impl<'a> NavigatorZoomRow<'a> {
             let zoom_in = || IconButton::command(IconId::new("plus"), ViewCommands::ZoomIn).id(plus_id);
             let low = scheme.min(document).min(device);
             let high = scheme.max_device().max(device);
+            let scale = if low < 1.0 && high > 1.0 && scheme.device(100.0) == 1.0 {
+                // Split the logarithmic track at actual pixels even as the document minimum changes.
+                SliderScale::custom(
+                    |zoom, min, max| {
+                        let span = if zoom < 1.0 { -min.ln() } else { max.ln() };
+                        0.5 + 0.5 * zoom.ln() / span
+                    },
+                    |t, min, max| if t < 0.5 { min.powf(1.0 - 2.0 * t) } else { max.powf(2.0 * t - 1.0) },
+                )
+            } else {
+                SliderScale::Log
+            };
             let slider = || {
-                Slider::new(Bind::given(device), low..=high)
+                let track = Slider::new(Bind::given(device), low..=high)
                     .id(slider_id)
-                    .scale(SliderScale::Log)
+                    .scale(scale)
                     .label(zoom_label.clone())
                     .value_text(units.zoom_percent(scheme.percent(device)))
-                    .sizing(Sizing::FillWidth)
+                    .sizing(Sizing::FillWidth);
+                if scale == SliderScale::Log {
+                    return track;
+                }
+                // A custom projection otherwise steps through linear values. Keep the log slider's
+                // tenth of a decade per notch and tenth of the whole range for a page.
+                track.stepper(move |from, direction, steps| {
+                    let decades = if steps == LARGE_STEPS { (high / low).log10() } else { steps };
+                    from * 10.0_f64.powf(f64::from(direction) * decades * 0.1)
+                })
             };
             let clip = ui.clip_rect();
             let watch_focus = panel && !cx.memory.is_peek();
