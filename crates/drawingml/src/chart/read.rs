@@ -204,11 +204,14 @@ fn chart_within(root: &El, budget: usize) -> Option<Chart> {
         budget.cut |= sers.next().is_some();
     }
     // `autoTitleDeleted val="0"` without `c:title`: PowerPoint and LibreOffice draw the series name as the title of a single-series chart.
-    if ch.child(Local("title")).is_none()
-        && ch.child(Local("autoTitleDeleted")).and_then(|a| a.attr_local("val").and_then(value::to_bool)) == Some(false)
-        && c.series.len() == 1
-    {
-        c.title = c.series.first().map(|s| s.name.clone()).filter(|n| !n.is_empty());
+    // A `c:title` without text of its own, only a place or a format, is that automatic title too.
+    let deleted = ch.child(Local("autoTitleDeleted")).and_then(|a| a.attr_local("val").and_then(value::to_bool));
+    let automatic = match ch.child(Local("title")) {
+        Some(t) => c.title.is_some() && rich_text(t).is_none(),
+        None => deleted == Some(false),
+    };
+    if automatic && c.series.len() == 1 {
+        c.title = c.series.first().map(|s| s.name.clone()).filter(|n| !n.is_empty()).or(c.title);
     }
     let first = *kinds.first()?;
     c.kind = if kinds.iter().any(|k| *k != first) { ChartType::Combo } else { first };
@@ -1064,6 +1067,15 @@ mod tests {
         assert_eq!(chart(r#"<c:autoTitleDeleted val="1"/>"#, "", 1).title, None);
         assert_eq!(chart("", "", 1).title, None);
         assert_eq!(chart(r#"<c:autoTitleDeleted val="0"/>"#, "", 2).title, None);
+    }
+
+    #[test]
+    fn a_title_without_text_is_the_series_name() {
+        let bare = r#"<c:title><c:layout/><c:overlay val="0"/></c:title>"#;
+        assert_eq!(chart(r#"<c:autoTitleDeleted val="0"/>"#, bare, 1).title.as_deref(), Some("S0"));
+        assert_eq!(chart("", bare, 1).title.as_deref(), Some("S0"));
+        assert_eq!(chart("", bare, 2).title.as_deref(), Some("Chart Title"));
+        assert_eq!(chart(r#"<c:autoTitleDeleted val="1"/>"#, bare, 1).title, None);
     }
 
     #[test]
