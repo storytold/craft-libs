@@ -185,22 +185,46 @@ fn fmt_tags(f: &Fmt) -> (String, Vec<&'static str>) {
 
 /// Inline spans → HTML.
 pub fn inlines_html(inlines: &[Inline]) -> String {
+    render_inlines(inlines, false)
+}
+
+const PAGE_BREAK: &str = r#"<span style="display:block;break-before:page;page-break-before:always"></span>"#;
+
+fn render_inlines(inlines: &[Inline], page_breaks: bool) -> String {
     let mut o = String::new();
-    // The last inline that shows anything: text there ends the paragraph's visible content, so a
-    // trailing space needs `&nbsp;`. Finding it once keeps a paragraph that ends in many bookmarks
-    // linear, where comparing the tail at every inline would be quadratic.
-    let last = inlines.iter().rposition(shows_something);
-    // Whether a visible inline has been written: an `<a id>` shows nothing, so a space after a
-    // leading bookmark is still the paragraph's first.
-    let mut wrote_visible = false;
-    for (n, i) in inlines.iter().enumerate() {
-        let at_start = !wrote_visible;
-        let at_end = last == Some(n);
+    // Look ahead past bookmarks once, so spaces on either side of a page break survive even when
+    // the break is in a different formatting run. Each visible run advances the iterator once.
+    let visible = |i: &Inline| shows_something(i) || (page_breaks && matches!(i, Inline::Text(t, _) if t.contains('\u{000C}')));
+    let mut runs = inlines.iter().filter(|i| visible(i)).peekable();
+    let mut at_start = true;
+    for i in inlines {
+        let contributes = visible(i);
+        if contributes {
+            runs.next();
+        }
+        let at_end = match runs.peek() {
+            None => true,
+            Some(Inline::Text(t, _)) if page_breaks => t.starts_with('\u{000C}'),
+            _ => false,
+        };
         match i {
             Inline::Text(t, f) => {
                 let (open, close) = fmt_tags(f);
                 o.push_str(&open);
-                o.push_str(&text_html(t, at_start, at_end));
+                if page_breaks && t.contains('\u{000C}') {
+                    let mut parts = t.split('\u{000C}').peekable();
+                    let mut start = at_start;
+                    while let Some(part) = parts.next() {
+                        let more = parts.peek().is_some();
+                        o.push_str(&text_html(part, start, more || at_end));
+                        if more {
+                            o.push_str(PAGE_BREAK);
+                        }
+                        start = true;
+                    }
+                } else {
+                    o.push_str(&text_html(t, at_start, at_end));
+                }
                 for c in close.iter().rev() {
                     o.push_str(c);
                 }
@@ -249,8 +273,8 @@ pub fn inlines_html(inlines: &[Inline]) -> String {
             // MathML, which browsers, Word and LibreOffice show as an equation (#816).
             Inline::Equation { linear, display } => o.push_str(&craft_math::mathml::linear_to_mathml(linear, *display)),
         }
-        if shows_something(i) {
-            wrote_visible = true;
+        if contributes {
+            at_start = page_breaks && matches!(i, Inline::Text(t, _) if t.ends_with('\u{000C}'));
         }
     }
     o
@@ -265,7 +289,12 @@ fn code_inlines_html(inlines: &[Inline]) -> String {
             Inline::Text(t, f) => {
                 let (open, close) = fmt_tags(f);
                 o.push_str(&open);
-                o.push_str(&esc(t));
+                for (index, part) in t.split('\u{000C}').enumerate() {
+                    if index > 0 {
+                        o.push_str(PAGE_BREAK);
+                    }
+                    o.push_str(&esc(part));
+                }
                 for c in close.iter().rev() {
                     o.push_str(c);
                 }
@@ -372,7 +401,7 @@ fn para_attrs(p: &Para, spacing: Option<&Spacing>) -> String {
 
 /// A paragraph, heading or rule as HTML.
 fn para_html(p: &Para, spacing: Option<&Spacing>) -> String {
-    let body = inlines_html(&p.inlines);
+    let body = render_inlines(&p.inlines, true);
     let attrs = para_attrs(p, spacing);
     match p.kind {
         Kind::Heading(n) => format!("<h{n}{attrs}>{body}</h{n}>", n = n.clamp(1, 6)),
@@ -497,7 +526,7 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
             }
             out.push_str(&format!("<{tag}{attrs} style=\"{}\">", css.join(";")));
             match single {
-                Some(p) => out.push_str(&inlines_html(&p.inlines)),
+                Some(p) => out.push_str(&render_inlines(&p.inlines, true)),
                 None => {
                     out.push('\n');
                     blocks_html(&c.blocks, out, depth + 1, spaced);
@@ -581,7 +610,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         }
                         top.2 = true;
                     }
-                    let body = inlines_html(&q.inlines);
+                    let body = render_inlines(&q.inlines, true);
                     let attrs = para_attrs(q, None);
                     out.push_str(&format!("<li{attrs}>{body}"));
                     i += 1;

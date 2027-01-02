@@ -1112,6 +1112,55 @@ fn conflicting_mso_vmerge_declarations_last_wins() {
 }
 
 #[test]
+fn a_standalone_break_span_keeps_the_break_on_the_following_paragraph() {
+    let imported = parse(r#"<p>one</p><span style="display:block;break-before:page"></span><p>two</p>"#);
+    assert_eq!(texts(&imported), ["NormalNone:one", "NormalNone:two"]);
+    let FBlock::Para(second) = &imported.blocks[1] else { panic!("expected a second paragraph") };
+    assert!(second.page_break);
+}
+
+#[test]
+fn export_flow_keeps_the_page_break_before_the_rest_of_the_same_paragraph() {
+    let mut flow = parse("<p>paragraph</p><p>tail</p>");
+    let FBlock::Para(first) = &mut flow.blocks[0] else { panic!("expected a paragraph") };
+    first.inlines = vec![inline_text("\u{000C}one\u{000C}two")];
+    let imported = parse(&export_flow(&flow, "en"));
+    assert_eq!(texts(&imported), texts(&flow));
+    let FBlock::Para(tail) = &imported.blocks[1] else { panic!("expected a second paragraph") };
+    assert!(!tail.page_break);
+}
+
+#[test]
+fn export_flow_preserves_spaces_across_page_break_runs() {
+    let mut flow = parse("<p>paragraph</p>");
+    let FBlock::Para(p) = &mut flow.blocks[0] else { panic!("expected a paragraph") };
+    p.inlines = vec![
+        inline_text("one "),
+        bookmark("before"),
+        inline_text("\u{000C}"),
+        bookmark("after"),
+        Inline::Text(" two".into(), Fmt { bold: true, ..Default::default() }),
+    ];
+    let html = export_flow(&flow, "en");
+    assert!(html.contains("one&nbsp;"), "{html}");
+    assert!(html.contains("<strong>&nbsp;two</strong>"), "{html}");
+}
+
+#[test]
+fn export_flow_keeps_page_breaks_within_formatted_text_and_list_items() {
+    let mut flow = parse("<p>paragraph</p><ul><li>item</li></ul><pre>code</pre>");
+    for block in &mut flow.blocks {
+        let FBlock::Para(p) = block else { panic!("expected a paragraph") };
+        p.inlines = vec![Inline::Text("one &\u{000C}<two".into(), Fmt { bold: true, ..Default::default() })];
+    }
+    let html = export_flow(&flow, "en");
+    let run = r#"<strong>one &amp;<span style="display:block;break-before:page;page-break-before:always"></span>&lt;two</strong>"#;
+    assert_eq!(html.matches(run).count(), 3, "{html}");
+    assert_eq!(html.matches("<li").count(), 1);
+    assert!(!html.contains('\u{000C}'));
+}
+
+#[test]
 fn export_flow_derives_rowspan_for_vmerge_continuations() {
     let html = "<table>\
         <tr><td style='mso-yfti-vmerge:restart'>Top</td><td>B1</td></tr>\
