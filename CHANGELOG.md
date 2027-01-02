@@ -18,11 +18,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   text. The pointer is a hand that moves freely. Each 2 points are one step of the field, ten with Shift and a tenth with
   Alt where the field shows it. The value turns with the pointer at the ends of the range.
 - Under it, the press of a step arrow is one edit until its release, and an arrow at its end of the range is dimmed. A
-  typed draft applies before a drag or an arrow, and a mixed value takes neither.
+  value the host rounds on its way is the one the arrow goes on from and commits. A mixed value takes neither a drag nor an
+  arrow.
+- A typed draft applies when the handle or the arrow is pressed. The arrows of a field with `applies_on_commit` step the
+  draft instead. A readout has no drag on its body under this setting, only by a handle.
 - `NumberField::scrub_doubles` makes such a drag double the value for each 100 points. `ZoomField` asks for it, and its
   `%` is a handle.
 - `ValueDrag::steps`, `ValueDrag::doubles`, `ValueDrag::keeps_decimals`, `ValueDrag::is_stepped` and
-  `DragModifiers::without_fine` are new, and so is `TextOptions::commit_before_press_step`.
+  `DragModifiers::without_fine` are new, and so are `TextOptions::commit_before_press_step`, `Scrub::stepped_write` and
+  `Cx::follow_host`.
 - Nothing changes for an app that does not set `ScrubDrags::Handle`.
 
 ### craft-theme, craft-ui-widgets, craft-ui-panels: a large warning icon beside an alert's message

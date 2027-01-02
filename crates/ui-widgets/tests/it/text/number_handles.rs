@@ -3,10 +3,10 @@
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, EditEvent, HoldRepeat, Mixed, PartKey};
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel};
+use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
-use craft_ui::runtime::env::{Scale, ScrubDrags};
-use craft_ui::testing::pointer::{moved, press};
+use craft_ui::runtime::env::{LengthUnits, Scale, ScrubDrags, UnitKind};
+use craft_ui::testing::pointer::{gone, moved, press};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{NumberField, StepArrows, ZoomField};
 use egui::{CursorIcon, Id, Key, Modifiers, Pos2, Rect, Vec2, vec2};
@@ -23,6 +23,10 @@ type With = fn(NumberField<'static>) -> NumberField<'static>;
 /// it was told to take back.
 struct Host {
     value: RefCell<Mixed<Option<f64>>>,
+    /// What the host stores of a number the field gives.
+    stores: Cell<fn(f64) -> f64>,
+    /// The number of the last commit, as the field gave it.
+    committed: Cell<Option<f64>>,
     edits: Cell<usize>,
     cancels: Cell<usize>,
     id: Cell<Id>,
@@ -30,7 +34,18 @@ struct Host {
 
 impl Host {
     fn new(value: impl Into<Mixed<Option<f64>>>) -> Rc<Host> {
-        Rc::new(Host { value: RefCell::new(value.into()), edits: Cell::new(0), cancels: Cell::new(0), id: Cell::new(Id::NULL) })
+        Rc::new(Host {
+            value: RefCell::new(value.into()),
+            stores: Cell::new(|number| number),
+            committed: Cell::new(None),
+            edits: Cell::new(0),
+            cancels: Cell::new(0),
+            id: Cell::new(Id::NULL),
+        })
+    }
+
+    fn store(&self, number: Option<f64>) {
+        *self.value.borrow_mut() = Mixed::Same(number.map(self.stores.get()));
     }
 
     fn number(&self) -> Option<f64> {
@@ -46,9 +61,10 @@ impl Host {
         self.id.set(out.edit.response.id);
         for event in &out.edit.events {
             match event {
-                EditEvent::Update { value, .. } => *self.value.borrow_mut() = Mixed::Same(*value),
+                EditEvent::Update { value, .. } => self.store(*value),
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                    *self.value.borrow_mut() = Mixed::Same(*after);
+                    self.store(*after);
+                    self.committed.set(*after);
                     self.edits.set(self.edits.get() + 1);
                 }
                 EditEvent::Cancel { before, .. } => {
@@ -85,6 +101,18 @@ fn caption(fixture: &Fixture) -> Pos2 {
 
 fn part(fixture: &Fixture, host: &Host, part: PartKey) -> Rect {
     fixture.part_rect(host.id.get(), part).expect("the field shows the part")
+}
+
+/// Clicks into the field and types `text` over its number, which stays a draft.
+fn type_draft(fixture: &mut Fixture, text: &str) {
+    let field = fixture.by_label("Width").expect("the field").center();
+    fixture.click_at(field).key(Key::A, Modifiers::COMMAND);
+    if text.is_empty() {
+        fixture.key(Key::Backspace, Modifiers::NONE);
+    } else {
+        fixture.type_text(text);
+    }
+    fixture.settle();
 }
 
 /// The middle of the number's own room, past the arrows.
@@ -234,26 +262,166 @@ fn a_mixed_or_locked_field_takes_no_drag_and_no_arrow() {
     }
 }
 
-/// A typed draft is an edit of its own, which ends before a drag or an arrow counts from it.
+/// A typed draft is an edit of its own, which ends before an arrow counts from it.
 #[trial]
-fn a_typed_draft_applies_before_a_drag_and_an_arrow() {
-    for arrow in [false, true] {
-        let (host, other) = (Host::new(Some(START)), Host::new(Some(START)));
-        let mut fixture = fields(ScrubDrags::Handle, &host, &other, plain);
-        let field = fixture.by_label("Width").expect("the field").center();
-        fixture.click_at(field).key(Key::A, Modifiers::COMMAND).type_text("70").settle();
-        assert_eq!((host.number(), host.counts()), (Some(70.0), (0, 0)), "the typing is still an open edit");
-        if arrow {
-            let up = part(&fixture, &host, NumberField::STEP_UP).center();
-            fixture.click_at(up).settle();
-            assert_eq!(host.number(), Some(70.0 + STEP));
-        } else {
-            let label = caption(&fixture);
-            fixture.drag_at(label, vec2(20.0, 0.0)).settle();
-            let dragged = host.number().expect("a number");
-            assert!(dragged > 70.0 && dragged < 90.0, "the drag counts from the draft: {dragged}");
+fn a_typed_draft_applies_before_an_arrow() {
+    let (host, other) = (Host::new(Some(START)), Host::new(Some(START)));
+    let mut fixture = fields(ScrubDrags::Handle, &host, &other, plain);
+    type_draft(&mut fixture, "70");
+    assert_eq!((host.number(), host.counts()), (Some(70.0), (0, 0)), "the typing is still an open edit");
+    let up = part(&fixture, &host, NumberField::STEP_UP).center();
+    fixture.click_at(up).settle();
+    assert_eq!((host.number(), host.counts().0), (Some(70.0 + STEP), 2), "the draft and the press are an edit each");
+}
+
+/// A press on the label or the unit applies the draft when it goes down, whatever the field does with a draft otherwise,
+/// and the drag counts its whole travel from there, also when the hand starts slowly. Text that is no number goes.
+#[trial]
+fn a_press_on_a_handle_applies_the_typed_draft_in_every_kind_of_field() {
+    fn ones(field: NumberField<'static>) -> NumberField<'static> {
+        field.step(1.0).range(0.0..=1000.0).unit("%").scrub_by_unit()
+    }
+    // A field and the typed text, then the number the press applies and the one a drag of 10 points gives.
+    let rows: [(&str, With, &str, Option<f64>, f64); 8] = [
+        ("plain", ones, "70", Some(70.0), 75.0),
+        ("an expression", ones, "20+5", Some(25.0), 30.0),
+        ("commit_typed", |field| ones(field).commit_typed(true), "70", Some(70.0), 75.0),
+        ("snap_typed", |field| ones(field).snap_typed(true), "70", Some(70.0), 75.0),
+        ("applies_on_commit", |field| ones(field).applies_on_commit(), "70", Some(70.0), 75.0),
+        ("emptied", ones, "", None, 5.0),
+        ("doubling", |field| ones(field).range(1.0..=6400.0).scrub_doubles(), "60+10", Some(70.0), 75.0),
+        ("no number", ones, "(", Some(START), START + 5.0),
+    ];
+    for (name, with, text, applied, dragged) in rows {
+        for unit in [false, true] {
+            for first in [1.0, 4.0] {
+                let case = format!("{name}, unit: {unit}, first move {first}");
+                let (host, other) = (Host::new(Some(START)), Host::new(Some(START)));
+                let mut fixture = fields(ScrubDrags::Handle, &host, &other, with);
+                let at = if unit { part(&fixture, &host, NumberField::UNIT).center() } else { caption(&fixture) };
+                type_draft(&mut fixture, text);
+                fixture.frame(vec![moved(at)]).frame(vec![press(at)]).idle(1);
+                assert_eq!(host.number(), applied, "{case}: the press applies the draft");
+                let edits = host.counts().0;
+                assert_eq!(edits, usize::from(applied != Some(START)), "{case}: the draft is an edit of its own");
+                let to = at + vec2(10.0, 0.0);
+                fixture.frame(vec![moved(at + vec2(first, 0.0))]).frame(vec![moved(to)]).release_at(to).settle();
+                assert_eq!((host.number(), host.counts().0), (Some(dragged), edits + 1), "{case}: the drag counts from there");
+            }
         }
-        assert_eq!(host.counts().0, 2, "arrow: {arrow}: the draft and the gesture are an edit each");
+    }
+}
+
+/// A value the host changes under a press that has not moved far enough to drag is the one the drag counts from.
+#[trial]
+fn a_drag_counts_its_whole_travel_from_the_value_it_finds() {
+    let (host, other) = (Host::new(Some(START)), Host::new(Some(START)));
+    let mut fixture = fields(ScrubDrags::Handle, &host, &other, plain);
+    let (from, to) = (caption(&fixture), caption(&fixture) + vec2(10.0, 0.0));
+    fixture.frame(vec![moved(from)]).frame(vec![press(from)]).frame(vec![moved(from + vec2(1.0, 0.0))]);
+    *host.value.borrow_mut() = Mixed::Same(Some(60.0));
+    fixture.frame(vec![moved(to)]).release_at(to).settle();
+    assert_eq!(host.number(), Some(60.0 + 5.0 * STEP));
+}
+
+/// One step up or down lands on a step's own decimals wherever the drag starts, also in the fields that cut the fraction of
+/// an even scrub toward its start. Only a field that keeps the decimals keeps them.
+#[trial]
+fn a_step_from_a_start_with_more_decimals_is_a_whole_step() {
+    fn ones(field: NumberField<'static>) -> NumberField<'static> {
+        field.step(1.0).range(0.0..=1000.0)
+    }
+    const MM: f64 = 25.4 / 72.0;
+    // A field and its stored start, the shown units in a stored one, then the shown numbers a step up and a step down give.
+    let rows: [(&str, With, f64, f64, [f64; 2]); 7] = [
+        ("plain", ones, 12.3452, 1.0, [13.0, 11.0]),
+        ("label_scrub_only", |field| ones(field).label_scrub_only(), 12.3452, 1.0, [13.0, 11.0]),
+        ("whole only", |field| ones(field).whole_only(true).label_scrub_only(), 12.4, 1.0, [13.0, 11.0]),
+        ("stored precision", |field| ones(field).stored_offsets(Some(0)).label_scrub_only(), 12.4, 1.0, [13.0, 11.0]),
+        ("whole only, stored precision", |field| ones(field).stored_offsets(None).whole_only(true).label_scrub_only(), 12.4, 1.0, [13.0, 11.0]),
+        (
+            "points shown as millimetres",
+            |field| ones(field).lengths(LengthUnits::new(UnitKind::Points, UnitKind::Millimetres, 72.0)).label_scrub_only(),
+            100.3,
+            MM,
+            [36.0, 34.0],
+        ),
+        ("decimals kept", |field| ones(field).step_keeps_decimals().label_scrub_only(), 12.3452, 1.0, [13.3452, 11.3452]),
+    ];
+    for (name, with, start, shown, steps) in rows {
+        for (by, expected) in [3.5, -3.5].into_iter().zip(steps) {
+            let (host, other) = (Host::new(Some(start)), Host::new(Some(START)));
+            let mut fixture = fields(ScrubDrags::Handle, &host, &other, with);
+            let label = caption(&fixture);
+            fixture.drag_at(label, vec2(by, 0.0)).settle();
+            let landed = host.number().expect("a number") * shown;
+            assert!((landed - expected).abs() < 1e-9, "{name}, {by} points: {landed}, not {expected}");
+        }
+    }
+}
+
+/// The drag of a popup slider's arrow is no drag in steps: it gives the same number with `step_keeps_decimals`, whatever the
+/// root's setting.
+#[trial]
+fn a_chevron_drag_rounds_as_it_does_without_handles() {
+    let dragged = |drags: ScrubDrags, with: With| {
+        let (host, other) = (Host::new(Some(START)), Host::new(Some(START)));
+        let mut fixture = fields(drags, &host, &other, with);
+        let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+        fixture.drag_at(chevron, vec2(31.0, 0.0)).settle();
+        host.number()
+    };
+    let slider: With = |field| field.step(1.0).range(0.0..=100.0).popup_slider(0.0..=100.0);
+    let keeps: With = |field| field.step(1.0).range(0.0..=100.0).popup_slider(0.0..=100.0).step_keeps_decimals();
+    let by_default = dragged(ScrubDrags::default(), slider);
+    assert_ne!(by_default, Some(START), "the arrow drags the value");
+    for drags in [ScrubDrags::default(), ScrubDrags::Handle] {
+        assert_eq!([dragged(drags, slider), dragged(drags, keeps)], [by_default; 2], "{drags:?}");
+    }
+}
+
+/// A dragged value stays while the pointer is outside the window, and goes on from there when it comes back.
+#[trial]
+fn a_drag_keeps_its_value_while_the_pointer_is_outside_the_window() {
+    for drags in [ScrubDrags::LabelOnly, ScrubDrags::Handle] {
+        let (host, other) = (Host::new(Some(START)), Host::new(Some(START)));
+        let mut fixture = fields(drags, &host, &other, plain);
+        let from = caption(&fixture);
+        fixture.drag_hold_at(from, vec2(20.0, 0.0));
+        let dragged = host.number().expect("a number");
+        assert!(dragged > START, "{drags:?}");
+        fixture.frame(vec![gone()]).idle(2);
+        assert_eq!(host.number(), Some(dragged), "{drags:?}: outside the window");
+        if drags == ScrubDrags::Handle {
+            let back = from + vec2(24.0, 0.0);
+            fixture.frame(vec![moved(back)]).release_at(back).settle();
+            assert_eq!((host.number(), host.counts()), (Some(dragged + 2.0 * STEP), (1, 0)), "two more steps, one edit");
+        }
+    }
+}
+
+/// A host that stores whole numbers rounds each step of a held arrow: the press goes on from its number and commits it. A
+/// number that comes from elsewhere during the press ends it.
+#[trial]
+fn a_held_arrow_goes_on_from_the_number_the_host_stores() {
+    for outside in [false, true] {
+        let (host, other) = (Host::new(Some(START)), Host::new(Some(START)));
+        host.stores.set(f64::round);
+        let mut fixture = fields(ScrubDrags::Handle, &host, &other, plain);
+        let up = part(&fixture, &host, NumberField::STEP_UP).center();
+        fixture.frame(vec![moved(up)]).frame(vec![press(up)]).idle(1);
+        assert_eq!(host.number(), Some(START + 1.0), "half a step up is stored as a whole number");
+        if outside {
+            *host.value.borrow_mut() = Mixed::Same(Some(90.0));
+            fixture.idle(1);
+        }
+        fixture.advance(HoldRepeat::DELAY).idle(1).advance(3.0 * HoldRepeat::INTERVAL).idle(1).release_at(up).settle();
+        if outside {
+            assert_eq!((host.number(), host.counts()), (Some(90.0), (0, 1)), "the number from elsewhere stays");
+        } else {
+            assert!(host.number() > Some(START + 1.0), "the arrow repeats: {:?}", host.number());
+            assert_eq!((host.committed.get(), host.counts()), (host.number(), (1, 0)), "one edit, which commits the stored number");
+        }
     }
 }
 
@@ -273,7 +441,9 @@ fn a_unit_is_a_handle_that_doubles_a_zoom() {
         assert_eq!(host.number(), Some(START), "left halves");
 
         let other_id = other.id.get();
+        let edits = host.counts();
         fixture.click_at(unit).settle().key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!((host.number(), host.counts()), (Some(START), edits), "a click on the unit is no edit");
         assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(other_id), "the unit is no stop of its own");
     }
 }
