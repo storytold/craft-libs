@@ -53,6 +53,7 @@ pub(crate) fn dwg_to_dxf_streamed(
         let (_, _unwritten) = groups.out.into_parts();
         ended
     }));
+    super::free_later(doc);
     match capped.failed {
         Some(Reason::Limit) => return Err(Stopped::Failed(crate::dxf_too_large(size, limits.max_dxf_bytes))),
         Some(Reason::Io(e)) => return Err(Stopped::Writer(e)),
