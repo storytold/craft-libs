@@ -1561,6 +1561,21 @@ fn a_public_function_with_a_type_of_a_font_crate_is_found() {
     assert_eq!(hits_at("crates/x/src/lib.rs", src), [(FONT_TYPE, 5), (FONT_TYPE, 7)]);
 }
 
+/// Each level of modules brings in both modules of the next one, so the number of ways to the last level doubles with each.
+#[test]
+fn a_font_type_is_found_behind_many_levels_of_globs() {
+    let level = |at: usize| {
+        let side = |side: char| {
+            format!("mod {side}{at} {{ fn of_{side}{at}() {{}} pub use super::a{next}::*; pub use super::b{next}::*; }}\n", next = at + 1)
+        };
+        format!("{}{}", side('a'), side('b'))
+    };
+    let levels: String = (0..40).map(level).collect();
+    let src = format!("{levels}mod a40 {{}}\nmod b40 {{ pub fn read(font: &skrifa::FontRef) {{}} }}\npub use a0::*;\n");
+    assert_eq!(hits_at("crates/x/src/lib.rs", &src), [(FONT_TYPE, 82)]);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &src.replace("pub use a0", "use a0")), []);
+}
+
 /// A listed function passes in its own file alone, and one that is gone has to leave the list.
 #[test]
 fn the_list_of_functions_with_a_font_type_matches_the_code() {

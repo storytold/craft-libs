@@ -21,7 +21,9 @@
 //! method of the same name on anything else is another one.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
+use proc_macro2::Span;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
@@ -44,10 +46,12 @@ pub const ID: &str = "contract/recursive-match";
 type Variant = (Vec<String>, String);
 
 pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
-    let mut enums = Enums { include_tests: cx.include_tests, module: Some(Vec::new()), found: HashMap::new() };
+    let imports = HashMap::from([(Vec::new(), HashMap::new())]);
+    let mut enums = Enums { include_tests: cx.include_tests, module: Some(Vec::new()), found: HashMap::new(), imports };
     enums.visit_file(cx.file);
     let in_test = cx.file.attrs.iter().any(is_test_attr);
-    let mut functions = Functions { cx, out, enums: enums.found, scopes: Vec::new(), owner: None, in_test };
+    let Enums { found, imports, .. } = enums;
+    let mut functions = Functions { cx, out, enums: found, imports, scopes: Vec::new(), owner: None, in_test };
     if !functions.skipped(&cx.file.attrs) {
         functions.in_scope(Some(Vec::new()), cx.file.items.iter(), |walk| walk.visit_file(cx.file));
     }
@@ -58,6 +62,12 @@ type ModulePath = Option<Vec<String>>;
 
 /// An enum of the file and its module.
 type Defined = (ModulePath, Definition);
+
+/// The names that `use` items bring in, with the path of each.
+type Imports = HashMap<String, Vec<String>>;
+
+/// The number of `use` items of the file that lead from a path to its enum. Items that lead to each other end there.
+const MAX_IMPORTS: usize = 16;
 
 /// The name and the definition of an enum.
 fn enum_of(item: &Item) -> Option<(String, Definition)> {
@@ -78,6 +88,8 @@ struct Enums {
     /// The module around the code being read.
     module: ModulePath,
     found: HashMap<String, Vec<Defined>>,
+    /// What each module of the file imports, those outside test code.
+    imports: HashMap<Vec<String>, Imports>,
 }
 
 impl<'ast> Visit<'ast> for Enums {
@@ -93,6 +105,12 @@ impl<'ast> Visit<'ast> for Enums {
             Item::Mod(module) if !test => child_path(&self.module, &module.ident),
             _ => None,
         };
+        if let Some(inside) = &inside {
+            self.imports.entry(inside.clone()).or_default();
+        }
+        if let (Item::Use(import), Some(module)) = (item, &self.module) {
+            self.imports.entry(module.clone()).or_default().extend(imported(import));
+        }
         let around = std::mem::replace(&mut self.module, inside);
         visit::visit_item(self, item);
         self.module = around;
@@ -104,7 +122,15 @@ struct Scope {
     /// The path of the module; `None` for a block too.
     module: ModulePath,
     enums: HashMap<String, Definition>,
-    imports: HashMap<String, Vec<String>>,
+    imports: Imports,
+}
+
+/// The type or the trait whose functions are read.
+struct Owner {
+    /// Its path as the `impl` writes it.
+    path: Vec<String>,
+    /// `None` when the path leads to no type that is known.
+    found: Option<Definition>,
 }
 
 struct Functions<'a, 'c> {
@@ -112,10 +138,11 @@ struct Functions<'a, 'c> {
     out: &'a mut Vec<Finding>,
     /// The enums of this file, for a name that no module around the code has.
     enums: HashMap<String, Vec<Defined>>,
-    /// The modules and blocks around the code being read, the innermost last.
-    scopes: Vec<Scope>,
-    /// The path of the type or the trait whose functions are read, as the `impl` writes it.
-    owner: Option<Vec<String>>,
+    /// What each module of this file imports.
+    imports: HashMap<Vec<String>, Imports>,
+    /// The modules and blocks around the function being read, the innermost last.
+    scopes: Vec<Rc<Scope>>,
+    owner: Option<Owner>,
     in_test: bool,
 }
 
@@ -124,111 +151,85 @@ impl Functions<'_, '_> {
         !self.cx.include_tests && attrs.iter().any(is_test_attr)
     }
 
-    fn inside(&mut self, owner: Option<Vec<String>>, walk: impl FnOnce(&mut Self)) {
+    fn inside(&mut self, owner: Option<Owner>, walk: impl FnOnce(&mut Self)) {
         let around = std::mem::replace(&mut self.owner, owner);
         walk(self);
         self.owner = around;
     }
 
-    /// Reads code that sees the enums among `items`, those of the module at `module` or of a block, before those around it.
-    fn in_scope<'i>(&mut self, module: ModulePath, items: impl Iterator<Item = &'i Item>, walk: impl FnOnce(&mut Self)) {
+    /// What `items` give to the code in the module at `module`, or in a block.
+    fn scope<'i>(&self, module: ModulePath, items: impl Iterator<Item = &'i Item>) -> Rc<Scope> {
         let items: Vec<&Item> = items.filter(|item| !self.skipped(item_attrs(item))).collect();
         let enums = items.iter().copied().filter_map(enum_of).collect();
-        let imports =
-            items.into_iter().filter_map(|item| if let Item::Use(import) = item { Some(imported(import)) } else { None }).flatten().collect();
-        self.scopes.push(Scope { module, enums, imports });
+        let imports = items.into_iter().filter_map(|item| if let Item::Use(import) = item { Some(imported(import)) } else { None });
+        Rc::new(Scope { module, enums, imports: imports.flatten().collect() })
+    }
+
+    /// Reads code that sees `items`, those of the module at `module` or of a block, before those around it.
+    fn in_scope<'i>(&mut self, module: ModulePath, items: impl Iterator<Item = &'i Item>, walk: impl FnOnce(&mut Self)) {
+        self.scopes.push(self.scope(module, items));
         walk(self);
         self.scopes.pop();
     }
 
-    fn function(&mut self, sig: &Signature, block: &Block) {
-        self.in_scope(None, items_of(block), |walk| walk.matches(sig, block));
+    fn place(&self) -> Place<'_, '_> {
+        Place { functions: self, scopes: self.scopes.clone() }
     }
 
-    fn matches(&mut self, sig: &Signature, block: &Block) {
-        let mut body = Matches { name: &sig.ident, locals: Vec::new(), found: Vec::new() };
+    fn function(&mut self, sig: &Signature, block: &Block) {
+        for (span, message) in self.matches(sig, block) {
+            self.cx.flag_span(self.out, ID, ID, span, message);
+        }
+    }
+
+    /// The wildcard arms in `block` that pass over a variant, and what is wrong with each.
+    fn matches(&self, sig: &Signature, block: &Block) -> Vec<(Span, String)> {
+        let mut body = Matches { name: &sig.ident, place: self.place(), locals: Vec::new(), found: Vec::new() };
         for input in &sig.inputs {
             if let FnArg::Typed(input) = input {
                 body.enter(&input.pat, Source::Unknown);
             }
         }
         body.visit_block(block);
-        let mut named = Named(HashSet::new());
+        let mut named = Named { place: self.place(), found: HashSet::new() };
         if !body.found.is_empty() {
             named.visit_block(block);
         }
-        for found in body.found {
-            if let Some((wildcard, message)) = self.passed_over(&sig.ident, &found, &named) {
-                self.cx.flag_span(self.out, ID, ID, wildcard.pat.span(), message);
-            }
-        }
+        let passed = body.found.iter().filter_map(|found| self.passed_over(&sig.ident, found, &named));
+        passed.map(|(wildcard, message)| (wildcard.pat.span(), message)).collect()
     }
 
-    /// `path`, or the type of the `impl` for `Self`.
-    fn written<'p>(&'p self, path: &'p [String]) -> Option<&'p [String]> {
-        if *path == ["Self"] { self.owner.as_deref() } else { Some(path) }
+    /// The name of the type at `path`, or the one of the type of the `impl` for `Self`.
+    fn name_of<'p>(&'p self, path: &'p [String]) -> Option<&'p String> {
+        if *path == ["Self"] { self.owner.as_ref()?.path.last() } else { path.last() }
     }
 
-    /// `path` with the path of the `use` item in front that brings in its first name. Blocks are searched up to the module
-    /// around them. A path that the crate's facts have stays as it is, and an enum hides an import further out.
-    fn spelled_out(&self, path: &[String]) -> Vec<String> {
-        for Scope { module, enums, imports } in self.scopes.iter().rev() {
-            let known = module.as_ref().is_some_and(|module| self.cx.types.definition(module, &path.join("::")).is_some());
-            if known || matches!(path, [only] if enums.contains_key(only)) {
-                break;
-            }
-            if let Some((import, rest)) = path.split_first().and_then(|(first, rest)| Some((imports.get(first)?, rest))) {
-                return [import.as_slice(), rest].concat();
-            }
-            if module.is_some() {
-                break;
-            }
-        }
-        path.to_vec()
-    }
-
-    /// The type that `path` names from the code being read. Of a path in test code, only the last name is looked up.
-    fn type_at(&self, path: &[String]) -> Option<&Definition> {
-        let path = self.spelled_out(self.written(path)?);
+    /// The type that `path` leads to from the module at `at` through the modules and at most `steps` `use` items of this file.
+    /// Without the crate's facts, a path from the crate is taken to start in this file.
+    fn in_file(&self, at: &[String], path: &[String], steps: usize) -> Option<&Definition> {
         let (name, modules) = path.split_last()?;
-        if modules.is_empty() || self.in_test { self.type_named(name) } else { self.type_in(modules, name) }
-    }
-
-    /// Whether both paths lead to one type that is known.
-    fn same_type(&self, a: &[String], b: &[String]) -> bool {
-        self.type_at(a).zip(self.type_at(b)).is_some_and(|(a, b)| a.home == b.home)
-    }
-
-    /// The type `name` in the module that the path `modules` leads to from the code being read. Without the crate's facts, a
-    /// path from the crate is taken to start in this file.
-    fn type_in(&self, modules: &[String], name: &str) -> Option<&Definition> {
-        let around = self.scopes.iter().rev().find_map(|scope| scope.module.as_ref())?;
-        if let Some(found) = self.cx.types.definition(around, &format!("{}::{name}", modules.join("::"))) {
-            return Some(found);
-        }
-        let mut at = around.clone();
-        for module in modules {
+        let mut at = at.to_vec();
+        for (place, module) in modules.iter().enumerate() {
             match module.as_str() {
                 "self" => {}
                 "super" => drop(at.pop()?),
                 "crate" => at.clear(),
-                _ => at.push(module.clone()),
+                _ => {
+                    let import = self.imports.get(&at).and_then(|imports| imports.get(module));
+                    let child = [at.as_slice(), std::slice::from_ref(module)].concat();
+                    if let Some(import) = import.filter(|_| !self.imports.contains_key(&child)) {
+                        return self.in_file(&at, &[import.as_slice(), &path[place + 1..]].concat(), steps.checked_sub(1)?);
+                    }
+                    at = child;
+                }
             }
         }
-        let at = Some(at);
-        // Of two enums that are each for another system, `type_named` takes the last one too.
-        let declared = || self.enums.get(name)?.iter().rfind(|(module, _)| *module == at).map(|(_, found)| found);
-        self.known(&at, name).or_else(declared)
-    }
-
-    /// The type `name` of the nearest module or block around the code being read, or the one enum of that name in the file.
-    fn type_named(&self, name: &str) -> Option<&Definition> {
-        let mut around = self.scopes.iter().rev();
-        let nearest = around.find_map(|scope| self.known(&scope.module, name).or_else(|| scope.enums.get(name)));
-        nearest.or_else(|| match self.enums.get(name)?.as_slice() {
-            [(module, only)] => self.known(module, name).or(Some(only)),
-            _ => None,
-        })
+        let import = self.imports.get(&at).and_then(|imports| imports.get(name));
+        let around = Some(at);
+        // Of two enums that are each for another system, `Place::type_named` takes the last one too.
+        let declared = || self.enums.get(name)?.iter().rfind(|(module, _)| *module == around).map(|(_, found)| found);
+        let found = self.known(&around, name).or_else(declared);
+        found.or_else(|| self.in_file(around.as_deref()?, import?, steps.checked_sub(1)?))
     }
 
     /// What the crate's facts say about the type `name` of the module at `module`.
@@ -236,35 +237,27 @@ impl Functions<'_, '_> {
         self.cx.types.definition(module.as_deref()?, name)
     }
 
-    /// Whether `named` has the variant `variant` of the enum at `of`, whose definition is `found`. An enum that is not known
-    /// counts by its name.
-    fn is_named(&self, named: &Named, of: &[String], found: &Definition, variant: &str) -> bool {
-        let same_name = |path: &[String]| self.written(path).and_then(<[String]>::last) == self.written(of).and_then(<[String]>::last);
-        let same = |path: &[String]| self.type_at(path).map_or_else(|| same_name(path), |other| other.home == found.home);
-        named.0.iter().any(|(path, name)| name == variant && same(path))
-    }
-
     /// The wildcard arm of `found` and what is wrong with it, when the function `name` calls itself in another arm.
-    fn passed_over<'m>(&self, name: &Ident, found: &Found<'m>, named: &Named) -> Option<(&'m Arm, String)> {
-        let arms = &found.of.arms;
+    fn passed_over<'m>(&self, name: &Ident, found: &Found<'_, '_, 'm>, named: &Named) -> Option<(&'m Arm, String)> {
+        let (arms, place) = (&found.of.arms, &found.place);
         let wildcard = arms.iter().find(|arm| arm.guard.is_none() && takes_all(&arm.pat))?;
         for arm in arms {
             let mut variants = Vec::new();
             alternatives(&arm.pat, &mut variants);
             for (path, variant) in variants.into_iter().filter_map(variant_of) {
-                let Some((definition, of)) = self.type_at(&path).zip(self.written(&path).and_then(<[String]>::last)) else { continue };
+                let Some((definition, of)) = place.type_at(&path).zip(self.name_of(&path)) else { continue };
                 let holding = &definition.holding;
                 if !holding.iter().any(|held| held.variant == variant) {
                     continue;
                 }
-                let passed = holding.iter().map(|held| &held.variant).filter(|held| !self.is_named(named, &path, definition, held));
+                let passed = holding.iter().map(|held| &held.variant).filter(|held| !named.has(definition, of, held));
                 let missing: Vec<String> = passed.map(|held| format!("`{of}::{held}`")).collect();
                 if missing.is_empty() {
                     continue;
                 }
                 let held = if found.hidden { vec![(name.to_string(), None)] } else { Vec::new() };
-                let in_impl = self.same_type(&["Self".to_owned()], &path);
-                let calls = Calls { name, functions: self, of: definition, in_impl, held, found: false };
+                let in_impl = self.owner.as_ref().and_then(|owner| owner.found.as_ref()).is_some_and(|owner| owner.home == definition.home);
+                let calls = Calls { name, place: place.clone(), of: definition, in_impl, held, found: false };
                 if !calls.in_arm(arm) {
                     continue;
                 }
@@ -280,19 +273,90 @@ impl Functions<'_, '_> {
     }
 }
 
+/// The code being read: the modules and the blocks around it, in which its names are looked up.
+#[derive(Clone)]
+struct Place<'a, 'c> {
+    functions: &'a Functions<'a, 'c>,
+    /// The innermost last.
+    scopes: Vec<Rc<Scope>>,
+}
+
+impl Place<'_, '_> {
+    fn open(&mut self, block: &Block) {
+        self.scopes.push(self.functions.scope(None, items_of(block)));
+    }
+
+    fn close(&mut self) {
+        self.scopes.pop();
+    }
+
+    /// `path` with the path of the `use` item in front that brings in its first name. Blocks are searched up to the module
+    /// around them. A path that the crate's facts have stays as it is, and an enum hides an import further out.
+    fn spelled_out(&self, path: &[String]) -> Vec<String> {
+        for scope in self.scopes.iter().rev() {
+            let Scope { module, enums, imports } = &**scope;
+            let known = module.as_ref().is_some_and(|module| self.functions.cx.types.definition(module, &path.join("::")).is_some());
+            if known || matches!(path, [only] if enums.contains_key(only)) {
+                break;
+            }
+            if let Some((import, rest)) = path.split_first().and_then(|(first, rest)| Some((imports.get(first)?, rest))) {
+                return [import.as_slice(), rest].concat();
+            }
+            if module.is_some() {
+                break;
+            }
+        }
+        path.to_vec()
+    }
+
+    /// The type that `path` names from the code being read. Of a path in test code, only the last name is looked up.
+    fn type_at(&self, path: &[String]) -> Option<&Definition> {
+        let functions = self.functions;
+        if *path == ["Self"] {
+            return functions.owner.as_ref()?.found.as_ref();
+        }
+        let path = self.spelled_out(path);
+        let (name, modules) = path.split_last()?;
+        if modules.is_empty() || functions.in_test {
+            return self.type_named(name);
+        }
+        let around = self.scopes.iter().rev().find_map(|scope| scope.module.as_ref())?;
+        functions.cx.types.definition(around, &path.join("::")).or_else(|| functions.in_file(around, &path, MAX_IMPORTS))
+    }
+
+    /// The type `name` of the nearest module or block around the code being read, or the one enum of that name in the file.
+    fn type_named(&self, name: &str) -> Option<&Definition> {
+        let functions = self.functions;
+        let mut around = self.scopes.iter().rev();
+        let nearest = around.find_map(|scope| functions.known(&scope.module, name).or_else(|| scope.enums.get(name)));
+        nearest.or_else(|| match functions.enums.get(name)?.as_slice() {
+            [(module, only)] => functions.known(module, name).or(Some(only)),
+            _ => None,
+        })
+    }
+
+    /// Whether `path` leads to the type of the `impl`.
+    fn is_owner(&self, path: &[String]) -> bool {
+        let Some(owner) = &self.functions.owner else { return false };
+        let same = |found: &Definition| owner.found.as_ref().is_some_and(|owner| owner.home == found.home);
+        *path == ["Self"] || self.type_at(path).map_or_else(|| path == owner.path.as_slice(), same)
+    }
+}
+
 impl<'ast> Visit<'ast> for Functions<'_, '_> {
     fn visit_item(&mut self, item: &'ast Item) {
         let test = item_attrs(item).iter().any(is_test_attr);
         if test && !self.cx.include_tests {
             return;
         }
-        let owner = match item {
+        let path = match item {
             Item::Impl(block) => type_path(&block.self_ty),
             Item::Trait(item) => Some(vec![item.ident.to_string()]),
             _ => None,
         };
         let around = self.in_test;
         self.in_test |= test;
+        let owner = path.map(|path| Owner { found: self.place().type_at(&path).cloned(), path });
         self.inside(owner, |walk| visit::visit_item(walk, item));
         self.in_test = around;
     }
@@ -343,21 +407,31 @@ fn items_of(block: &Block) -> impl Iterator<Item = &Item> {
 }
 
 /// A `match` of a function.
-struct Found<'ast> {
+struct Found<'a, 'c, 'ast> {
     of: &'ast ExprMatch,
+    place: Place<'a, 'c>,
     /// A local around the `match` has the name of the function.
     hidden: bool,
 }
 
 /// Finds every `match` of the function `name`, without those of the functions inside it.
-struct Matches<'n, 'ast> {
-    name: &'n Ident,
+struct Matches<'a, 'c, 'ast> {
+    name: &'a Ident,
+    place: Place<'a, 'c>,
     /// Whether each parameter and local around the code being read has the name of the function.
     locals: Vec<bool>,
-    found: Vec<Found<'ast>>,
+    found: Vec<Found<'a, 'c, 'ast>>,
 }
 
-impl Scopes for Matches<'_, '_> {
+impl Scopes for Matches<'_, '_, '_> {
+    fn open_block(&mut self, block: &Block) {
+        self.place.open(block);
+    }
+
+    fn close_block(&mut self) {
+        self.place.close();
+    }
+
     fn bound(&self) -> usize {
         self.locals.len()
     }
@@ -371,27 +445,51 @@ impl Scopes for Matches<'_, '_> {
     }
 }
 
-impl<'ast> Visit<'ast> for Matches<'_, 'ast> {
+impl<'ast> Visit<'ast> for Matches<'_, '_, 'ast> {
     visit_scopes!('ast);
 
     fn visit_item(&mut self, _: &'ast Item) {}
 
     fn visit_expr_match(&mut self, e: &'ast ExprMatch) {
-        self.found.push(Found { of: e, hidden: self.locals.contains(&true) });
+        self.found.push(Found { of: e, place: self.place.clone(), hidden: self.locals.contains(&true) });
         visit_match(self, e);
     }
 }
 
 /// The variants that the patterns of a function name, also in `if let` and `matches!`.
-struct Named(HashSet<Variant>);
+struct Named<'a, 'c> {
+    place: Place<'a, 'c>,
+    /// Where the enum of each is declared, when it is known, and the names of the enum and the variant.
+    found: HashSet<(Option<Home>, String, String)>,
+}
 
-impl<'ast> Visit<'ast> for Named {
+impl Named<'_, '_> {
+    /// Whether the variant `variant` of the enum `name`, whose definition is `of`, is named. An enum that is not known counts
+    /// by its name.
+    fn has(&self, of: &Definition, name: &str, variant: &str) -> bool {
+        let same = |home: &Option<Home>, other: &str| home.as_ref().map_or(other == name, |home| *home == of.home);
+        self.found.iter().any(|(home, other, named)| named == variant && same(home, other))
+    }
+}
+
+impl<'ast> Visit<'ast> for Named<'_, '_> {
     fn visit_item(&mut self, _: &'ast Item) {}
+
+    fn visit_block(&mut self, block: &'ast Block) {
+        self.place.open(block);
+        visit::visit_block(self, block);
+        self.place.close();
+    }
 
     fn visit_pat(&mut self, pat: &'ast Pat) {
         let mut variants = Vec::new();
         alternatives(pat, &mut variants);
-        self.0.extend(variants.into_iter().filter_map(variant_of));
+        for (path, variant) in variants.into_iter().filter_map(variant_of) {
+            if let Some(name) = self.place.functions.name_of(&path) {
+                let home = self.place.type_at(&path).map(|found| found.home.clone());
+                self.found.insert((home, name.clone(), variant));
+            }
+        }
         visit::visit_pat(self, pat);
     }
 
@@ -479,8 +577,7 @@ fn at_fields(parts: &Punctuated<Pat, Token![,]>, len: usize) -> impl Iterator<It
 /// Looks for a call of the function `name` in an arm.
 struct Calls<'a, 'c> {
     name: &'a Ident,
-    /// The functions around the arm, which know the types that its paths name.
-    functions: &'a Functions<'a, 'c>,
+    place: Place<'a, 'c>,
     /// The enum that the arm matches.
     of: &'a Definition,
     /// The function is in an `impl` of that enum.
@@ -593,7 +690,7 @@ impl<'a> Calls<'a, '_> {
     /// The variant of the enum that a pattern with this path matches, when it holds the enum.
     fn fields(&self, path: &syn::Path) -> Option<&'a Holding> {
         let (of, variant) = variant_of(path)?;
-        let same = self.functions.type_at(&of)?.home == self.of.home;
+        let same = self.place.type_at(&of)?.home == self.of.home;
         self.of.holding.iter().find(|held| same && held.variant == variant)
     }
 
@@ -623,6 +720,14 @@ impl<'a> Calls<'a, '_> {
 }
 
 impl Scopes for Calls<'_, '_> {
+    fn open_block(&mut self, block: &Block) {
+        self.place.open(block);
+    }
+
+    fn close_block(&mut self) {
+        self.place.close();
+    }
+
     fn bound(&self) -> usize {
         self.held.len()
     }
@@ -649,12 +754,10 @@ impl<'ast> Visit<'ast> for Calls<'_, '_> {
     fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
         let path = segments(&e.path);
         self.found |= match path.split_last() {
-            Some((name, of)) if *self.name == *name => match (of, &self.functions.owner) {
+            Some((name, of)) if *self.name == *name => match (of, &self.place.functions.owner) {
                 ([], None) => self.local(self.name).is_none(),
                 ([module], None) => module == "self",
-                ([_, ..], Some(owner)) => {
-                    *of == ["Self"] || self.functions.type_at(of).map_or(of == owner.as_slice(), |_| self.functions.same_type(of, owner))
-                }
+                ([_, ..], Some(_)) => self.place.is_owner(of),
                 _ => false,
             },
             _ => false,
@@ -666,7 +769,7 @@ impl<'ast> Visit<'ast> for Calls<'_, '_> {
         let held = self.held(&e.receiver);
         if e.method == *self.name {
             let on_self = matches!(bare(&e.receiver), Expr::Path(receiver) if receiver.path.is_ident("self"));
-            self.found |= self.functions.owner.is_some() && on_self || self.in_impl && held == Some(Held::One);
+            self.found |= self.place.functions.owner.is_some() && on_self || self.in_impl && held == Some(Held::One);
         }
         self.visit_expr(&e.receiver);
         if let Some(args) = &e.turbofish {

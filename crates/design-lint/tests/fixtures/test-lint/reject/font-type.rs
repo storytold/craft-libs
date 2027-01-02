@@ -144,6 +144,29 @@ mod outlines {
 mod traced {}
 pub use outlines::*;
 
+// A private function covers no module of its name either.
+mod inside {
+    pub mod measure {
+        pub fn deep(font: &skrifa::FontRef) {} // reported
+    }
+}
+fn measure() {}
+pub use inside::*;
+
+// Both imports lead through the other name of the module, and one of them to a font crate.
+mod origin {
+    pub use skrifa::FontRef as Font;
+
+    pub struct Local;
+}
+use self::origin as source;
+#[cfg(windows)]
+use source::Local as Either;
+#[cfg(not(windows))]
+use source::Font as Either;
+
+pub fn either(font: &Either) {} // reported
+
 pub mod around {
     use super::*;
 

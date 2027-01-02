@@ -2,7 +2,7 @@
 
 use syn::parse::ParseStream;
 use syn::visit::Visit;
-use syn::{Expr, ExprMatch, Macro, Pat, Token};
+use syn::{Block, Expr, ExprMatch, Macro, Pat, Token};
 
 use crate::test_lint::evaluated_macro_args;
 
@@ -28,6 +28,12 @@ pub(super) trait Scopes {
 
     /// Adds every name that `pat` binds, so that each one hides an earlier entry of the same name.
     fn enter(&mut self, pat: &Pat, source: Source<'_>);
+
+    /// Comes before the code of `block`, for a visitor that looks up the items declared in it.
+    fn open_block(&mut self, _block: &Block) {}
+
+    /// Comes after the code of the last block that was opened.
+    fn close_block(&mut self) {}
 }
 
 /// The visits of a [`Scopes`] visitor to the code that binds names, except a `match`, which [`visit_match`] reads.
@@ -35,7 +41,9 @@ macro_rules! visit_scopes {
     ($ast:lifetime) => {
         fn visit_block(&mut self, block: &$ast syn::Block) {
             let around = self.bound();
+            self.open_block(block);
             syn::visit::visit_block(self, block);
+            self.close_block();
             self.release(around);
         }
 

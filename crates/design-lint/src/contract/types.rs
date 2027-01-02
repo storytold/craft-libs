@@ -103,7 +103,7 @@ pub(crate) struct Definition {
 }
 
 /// Where a type is declared, which tells it from another one of its name.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Home {
     /// The crate, the module and the name.
     Crate(String, Vec<String>, String),

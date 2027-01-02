@@ -546,6 +546,16 @@ mod rows {
         }
     }
 
+    impl Row {
+        fn beside_an_import(&self) -> usize {
+            use super::cells::Row;
+            match self {
+                Self::Group(rows) => rows.iter().map(Self::beside_an_import).sum(),
+                _ => std::mem::size_of::<Row>(), // reported
+            }
+        }
+    }
+
     mod inner {
         use super::*;
 
@@ -613,6 +623,39 @@ fn by_an_import(row: &rows::Row) -> usize {
     use self::rows as local;
     match row {
         local::Row::Group(rows) => rows.iter().map(by_an_import).sum(),
+        _ => 1, // reported
+    }
+}
+
+fn by_an_import_in_a_block(row: &rows::Row) -> usize {
+    {
+        use self::rows as local;
+        match row {
+            local::Row::Group(rows) => rows.iter().map(by_an_import_in_a_block).sum(),
+            _ => 1, // reported
+        }
+    }
+}
+
+fn beside_a_block(row: &rows::Row, cell: &cells::Row) -> usize {
+    use self::rows::Row;
+    let keyed = {
+        use self::cells::Row;
+        matches!(cell, Row::Keyed(_))
+    };
+    match row {
+        Row::Group(rows) => rows.iter().map(|row| beside_a_block(row, cell)).sum(),
+        _ => usize::from(keyed), // reported
+    }
+}
+
+mod api {
+    pub(crate) use super::rows::Row;
+}
+
+fn by_a_reexport(row: &api::Row) -> usize {
+    match row {
+        api::Row::Group(rows) => rows.iter().map(by_a_reexport).sum(),
         _ => 1, // reported
     }
 }
