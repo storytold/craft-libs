@@ -168,6 +168,22 @@ fn an_imported_image_loses_its_paper_and_keeps_its_ink() {
     assert_paper_gone(image.rgba());
 }
 
+/// A pick that fails shows the same notice as a file that cannot be read, and a cancelled pick shows none.
+#[trial]
+fn a_failed_pick_shows_the_unreadable_notice() {
+    let notice_after = |answer: Picked| {
+        let pad = pad(SignatureDraft { tab: SignatureTab::Image, ..SignatureDraft::default() });
+        let mut fx = Fixture::new(move |ui| show(&pad, ui));
+        fx.host(host(ScriptedFiles::answering([answer]), Arc::new(InlineJobs))).room(vec2(900.0, 900.0)).settle();
+        let browse = fx.by_label("Browse…").expect("the Image tab has Browse…");
+        fx.click(&browse).settle();
+        fx.texts().iter().any(|run| run.text.contains("could not be read"))
+    };
+    assert!(notice_after(Picked::Paths(vec!["gone.png".into()])), "a path that is not there");
+    assert!(notice_after(Picked::Failed("the file moved".into())), "a pick the browser could not read");
+    assert!(!notice_after(Picked::Cancelled), "a cancelled pick");
+}
+
 /// A file dropped while the Image tab shows is imported by the pad, once, and the window's own veil gets nothing.
 /// Every frame runs two passes: the second has no input of its own, so a drop taken again would import twice.
 #[trial]

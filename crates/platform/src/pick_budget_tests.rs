@@ -5,10 +5,14 @@ use std::task::{Context, Poll, Waker};
 
 use crate::pick_budget::{PickedFile, read_picked};
 
+/// The `bytes` of a file the browser cannot read.
+const UNREADABLE: usize = usize::MAX;
+
 /// A picked file whose reads are logged by name.
 struct File<'a> {
     name: &'static str,
     size: f64,
+    /// The length of the bytes a read answers, or [`UNREADABLE`].
     bytes: usize,
     reads: &'a RefCell<Vec<&'static str>>,
 }
@@ -22,9 +26,9 @@ impl PickedFile for File<'_> {
         self.size
     }
 
-    fn read(&self) -> impl Future<Output = Vec<u8>> {
+    fn read(&self) -> impl Future<Output = Result<Vec<u8>, String>> {
         self.reads.borrow_mut().push(self.name);
-        std::future::ready(vec![0; self.bytes])
+        std::future::ready(if self.bytes == UNREADABLE { Err("file moved".to_owned()) } else { Ok(vec![0; self.bytes]) })
     }
 }
 
@@ -95,6 +99,50 @@ fn an_explicit_single_file_limit_is_checked_before_the_read() {
     let accepted = run(read_picked(vec![file("fits.ttf", 32, &reads)], false, 100, Some(32), || 0)).unwrap();
     assert_eq!(lengths(&accepted), [("fits.ttf", 32)]);
     assert_eq!(*reads.borrow(), ["fits.ttf"]);
+}
+
+#[test]
+fn a_file_over_the_read_limit_leaves_the_other_picked_files_readable() {
+    let reads = RefCell::new(Vec::new());
+    let odd = File { name: "odd.ttf", size: f64::NAN, bytes: 1, reads: &reads };
+    let files = vec![file("big.ttf", 33, &reads), file("full.ttf", 32, &reads), odd, file("small.ttf", 5, &reads)];
+    let read = run(read_picked(files, true, 100, Some(32), || 0)).unwrap();
+    assert_eq!(lengths(&read), [("big.ttf", 0), ("full.ttf", 32), ("odd.ttf", 0), ("small.ttf", 5)]);
+    assert_eq!(*reads.borrow(), ["full.ttf", "small.ttf"], "a file over the limit is refused on its size, before its bytes are read");
+}
+
+#[test]
+fn a_file_that_grew_past_the_read_limit_answers_empty_and_uses_none_of_the_cap() {
+    let reads = RefCell::new(Vec::new());
+    let grown = File { name: "grown.ttf", size: 1., bytes: 33, reads: &reads };
+    let read = run(read_picked(vec![grown, file("next.ttf", 32, &reads)], true, 40, Some(32), || 0)).unwrap();
+    assert_eq!(lengths(&read), [("grown.ttf", 0), ("next.ttf", 32)]);
+    assert_eq!(*reads.borrow(), ["grown.ttf", "next.ttf"]);
+}
+
+#[test]
+fn the_only_file_of_a_pick_that_allows_several_fails_over_the_read_limit() {
+    let reads = RefCell::new(Vec::new());
+    for size in [33., 1.] {
+        let only = File { name: "only.ttf", size, bytes: 33, reads: &reads };
+        let error = run(read_picked(vec![only], true, 100, Some(32), || 0)).unwrap_err();
+        assert!(error.contains("only.ttf") && error.contains("32 bytes"), "reported size {size}: {error}");
+    }
+    assert_eq!(*reads.borrow(), ["only.ttf"], "only the file that reports a size within the limit is read");
+}
+
+#[test]
+fn a_file_the_browser_cannot_read_leaves_the_others_readable_and_fails_a_pick_of_one() {
+    let reads = RefCell::new(Vec::new());
+    let moved = || File { name: "moved.ttf", size: 5., bytes: UNREADABLE, reads: &reads };
+    for limit in [None, Some(32)] {
+        let read = run(read_picked(vec![moved(), file("small.ttf", 5, &reads)], true, 100, limit, || 0)).unwrap();
+        assert_eq!(lengths(&read), [("moved.ttf", 0), ("small.ttf", 5)]);
+        for many in [false, true] {
+            let error = run(read_picked(vec![moved()], many, 100, limit, || 0)).unwrap_err();
+            assert!(error.contains("moved.ttf") && error.contains("file moved"), "many {many}: {error}");
+        }
+    }
 }
 
 #[test]

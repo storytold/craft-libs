@@ -274,7 +274,8 @@ pub enum Picked {
         /// The index of the picked type in the request's `filters`.
         file_type: Option<usize>,
     },
-    /// Files read by the browser (wasm): name and contents.
+    /// Files read by the browser (wasm): name and contents. In a pick of several files, one that was too large or
+    /// could not be read has empty contents.
     Contents(Vec<(String, Vec<u8>)>),
     /// No picker could be shown (no desktop portal or `zenity` on Linux, no window to attach to);
     /// the text is the technical cause, not a sentence for the user. A feature without a status
@@ -397,6 +398,12 @@ pub trait Files: Send + Sync {
     fn pick(&self, request: PickRequest) -> PickId;
     /// Queues a pick with a per-file byte limit for a browser picker that reads selected files.
     /// Native paths and browser picks by reference carry no file contents.
+    ///
+    /// A browser service takes the chosen files in order, up to the number it allows in one pick. When it takes one
+    /// file and that file is over the limit, the answer is [`Picked::Failed`] with a message that names the file and
+    /// the limit. When it takes several, the answer is [`Picked::Contents`] with each of them in order, and a file
+    /// over the limit has empty contents there. A file that is itself empty, one the browser could not read, and one
+    /// the service did not read because too many bytes were waiting to be taken look the same.
     fn pick_with_read_limit(&self, request: PickRequest, _limit: usize) -> PickId {
         self.pick(request)
     }

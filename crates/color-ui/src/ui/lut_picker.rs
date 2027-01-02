@@ -308,6 +308,10 @@ impl Component for LutPicker<'_> {
                                 .into_iter()
                                 .next()
                                 .map_or(Load::Idle, |(name, bytes)| Load::Reading(id, Source::Contents(name, Arc::new(bytes)))),
+                            Picked::Failed(why) => {
+                                self.loaded = Some(Err(LutError(why)));
+                                Load::Idle
+                            }
                             _ => Load::Idle,
                         };
                     }
