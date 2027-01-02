@@ -391,6 +391,38 @@ fn a_number_set_while_the_other_field_is_typed_stays() {
     }
 }
 
+/// A number set in one field moves the focus there, which commits the number typed in the other. The commit ends the
+/// gesture of the typing, and the set number is an edit of its own after it, whichever field comes first.
+#[trial]
+fn a_number_set_in_the_other_field_follows_the_commit_of_the_typed_one() {
+    let start = same(50.0, 80.0);
+    for (at, set, typed, both) in [(0, 81.0, same(5.0, 80.0), same(5.0, 81.0)), (1, 51.0, same(50.0, 5.0), same(51.0, 5.0))] {
+        let (values, events): (Values, _) = (Rc::new(Cell::new(start)), Rc::new(RefCell::new(Vec::new())));
+        let (shown, seen) = (values.clone(), events.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            let out = LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(false)).range(0.0..=100.0).show(ui);
+            seen.borrow_mut().extend(out.edit.events);
+            shown.set(current);
+        });
+        fixture.settle();
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        assert_eq!(fields.len(), 2, "typed in field {at}");
+        fixture.click(&fields[at]).key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+        assert_eq!(values.get(), typed, "the number typed in field {at} applies");
+
+        fixture.frame(vec![access_request_on(AccessActionKind::SetValue(set), &fields[1 - at])]).settle();
+        assert_eq!(values.get(), both, "typed in field {at}: both numbers apply");
+        let events = events.borrow();
+        let Some(EditEvent::Begin { id: begun, .. }) = events.first() else { panic!("typed in field {at}: the typing begins a gesture") };
+        let [.., EditEvent::Commit { id, before, after, .. }, EditEvent::Set { before: set_from, after: set_to, .. }] = events.as_slice() else {
+            panic!("typed in field {at}: a commit and a set end the events: {events:?}")
+        };
+        assert_eq!((id, before, after), (begun, &Mixed::Same(start), &typed), "typed in field {at}: the commit");
+        assert_eq!((set_from, set_to), (&Mixed::Same(typed), &both), "typed in field {at}: the set");
+    }
+}
+
 /// A number that the binding refuses takes no other edit of its frame with it: a number set in the other field applies,
 /// and the other field gets its number back when its text is deleted.
 #[trial]

@@ -279,13 +279,14 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
 
     /// Adopts the edits that the shown fields `children` report in this pass. The first is built from `base`, and each
     /// later one from the parts that the one before it left in the binding. A field whose text is deleted comes first, so
-    /// that the edits of the others stay. An edit that goes on after the pass comes last, so its later values are built
-    /// from the parts of the others. `lines` is the number of value fields that show.
+    /// that the edits of the others stay. The others follow in the order of [`EditOutcome`]. An edit that goes on after
+    /// the pass comes last, so its later values are built from the parts of the others. `lines` is the number of value
+    /// fields that show.
     fn adopt_edits(&mut self, cx: &Cx<'_, Self>, children: &[Part], base: Parts<N>, linked: bool, lines: usize) {
         let mode = self.mode;
         let ranges: [RangeInclusive<f64>; N] = std::array::from_fn(|i| self.range_of(i));
         let mut ordered: Vec<(usize, &Part)> = children.iter().enumerate().filter(|(_, child)| child.edited()).collect();
-        ordered.sort_by_key(|(_, child)| (!child.empty_draft(), child.is_running()));
+        ordered.sort_by_key(|(_, child)| (!child.empty_draft(), child.outcome()));
         let mut held = base;
         for (at, child) in ordered {
             // A field whose text is deleted reports its value from before the typing. Every other field goes back with it.
@@ -306,11 +307,16 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
                     landed_parts(&out.edit.events, start, |value| parts(Some(*value)))
                 }
             };
-            if child.is_running() {
+            if child.outcome() == EditOutcome::Running {
                 self.gesture_base = Some(start);
             }
-            // The binding can replace or refuse the parts. Refused ones leave the parts from before the edit.
-            held = hover_preview::accepted(&mut self.values, left).unwrap_or(start);
+            held = if child.outcome() == EditOutcome::Canceled {
+                // The binding takes back the parts of a canceled edit without a check.
+                left
+            } else {
+                // The binding can replace or refuse the parts. Refused ones leave the parts from before the edit.
+                hover_preview::accepted(&mut self.values, left).unwrap_or(start)
+            };
         }
     }
 
@@ -550,11 +556,32 @@ impl Part {
         }
     }
 
-    /// Whether the field reported an edit in this pass that goes on after it.
-    fn is_running(&self) -> bool {
+    /// How the field's edits stand at the end of the pass.
+    fn outcome(&self) -> EditOutcome {
         match self {
-            Part::Number(out) => matches!(out.edit.events.last(), Some(EditEvent::Begin { .. } | EditEvent::Update { .. })),
-            Part::Slider(out) => matches!(out.edit.events.last(), Some(EditEvent::Begin { .. } | EditEvent::Update { .. })),
+            Part::Number(out) => EditOutcome::of(&out.edit.events),
+            Part::Slider(out) => EditOutcome::of(&out.edit.events),
+        }
+    }
+}
+
+/// How a field's edits stand at the end of a pass, in the order in which the group adopts the fields. The end of a
+/// gesture comes before a one-shot edit, which ends the group's gesture, and before a gesture that goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum EditOutcome {
+    Canceled,
+    Committed,
+    Set,
+    Running,
+}
+
+impl EditOutcome {
+    fn of<V>(events: &EditEvents<V>) -> Self {
+        match events.last() {
+            Some(EditEvent::Cancel { .. }) => EditOutcome::Canceled,
+            Some(EditEvent::Commit { .. }) => EditOutcome::Committed,
+            Some(EditEvent::Set { .. }) => EditOutcome::Set,
+            _ => EditOutcome::Running,
         }
     }
 }
