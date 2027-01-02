@@ -177,7 +177,8 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                             };
                             moved.notify_all();
                             // Hold the junction until the reader has started an attempt on it, or the reader has ended.
-                            drop(wait_until(&race, &moved, |r| r.started_on_junction > seen || r.reader_done));
+                            let state = wait_until(&race, &moved, |r| r.started_on_junction > seen || r.reader_done);
+                            assert!(state.started_on_junction > seen || state.reader_done, "no attempt started on the junction in time");
                         } else {
                             make_real_folder(&sub);
                         }
@@ -196,6 +197,7 @@ fn a_folder_swapped_for_a_junction_while_opening_never_reaches_outside() {
                     // Every attempt waits for a junction made since the last attempt (or the end of the swapper),
                     // so one junction cannot serve all of them.
                     let mut state = wait_until(&race, &moved, |r| (r.junction_live && r.generation > generation_seen) || r.swapper_done);
+                    assert!(state.swapper_done || state.generation > generation_seen, "attempt {attempt} waited in vain for a junction");
                     generation_seen = state.generation;
                     if state.junction_live {
                         state.started_on_junction += 1;
