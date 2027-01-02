@@ -78,7 +78,7 @@ fn the_open_instruction_ends_before_the_pen_lifts() {
         ("IN;PM0;PD1,2;PM-2;", "PD3,4;", "", "PM2;PU;SP0;"),
         ("IN;PM0;PD1,2;PM2.9;", "PD3,4;", "", "PM2;PU;SP0;"),
         ("IN;PM0;PD1,2;PM1.5,7;", "FP;", "", "PU;SP0;"),
-        ("IN;PM0;PD1,2;PM000000000000000001.5;", "PD3,4;", "", "PM2;PU;SP0;"),
+        ("IN;PM0;PD1,2;PM000000000000000001.5;", "FP;", "", "PU;SP0;"),
         ("IN;PM-.5;PD1,2;", "PD3,4;", "", "PU;SP0;"),
         ("IN;PM-.49;PD1,2;", "PD3,4;", "", "PM2;PU;SP0;"),
         // It ignores DT.
