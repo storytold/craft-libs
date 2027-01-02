@@ -365,8 +365,7 @@ impl GuideLayoutOptions {
             for (group, number, extent, from, to, out, error) in [
                 (&self.columns, columns, across, x0, x1, &mut across_x, GuideLayoutError::DoesNotFit),
                 (&self.rows, rows, down, y0, y1, &mut across_y, GuideLayoutError::RowsDoNotFit),
-            ]
-            {
+            ] {
                 if number == 0 {
                     continue;
                 }
