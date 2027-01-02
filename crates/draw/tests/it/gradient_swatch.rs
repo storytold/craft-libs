@@ -10,6 +10,30 @@ use craft_ui::testing::{Frames, trial};
 use egui::Rect;
 use std::cell::Cell;
 
+#[trial]
+fn gradient_swatch_popup_semantics() {
+    use craft_ui::runtime::access::PopupKind;
+    use craft_ui::testing::Fixture;
+    let stops = GradientStops::new(vec![ColorStop::new(0., Srgba::rgb(0.9, 0.6, 0.1)), ColorStop::new(1., Srgba::rgb(0.2, 0.4, 0.9))]);
+    let mut f = Fixture::new(move |ui| {
+        GradientSwatch::new("Plain", &stops).show(ui);
+        GradientSwatch::new("Dialog", &stops).has_popup().show(ui);
+        GradientSwatch::new("Open", &stops).list_popup(true).show(ui);
+        GradientSwatch::new("Closed", &stops).list_popup(false).show(ui);
+    });
+    f.settle();
+    for (name, kind, open) in [
+        ("Plain", None, None),
+        ("Dialog", Some(PopupKind::Dialog), None),
+        ("Open", Some(PopupKind::Listbox), Some(true)),
+        ("Closed", Some(PopupKind::Listbox), Some(false)),
+    ] {
+        let node = f.by_label(name).unwrap().node;
+        assert_eq!(f.tree().has_popup_of(node), kind);
+        assert_eq!(f.tree().expanded_of(node), open);
+    }
+}
+
 /// A fill-width gradient swatch in a popover that sizes to its content shows across the content's width: no wider
 /// than the widest content-sized member, and wider than its chip.
 #[trial]

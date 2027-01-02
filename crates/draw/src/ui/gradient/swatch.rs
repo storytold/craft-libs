@@ -76,6 +76,9 @@ pub struct GradientSwatch<'a> {
     /// Tells AccessKit that a click opens a dialog.
     #[prop(flag)]
     has_popup: bool,
+    /// Announces a list box and its expanded state instead of a dialog when the host supplies a picker.
+    #[prop]
+    list_popup: Option<bool>,
     /// How the gradient is drawn: the ramp chip, or a square two-dimensional tile.
     #[prop]
     tile: GradientTile,
@@ -91,6 +94,7 @@ impl<'a> GradientSwatch<'a> {
             rows: StopRows::Split,
             sampler: None,
             has_popup: false,
+            list_popup: None,
             tile: GradientTile::default(),
             clicked: false,
         }
@@ -143,7 +147,9 @@ impl Component for GradientSwatch<'_> {
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
-        if self.has_popup {
+        if let Some(open) = self.list_popup {
+            access.has_popup(PopupKind::Listbox).expanded(open);
+        } else if self.has_popup {
             access.has_popup(PopupKind::Dialog);
         }
     }
