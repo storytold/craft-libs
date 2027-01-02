@@ -17,10 +17,10 @@ pub const MAX_SLIDE: f64 = 0.98;
 
 /// What rounding leaves of a tangent vector that is 0, as a part of the longest one of the three that give the
 /// curve's tangents.
-const TANGENT_ROUNDING: f64 = 1e-13;
+const TANGENT_ROUNDING: f64 = 128.0 * f64::EPSILON;
 /// The tangent at an end of a segment is at a snapping angle when the sine of four times its angle from the base
-/// is within this of 0, which is what rounding leaves. Where the tangent turns back, the sine of its angle from the
-/// snapping angle is compared with this.
+/// is within this of 0, which is what rounding leaves. Where the tangent turns back, this is compared with the
+/// distance of its tip from the line at the snapping angle, as a part of its length.
 const END_TURN: f64 = 1e-13;
 /// How far from an end of a segment, as a parameter, a place can be found for the end itself.
 const END_REACH: f64 = 1e-6;
@@ -92,36 +92,40 @@ fn tangent_stops(c: &CubicBez, base: f64) -> Vec<f64> {
     // The tangent vectors are a quadratic curve with these control points, here turned so that `base` is level.
     let (sin, cos) = (base % 45.0).to_radians().sin_cos();
     let hull = [c.p1 - c.p0, c.p2 - c.p1, c.p3 - c.p2].map(|v| Vec2::new(v.x * cos + v.y * sin, v.y * cos - v.x * sin));
-    let [first, middle, last] = hull;
-    let longest = hull.iter().fold(0.0, |longest: f64, v| longest.max(v.hypot()));
-    let slack = longest * TANGENT_ROUNDING;
-    let length = |t: f64| {
-        let s = 1.0 - t;
-        (first * (s * s) + middle * (2.0 * s * t) + last * (t * t)).hypot()
-    };
+    let slack = hull.iter().fold(0.0, |longest: f64, v| longest.max(v.hypot())) * TANGENT_ROUNDING;
     // Each is 0 for a vector at two opposite multiples of 45°.
     let off_multiple: [fn(Vec2) -> f64; 4] = [|v| v.y, |v| v.x, |v| v.x - v.y, |v| v.x + v.y];
-    // A tangent that turns back at a multiple is there when its angle is, or when rounding alone keeps it off.
-    let touches = |t: f64, off: f64| off.abs() <= (length(t) * END_TURN).max(longest * 8.0 * f64::EPSILON);
-    let zeros = off_multiple.into_iter().flat_map(|off| quadratic_zeros(hull.map(off), touches));
-    let mut out: Vec<f64> = zeros.filter(|&t| t > 0.0 && t < 1.0 && length(t) > slack).collect();
+    let zeros = off_multiple.into_iter().flat_map(|off| places_at(&hull, off, slack));
+    let mut out: Vec<f64> = zeros.filter(|&t| t > 0.0 && t < 1.0 && vector_at(&hull, t).hypot() > slack).collect();
     out.sort_by(f64::total_cmp);
     // Rounding can put a place beside an end of `c` whose own tangent is at a multiple.
     let at_multiple = |v: Vec2| v.hypot() > slack && (v.y.atan2(v.x) * 4.0).sin().abs() <= END_TURN;
+    let [first, _, last] = hull;
     let (start, end) = (at_multiple(first), at_multiple(last));
     out.retain(|&t| !(start && t <= END_REACH) && !(end && t >= 1.0 - END_REACH));
     out
 }
 
-/// The parameters at which the quadratic Bézier function with the control values `a`, `b` and `c` is 0. `touches`
-/// takes the parameter where the function turns round and its value there, and tells whether that value counts as 0.
-/// That parameter is the only one then.
-fn quadratic_zeros([a, b, c]: [f64; 3], touches: impl Fn(f64, f64) -> bool) -> Vec<f64> {
+/// The vector at the parameter `t` of the quadratic Bézier curve with the control points `hull`.
+fn vector_at(&[first, middle, last]: &[Vec2; 3], t: f64) -> Vec2 {
+    let s = 1.0 - t;
+    first * (s * s) + middle * (2.0 * s * t) + last * (t * t)
+}
+
+/// The parameters at which `off`, a linear function of a vector, is 0 on the quadratic Bézier curve with the control
+/// points `hull`. A length within `slack` of 0 is what rounding leaves of 0. Some parameters can lie outside 0..1.
+fn places_at(hull: &[Vec2; 3], off: fn(Vec2) -> f64, slack: f64) -> Vec<f64> {
+    let [a, b, c] = hull.map(off);
     let bend = a - 2.0 * b + c;
-    // Not a finite number when the function is a straight line.
+    let zeros: Vec<f64> = solve_quadratic(a, 2.0 * (b - a), bend).into_iter().collect();
+    // Where `off` stops growing or falling. It is no number, or far outside, when `off` changes evenly.
     let turn = (a - b) / bend;
-    if turn.is_finite() && touches(turn, a + (b - a) * turn) {
-        return vec![turn];
+    if !(-END_REACH..=1.0 + END_REACH).contains(&turn) {
+        return zeros;
     }
-    solve_quadratic(a, 2.0 * (b - a), bend).into_iter().collect()
+    let (least, length) = ((a + (b - a) * turn).abs(), vector_at(hull, turn).hypot());
+    let touches = least <= length * END_TURN;
+    // Rounding can make two zeros of one, or none.
+    let one = least <= slack && (touches || length <= slack);
+    if one || (touches && zeros.is_empty()) { vec![turn] } else { zeros }
 }

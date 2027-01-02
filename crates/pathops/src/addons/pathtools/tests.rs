@@ -869,7 +869,16 @@ fn a_nearly_level_endpoint_keeps_a_nearby_horizontal_tangent_stop() {
 fn stops_are_the_same_places_in_both_directions_of_a_path() {
     type Curve = [(f64, f64); 4];
     let (fast, slow) = (2f64.powi(30), 2f64.powi(-14));
-    let curves: [(&str, Curve, &[f64]); 7] = [
+    let (short, tiny) = (2f64.powi(-12), 2f64.powi(-20));
+    let curves: [(&str, Curve, &[f64]); 10] = [
+        ("a slope that changes almost evenly", [(0.0, 0.0), (100.0, -1.0), (200.0, -1.0), (400.0, 1e-14)], &[0.5]),
+        ("level twice on a nearly level curve", [(0.0, 0.0), (1e6, 0.24999996), (2e6, -8e-8), (3e6, 0.24999988)], &[0.4998, 0.5002]),
+        // The tangent is 0.2° from level in the middle, where it is very short.
+        (
+            "a sharp turn that almost reaches level",
+            [(0.0, 0.0), (short, fast + tiny), (2.0 * short, 2.0 * tiny), (3.0 * short, fast + 3.0 * tiny)],
+            &[0.499_999_762, 0.500_000_238],
+        ),
         ("level in the middle of a nearly level curve", [(0.0, 0.0), (1e6, 6.25e-8), (2e6, 6.25e-8), (3e6, 0.0)], &[0.5]),
         // The tangent turns from upright to 27° and back within 1e-6 of the middle, and is at 45° on the way.
         (
