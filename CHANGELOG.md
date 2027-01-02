@@ -34,6 +34,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `ShapingFace` is a font face at one setting of its axes. `ShapingFace::new` makes it from a `FaceData`, and its
   `shape_run` shapes a run. It shares the font's bytes and keeps the face's latest shaping plans, so an app needs no
   plan cache of its own.
+- VectorCraft is the only Craft app that was found to use the changed items: it calls `shape_run` with a `RunInput` in
+  `crates/text/src/shape.rs`. No app was found to use `ShapePlanCache`, `FaceData::harfrust` or `ShapeRunError`.
 - An app that shapes runs changes these calls:
   - `shape_run(&shaper, &input, map, plan)` is now `face.shape_run(&input, map)`.
   - `FaceData::harfrust` and `ShapePlanCache` are removed. `ShapingFace` replaces both, and
