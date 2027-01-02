@@ -1360,9 +1360,7 @@ pub fn move_needs_pass(ctx: &Context, viewport: ViewportId, from: Option<Pos2>, 
         }
 
         let covered = |at: Pos2| crate::runtime::windows::under_popup(ctx, viewport, at);
-        covered(from) != covered(to)
-            || ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to)
-            || shapes_changed(ctx, viewport, from, to)
+        covered(from) != covered(to) || ctx.widgets_at(viewport, from) != ctx.widgets_at(viewport, to) || shapes_changed(ctx, viewport, from, to)
     })
 }
 

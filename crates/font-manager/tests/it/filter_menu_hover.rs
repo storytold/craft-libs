@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use craft_behavior::Preview;
 use craft_font_manager::picker::{FilterLayout, FontFilters, FontPicker, FontPickerSettings, FontScript};
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::pointer::moved;
@@ -22,6 +23,8 @@ struct Seen {
     preview: Option<String>,
     /// Every change of the preview that a pass reported, in order: the family it shows, or `None` where it ended.
     changes: Vec<Option<String>>,
+    /// Every family that a pass reported as rested, in order.
+    rested: Vec<String>,
 }
 
 /// An open picker over Hack, its family, and 12 served families, with the Script menu in its toolbar.
@@ -40,6 +43,7 @@ fn rig(settings: FontPickerSettings, mut filters: FontFilters) -> (Fixture, Rc<R
             .served(&served)
             .scripts(&FontScript::ALL)
             .show(ui);
+        seen.rested.extend(out.rested);
         let change = match out.preview {
             Preview::Shows(family) => Some(family),
             Preview::Ended => None,
@@ -91,13 +95,15 @@ fn the_pointer_on_an_open_filter_menu_previews_no_family_under_it() {
 }
 
 /// The preview went from "Served 01" to "Served 02", the family now under the pointer, in one pass. It is the pointer's: it
-/// ends when the pointer leaves the rows.
+/// ends when the pointer leaves the rows, and no family that the pointer left before the delay is reported as rested.
 fn assert_handed_over(fx: &mut Fixture, seen: &RefCell<Seen>) {
     let handed = ["Served 01", "Served 02"].map(|family| Some(family.to_owned()));
     assert_eq!(seen.borrow().changes, handed, "the family now under the pointer previews, with no end between the two previews");
     fx.frame(vec![Event::PointerGone]);
     fx.settle();
     assert_eq!(seen.borrow().preview, None, "the pointer left the rows, and no key led a family");
+    fx.advance(DELAY).settle();
+    assert_eq!(seen.borrow().rested, Vec::<String>::new(), "the pointer left both families before the delay");
 }
 
 /// A family whose star is taken off leaves the favorites with its preview, and the family that moves up under the pointer
@@ -139,7 +145,8 @@ fn a_recent_row_that_leaves_hands_its_preview_to_the_pointer() {
 }
 
 /// A search lists no recent rows. The preview that the pointer proposed on a recent row goes to the result that stands
-/// under the pointer, also when the results show the recent family further down.
+/// under the pointer, also when the results show the recent family further down. That result is not the first one, and a
+/// pointer that stays still on it for the delay reports it as rested, once. The time on the recent row does not count.
 #[trial]
 fn a_search_hands_the_preview_of_a_recent_row_to_the_result_under_the_pointer() {
     let mut settings = FontPickerSettings::default();
@@ -150,10 +157,20 @@ fn a_search_hands_the_preview_of_a_recent_row_to_the_result_under_the_pointer() 
     fx.frame(vec![moved(at)]);
     fx.settle();
     assert_eq!(seen.borrow().preview.as_deref(), Some("Served 06"), "the family under the pointer previews");
+    fx.advance(DELAY / 2.0);
     fx.key(Key::A, Modifiers::COMMAND).type_text("served").settle();
     let results = families(&fx);
     assert_eq!(results.iter().filter(|(name, _)| name == "Served 06").count(), 1, "the results show the family once: {results:?}");
     let (under, _) = results.iter().find(|(_, row)| row.contains(at)).expect("a result under the pointer");
     assert_ne!(under, "Served 06", "another family stands under the pointer");
     assert_eq!(seen.borrow().preview.as_ref(), Some(under), "the result under the pointer previews");
+    assert_ne!(Some(under), results.first().map(|(name, _)| name), "the first result, where the list's lead is, lies elsewhere");
+    fx.advance(DELAY / 4.0).settle();
+    assert_eq!(seen.borrow().rested, Vec::<String>::new(), "the wait began again with the result");
+    let wake = fx.repaint_delay().expect("the list asks for a pass while the wait runs").as_secs_f64();
+    assert!(wake <= DELAY * 0.75, "the list wakes by the end of the wait, with no input: {wake}");
+    for _ in 0..2 {
+        fx.advance(DELAY).settle();
+        assert_eq!(seen.borrow().rested, [under.as_str()], "the still pointer rested on the result, which is reported once");
+    }
 }

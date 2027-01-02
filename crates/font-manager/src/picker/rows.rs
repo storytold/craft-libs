@@ -1376,6 +1376,7 @@ fn previewed(slot: &Slot) -> Option<(String, Option<String>)> {
 pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>) {
     let typing = cx.memory::<Typing>();
     typing.lead_row = None;
+    typing.rest_wait = None;
     typing.watch.disarm();
     typing.lead_style = None;
     if typing.lead.take().is_some() {
@@ -1387,7 +1388,8 @@ pub(super) fn end_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontP
 /// pointer leaves the rows, and when the row it was on leaves the list, also where another row shows the same family (a
 /// recent one among all families). The collection keeps its lead on the row, so the pointer coming back to that row
 /// reports no move: the row under it proposes again. A preview the keys led ends when no row shows its family (new results
-/// or a pending read left it out). The row under the pointer proposes in the pass that ends a preview.
+/// or a pending read left it out). The row under the pointer proposes in the pass that ends a preview, and its family is
+/// reported as rested after the tooltip delay, also while the pointer stays still.
 fn settle_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, slots: &[Slot], over_rows: bool, under_pointer: Option<SlotKey>) {
     let typing = cx.memory::<Typing>();
     let led = typing.lead.is_some();
@@ -1399,12 +1401,32 @@ fn settle_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a
     if ends {
         end_preview(picker, cx);
     }
-    if over_rows
-        && (ends || !led)
-        && let Some(row) = under_pointer
-        && let Some(shown) = slot_of(slots, &row).and_then(previewed)
+    let under_pointer = under_pointer.filter(|_| over_rows);
+    if (ends || !led)
+        && let Some(row) = &under_pointer
+        && let Some(shown) = slot_of(slots, row).and_then(previewed)
     {
-        show_preview(picker, cx, shown, Some(row));
+        show_preview(picker, cx, shown, Some(row.clone()));
+    }
+    rest_preview(picker, cx, slots, under_pointer);
+}
+
+/// Reports the family that the pointer previews as rested once the pointer has been on its row for the tooltip delay. The
+/// collection times only the row of its lead, and a search can put another row under a still pointer. Another row starts
+/// the wait again, and so does the pointer leaving the row.
+fn rest_preview<'a>(picker: &mut FontPicker<'a>, cx: &mut Cx<'_, FontPicker<'a>>, slots: &[Slot], under_pointer: Option<SlotKey>) {
+    let ctx = cx.response.ctx.clone();
+    let now = craft_ui::runtime::frame::clock(&ctx);
+    let typing = cx.memory::<Typing>();
+    let waited = typing.rest_wait.take();
+    let Some(row) = under_pointer.filter(|row| typing.lead_row.as_ref() == Some(row)) else { return };
+    let Some(family) = slot_of(slots, &row).and_then(Slot::family).filter(|family| !typing.rested.contains(*family)) else { return };
+    let due = waited.filter(|(held, _)| *held == row).map_or(now + craft_ui::contract::tooltip::DELAY, |(_, due)| due);
+    if now >= due {
+        rest(picker, cx, family);
+    } else {
+        typing.rest_wait = Some((row, due));
+        craft_ui::runtime::frame::request_repaint_after(&ctx, due - now);
     }
 }
 

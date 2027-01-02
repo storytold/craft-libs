@@ -18,8 +18,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `preview` use it. A family that leaves the font list under the pointer, such as one whose star is taken off while the
   list shows favorites only, hands its preview to the family that takes its place under the pointer. Before, that family
   stayed previewed after the pointer had left the list. The same holds for a recent family whose recent row leaves while
-  the list still shows the family among all families. An entry that an app takes out of the open list of a `ComboBox`,
-  or of a `Select` without `preview`, no longer changes the text or the value when the pointer was on it last.
+  the list still shows the family among all families. `FontPickerOutput::rested` reports the family that took its place
+  after the tooltip delay, also while the pointer stays still. An entry that an app takes out of the open list of a
+  `ComboBox`, or of a `Select` without `preview`, no longer changes the text or the value when the pointer was on it
+  last.
 - `ComboBoxOutput::preview` ends when text typed over an option that the arrow keys reached leaves that option out of the
   list. Before, the option stayed previewed.
 - A secondary click on a font of the library list picks its row as a click does, also while a name is typed. Before, it
