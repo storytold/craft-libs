@@ -9546,6 +9546,10 @@ Breaking (migrate as shown):
 - A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
   with such a box is still passed over.
 
+### craft-ui-patterns: a path row can be asked to take the keyboard
+
+- `PathRow::request_focus` puts the keyboard on the row's text field, as `Props::request_focus` does on a control.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

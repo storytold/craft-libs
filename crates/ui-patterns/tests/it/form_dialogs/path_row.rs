@@ -3,6 +3,7 @@
 
 use craft_ui::contract::Bind;
 use craft_ui::patterns::form_dialogs::{PathEntry, PathRow};
+use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, vec2};
 use std::cell::{Cell, RefCell};
@@ -136,4 +137,24 @@ fn utf16_budget_and_browse_activation_work_with_both_button_looks() {
         assert!(browsed.get(), "Browse still reaches the caller with {look:?}");
         assert_eq!(&*value.borrow(), "😀😀😀");
     }
+}
+
+/// A caller that leads the user to a setting puts the keyboard on the row's text field, as on any other control.
+#[trial]
+fn a_requested_focus_puts_the_keyboard_on_the_path_field() {
+    let path = Rc::new(RefCell::new("/exports".to_owned()));
+    let kept = path.clone();
+    let asked = Cell::new(false);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = kept.borrow().clone();
+        let mut row = PathRow::new("Output directory", Bind::bound(&mut current));
+        if !asked.replace(true) {
+            row = row.request_focus(FocusRequest::Take);
+        }
+        let _ = row.show(ui);
+        *kept.borrow_mut() = current;
+    });
+    fixture.room(vec2(360.0, 120.0)).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("typed").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*path.borrow(), "typed", "the field has the keyboard");
 }
