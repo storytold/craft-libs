@@ -1,8 +1,9 @@
 //! The AppKit calls that need `unsafe`, behind a safe API: observing when a menu starts and stops tracking, the
 //! Save panel calls in `save_panel`, the Core Graphics display calls in `display`, the local event monitor for pen
 //! tablet fields in `tablet`, the Accessibility framework's settings in `accessibility`, the source of a drag to
-//! another app in `drag_out`, CoreText's font list and its change notice in `fonts`, the kernel's values in `sysctl`, and
-//! the memory of a process in `process`. macOS only; the crate is empty elsewhere.
+//! another app in `drag_out`, CoreText's font list and its change notice in `fonts`, the kernel's values in `sysctl`,
+//! the memory of a process in `process`, and the open-documents and quit Apple events in `apple_events`. macOS only;
+//! the crate is empty elsewhere.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
@@ -18,6 +19,7 @@ use objc2_app_kit::{NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNoti
 use objc2_foundation::{NSNotification, NSNotificationCenter};
 
 pub mod accessibility;
+pub mod apple_events;
 pub mod display;
 pub mod drag_out;
 pub mod fonts;
