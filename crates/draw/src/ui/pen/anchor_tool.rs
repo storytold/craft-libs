@@ -26,12 +26,22 @@ pub(super) const CONVERT_TIP: Vec2 = Vec2::new(ICON_BOX / 2.0, 5.5);
 pub struct AnchorTool<'a> {
     tool: PathTool,
     draft: Option<&'a mut PenTool>,
+    convert_point_hover_cursor: bool,
 }
 
 impl<'a> AnchorTool<'a> {
     /// The canvas tool of `tool`, with no pen draft.
     pub fn new(tool: PathTool) -> Self {
-        Self { tool, draft: None }
+        Self { tool, draft: None, convert_point_hover_cursor: false }
+    }
+
+    /// Opts Convert Point into an arrow off visible editable points (plus under Alt).
+    /// Pair with `BezierOverlay::cursor_tool(PathTool::ConvertPoint)` so the overlay supplies
+    /// the caret only on shown anchors and handle ends. Other tools and the default remain unchanged.
+    #[must_use]
+    pub fn convert_point_hover_cursor(mut self, on: bool) -> Self {
+        self.convert_point_hover_cursor = on;
+        self
     }
 
     /// The open pen draft, keyed while the tool runs: `pen` stops sensing, and the overlay draws the draft.
@@ -52,6 +62,21 @@ pub(super) fn cursor_of(tool: PathTool, mods: Mods, precise: bool, targeted: boo
         PathTool::AddAnchor | PathTool::DeleteAnchor if mods.alt => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add),
         PathTool::ConvertPoint => PaintedCursor::tool(ToolIcon::ConvertPoint.icon(), CONVERT_TIP, None),
         _ => PaintedCursor::arrow(false),
+    }
+}
+
+/// The opt-in Convert Point cursor, sharing the existing caret geometry and pointer badges.
+pub(super) fn convert_point_cursor(mods: Mods, precise: bool, shown_point: bool) -> PaintedCursor {
+    if precise {
+        PaintedCursor::Crosshair
+    } else if mods.cmd {
+        PaintedCursor::arrow(false)
+    } else if shown_point {
+        PaintedCursor::tool(ToolIcon::ConvertPoint.icon(), CONVERT_TIP, None)
+    } else if mods.alt {
+        PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add)
+    } else {
+        PaintedCursor::arrow(false)
     }
 }
 
@@ -92,7 +117,12 @@ impl CanvasTool for AnchorTool<'_> {
     }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        Cursor::Painted(cursor_of(self.tool, cx.mods, cx.precise(), false))
+        let cursor = if self.tool == PathTool::ConvertPoint && self.convert_point_hover_cursor {
+            convert_point_cursor(cx.mods, cx.precise(), false)
+        } else {
+            cursor_of(self.tool, cx.mods, cx.precise(), false)
+        };
+        Cursor::Painted(cursor)
     }
 
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
