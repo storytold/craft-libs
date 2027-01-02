@@ -225,13 +225,20 @@ fn tilt_offset(pins: &BlurPins, pin: &BlurPin, band: TiltBand, at: Point) -> f64
     (at.x - c.x) * n[0] + (at.y - c.y) * n[1]
 }
 
-/// A Tilt-Shift turn dot: one on each solid line, beyond the pin's ring and its grab zone (so it
-/// never sits on the ring, however narrow the band). `side` is +1 or −1.
+/// The nearest point on each solid line, moved out along the normal if the ring would be in the way.
+/// `side` is +1 or −1.
 pub fn turn_handle(pins: &BlurPins, pin: &BlurPin, band: TiltBand, view: &CanvasView, reach: &PinReach, side: f64) -> Point {
-    // pc: crates/ui-egui/src/dialogs/blur_pins.rs:353 `tilt_turn_handle` (ring + 18 points).
-    let scale = view.zoom_x().max(1e-6);
-    let along = f64::from(reach.ring + 2.0 * reach.grab) / scale;
-    tilt_point(pins, pin, band, side * band.focus * pins.short_side(), along)
+    let offset = side * band.focus * pins.short_side();
+    let nearest = tilt_point(pins, pin, band, offset, 0.0);
+    let centre = pins.to_document(pin);
+    let distance = view.to_screen(centre).distance(view.to_screen(nearest));
+    let clearance = reach.ring + reach.grab.max(reach.ring_band);
+    if distance > clearance {
+        return nearest;
+    }
+    let unit = tilt_point(pins, pin, band, side, 0.0);
+    let scale = view.map_vec(unit - centre).length().max(1e-6);
+    tilt_point(pins, pin, band, side * f64::from((clearance + reach.grab) / scale), 0.0)
 }
 
 /// What a press at screen point `at` grabs: the selected pin's handles first (within
