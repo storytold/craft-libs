@@ -4,6 +4,8 @@
 mod editor;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod thumbnail_fill_tests;
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
@@ -13,7 +15,7 @@ use craft_ui::contract::{Bind, EditResponse, NoValue, Outcome, Pattern, Props as
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::presets::{PickerField, PresetEvent, PresetFns, PresetFooterEvent, PresetPicker, PresetRow, PresetSource, PresetState};
-use craft_ui::primitives::{ContentPainterCx, FacePaint};
+use craft_ui::primitives::{ContentPainterCx, FacePaint, PaintShape};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::DataChannel;
 use egui::{Rect, Response, Ui};
@@ -197,17 +199,37 @@ fn thumbnail_key(contour: &Contour, sampler: Option<ContourSampler>) -> u64 {
     key.finish()
 }
 
-/// A thumbnail of a contour: its curve in the curve preview's look (plot, quarter grid, diagonal).
+/// The sampled curve separates the light and dark parts of a contour thumbnail.
 fn paint_thumbnail(painter: &ContentPainterCx<'_>, rect: Rect, curve: &Curve, sampler: Option<ContourSampler>) {
     let Curve::Points { points, corners } = curve else { return };
     let outputs = Curve::through(points, corners, |points| match sampler {
         Some(sampler) => sampler(points),
         None => Curve::monotone(points, LEVELS),
     });
-    // Inset by the curve's half width only, so its ends stay inside the frame.
+    if outputs.len() < 2 || !rect.is_positive() {
+        return;
+    }
     let cx = painter.style_cx();
-    let look = style_of(&cx, &CurvePreview::new(Label::default(), curve)).look.clone().with_pad(cx.tokens.stroke.medium / 2.0);
-    paint_preview(painter, &look, rect, &outputs, LEVELS, ChannelColor::Channel(DataChannel::Luma), CurveDomain::Tone);
+    let colors = &cx.tokens.color.data;
+    // Unlike the luma ink, this surface stays light in both light and dark themes.
+    let light = colors.key_white;
+    let dark = colors.scope;
+    if craft_theme::contrast_ratio(light, dark) < craft_theme::non_text_contrast_min(craft_theme::Contrast::Standard) {
+        let look = style_of(&cx, &CurvePreview::new(Label::default(), curve)).look.clone().with_pad(cx.tokens.stroke.medium / 2.0);
+        paint_preview(painter, &look, rect, &outputs, LEVELS, ChannelColor::Channel(DataChannel::Luma), CurveDomain::Tone);
+        return;
+    }
+    let mut below = Vec::with_capacity(outputs.len() + 2);
+    for (index, value) in outputs.iter().enumerate() {
+        let x = index as f32 / (outputs.len() - 1) as f32;
+        let y = (value / LEVELS).clamp(0.0, 1.0);
+        below.push(egui::pos2(rect.left() + x * rect.width(), rect.bottom() - y * rect.height()));
+    }
+    below.extend([rect.right_bottom(), rect.left_bottom()]);
+    painter.with_draw(|draw| {
+        draw.fill(&PaintShape::Rect(rect, Default::default()), cx.color(light));
+        draw.fill(&PaintShape::Polygon(below), cx.color(dark));
+    });
 }
 
 /// The contour as a curve in levels.
