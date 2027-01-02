@@ -204,6 +204,8 @@ pub struct ViewTarget {
     pub origin: Point,
     /// The artboard Fit Artboard on Screen shows (the active layer's board, else the last one), in document units.
     pub artboard: Option<Rect>,
+    /// The union of boards and the space above their centre for the title, in screen points.
+    board_fit: Option<(Rect, f32)>,
     /// The document's resolution in pixels per inch, for Print Size.
     pub ppi: Option<f64>,
     /// The screen resolution Print Size shows the document at, in pixels per inch (Preferences, Units & Rulers).
@@ -244,6 +246,7 @@ impl ViewTarget {
             document,
             origin: Point::ZERO,
             artboard: None,
+            board_fit: None,
             ppi: None,
             screen_ppi: SCREEN_PPI,
             fit_ceiling: 1.0,
@@ -274,7 +277,21 @@ impl ViewTarget {
     #[must_use]
     pub fn covered(mut self, covered: CoveredEdges) -> Self {
         self.covered = covered;
+        if let Some((_, offset)) = self.board_fit {
+            // The clamp centres a fitting axis in the uncovered area. Reserve twice the
+            // title offset above it to keep that centre through the next idle pass.
+            self.covered.top += 2.0 * offset;
+        }
         self
+    }
+
+    /// Fit against the full viewport inside the actual chrome, before the title translation.
+    fn fit_edges(&self) -> CoveredEdges {
+        let mut edges = self.covered;
+        if let Some((_, offset)) = self.board_fit {
+            edges.top -= 2.0 * offset;
+        }
+        edges
     }
 
     /// How far a view with Overscroll off scrolls past the document's edges.
@@ -312,6 +329,19 @@ impl ViewTarget {
     #[must_use]
     pub fn artboard(mut self, artboard: Rect) -> Self {
         self.artboard = Some(artboard);
+        self
+    }
+
+    /// Fit explicit view commands to the boards without an inset. Fit on Screen shows their union,
+    /// Fit Artboard shows the active board. A title offset moves the fitted content down in screen points.
+    /// Automatic placement and opening still use the document.
+    #[must_use]
+    pub fn fit_artboards(mut self, union: Rect, title_offset: f32) -> Self {
+        if union.is_finite() && union.width() > 0.0 && union.height() > 0.0 && title_offset.is_finite() && title_offset >= 0.0 {
+            let edges = self.fit_edges();
+            self.board_fit = Some((union, title_offset));
+            return self.covered(edges);
+        }
         self
     }
 
@@ -482,6 +512,16 @@ impl ViewCommands {
             ViewCommands::ZoomOut => {
                 zoom::step(view, -1, size, pixels_per_point, scheme);
             }
+            ViewCommands::FitOnScreen | ViewCommands::FitArtboard if target.board_fit.is_some() && !target.is_unbounded() => {
+                let Some((union, offset)) = target.board_fit else { return false };
+                let bounds = if self == Self::FitArtboard { with_area(target.artboard) } else { Some(union) };
+                if let Some(bounds) = bounds {
+                    in_uncovered(view, target.fit_edges(), |view| {
+                        zoom::fit_rect(view, bounds, size, pixels_per_point, Vec2::ZERO, scheme);
+                        view.center -= view.unmap_vec(egui::vec2(0.0, offset));
+                    });
+                }
+            }
             ViewCommands::FitOnScreen => {
                 let (ceiling, margin) = match target.fit {
                     ViewFit::Editor => (target.fit_ceiling, target.fit_margin),
@@ -489,12 +529,12 @@ impl ViewCommands {
                 };
                 if target.is_unbounded() {
                     if let Some(extent) = with_area(target.extent) {
-                        in_uncovered(view, target.covered, |view| {
+                        in_uncovered(view, target.fit_edges(), |view| {
                             zoom::fit_rect_up_to(view, extent, size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
                         });
                     }
                 } else {
-                    in_uncovered(view, target.covered, |view| {
+                    in_uncovered(view, target.fit_edges(), |view| {
                         zoom::fit_rect_up_to(view, target.fitted_bounds(), size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
                     });
                 }
@@ -502,7 +542,7 @@ impl ViewCommands {
             // A document with no edges has nothing for Fill Screen to cover: its size is a placeholder of zero.
             ViewCommands::FillScreen if target.is_unbounded() => {}
             ViewCommands::FillScreen => {
-                in_uncovered(view, target.covered, |view| zoom::fill_rect(view, target.bounds(), pixels_per_point, scheme));
+                in_uncovered(view, target.fit_edges(), |view| zoom::fill_rect(view, target.bounds(), pixels_per_point, scheme));
             }
             ViewCommands::ActualPixels => zoom_about_centre(view, scheme.hundred),
             ViewCommands::TwoHundredPercent => zoom_about_centre(view, 2.0 * scheme.hundred),
@@ -515,7 +555,7 @@ impl ViewCommands {
             }
             ViewCommands::FitArtboard => {
                 if let Some(board) = with_area(target.artboard) {
-                    in_uncovered(view, target.covered, |view| zoom::fit_rect(view, board, size, pixels_per_point, ARTBOARD_MARGIN, scheme));
+                    in_uncovered(view, target.fit_edges(), |view| zoom::fit_rect(view, board, size, pixels_per_point, ARTBOARD_MARGIN, scheme));
                 }
             }
             ViewCommands::FitLayers => {
@@ -523,7 +563,7 @@ impl ViewCommands {
                     // A graph's layers are capped by the fit ceiling: the scheme's greatest zoom would let one node
                     // fill the canvas.
                     let ceiling = if target.is_unbounded() { target.fit_ceiling } else { scheme.max_device() };
-                    in_uncovered(view, target.covered, |view| {
+                    in_uncovered(view, target.fit_edges(), |view| {
                         zoom::fit_rect_up_to(view, bounds, size, pixels_per_point, ceiling, LAYERS_MARGIN, scheme);
                     });
                 }
@@ -598,11 +638,16 @@ impl ViewRequest {
         scheme: &ZoomScheme,
     ) -> bool {
         let before = *view;
-        let fitted = self.command().apply(view, target, layers, pixels_per_point, scheme);
+        let mut fit_target = *target;
+        if !matches!(self, Self::Command(_)) {
+            fit_target.covered = target.fit_edges();
+            fit_target.board_fit = None;
+        }
+        let fitted = self.command().apply(view, &fit_target, layers, pixels_per_point, scheme);
         if self != ViewRequest::Open || target.is_unbounded() {
             return fitted;
         }
-        in_uncovered(view, target.covered, |view| {
+        in_uncovered(view, target.fit_edges(), |view| {
             let fit = zoom::device(view, pixels_per_point);
             let device = scheme.rung_at_or_below(fit.min(scheme.hundred), target.document);
             zoom::about(view, view.rect.center(), device, false, pixels_per_point);
