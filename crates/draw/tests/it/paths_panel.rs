@@ -5,6 +5,8 @@
 use craft_behavior::geometry::selection_op::SelectionOperation;
 use craft_draw::ui::paths::{PathKind, PathRow, PathsCommands, PathsEvent, PathsPanel};
 use craft_ui::contract::Entry;
+use craft_ui::runtime::commands::{CommandState, EditCommands};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::keys::{Intent, with_window_intents};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Vec2};
@@ -329,6 +331,22 @@ fn escape_leaves_the_selected_rows_to_the_app() {
     assert_eq!(cancels.get(), 1, "the app gets the Escape");
     assert_eq!(*selected.borrow(), [1, 2]);
     assert!(events.borrow().is_empty(), "the list reports nothing: {:?}", events.borrow());
+}
+
+#[trial]
+fn select_all_stays_with_the_app_while_the_paths_list_has_focus() {
+    let (mut fixture, events, selected) = several_panel();
+    fixture.command_state(EditCommands::SelectAll, CommandState::new());
+    click_row(&mut fixture, "One", Modifiers::NONE);
+    click_row(&mut fixture, "Two", Modifiers::COMMAND);
+    events.borrow_mut().clear();
+    take_output(fixture.ctx());
+    fixture.key(Key::A, Modifiers::COMMAND).idle(2);
+    let fired = take_output(fixture.ctx()).fired;
+    let runs = fired.iter().filter(|f| f.command == EditCommands::SelectAll.into() && f.target.is_none()).count();
+    assert_eq!(*selected.borrow(), [1, 2]);
+    assert!(events.borrow().is_empty(), "the panel emitted {:?}", events.borrow());
+    assert_eq!(runs, 1, "the app gets Select All once");
 }
 
 /// With several rows selected, a command click on a thumbnail still only loads its path, and the footer's Delete gets
