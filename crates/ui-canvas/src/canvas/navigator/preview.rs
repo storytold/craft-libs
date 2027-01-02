@@ -78,6 +78,8 @@ struct Held {
     zoom: bool,
     /// The press started on the proxy: the view moves by the distance dragged.
     on_proxy: bool,
+    /// A plain drag stays free if Shift is pressed after the pointer went down.
+    shift_at_press: bool,
     from: Option<CanvasView>,
 }
 
@@ -379,7 +381,7 @@ impl Component for Navigator<'_> {
         }
         let mut held = cx.memory::<Held>().clone();
         if let PressPhase::Down { start, .. } = press.phase {
-            held = Held { active: true, zoom: press.mods.cmd, on_proxy, from: Some(view) };
+            held = Held { active: true, zoom: press.mods.cmd, on_proxy, shift_at_press: press.mods.shift, from: Some(view) };
             if !held.zoom {
                 cx.begin();
                 if !on_proxy {
@@ -395,7 +397,14 @@ impl Component for Navigator<'_> {
             let (zooming, moves_by_drag) = (held.zoom, held.on_proxy);
             let at = |pos: Pos2, origin: Pos2| {
                 if moves_by_drag {
-                    let moved = (pos - origin) / scale as f32;
+                    let mut moved = (pos - origin) / scale as f32;
+                    if held.shift_at_press && press.mods.shift {
+                        if moved.x.abs() >= moved.y.abs() {
+                            moved.y = 0.0;
+                        } else {
+                            moved.x = 0.0;
+                        }
+                    }
                     centred(&from, Point::new(from.center.x + f64::from(moved.x), from.center.y + f64::from(moved.y)), document)
                 } else {
                     centred(&from, view_center_for(fitted, document, pos), document)
