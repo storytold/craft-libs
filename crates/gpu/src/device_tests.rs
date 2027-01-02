@@ -3,6 +3,7 @@
 use crate::device::drm::{self, DisplayCard, display_cards_in};
 use crate::device::linux::{Asked, Candidate, Why, choose};
 use crate::device::windows::{Dx12Adapter, choose_backends, dx12_compiler};
+use crate::device::with_small_memory_blocks;
 use egui_wgpu::wgpu::{Backends, DeviceType, Dx12Compiler, PowerPreference};
 use std::fs;
 use std::path::Path;
@@ -247,4 +248,15 @@ fn sysfs_display_cards() {
         add_card(d.path(), &format!("card{n}"), "1002:1638", "");
     }
     assert_eq!(display_cards_in(d.path()).len(), drm::MAX_ENTRIES, "the folder is read up to its entry bound");
+}
+
+/// The memory-block choice changes only the memory hints of the device the app asks for.
+#[test]
+fn small_memory_blocks_keep_the_rest_of_the_device_request() {
+    use egui_wgpu::wgpu::{DeviceDescriptor, MemoryHints};
+    let before = DeviceDescriptor { label: Some("device"), ..Default::default() };
+    let after = with_small_memory_blocks(before.clone());
+    assert!(matches!(after.memory_hints, MemoryHints::MemoryUsage));
+    assert_eq!(after.label, Some("device"));
+    assert_eq!(after.required_limits, before.required_limits);
 }
