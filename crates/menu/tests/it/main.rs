@@ -15,6 +15,7 @@ pub(crate) mod keytips;
 pub(crate) mod language;
 pub(crate) mod layout;
 mod lazy_state;
+mod linux;
 pub(crate) mod memo;
 pub(crate) mod mnemonic;
 pub(crate) mod native;

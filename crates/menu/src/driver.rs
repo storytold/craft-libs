@@ -102,15 +102,20 @@ impl Gate {
 
     /// `bar` with every item the gate forbids disabled, so the menus show them greyed, but the
     /// items whose shortcut a text field handles itself (Undo, Copy, Select All, …).
-    pub(crate) fn grey<'a>(&self, rules: &ModalRules, bar: &'a MenuBar) -> Cow<'a, MenuBar> {
-        fn walk(nodes: &mut [Node], gate: &Gate, rules: &ModalRules) {
+    pub(crate) fn grey<'a>(&self, rules: &ModalRules, bar: &'a MenuBar, platform: craft_keymap::Platform) -> Cow<'a, MenuBar> {
+        fn walk(nodes: &mut [Node], gate: &Gate, rules: &ModalRules, platform: craft_keymap::Platform) {
             for n in nodes {
                 match n {
                     // The field's own keys stay enabled: AppKit doesn't send a disabled item's key
                     // equivalent on, so greyed Copy or Undo would leave ⌘C and ⌘Z dead in a
                     // dialog's text fields. Their clicks are still dropped (`take_clicks`).
-                    Node::Item(it) if !gate.allows_item_under(rules, it) && !it.shortcut.as_ref().is_some_and(text_editing_key) => it.enabled = false,
-                    Node::Submenu { children, .. } => walk(children, gate, rules),
+                    Node::Item(it) => {
+                        let editing = it.shortcut.as_ref().is_some_and(|c| text_editing_key_for(c, platform));
+                        if !gate.allows_item_under(rules, it) && !editing {
+                            it.enabled = false;
+                        }
+                    }
+                    Node::Submenu { children, .. } => walk(children, gate, rules, platform),
                     _ => {}
                 }
             }
@@ -120,7 +125,7 @@ impl Gate {
         }
         let mut bar = bar.clone();
         for m in &mut bar.menus {
-            walk(&mut m.children, self, rules);
+            walk(&mut m.children, self, rules, platform);
         }
         Cow::Owned(bar)
     }
@@ -173,7 +178,35 @@ impl Dispatch {
             let shared = self.lock();
             (shared.gate, shared.rules.clone(), shared.hook.clone())
         };
-        let event = chosen_event(command, shortcut, layout_shortcut, held, gate);
+        let event = chosen_event_for(command, shortcut, layout_shortcut, held, gate, craft_keymap::Platform::Mac);
+        if let (Event::Click(c), Some(hook)) = (&event, hook)
+            && gate.allows_under(&rules, c)
+            && Builtin::of(c).is_none()
+            && hook(c)
+        {
+            return Event::Handled(c.clone());
+        }
+        event
+    }
+
+    /// Click dispatch for the Linux DBusMenu backend using Linux text-editing chord rules.
+    pub(crate) fn chosen_linux_click(
+        &self,
+        command: &CommandRef,
+        shortcut: Option<&Chord>,
+        layout_shortcut: bool,
+        alternate: Option<&Alternate>,
+    ) -> Event {
+        let command = match alternate {
+            Some(alternate) if alternate.selected_by(Mods::NONE) => &alternate.command,
+            _ => command,
+        };
+        let (gate, rules, hook) = {
+            let shared = self.lock();
+            (shared.gate, shared.rules.clone(), shared.hook.clone())
+        };
+        let shortcut = shortcut.map(|c| c.effective(craft_keymap::Platform::Linux));
+        let event = chosen_event_for(command, shortcut.as_ref(), layout_shortcut, None, gate, craft_keymap::Platform::Linux);
         if let (Event::Click(c), Some(hook)) = (&event, hook)
             && gate.allows_under(&rules, c)
             && Builtin::of(c).is_none()
@@ -218,6 +251,17 @@ pub trait Backend {
     /// Whether a system panel has the keys: the Edit menu then holds the [`crate::Standard`] text items.
     fn system_panel_has_keys(&self) -> bool {
         false
+    }
+    /// Whether the desktop is currently presenting this menu bar. Defaults to `true` (macOS always
+    /// hosts an installed menu bar). On Linux a backend stays unhosted until a confirmed desktop
+    /// menu host reads the exported menus, and becomes unhosted again if that host leaves the bus;
+    /// the app keeps its in-window menu bar whenever this is `false`.
+    fn hosted(&self) -> bool {
+        true
+    }
+    /// The platform whose text-editing shortcut rules apply to this backend. Defaults to macOS.
+    fn platform(&self) -> craft_keymap::Platform {
+        craft_keymap::Platform::Mac
     }
     /// Keep the driver's [`Dispatch`]: the backend's menu event handler turns every chosen item
     /// into an [`Event`] through [`Dispatch::chosen`]. [`NativeMenu::new`] calls it once.
@@ -349,6 +393,21 @@ impl NativeMenu {
     pub fn clipboard_keys(mut self, keys: ClipboardKeys) -> NativeMenu {
         self.clipboard = keys;
         self
+    }
+
+    /// Whether the desktop is currently presenting this menu bar ([`Backend::hosted`]).
+    ///
+    /// Hide the in-window menu bar only while this is `true`. On macOS an installed menu bar is
+    /// always hosted; on Linux this flips to `true` only after a confirmed desktop menu host reads
+    /// the exported menus and returns to `false` if that host leaves.
+    pub fn is_hosted(&self) -> bool {
+        self.backend.hosted()
+    }
+
+    /// The platform whose layout and text-editing shortcut rules apply to this menu bar
+    /// ([`Backend::platform`]).
+    pub fn platform(&self) -> craft_keymap::Platform {
+        self.backend.platform()
     }
 
     /// The per-command rules under the gate ([`Gate::allows_under`]), set beside
@@ -602,7 +661,7 @@ impl NativeMenu {
             } else {
                 kept
             };
-            let mut bar = self.gate.grey(&self.rules, shown);
+            let mut bar = self.gate.grey(&self.rules, shown, self.backend.platform());
             if self.panel_keys {
                 for menu in &mut bar.to_mut().menus {
                     if menu.role == crate::MenuRole::Edit {
@@ -641,33 +700,41 @@ fn enable_app_items(bar: &MenuBar, key_equivalent: impl Fn(&Item) -> bool) -> Me
 /// the layout assigned are run by the driver or the app's click handling, not by its key
 /// handling, so they stay clicks. While text editing, the app's key handling leaves shortcuts to
 /// the field, so a key equivalent is a click too, except the field's own editing keys
-/// ([`text_editing_key`]); a mouse click on one of those items (Edit › Copy, Undo) is a tap of
+/// ([`text_editing_key_for`]); a mouse click on one of those items (Edit › Copy, Undo) is a tap of
 /// its shortcut ([`Event::Tap`]), so it acts on the field rather than the document. While recording a shortcut every key equivalent is a key press, for the
 /// recorder.
-pub(crate) fn chosen_event(command: &CommandRef, chord: Option<&Chord>, layout_shortcut: bool, held: Option<Mods>, gate: Gate) -> Event {
+fn chosen_event_for(
+    command: &CommandRef,
+    chord: Option<&Chord>,
+    layout_shortcut: bool,
+    held: Option<Mods>,
+    gate: Gate,
+    platform: craft_keymap::Platform,
+) -> Event {
     let recording = gate.recording_shortcut;
     let runs_as_click = !recording && (layout_shortcut || matches!(Builtin::of(command), Some(Builtin::Minimize | Builtin::Quit)));
     let Some(held) = held else {
         return match chord {
-            Some(c) if !recording && gate.text_editing && text_editing_key(c) => Event::Tap(*c),
+            Some(c) if !recording && gate.text_editing && text_editing_key_for(c, platform) => Event::Tap(*c),
             _ => Event::Click(command.clone()),
         };
     };
     let pressed = chord
         .filter(|c| !runs_as_click && native_ok(c) && (held.cmd || held.ctrl))
         .map(|c| Chord::new(held, c.key))
-        .filter(|c| recording || !gate.text_editing || text_editing_key(c));
+        .filter(|c| recording || !gate.text_editing || text_editing_key_for(c, platform));
     match pressed {
         Some(chord) => Event::Key(chord),
         None => Event::Click(command.clone()),
     }
 }
 
-/// A chord a text field handles itself: the clipboard keys and craft-keymap's text-editing
-/// chords (undo, redo, select all, moving by word and line).
-fn text_editing_key(c: &Chord) -> bool {
+/// A chord a text field handles itself on `platform`: the clipboard keys and craft-keymap's
+/// text-editing chords (undo, redo, select all, moving by word and line).
+fn text_editing_key_for(c: &Chord, platform: craft_keymap::Platform) -> bool {
+    let effective = c.effective(platform);
     const CLIPBOARD: [Chord; 3] = [Chord::new(Mods::CMD, Key::C), Chord::new(Mods::CMD, Key::X), Chord::new(Mods::CMD, Key::V)];
-    CLIPBOARD.contains(c) || craft_keymap::text_editing_chords(craft_keymap::Platform::Mac).contains(c)
+    CLIPBOARD.contains(&effective) || craft_keymap::text_editing_chords(platform).contains(&effective)
 }
 
 /// May the native menu make this a key equivalent? Only with ⌘ or ⌃. Other shortcuts (a bare
