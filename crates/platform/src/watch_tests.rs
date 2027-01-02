@@ -96,6 +96,10 @@ fn a_stamp_that_differs_only_in_metadata_is_not_a_content_change() {
     assert!(!watch.disk_differs(&1, &path, Some(b"saved")));
     assert!(watch.disk_differs(&1, &path, Some(b"other")));
     assert!(!watch.disk_differs(&1, &path, None), "the digest of the saved bytes");
+    let link = dir.path().join("link.txt");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(watch.disk_differs(&1, &link, Some(b"other")), "a link to the file");
+    assert!(!watch.disk_differs(&1, &link, None), "the digest of the saved bytes, through a link");
 
     std::fs::write(&path, "edits").unwrap();
     assert!(watch.disk_differs(&1, &path, Some(b"saved")), "a content edit");
@@ -223,6 +227,48 @@ fn a_comparison_wakes_the_app() {
     // The answer is in, but another writer changed the file since: that is a difference.
     replace(&path, "other");
     assert_eq!(next.answer(), Some(true), "changed after the comparison");
+}
+
+// A path through a linked folder leads to the recorded file, so its version and its digest count
+// there too. The same name in another folder is another file, and so is the path through the link
+// once the link leads to another folder.
+#[cfg(unix)]
+#[test]
+fn the_recorded_file_is_compared_through_a_linked_folder() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let (home, other, folder) = (dir.path().join("home"), dir.path().join("other"), dir.path().join("linked"));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    symlink(&home, &folder).unwrap();
+    let (path, linked, another) = (home.join("doc.txt"), folder.join("doc.txt"), other.join("doc.txt"));
+    std::fs::write(&another, "another document").unwrap();
+    for (recorded, asked) in [(&path, &linked), (&linked, &path)] {
+        std::fs::write(&path, "saved").unwrap();
+        let mut watch = watcher();
+        watch.known_now(1, recorded);
+        // An open file keeps its inode, so no later file gets the recorded one's.
+        let _recorded = std::fs::File::open(&path).unwrap();
+        assert!(!watch.check_stamp(&1, asked).wait(), "an unchanged file");
+
+        replace(&path, "saved");
+        assert!(watch.check_stamp(&1, asked).wait(), "a new file by its stamp");
+        assert!(!watch.check_disk(&1, asked, None).wait(), "the same bytes as the digest");
+
+        replace(&path, "other");
+        assert!(watch.check_disk(&1, asked, None).wait(), "other bytes of the same length");
+        assert!(watch.disk_differs(&1, asked, None));
+        assert!(!watch.check_disk(&1, &another, None).wait(), "another file of the same name");
+        assert!(!watch.check_stamp(&1, &another).wait());
+        assert!(!watch.disk_differs(&1, &another, None));
+    }
+
+    let mut watch = watcher();
+    watch.known_now(1, &path);
+    replace(&path, "newer");
+    std::fs::remove_file(&folder).unwrap();
+    symlink(&other, &folder).unwrap();
+    assert!(!watch.check_disk(&1, &linked, None).wait(), "the link leads to another folder now");
 }
 
 // A length that differs from the recorded version's is a difference without reading the file, and

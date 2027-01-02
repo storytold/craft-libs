@@ -15,7 +15,9 @@ Browse button).
 `craft_dialogs::save` is File › Save and Save As with their guards, on the file service's pickers and
 craft-platform's `FileWatch`. It has no egui dependency: `SaveFlow::start` takes a `SaveDocument`
 and a `SaveTarget` (`InPlace`, `As`, `Copy`) and answers a `SaveStep` the app acts on: `Picking`,
-`AskChangedOnDisk`, `Write`, `Cancelled` or `Busy` (one save runs at a time per flow). `Picking`
+`AskChangedOnDisk`, `Write`, `Cancelled` or `Busy` (one save runs at a time per flow). A file picked
+in the save panel is the document's own when both paths are equal or lead to the same name in the same
+folder on disk, through a linked folder or a link to the file; the step carries the path as picked. `Picking`
 also covers the comparison of the document's own file with its disk copy; `take_pick` (or
 `wait_check`) gives the next step once the comparison ends; the comparison's thread calls the
 watcher's `Wake`, so an app that only asks at Save time passes a real `Wake` to `FileWatch::new`

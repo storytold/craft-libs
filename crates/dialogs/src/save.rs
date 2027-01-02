@@ -36,6 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use craft_host::{FileFilter, Files, PickId, PickRequest, Picked};
 use craft_platform::PlatformText;
+use craft_platform::open::same_file_on_disk;
 use craft_platform::watch::{DiskCheck, FileStamp, FileWatch};
 
 /// Where a save writes.
@@ -100,7 +101,7 @@ pub enum SaveStep<D> {
     AskChangedOnDisk {
         /// The document.
         key: D,
-        /// The document's file.
+        /// The document's file, as the save panel named it when it was picked there.
         path: PathBuf,
     },
     /// Write the document to `path` now; then call [`SaveFlow::written`] or
@@ -254,8 +255,11 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
 
     /// The picker's answer, once it has come ([`Files::take_answer`] of the flow's own ticket;
     /// other features' answers stay where they are): the changed-on-disk check when the picked
-    /// path is the document's own file, else [`SaveStep::Write`]; a cancelled pick is
-    /// [`SaveStep::Cancelled`]. Also the comparison's answer once it has finished: the question
+    /// path is the document's own file, also through a linked folder or a link to the file
+    /// ([`same_file_on_disk`]), else [`SaveStep::Write`]. The step carries the path as it was
+    /// picked. A cancelled pick is [`SaveStep::Cancelled`]. With [`Compare::StampOnly`] any change of the
+    /// file's stamp asks, also when its bytes are the same. With [`Compare::Bytes`] the file may have to be
+    /// read first, and the comparison's answer comes from here once it has finished: the question
     /// when the file's bytes changed, else [`SaveStep::Write`]. `None` while the picker is still
     /// open or the comparison still runs, or when neither is pending; [`SaveStep::Picking`] when
     /// a pick of the document's own file starts a comparison. Call it every pass while
@@ -273,7 +277,7 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         let (picked, unasked) = files.take_answer_unasked(ticket)?;
         let Some(Pending::Picking { document, target, compare, .. }) = self.pending.take() else { return None };
         let Picked::Saved { path, file_type } = picked else { return Some(SaveStep::Cancelled { key: document.key }) };
-        let step = if document.path.as_deref() == Some(path.as_path()) {
+        let step = if document.path.as_deref().is_some_and(|own| same_file_on_disk(own, &path)) {
             self.confirm(watch, document, target, path, file_type, compare)
         } else {
             self.writing(document.key.clone(), path.clone(), target, compare);

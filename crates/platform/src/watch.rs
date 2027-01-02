@@ -38,6 +38,7 @@ use craft_host::Wake;
 use sha2::{Digest as _, Sha256};
 
 use crate::PlatformText;
+use crate::open::same_file_on_disk;
 
 /// How often an unchanged file is looked at when the system doesn't report its changes: 250 ms.
 pub const IDLE: Duration = Duration::from_millis(250);
@@ -393,7 +394,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
             self.basis.insert(key.clone(), (path.to_path_buf(), stamp));
             self.notes = self.notes.wrapping_add(1);
             let note = self.notes;
-            self.contents.lock().insert(key.clone(), Slot { note, path: path.to_path_buf(), stamp, digest: Digest::Ready(digest) });
+            self.contents.lock().insert(key.clone(), Slot { note, stamp, digest: Digest::Ready(digest) });
             self.contents.settled.notify_all();
         } else {
             self.contents.remove(&key);
@@ -415,20 +416,28 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
 
     /// Whether the file at `path` is another version than the one `key` came from: something
     /// else wrote it since the document was opened, reloaded or last saved (storytold/pdfcraft#2166,
-    /// PhotoCraft `changed_on_disk`). A missing or unreadable file, or a document whose version
-    /// was never recorded, is not a difference. When only the change time differs, the file is
-    /// compared on the caller's thread with `saved` (the bytes the app last wrote or read) or,
-    /// without them, with the digest [`known_now`](Self::known_now) took, if it is ready: equal
-    /// bytes are not a difference. [`check_disk`](Self::check_disk) compares after any stamp
+    /// PhotoCraft `changed_on_disk`). `path` may lead to the recorded file through a linked folder
+    /// or a link to the file ([`same_file_on_disk`]). Another file, a missing or unreadable file, or
+    /// a document whose version was never recorded, is not a difference. When only the change time
+    /// differs, the file is compared on the caller's thread with `saved` (the bytes the app last
+    /// wrote or read) or, without them, with the digest [`known_now`](Self::known_now) took, if it
+    /// is ready: equal bytes are not a difference. [`check_disk`](Self::check_disk) compares after any stamp
     /// change, off the caller's thread.
     // pdfcraft: crates/ui-egui/src/platform/file_watch.rs:313 disk_differs
     // pc: crates/ui-egui/src/app/files.rs:539 changed_on_disk
     pub fn disk_differs(&self, key: &K, path: &Path, saved: Option<&[u8]>) -> bool {
-        let (Some(now), Some((own, basis))) = (FileStamp::at(path), self.basis.get(key)) else { return false };
-        if own != path || now.matches(*basis) {
-            return false;
-        }
-        !(now.metadata_only_change(*basis) && same_bytes(&self.contents, key, path, now, saved, None, false))
+        let Some((now, basis)) = self.changed_stamp(key, path) else { return false };
+        !(now.metadata_only_change(basis) && same_bytes(&self.contents, key, path, now, saved, None, false))
+    }
+
+    /// The stamp of the file at `path` now and the one of the version `key` came from, when they
+    /// differ and `path` is the recorded file ([`same_file_on_disk`]). `None` for an unchanged,
+    /// missing or other file, or a document whose version was never recorded.
+    fn changed_stamp(&self, key: &K, path: &Path) -> Option<(FileStamp, FileStamp)> {
+        let (own, basis) = self.basis.get(key)?;
+        let now = FileStamp::at(path)?;
+        // The paths are compared last, since paths that are not equal are resolved on disk.
+        (!now.matches(*basis) && same_file_on_disk(own, path)).then_some((now, *basis))
     }
 
     /// Starts comparing the file at `path` with the version `key` came from, as
@@ -438,17 +447,14 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
     /// [`known_now`](Self::known_now) took. The file is read on a thread of its own, which first
     /// waits for a digest still being taken, and calls the watcher's [`Wake`] once it has the
     /// answer. Answered at once when the stamps are equal, the lengths differ, or neither `saved`
-    /// nor a digest of `path` is there to compare with.
+    /// nor a digest is there to compare with.
     pub fn check_disk(&self, key: &K, path: &Path, saved: Option<Arc<Vec<u8>>>) -> DiskCheck {
-        let (Some(now), Some((own, basis))) = (FileStamp::at(path), self.basis.get(key)) else { return DiskCheck::answered(false) };
-        if own != path || now.matches(*basis) {
-            return DiskCheck::answered(false);
-        }
+        let Some((now, _)) = self.changed_stamp(key, path) else { return DiskCheck::answered(false) };
         // Without `saved`, the comparison uses the digest of the version recorded now; a newer
         // version recorded while it runs is not that digest.
         let (comparable, note) = match &saved {
             Some(bytes) => (u64::try_from(bytes.len()).is_ok_and(|len| len == now.len()), None),
-            None => match self.contents.recorded_version(key, path) {
+            None => match self.contents.recorded_version(key) {
                 Some((len, note)) => (len == now.len(), Some(note)),
                 None => (false, None),
             },
@@ -481,8 +487,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
     /// is a difference, whatever its length and bytes. A missing file, another file than `key`'s,
     /// or a document whose version was never recorded is not a difference.
     pub fn check_stamp(&self, key: &K, path: &Path) -> DiskCheck {
-        let (Some(now), Some((own, basis))) = (FileStamp::at(path), self.basis.get(key)) else { return DiskCheck::answered(false) };
-        DiskCheck::answered(own == path && !now.matches(*basis))
+        DiskCheck::answered(self.changed_stamp(key, path).is_some())
     }
 
     /// The changes found since the last call, oldest first, without the stale ones (another
@@ -526,14 +531,13 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
     /// its digest was being taken. For tests in apps that must know the digest is ready before
     /// they change the file.
     pub fn wait_for_digest(&self, key: &K) -> bool {
-        self.basis.get(key).is_some_and(|(path, _)| self.contents.recorded(key, path, None, true).is_some())
+        self.contents.recorded(key, None, true).is_some()
     }
 
     /// Tests: the note of `key`'s recorded version, as [`check_disk`](Self::check_disk) takes it.
     #[cfg(all(test, unix))]
     pub(crate) fn recorded_note(&self, key: &K) -> Option<u64> {
-        let (path, _) = self.basis.get(key)?;
-        self.contents.recorded_version(key, path).map(|(_, note)| note)
+        self.contents.recorded_version(key).map(|(_, note)| note)
     }
 
     /// Tests: whether the file at `path` holds the bytes of `key`'s digest `note`, as a
@@ -548,7 +552,7 @@ impl<K: Clone + Eq + Hash + Send + 'static> FileWatch<K> {
     fn take_digest(&mut self, key: K, path: &Path, stamp: FileStamp) {
         self.notes = self.notes.wrapping_add(1);
         let note = self.notes;
-        self.contents.lock().insert(key.clone(), Slot { note, path: path.to_path_buf(), stamp, digest: Digest::Taking });
+        self.contents.lock().insert(key.clone(), Slot { note, stamp, digest: Digest::Taking });
         let (contents, path, settled) = (Arc::clone(&self.contents), path.to_path_buf(), key.clone());
         let work = move || {
             // Records the result when the work ends, a panic included, so a check that waits for
@@ -821,7 +825,6 @@ enum Digest {
 struct Slot {
     /// Which [`FileWatch::take_digest`] started it.
     note: u64,
-    path: PathBuf,
     stamp: FileStamp,
     digest: Digest,
 }
@@ -858,19 +861,19 @@ impl<K: Eq + Hash> Contents<K> {
         self.settled.notify_all();
     }
 
-    /// The length and the note of the version recorded for `key`'s file at `path`, while its
-    /// digest is being taken or ready.
-    fn recorded_version(&self, key: &K, path: &Path) -> Option<(u64, u64)> {
-        self.lock().get(key).filter(|slot| slot.path == path && slot.digest != Digest::Failed).map(|slot| (slot.stamp.len(), slot.note))
+    /// The length and the note of the version recorded for `key`'s file, while its digest is being
+    /// taken or ready.
+    fn recorded_version(&self, key: &K) -> Option<(u64, u64)> {
+        self.lock().get(key).filter(|slot| slot.digest != Digest::Failed).map(|slot| (slot.stamp.len(), slot.note))
     }
 
-    /// The digest recorded for `key`'s file at `path`; with `note`, only the digest that
+    /// The digest recorded for `key`'s file; with `note`, only the digest that
     /// [`FileWatch::take_digest`] call started. With `wait`, a digest still being taken is waited
     /// for; without, it is `None`.
-    fn recorded(&self, key: &K, path: &Path, note: Option<u64>, wait: bool) -> Option<[u8; 32]> {
+    fn recorded(&self, key: &K, note: Option<u64>, wait: bool) -> Option<[u8; 32]> {
         let mut slots = self.lock();
         loop {
-            match slots.get(key).filter(|slot| slot.path == path && note.is_none_or(|note| slot.note == note))?.digest {
+            match slots.get(key).filter(|slot| note.is_none_or(|note| slot.note == note))?.digest {
                 Digest::Ready(digest) => return Some(digest),
                 Digest::Failed => return None,
                 Digest::Taking if !wait => return None,
@@ -910,7 +913,7 @@ fn same_bytes<K: Eq + Hash>(
     if let Some(bytes) = saved {
         return contents_match(path, now, bytes);
     }
-    contents.recorded(key, path, note, wait).is_some_and(|digest| digest_file(path, now) == Some(digest))
+    contents.recorded(key, note, wait).is_some_and(|digest| digest_file(path, now) == Some(digest))
 }
 
 /// The SHA-256 digest of the file at `path`, read while it keeps `stamp`; `None` when its stamp
