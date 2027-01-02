@@ -251,7 +251,7 @@ impl<'ast> Visit<'ast> for Calls {
         let path = full_path(&e.path, &self.imports);
         if let (Some((owner, function)), Some(name)) = (path.rsplit_once("::"), e.path.segments.last())
             && is_decoder(owner)
-            && (reads_samples(function) || path == "hayro_jpeg2000::Image::new")
+            && (reads_samples(function) || ["hayro_jpeg2000::Image::new", "hayro_jpeg2000::Image::from_codestream"].contains(&path.as_str()))
         {
             self.report(&name.ident);
         }

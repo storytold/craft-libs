@@ -222,7 +222,7 @@ proptest! {
         prop_assert_eq!(ts.len() % 188, 0);
         // the demuxer recognizes a transport stream by five sync bytes in a row
         if ts.len() >= 5 * 188 {
-            prop_assert!(mpegts::open(&ts).is_ok());
+            mpegts::open(&ts).unwrap();
         }
     }
 }

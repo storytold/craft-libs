@@ -14,7 +14,7 @@ use craft_prepress::flatten::{FlattenPageOptions, flatten_page};
 #[ignore = "needs Ghostscript; run scripts/plate-check.sh --flatten"]
 fn every_scene_separates_as_expected_flattened() {
     let Some(version) = gs::version() else {
-        println!("note: Ghostscript ({:?}) not found; set {} or install gs", gs::program(), gs::GS_ENV);
+        println!("SKIPPED: Ghostscript ({:?}) does not run; set {} or install gs", gs::program(), gs::GS_ENV);
         return;
     };
     let scenes = scene::load_dir(&scene::scenes_dir()).unwrap();

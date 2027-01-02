@@ -170,6 +170,13 @@ digits and letters (`diff4k`), and words are compared after ASCII lower-casing.
   An identical repeated name, archive metadata (`__MACOSX`, `._` leaves), preview images
   (`preview`, `previews`, `thumb`, `thumbs`, `thumbnail`, `sphere`, `render`, `swatch`, `icon`,
   `screenshot`) and names with no role are ignored, each with its `IgnoreReason`.
+- A name that starts with its role words, such as `Metal001.png`, is a picture of the material
+  `Metal001` when a name in the same folder that ends with a role word, such as
+  `Metal001_1K_Color.png` or `Metal001_1K-JPG_Color.jpg`, has all its words as the stem. One image
+  extension at the end of that stem is not compared. A name with a tile or a normal map's convention
+  is never such a picture. A set in which every name is such a picture is left out, and its names
+  are ignored as `Preview`. Without such a name beside it, `Metal001.png` is the metallic map of the
+  set `001`.
 
 A pair below matches its two words with any separator or a case change between them
 (`base_color`, `BaseColor`). A single letter is never a role, except a trailing `n`.

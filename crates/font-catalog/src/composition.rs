@@ -156,13 +156,13 @@ pub(crate) fn composed(cluster: &str, rules: ShaperRules, has: impl Fn(char) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fallback::cluster_characters;
-    use harfrust::{FontRef, ShapeOptions, ShaperData, UnicodeBuffer};
+    use harfrust::{Buffer, Font, ShapeOptions, ShaperFont, shape};
 
     /// A font whose glyphs 1, 2 and so on are the characters `characters`, with the tables `tables`.
-    fn font_with(characters: &str, tables: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
+    pub(crate) fn font_with(characters: &str, tables: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
         let mut characters: Vec<u32> = characters.chars().map(u32::from).collect();
         characters.sort_unstable();
         let count = characters.len() as u32;
@@ -194,14 +194,30 @@ mod tests {
 
     /// Does the shaper draw `cluster` in the font `bytes` without a missing glyph?
     fn draws(bytes: &[u8], cluster: &str) -> bool {
-        let font = FontRef::from_index(bytes, 0).unwrap();
-        let data = ShaperData::new(&font);
-        let mut buffer = UnicodeBuffer::new();
+        let glyphs = glyphs(bytes, cluster);
+        assert!(!glyphs.is_empty());
+        glyphs.iter().all(|&glyph| glyph != 0)
+    }
+
+    /// The glyphs the shaper draws `cluster` with in the font `bytes`.
+    fn glyphs(bytes: &[u8], cluster: &str) -> Vec<u32> {
+        let font = Font::new(bytes.to_vec(), 0).unwrap();
+        let mut buffer = Buffer::new();
         buffer.push_str(cluster);
         buffer.guess_segment_properties();
-        let shaped = data.shaper(&font).build().shape(buffer, ShapeOptions::new());
-        assert!(!shaped.glyph_infos().is_empty());
-        shaped.glyph_infos().iter().all(|glyph| glyph.glyph_id != 0)
+        shape(&ShaperFont::new(&font), &mut buffer, ShapeOptions::new()).unwrap();
+        buffer.glyph_infos().iter().map(|glyph| glyph.glyph_id).collect()
+    }
+
+    /// A letter that the font has only in parts is taken apart, and its marks compose again with the
+    /// letter as far as the font has the composed letters.
+    #[test]
+    fn a_letter_taken_apart_beside_a_joiner_composes_with_the_marks_the_font_has() {
+        let characters = " eê\u{302}\u{323}";
+        let cluster = "ệ\u{200D}";
+        assert_eq!(composed(cluster, ShaperRules::default(), |c| characters.contains(c)), ['ê', '\u{323}', '\u{200D}']);
+        // The glyphs of ê and U+0323, and the space's for the joiner.
+        assert_eq!(glyphs(&font_with(characters, vec![]), cluster), [3, 5, 1]);
     }
 
     #[test]
@@ -243,7 +259,7 @@ mod tests {
         }
     }
 
-    /// The shaper hides a character that shows nothing in a font with a space, but not U+180F and U+1BCA0.
+    /// The shaper hides a character that shows nothing in a font with a space, but not U+1BCA0.
     #[test]
     fn a_font_draws_the_clusters_with_hidden_characters_that_the_shaper_draws_in_it() {
         for (cluster, drawable) in [
@@ -253,7 +269,7 @@ mod tests {
             ("a\u{17B4}", true),
             ("a\u{180B}", true),
             ("a\u{180E}", true),
-            ("a\u{180F}", false),
+            ("a\u{180F}", true),
             ("a\u{200B}", true),
             ("a\u{200E}", true),
             ("a\u{202A}", true),
@@ -305,7 +321,15 @@ mod tests {
         let (tamil_au, tamil_au_parts) = ("\u{B94}\u{B82}", "\u{B92}\u{BD7}\u{B82}");
         // The shin dot composes before the dagesh.
         let (shin, shin_parts) = ("\u{FB2A}\u{FB2C}", "\u{5E9}\u{5BC}\u{5C1}");
-        let cases: [(Tables, &str, &str, bool); 23] = [
+        let kerx = || (b"kerx", vec![0, 2, 0, 0, 0, 0, 0, 0]);
+        let hebrew_gsub = |feature| (b"GSUB", layout_table(b"hebr", feature));
+        let hebrew_marks = || (b"GPOS", layout_table(b"hebr", Some(b"mark")));
+        // Chains that declare these numbers of subtables and have none.
+        let morx_chains = |counts: &[u32]| {
+            let chains = counts.iter().flat_map(|&count| [1, 16, 0, count]);
+            [2 << 16, counts.len() as u32].into_iter().chain(chains).flat_map(u32::to_be_bytes).collect::<Vec<u8>>()
+        };
+        let cases: [(Tables, &str, &str, bool); 31] = [
             (vec![], rra_parts, rra, false),
             (gsub(b"dev2"), rra_parts, rra, false),
             (gsub(b"DFLT"), rra_parts, rra, true),
@@ -329,7 +353,17 @@ mod tests {
             (gpos(None), shin, shin_parts, true),
             (vec![(b"GPOS", vec![0, 1, 0, 0, 0, 20, 0, 20, 0, 20])], shin, shin_parts, true),
             (gpos(Some(b"mark")), shin, shin_parts, false),
-            (vec![(b"GSUB", layout_table(b"hebr", Some(b"mark")))], shin, shin_parts, false),
+            // Only a GPOS table for Hebrew places marks, and not beside a kerx table without a GSUB table.
+            (vec![hebrew_gsub(Some(b"mark"))], shin, shin_parts, true),
+            (vec![hebrew_gsub(Some(b"mark")), (b"GPOS", layout_table(b"hebr", None))], shin, shin_parts, false),
+            (vec![(b"GPOS", layout_table(b"DFLT", Some(b"mark")))], shin, shin_parts, true),
+            (vec![hebrew_marks(), kerx()], shin, shin_parts, true),
+            (vec![hebrew_gsub(None), hebrew_marks(), kerx()], shin, shin_parts, false),
+            // The shaper ignores a table with more than 1024 subtables.
+            (vec![hebrew_marks(), (b"kerx", vec![0, 2, 0, 0, 0, 0, 4, 0])], shin, shin_parts, true),
+            (vec![hebrew_marks(), (b"kerx", vec![0, 2, 0, 0, 0, 0, 4, 1])], shin, shin_parts, false),
+            (vec![(b"morx", morx_chains(&[1024]))], rra_parts, rra, true),
+            (vec![(b"morx", morx_chains(&[1024, 1]))], rra_parts, rra, false),
         ];
         for (tables, characters, cluster, drawable) in cases {
             let names: Vec<_> = tables.iter().map(|(tag, _)| String::from_utf8_lossy(*tag).into_owned()).collect();

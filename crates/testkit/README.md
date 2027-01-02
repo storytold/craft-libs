@@ -251,6 +251,10 @@ runs the cases whose index plus an offset is a multiple of it, with a different 
 so that the inputs together still reach every index. A failing case is found again with the same
 value.
 
+A test, or a part of one, whose input cannot be smaller asks
+`hostile::full_run("a table of 1,000,000 cells")`. When the divisor is above 1, it prints a `SKIPPED:`
+line with that text and returns `false`, and the test leaves that input out.
+
 Changes from `craft-media-testkit`'s `hammer`:
 
 - A case that does not finish fails the test after its limit with the case's label. Before, a case
@@ -746,8 +750,8 @@ command that is added later is checked without a new test. The module is not bui
 
 | Suite | The app gives | What holds |
 |---|---|---|
-| `commands::check` | `App`: documents, the commands with their parameters, and how to run one, count its undo steps, undo and redo | A command that changes nothing adds no undo step, and one that changes the document adds one. Undo gives the document back, and redo repeats the change, each with the right number of steps. A command that fails changes nothing. A call that the command takes, and that changes the document and leaves it in front, runs a second time under the same rules. A parameter of the wrong type or out of its stated range is refused, and so is a fraction where a parameter takes whole numbers. The type of a parameter of `Kind::Other` is not checked. |
-| `writers::check` | `WritesFiles`: the ways to write a file, the failures that the app can cause, and how to stop a write | For each writer and each state of the destination (the document's own file, a link to it, one that another program changed, a folder, a folder in which this user can make no file), and for a write that is canceled or that fails in any way that the app can cause: every file is as before or whole, and a write that reports success has made all of its files. No temporary file stays, and the writer makes no file beside the folder that it is given. |
+| `commands::check` | `App`: documents, the commands with their parameters, and how to run one, count its undo steps, undo and redo | A command that changes nothing adds no undo step, and one that changes the document adds one. Undo gives the document back, and redo repeats the change, each with the right number of steps. A command that fails changes nothing. A call that the command takes, and that changes the document and leaves it in front, runs a second time under the same rules. A parameter of the wrong type or out of its stated range is refused, and so is a fraction where a parameter takes whole numbers. The type of a parameter of `Kind::Other` is not checked. A command with `keeps_no_step` may change the document and leave the undo steps as they are, with or without ending the steps to redo, and a step that it adds keeps the same rules. |
+| `writers::check` | `WritesFiles`: the ways to write a file, the failures that the app can cause, and how to stop a write | For each writer and each state of the destination (the document's own file, a link to it, one that another program changed, a folder, a folder in which this user can make no file), and for a write that is canceled or that fails in any way that the app can cause: every file is as before or whole, and a write that reports success has made all of its files. No temporary file stays, and the writer makes no file beside the folder that it is given. A symbolic link in the place of a file breaks a rule, also when it leads to equal bytes. |
 | `painting::check` | `Paints`: scenes, their pictures and the bounds that the app reports | Paint lies inside the bounds, the bounds are not much larger, and a picture drawn in parts equals the whole. Each picture has the size that it is asked for. |
 
 ```rust
@@ -773,17 +777,9 @@ fn commands_keep_the_rules_1() {
   or a document in `App::special`.
 - For `writers::check` these are the two destinations in a locked folder, `save / locked-folder` and
   `save / file-in-locked-folder` for a writer `save`, when the user of the tests can write there all the
-  same: a superuser, or any user on Windows. Print them, and run the suite as an ordinary user on Linux or
-  macOS too:
-
-  ```rust
-  let report = writers::check(&MyApp::new(), Part::WHOLE);
-  assert_eq!(report.problems(KNOWN), Vec::<String>::new());
-  for (row, why) in &report.unchecked {
-      println!("{row} is not checked: {why}");
-  }
-  ```
-
+  same: a superuser, or any user on Windows. The suite prints a line for each, such as
+  `SKIPPED: save / locked-folder: this user can write in every folder`. Run the suite as an ordinary user on
+  Linux or macOS too.
 - A row with a parameter or a destination is written `shape.move / dx`. One with the step at which a write
   stops is written `save / canceled-at-0`, or `save / failure-disk-full-at-0` for a failure that
   `WritesFiles::failures` calls `disk-full`.

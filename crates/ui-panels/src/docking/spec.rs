@@ -60,8 +60,8 @@ pub enum FlyoutHeight {
     /// At least the panel's [`DockHeights::default`], the height its group takes docked in a column.
     #[default]
     Docked,
-    /// As tall as the body measures, at least the dock's least group height: the panel's [`DockHeights`] size its
-    /// group docked in a column only.
+    /// As tall as the body measures, at least the dock's least group height and the panel's own
+    /// ([`PanelSpec::limits`]): the panel's [`DockHeights`] size its group docked in a column only.
     Content,
 }
 
@@ -276,7 +276,11 @@ pub struct PanelSpec {
     pub label: Label,
     /// The icon of the panel's iconic form and flyout cell.
     pub icon: Option<IconSpec<'static>>,
-    /// Body size limits.
+    /// Body size limits. The heights are those of the room under the group's tab strip: the panel's own
+    /// [`strip`](Self::strip) and [`footer`](Self::footer) are inside them, and the tab strip and a floating window's
+    /// title row come on top. A docked group, a floating window and a flyout are no lower than that where the room around
+    /// them allows it. A tool rail alone in a compact floating window whose title band is its grip takes its measured
+    /// height, even below the panel's least height.
     pub limits: SizeLimits,
     /// Padding around a dock group's panel body. Defaults to [`Pad::Regular`]. Document and
     /// [host](Self::host_body) bodies always use the whole body. Headers keep their own insets.
@@ -299,7 +303,8 @@ pub struct PanelSpec {
     pub flyout_height: FlyoutHeight,
     /// How much taller than its body measures the panel's flyout may be made, for a body that uses only so much more
     /// (a Color panel's ramp): a taller height the user gave the group, or one saved, shows at that limit while the
-    /// panel is the one its group shows. `None` has no limit: a list uses any height.
+    /// panel is the one its group shows. A limit below the least height that the panel's [`limits`](Self::limits) give
+    /// the flyout counts as that least height. `None` has no limit: a list uses any height.
     pub flyout_growth: Option<f32>,
     /// The least width the panel's flyout opens with, in points, for a body that needs more than its column of icons
     /// asks for when expanded. It applies while the panel is the one the flyout shows and until the user sizes the
@@ -577,7 +582,8 @@ impl PanelSpec {
         self
     }
 
-    /// How much taller than its body measures the panel's flyout may be made, in points. A non-finite or negative
+    /// How much taller than its body measures the panel's flyout may be made, in points. A limit below the least height
+    /// that the panel's [`limits`](Self::limits) give the flyout counts as that least height. A non-finite or negative
     /// growth sets no limit.
     #[must_use]
     pub fn flyout_growth(mut self, growth: f32) -> Self {
