@@ -601,6 +601,138 @@ fn table_borders_and_borderless_round_trip() {
     assert!(bt_bordered.props.style.is_some(), "imported table should remain bordered");
 }
 
+/// The `tabular` an imported `body` is exported as: its column spec and the lines after it.
+fn exported_tabular(source: &str) -> (String, String) {
+    let tex = export(&import(source.as_bytes()));
+    let (_, rest) = tex.split_once("\\begin{tabular}{").unwrap_or_else(|| panic!("{tex}"));
+    let (table, _) = rest.split_once("\\end{tabular}").unwrap_or_else(|| panic!("{tex}"));
+    let (spec, body) = table.split_once("}\n").unwrap_or_else(|| panic!("{tex}"));
+    (spec.to_string(), body.to_string())
+}
+
+/// A table's rules stay where they are (storytold/wordcraft#7217): one `\cline` or `\hline` made
+/// the export a full grid, with a bar at every column and a rule at every row.
+#[test]
+fn table_rules_stay_where_they_are() {
+    let table = |spec: &str, rows: &str| format!("\\begin{{tabular}}{{{spec}}}\n{rows}\\end{{tabular}}\n");
+    // A rule under one cell.
+    let (spec, body) = exported_tabular(&table("ll", "One & Two \\\\\n\\cline{2-2}\nThree & Four \\\\\n"));
+    assert!(!spec.contains('|'), "{spec}");
+    assert_eq!(body, "One & Two \\\\\n\\cline{2-2}\nThree & Four \\\\\n");
+    // A rule between two rows only, and booktabs rules, which have no bars.
+    let (spec, body) = exported_tabular(&table("ll", "One & Two \\\\\n\\hline\nThree & Four \\\\\n"));
+    assert!(!spec.contains('|'), "{spec}");
+    assert_eq!(body, "One & Two \\\\\n\\hline\nThree & Four \\\\\n");
+    let (spec, body) = exported_tabular(&table(
+        "ll",
+        "\\toprule\nOne & Two \\\\\n\\midrule\nThree & Four \\\\\n\\cmidrule(lr){1-1}\nFive & Six \\\\\n\\bottomrule\n",
+    ));
+    assert!(!spec.contains('|'), "{spec}");
+    assert_eq!(body, "\\hline\nOne & Two \\\\\n\\hline\nThree & Four \\\\\n\\cline{1-1}\nFive & Six \\\\\n\\hline\n");
+    // A bar between two columns only, and one beside a single cell.
+    let (spec, body) = exported_tabular(&table("l|l", "One & Two \\\\\nThree & Four \\\\\n"));
+    assert_eq!(spec.matches('|').count(), 1, "{spec}");
+    assert!(!spec.starts_with('|') && !spec.ends_with('|'), "{spec}");
+    assert!(!body.contains("\\hline") && !body.contains("\\cline"), "{body}");
+    let (spec, body) = exported_tabular(&table("ll", "One & Two \\\\\n\\multicolumn{1}{l|}{Three} & Four \\\\\n"));
+    assert!(!spec.contains('|'), "{spec}");
+    let (first, second) = body.split_once("\\\\\n").unwrap_or_else(|| panic!("{body}"));
+    assert!(!first.contains('|') && second.matches('|').count() == 1, "{body}");
+    assert!(!body.contains("\\hline") && !body.contains("\\cline"), "{body}");
+    // What was written reads back as the same rules.
+    for source in [
+        table("ll", "One & Two \\\\\n\\cline{2-2}\nThree & Four \\\\\n"),
+        table("l|l", "\\hline\nOne & Two \\\\\nThree & Four \\\\\n"),
+        table("ll", "One & Two \\\\\n\\multicolumn{1}{l|}{Three} & Four \\\\\n\\multicolumn{2}{|l}{Wide} \\\\\n\\cline{1-1}\n"),
+    ] {
+        let once = export(&import(source.as_bytes()));
+        assert_eq!(export(&import(once.as_bytes())), once, "{source}");
+    }
+    // A full grid and a table without rules are written as before.
+    let (spec, body) = exported_tabular(&table("|l|l|", "\\hline\nOne & Two \\\\\n\\hline\nThree & Four \\\\\n\\hline\n"));
+    assert_eq!(spec.matches('|').count(), 3, "{spec}");
+    assert_eq!(body, "\\hline\nOne & Two \\\\\n\\hline\nThree & Four \\\\\n\\hline\n");
+    let (spec, body) = exported_tabular(&table("ll", "One & Two \\\\\nThree & Four \\\\\n"));
+    assert!(!spec.contains('|'), "{spec}");
+    assert_eq!(body, "One & Two \\\\\nThree & Four \\\\\n");
+}
+
+/// A rule after `\noalign{…}` is still the rule above its row: beside a column bar it was lost.
+#[test]
+fn a_rule_after_noalign_is_kept() {
+    let source = "\\begin{tabular}{l|l}\n\\noalign{\\smallskip}\\hline\nOne & Two \\\\\nThree & Four \\\\\n\\end{tabular}\n";
+    let (spec, body) = exported_tabular(source);
+    assert_eq!(spec.matches('|').count(), 1, "{spec}");
+    assert!(body.starts_with("\\hline\n"), "{body}");
+    assert_eq!(body.matches("\\hline").count(), 1, "{body}");
+}
+
+/// A rule under a column the table doesn't have has no place, so the table stays the grid it was
+/// read as: beside a bar, the rule was dropped and the rest written as if nothing was lost.
+#[test]
+fn a_rule_past_the_last_column_keeps_the_grid() {
+    let table = |spec: &str, rule: &str| format!("\\begin{{tabular}}{{{spec}}}\nOne & Two \\\\\n{rule}\nThree & Four \\\\\n\\end{{tabular}}\n");
+    let grid = exported_tabular("\\begin{tabular}{|l|l|}\n\\hline\nOne & Two \\\\\n\\hline\nThree & Four \\\\\n\\hline\n\\end{tabular}\n");
+    assert_eq!(exported_tabular(&table("l|l", "\\cline{3-3}")), grid);
+    assert_eq!(exported_tabular(&table("l|l", "\\cmidrule{2-3}")), grid);
+    // A column the spec names and no row fills is not the table's either.
+    assert_eq!(exported_tabular(&table("l|l|l", "\\cline{3-3}")), grid);
+    // One inside the table is placed.
+    let (spec, body) = exported_tabular(&table("l|l", "\\cline{2-2}"));
+    assert_eq!(spec.matches('|').count(), 1, "{spec}");
+    assert!(body.contains("\\cline{2-2}") && !body.contains("\\hline"), "{body}");
+}
+
+/// A table ruled on every side of every cell is a grid, whichever commands drew it: stated with
+/// `\cmidrule` and `\multicolumn` bars only, it lost every rule.
+#[test]
+fn a_grid_of_cmidrules_and_cell_bars_stays_a_grid() {
+    let cell = |s: &str| format!("\\multicolumn{{1}}{{|c|}}{{{s}}}");
+    let row = |a: &str, b: &str| format!("{} & {} \\\\\n\\cmidrule{{1-2}}\n", cell(a), cell(b));
+    let source = format!("\\begin{{tabular}}{{cc}}\n\\cmidrule{{1-2}}\n{}{}\\end{{tabular}}\n", row("One", "Two"), row("Three", "Four"));
+    let (spec, body) = exported_tabular(&source);
+    assert_eq!(spec.matches('|').count(), 3, "{spec}");
+    assert_eq!(body, "\\hline\nOne & Two \\\\\n\\hline\nThree & Four \\\\\n\\hline\n");
+}
+
+/// A `|` inside a `\multicolumn` spec's `@{…}` is text between the columns, not a bar.
+#[test]
+fn a_bar_inside_an_insertion_is_not_a_rule() {
+    let (spec, body) = exported_tabular("\\begin{tabular}{ll}\nOne & \\multicolumn{1}{@{|}l}{Two} \\\\\nThree & Four \\\\\n\\end{tabular}\n");
+    assert!(!spec.contains('|') && !body.contains('|'), "{spec} {body}");
+    // Nor is one after an escaped brace there, which opens no group.
+    let (spec, body) = exported_tabular("\\begin{tabular}{ll}\nOne & \\multicolumn{1}{@{\\{|}l}{Two} \\\\\nThree & Four \\\\\n\\end{tabular}\n");
+    assert!(!spec.contains('|') && !body.contains('|'), "{spec} {body}");
+    // A bar outside it still is.
+    let (_, body) = exported_tabular("\\begin{tabular}{ll}\nOne & \\multicolumn{1}{@{ }l|}{Two} \\\\\nThree & Four \\\\\n\\end{tabular}\n");
+    assert_eq!(body.matches('|').count(), 1, "{body}");
+    let (_, body) = exported_tabular("\\begin{tabular}{ll}\nOne & \\multicolumn{1}{@{\\{}l|}{Two} \\\\\nThree & Four \\\\\n\\end{tabular}\n");
+    assert_eq!(body.matches('|').count(), 1, "{body}");
+}
+
+/// Cell borders from another format reach the export as the rules they are: every cell stating
+/// its four sides, one of them drawn, used to make a full grid.
+#[test]
+fn stated_cell_borders_export_as_their_rules() {
+    use craft_wordmodel::props::{Border, Borders};
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+    let none = Borders::box_(Border::default());
+    let mut t = Table::new(2, 2, 300.0);
+    t.props.style = None;
+    for row in &mut t.rows {
+        for cell in &mut row.cells {
+            cell.blocks = vec![para_block(Paragraph::with_text("cell", CharProps::default()))];
+            cell.props.borders = Some(none);
+        }
+    }
+    t.rows[0].cells[1].props.borders = Some(Borders { bottom: Some(Border::single(0.5)), ..none });
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(t))];
+    let tex = export(&doc);
+    assert!(tex.contains("cell & cell \\\\\n\\cline{2-2}\ncell & cell \\\\\n\\end{tabular}"), "{tex}");
+    assert!(!tex.contains("\\hline") && !tex.contains('|'), "{tex}");
+}
+
 #[test]
 fn verbatim_end_is_kept_out_after_control_characters_go() {
     // A control character inside `\end{verbatim}` was removed after the check for it, so
