@@ -10,8 +10,9 @@
 use crate::para::OBJ;
 use crate::{Block, Blocks, Document, InlineObject, Path, Pos, StoryRef};
 
-/// Deepest table nesting scanned (matches `walk` in the crate root).
-const MAX_DEPTH: usize = 16;
+/// Deepest table nesting scanned: as deep as the DOCX reader and writer go, so no marker in a file
+/// is missed (`Document::para_paths` stops at 16).
+const MAX_DEPTH: usize = 24;
 
 /// A whole range field.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,10 +123,14 @@ impl Document {
             // Last first, so earlier offsets in the same paragraph stay valid.
             orphans.sort();
             for (path, off) in orphans.into_iter().rev() {
-                if let Ok(p) = self.para_mut(s, &path)
-                    && p.delete(off, off + OBJ.len_utf8()).is_ok()
-                {
-                    removed += 1;
+                if let Ok(p) = self.para_mut(s, &path) {
+                    // Deleting a paragraph's last character gives its mark that character's
+                    // formatting; a marker, which shows nothing, must not.
+                    let mark = p.mark.clone();
+                    if p.delete(off, off + OBJ.len_utf8()).is_ok() {
+                        removed += 1;
+                    }
+                    p.mark = mark;
                 }
             }
         }

@@ -63,6 +63,10 @@ const MAX_HF_DEPTH: usize = 4;
 /// Most graphic work (items plus path segments, see `story::graphic_work`) built for one file's
 /// charts and diagrams; later ones are left empty.
 const MAX_GRAPHIC_WORK: usize = 2_000_000;
+/// Most bytes of targets copied for one file's links across paragraphs, a copy for each run (see
+/// `Reader::finish_field_links`), as for its drawings' links; later ones stay fields. The copies
+/// that the file's other links hold count too.
+const MAX_LINK_BYTES: usize = 64 << 20;
 /// Custom XML parts looked at for bibliography sources.
 const MAX_BIBLIOGRAPHY_PARTS: usize = 64;
 
@@ -157,9 +161,9 @@ pub(crate) fn read_opened(pkg: &Package, chunks: Option<ChunkImporter>) -> Resul
     read_opened_in(pkg, ChunkState::new(chunks)).map(|(doc, ..)| doc)
 }
 
-/// [`read_opened`] with what chunks may still bring in; also gives the chunks, chunk bytes,
-/// graphic work and XML elements left of that.
-fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize, u64, usize, usize), DocxError> {
+/// [`read_opened`] with what chunks may still bring in; also gives the chunks, chunk bytes, link
+/// target bytes, graphic work and XML elements left of that.
+fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize, u64, usize, usize, usize), DocxError> {
     // The budget is per read, so a package read twice (tests, a Flat OPC conversion) starts over.
     pkg.reset_budget();
     let root_rels = pkg.rels("");
@@ -327,6 +331,7 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         r.read_blocks(&mut sc, body, &rels, &mut blocks, r.chunks.depth);
         r.flush_pending(&mut sc, &mut blocks);
         r.doc.body = blocks;
+        r.finish_field_links(craft_wordmodel::StoryRef::Body);
         unstyle_toc_links(&mut r.doc);
         toc_control_to_toc(&mut r.doc.body);
         toc_field_to_heading(&mut r.doc.body);
@@ -378,11 +383,14 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
     if r.shape_ids {
         keep_glued_ids(&mut r.doc, &r.glued);
     }
-    let (left, bytes, graphic, elements) = (r.chunks.left, r.chunks.bytes, r.chunks.graphic, pkg.elements_left());
+    for part in r.doc.parts.keys().copied().collect::<Vec<_>>() {
+        r.finish_field_links(craft_wordmodel::StoryRef::Part(part));
+    }
+    let (left, bytes, link_bytes, graphic, elements) = (r.chunks.left, r.chunks.bytes, r.chunks.link_bytes, r.chunks.graphic, pkg.elements_left());
     let mut doc = r.doc;
     doc.skipped_parts.extend(pkg.skipped().iter().cloned());
     doc.ensure_nonempty();
-    Ok((doc, left, bytes, graphic, elements))
+    Ok((doc, left, bytes, link_bytes, graphic, elements))
 }
 
 /// Most move ranges open at once, and most move names tracked, per file.

@@ -450,7 +450,11 @@ impl Reader<'_> {
     pub(super) fn emit_obj(&mut self, sc: &mut StoryCtx, pb: &mut PB, o: InlineObject, props: &CharProps) {
         match sink(sc) {
             Some(f) => {
-                if f.phase == Phase::Result && f.buf.len() < 100_000 {
+                // A full result still takes a range field's start and end: either one dropped alone
+                // would leave the other to pair with another field's (`finish_field_links`). A part
+                // holds two at most per field, which its element budget bounds.
+                let boundary = matches!(o, InlineObject::FieldStart { .. } | InlineObject::FieldEnd);
+                if f.phase == Phase::Result && (f.buf.len() < 100_000 || boundary) {
                     f.buf.push((Item::Obj(Box::new(o)), props.clone()));
                 }
             }
