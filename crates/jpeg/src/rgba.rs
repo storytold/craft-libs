@@ -6,7 +6,11 @@ pub struct UnsupportedComponents(pub u8);
 
 /// Convert grayscale, RGB or CMYK samples to opaque RGBA, ignoring incomplete trailing pixels.
 pub fn to_rgba8(samples: &[u8], components: u8) -> Result<Vec<u8>, UnsupportedComponents> {
-    let mut rgba = Vec::with_capacity(samples.len().saturating_mul(4));
+    let pixels = match components {
+        1 | 3 | 4 => samples.len() / usize::from(components),
+        n => return Err(UnsupportedComponents(n)),
+    };
+    let mut rgba = Vec::with_capacity(pixels.saturating_mul(4));
     match components {
         1 => {
             for &gray in samples {
@@ -25,7 +29,7 @@ pub fn to_rgba8(samples: &[u8], components: u8) -> Result<Vec<u8>, UnsupportedCo
                 rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
             }
         }
-        n => return Err(UnsupportedComponents(n)),
+        _ => {}
     }
     Ok(rgba)
 }
@@ -39,6 +43,10 @@ mod tests {
         assert_eq!(to_rgba8(&[1, 2, 3, 4], 3)?, [1, 2, 3, 255]);
         assert_eq!(to_rgba8(&[0, 255, 128, 0], 4)?, [255, 0, 127, 255]);
         assert_eq!(to_rgba8(&[], 2), Err(UnsupportedComponents(2)));
+        for (samples, components) in [(&[12][..], 1), (&[1, 2, 3][..], 3), (&[0, 255, 128, 0][..], 4)] {
+            let rgba = to_rgba8(samples, components)?;
+            assert_eq!(rgba.capacity(), rgba.len());
+        }
         Ok(())
     }
 }
