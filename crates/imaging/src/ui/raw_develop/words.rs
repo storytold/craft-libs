@@ -14,12 +14,18 @@ craft_ui::words! {
         name_filter: "rawDevelop.nameFilter" = "RAW Develop Filter";
         /// The footer's Open button.
         open: "rawDevelop.open" = "Open";
+        /// The footer's Open button with several raws selected; `{n}` how many it opens.
+        open_count: count "rawDevelop.openCount" = "Open {n} Image" | "Open {n} Images";
         /// The footer's Done button.
         done: "rawDevelop.done" = "Done";
-        /// The footer's Save Settings button.
-        save_settings: "rawDevelop.saveSettings" = "Save Settings…";
-        /// The footer's Load Settings button.
-        load_settings: "rawDevelop.loadSettings" = "Load Settings…";
+        /// The title of the question Cancel asks before it drops changes.
+        cancel_title: "rawDevelop.cancelTitle" = "Cancel Changes";
+        /// The question Cancel asks before it drops changes.
+        cancel_question: "rawDevelop.cancelQuestion" = "Do you want to cancel all changes to the photos and close the window?";
+        /// The answer that cancels the changes and closes the window.
+        cancel_yes: "rawDevelop.cancelYes" = "Yes";
+        /// The answer that returns to the window with every change.
+        cancel_no: "rawDevelop.cancelNo" = "No";
         /// The Before view's name and its history step's name.
         before: "rawDevelop.before" = "Before";
         /// The accessible name of the side column.

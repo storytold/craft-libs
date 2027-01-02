@@ -6,14 +6,16 @@
 //! app's [`RawDevelopSource`] develops the preview; the workspace keeps the settings, their history, the scope's state
 //! and the color samplers.
 //!
-//! Files: `mod.rs` the workspace, `source.rs` the app's side, `filmstrip.rs` the raw tiles, `grid.rs` the ratings,
-//! labels, marks, sort, filter and grid view, `commands.rs` the keys, `words.rs` the words of the workspace and of the
-//! components below, `controls.rs` the panel, `mixer.rs` the Color Mixer, `scopes.rs` the scope strips, `preview.rs`
-//! the samplers' readouts and the clipping overlay, `sync.rs` the settings groups that Synchronize, Copy and Paste
-//! carry, their window and the settings menu, `save_images.rs` the Save Options window and the Save Image menu rows.
+//! Files: `mod.rs` the workspace, `cancel.rs` the question before Cancel drops changes, `source.rs` the app's side,
+//! `filmstrip.rs` the raw tiles, `grid.rs` the ratings, labels, marks, sort, filter and grid view, `commands.rs`
+//! the keys, `words.rs` the words of the workspace and of the components below, `controls.rs` the panel, `mixer.rs`
+//! the Color Mixer, `scopes.rs` the scope strips, `preview.rs` the samplers' readouts and the clipping overlay,
+//! `sync.rs` the settings groups that Synchronize, Copy and Paste carry, their window and the settings menu,
+//! `save_images.rs` the Save Options window and the Save Image menu rows.
 //!
 //! [`FullWindowWorkspace`]: craft_ui::dialog::FullWindowWorkspace
 
+mod cancel;
 mod commands;
 pub(crate) mod controls;
 pub(crate) mod filmstrip;
@@ -38,7 +40,7 @@ use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Sel
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
 use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
-use craft_ui::buttons::ToggleButton;
+use craft_ui::buttons::{ActiveLook, ToggleButton};
 use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, ZoomTool};
 use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
 use craft_ui::dialog::{
@@ -73,7 +75,7 @@ pub use crate::raw::Demosaic;
 use crate::raw::RawDevelopSettings;
 use crate::save_images::{NameInput, SaveDestination, SaveFormat, SaveImagesOptions, SavePreset};
 use crate::ui::live_preview::settings_hash;
-use crate::ui::scopes::{ClippingDiagnostic, ClippingMode, ScopeCommand, ScopePanel, ScopePanelState, ScopeSettings};
+use crate::ui::scopes::{COLORS_CHANNEL, ClippingDiagnostic, ClippingMode, ScopeCommand, ScopePanel, ScopePanelState, ScopeSettings};
 use grid::Mark;
 
 /// The saved slot of the scope's settings, shared by every open of the workspace.
@@ -169,6 +171,8 @@ pub struct RawDevelopOpen {
     /// What the file names of Save Images read from each filmstrip raw (from the shown raw without a filmstrip): its
     /// file name, folder and date.
     pub save_inputs: Vec<NameInput>,
+    /// Whether Cancel, Escape and the window's close button ask before they drop changes to the photos. Off.
+    pub ask_before_cancel: bool,
 }
 
 impl RawDevelopOpen {
@@ -189,7 +193,17 @@ impl RawDevelopOpen {
             checkerboard: None,
             save_formats: Vec::new(),
             save_inputs: Vec::new(),
+            ask_before_cancel: false,
         }
+    }
+
+    /// Asks before Cancel, Escape or the window's close button drops changes, while raws are being opened. The question
+    /// has a "Don't show again" box: the app keeps [`RawDevelopEvent::StopAskingBeforeCancel`] and passes `false` next
+    /// time.
+    #[must_use]
+    pub fn ask_before_cancel(mut self, ask: bool) -> Self {
+        self.ask_before_cancel = ask;
+        self
     }
 
     /// Offers Save Images, writing `formats`; `inputs` are what the file names read from each filmstrip raw, in
@@ -282,6 +296,9 @@ pub enum RawDevelopEvent {
     ChooseSaveFolder,
     /// Stop Saving: the app stops the running Save Images after the file it is writing.
     StopSaving,
+    /// "Don't show again" was ticked when the changes were cancelled: the app remembers it and no longer passes
+    /// [`RawDevelopOpen::ask_before_cancel`]. The window closes in the pass after it.
+    StopAskingBeforeCancel,
 }
 
 /// How far a running Save Images has got: `done` of `count` files.
@@ -354,8 +371,6 @@ enum RawTool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Footer {
     Finish(RawFinish),
-    Save,
-    Load,
     Cancel,
 }
 
@@ -404,7 +419,8 @@ enum Action {
 /// to Default (each tile's [`RawFilmItem::defaults`]), Apply Previous Settings (those
 /// [`remember_previous`](Self::remember_previous) kept), Sync Settings (⌥S, the ticked groups of the shown raw onto the
 /// others), Copy Edit Settings (⌘C, every group), Copy Selected Edit Settings (⌥⌘C, the ticked groups) and Paste Edit
-/// Settings (⌘V). A row that would change nothing is disabled.
+/// Settings (⌘V), then Load Settings and Save Settings, which ask the app for a file, and Save Image. A row that would
+/// change nothing is disabled.
 ///
 /// Save Images (the button beside the "…", and the filmstrip's right-click menu › Save Image) saves the selected raws as
 /// files, in the background, while the window stays open: Save Image… opens the Save Options window, Save as DNG and
@@ -452,6 +468,8 @@ pub struct RawDevelopWorkspace {
     saving: Option<save_images::SaveWindow>,
     /// How far the running Save Images has got.
     save_progress: Option<SaveProgress>,
+    /// Whether Cancel asks before it drops changes, and what that compares with.
+    cancel: cancel::CancelGuard,
     /// A batch of automation fields runs: what waits for it to succeed.
     batch: Option<Batch>,
     navigation: NavigationOptions,
@@ -501,6 +519,7 @@ impl RawDevelopWorkspace {
         if let (Some(item), Some(demosaic)) = (open.filmstrip.get_mut(open.current), open.demosaic) {
             item.demosaic = Some(demosaic);
         }
+        let cancel = cancel::CancelGuard::new(open.ask_before_cancel && open.target == RawTarget::OpenRaw, &open.filmstrip, open.demosaic);
         let items: Arc<Vec<Option<RawDevelopSettings>>> = Arc::new(open.filmstrip.iter().map(|item| item.settings.clone()).collect());
         Self {
             subject: open.subject,
@@ -520,6 +539,7 @@ impl RawDevelopWorkspace {
             saving: None,
             save_progress: None,
             batch: None,
+            cancel,
             stored: open.settings.clone(),
             settings: open.settings,
             original: open.original,
@@ -695,13 +715,15 @@ impl RawDevelopWorkspace {
         if let Some(slot) = items.get_mut(left) {
             *slot = Some(self.settings.clone());
         }
-        if let Some(slot) = items.get_mut(current) {
-            *slot = Some(settings.clone());
-        }
         if let Some(item) = self.filmstrip.get_mut(left) {
             item.demosaic = self.demosaic;
         }
+        let now = items.get(current).cloned().flatten().unwrap_or_default();
+        if let Some(slot) = items.get_mut(current) {
+            *slot = Some(settings.clone());
+        }
         if let Some(item) = self.filmstrip.get_mut(current) {
+            self.cancel.loads(current, (&now, item.demosaic), (&settings, demosaic));
             item.demosaic = demosaic;
         }
         self.history = EditHistory::new(&Develop { settings: settings.clone(), items: self.items.clone() });
@@ -1021,7 +1043,7 @@ impl RawDevelopWorkspace {
             return;
         }
         let saved: ScopeSettings = saved_value(ctx, &SCOPE_KEY);
-        let mut settings = saved.clone();
+        let mut settings = with_channel(saved.clone());
         settings.vectorscope = false;
         settings.selected_region = settings.selected_region && source.has_selection();
         self.scope = Some(ScopePanelState { settings, range: None });
@@ -1060,6 +1082,15 @@ impl RawDevelopWorkspace {
             _ => Err(FieldRefusal::Rejects(value).message("view")),
         }
     }
+}
+
+/// `settings` with the histogram in red, green and blue where no channel was chosen: RAW Develop's default. A source
+/// that offers no such overlay shows its first channel.
+fn with_channel(mut settings: ScopeSettings) -> ScopeSettings {
+    if settings.channel.is_empty() {
+        settings.channel = COLORS_CHANNEL.to_owned();
+    }
+    settings
 }
 
 /// The clipping overlay an Alt-drag of a tone control shows: Exposure and Whites the highlights, Blacks the shadows.
@@ -1202,7 +1233,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
     const KEY: &'static str = "filter.cameraRaw";
 
     fn show(&mut self, ui: &mut Ui, cx: WorkspaceCx<'_, Self::Source>) -> WorkspacePass<Self::Event, Self::Result> {
-        let WorkspaceCx { source, revision, open, hold_ok, ok_waits, .. } = cx;
+        let WorkspaceCx { source, revision, mut open, hold_ok, ok_waits, .. } = cx;
         let env = Env::of(ui);
         let words = env.words::<RawDevelopWords>();
         let common = env.words::<CommonWords>();
@@ -1215,6 +1246,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             .iter()
             .map(|(_, command)| (*command, self.settings_enabled(*command)))
             .chain(SAVE_COMMANDS.map(|command| (command, self.save_enabled(command))))
+            .chain([(RawDevelopCommands::LoadSettings, true), (RawDevelopCommands::SaveSettings, true)])
             .collect();
         self.open_browse(&ctx);
 
@@ -1223,18 +1255,19 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         // A held OK files its answer for the app and keeps the workspace open until the app answers; the buttons that finish wait meanwhile.
         let finishing = |button: FooterButton| button.stays_open(hold_ok).enabled(!ok_waits);
         let mut plan =
-            vec![(Footer::Finish(self.target.accept()), finishing(FooterButton::new(self.target_label(&words, &common), DialogRole::Accept)))];
+            vec![(Footer::Finish(self.target.accept()), finishing(FooterButton::new(self.target_label(&env, &words, &common), DialogRole::Accept)))];
         if self.target == RawTarget::OpenRaw {
             plan.push((Footer::Finish(RawFinish::Done), finishing(FooterButton::new(words.done.clone(), DialogRole::Other))));
         }
-        plan.push((Footer::Save, FooterButton::new(words.save_settings.clone(), DialogRole::Other).stays_open(true)));
-        plan.push((Footer::Load, FooterButton::new(words.load_settings.clone(), DialogRole::Other).stays_open(true)));
         plan.push((Footer::Cancel, FooterButton::new(common.cancel.clone(), DialogRole::Cancel)));
         let (kinds, buttons): (Vec<Footer>, Vec<FooterButton>) = plan.into_iter().unzip();
 
         let settings_hash_key = settings_hash(&[format!("{:?}", (&self.settings, self.demosaic)).as_bytes()]);
         let can_step = (self.history.can_undo(), self.history.can_redo());
         let actions = RefCell::new(Vec::<Action>::new());
+        // The workspace's own for the pass: a Cancel that asks first leaves the window open.
+        let mut is_open = self.cancel.is_open(&open);
+        let was_open = is_open;
         let ws = RefCell::new(&mut *self);
 
         let shown = FullWindowDialog::new(title)
@@ -1242,7 +1275,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             // inherited integrated frame (Windows) leaves a window that opens as large as the screen no way to shrink it.
             .own_window(WindowSpec::dialog().chrome(WindowChrome::Native))
             .remember(SaveKey::new("craft_imaging.raw_develop.window"))
-            .opened(open)
+            .opened(Bind::bound(&mut is_open))
             .command_scope(RawDevelopCommands::SCOPE)
             .buttons(buttons)
             .sides(|ui, _| {
@@ -1259,7 +1292,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         if offers_save && save_images::save_button(ui, &save_words, save_on) {
                             actions.borrow_mut().push(Action::Save(RawDevelopCommands::SaveImages));
                         }
-                        sync::settings_button(ui, &words);
+                        sync::settings_button(ui, &words, offers_save.then_some(&*save_words));
                     });
                     if let Some(progress) = progress
                         && save_images::progress_row(ui, progress, &save_words)
@@ -1289,11 +1322,15 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         actions.borrow_mut().extend(strip.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
                     }
                     // Scroll only the controls so the docked histogram stays in view. The wheel and a trackpad scroll
-                    // them and never move a value, focused or not (photocraft#23834).
+                    // them and never move a value, focused or not (photocraft#23834). The small control size keeps the
+                    // many rows close together (photocraft#8195).
                     let controls = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
                         with_env(
                             ui,
-                            |set| set.wheel = Some(WheelScope::Scroll),
+                            |set| {
+                                set.wheel = Some(WheelScope::Scroll);
+                                set.size = Some(ControlSize::Sm);
+                            },
                             |ui| {
                                 let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
                                 if let Some(demosaic) = demosaic {
@@ -1361,6 +1398,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             let all: Vec<usize> = (0..w.filmstrip.len()).collect();
                             let _ = w.select(&all);
                         }
+                        (RawDevelopCommands::LoadSettings, FirePhase::Press) => w.queued.push(RawDevelopEvent::LoadSettings),
+                        (RawDevelopCommands::SaveSettings, FirePhase::Press) => w.queued.push(RawDevelopEvent::SaveSettings),
                         (command, FirePhase::Press) if SETTINGS_FIELDS.iter().any(|(_, settings)| *settings == command) => {
                             actions.borrow_mut().push(Action::Settings(command));
                         }
@@ -1490,7 +1529,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                     bar = bar.note(note);
                                 }
                                 bar.show(ui);
-                                ToggleButton::command(RawDevelopCommands::ShowBefore).size(ControlSize::Sm).show(ui);
+                                ToggleButton::command(RawDevelopCommands::ShowBefore).size(ControlSize::Sm).active_look(ActiveLook::Solid).show(ui);
                             });
                             if show_strip && browse.borrow().filter_bar {
                                 let mut held = browse.borrow_mut();
@@ -1618,6 +1657,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     }
                 }
 
+                // The question before Cancel drops changes, over the workspace.
+                w.cancel.show(ui, &words, &common);
+
                 // The Save Options window, over the workspace.
                 let first = w.targets().first().and_then(|index| w.save_inputs.get(*index)?.as_ref()).cloned();
                 let formats = w.save_formats.clone();
@@ -1665,11 +1707,6 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         self.announce_selection(&ctx, &words);
 
         let footer = output.picked.and_then(|index| kinds.get(index)).copied();
-        match footer {
-            Some(Footer::Save) => events.push(RawDevelopEvent::SaveSettings),
-            Some(Footer::Load) => events.push(RawDevelopEvent::LoadSettings),
-            _ => {}
-        }
         let finish = match footer {
             Some(Footer::Finish(finish)) => finish,
             _ => self.target.accept(),
@@ -1681,7 +1718,12 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             (None, true) => (output.closed.map(|_| DialogResult::Cancel), matches!(footer, Some(Footer::Finish(_))).then(|| self.result(finish))),
             (None, false) => (output.result(|| self.result(finish)), None),
         };
-        WorkspacePass::new(output.response, events).held(held).result(result).canvas(self.canvas)
+        let closes = self.cancel.closing();
+        let result = self.settle_cancel(&ctx, &mut is_open, result, &mut events);
+        if was_open && !is_open {
+            self.cancel.shut(&mut open);
+        }
+        WorkspacePass::new(output.response, events).held(held).result(result).canvas(self.canvas).withdraw_ok(closes || self.cancel.closing())
     }
 
     fn json_fields(&self, source: &Self::Source) -> Option<serde_json::Value> {
@@ -1900,7 +1942,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
             "scope" => {
                 let settings: ScopeSettings = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
-                self.scope.get_or_insert_with(ScopePanelState::default).settings = settings;
+                self.scope.get_or_insert_with(ScopePanelState::default).settings = with_channel(settings);
                 // In a batch the saved slot is written once the batch succeeds.
                 if self.batch.is_none() {
                     self.save_scope(ctx);
@@ -2354,10 +2396,14 @@ impl RawDevelopWorkspace {
         }
     }
 
-    /// The label of the default footer button: OK for a filter, Open for raws being opened.
-    fn target_label(&self, words: &RawDevelopWords, common: &CommonWords) -> Label {
+    /// The label of the default footer button: OK for a filter, Open for raws being opened, with how many it opens when
+    /// several are selected.
+    fn target_label(&self, env: &Env, words: &RawDevelopWords, common: &CommonWords) -> Label {
         match self.target {
-            RawTarget::OpenRaw => words.open.clone(),
+            RawTarget::OpenRaw => match self.selected().len() {
+                0 | 1 => words.open.clone(),
+                count => words.open_count.text(count as u64, &env.format().integer(count as u64)).into(),
+            },
             RawTarget::Filter | RawTarget::SmartFilter => common.ok.clone(),
         }
     }

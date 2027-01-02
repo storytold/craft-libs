@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use craft_behavior::{PixelSize, Selection};
+use craft_i18n::Words;
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::save_images::NameInput;
 use craft_imaging::scopes::ClippingMask;
@@ -20,6 +21,7 @@ use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::{WordsOverride, with_env};
 use craft_ui::runtime::pending::Job;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Color32, ColorImage, Key, Modifiers, Vec2};
@@ -110,9 +112,15 @@ struct Harness {
 
 impl Harness {
     fn new(open: RawDevelopOpen) -> Self {
+        Self::in_words(open, Words::english())
+    }
+
+    fn in_words(open: RawDevelopOpen, words: Words) -> Self {
         let host = Rc::new(RefCell::new(DialogHost::new()));
-        let shown = Rc::clone(&host);
-        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let (shown, words) = (Rc::clone(&host), Arc::new(words));
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(ui, |scope| scope.words = Some(WordsOverride::Replace(words.clone())), |ui| shown.borrow_mut().run(ui));
+        });
         fixture.room(Vec2::new(1400.0, 1000.0));
         host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Arc::new(Source(Grey))));
         fixture.idle(10);
@@ -254,6 +262,18 @@ fn an_edit_with_several_selected_changes_each_and_one_undo_restores_each() {
     assert_eq!(reported(&harness.events(), 1).map(|s| s.exposure), Some(shown), "redo applies it to them again");
 }
 
+/// Slovenian has a form for two and another for three and four.
+#[trial]
+fn opens_count_takes_the_form_its_number_has_in_the_language() {
+    let words = Words::english()
+        .with_plural(|_, n, _, other| (other == "Open {n} Images").then(|| format!("Odpri {n} {}", if n == 2 { "sliki" } else { "slike" })));
+    let mut harness = Harness::in_words(open(), words);
+    harness.click_tile(2, Modifiers::COMMAND);
+    assert!(harness.fixture.by_label("Odpri 2 sliki").is_some());
+    harness.click_tile(3, Modifiers::COMMAND);
+    assert!(harness.fixture.by_label("Odpri 3 slike").is_some());
+}
+
 #[trial]
 fn a_raw_that_joins_later_steps_through_undo_with_the_others() {
     let mut harness = Harness::new(open());
@@ -323,10 +343,14 @@ fn the_first_append_gives_the_shown_raw_its_own_tile() {
 }
 
 #[trial]
-fn open_names_the_selected_raws() {
+fn open_says_how_many_raws_it_opens_and_names_them() {
     let mut harness = Harness::new(open());
+    assert!(harness.fixture.by_label("Open").is_some(), "one raw: Open alone");
+    harness.click_tile(3, Modifiers::COMMAND);
     harness.click_tile(2, Modifiers::COMMAND);
-    let button = harness.fixture.by_label("Open").expect("Open");
+    assert!(harness.fixture.by_label("Open 3 Images").is_some(), "the button says how many raws it opens");
+    harness.click_tile(3, Modifiers::COMMAND);
+    let button = harness.fixture.by_label("Open 2 Images").expect("the count follows the selection");
     harness.fixture.click(&button).idle(4);
     let result = harness.host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("Open finishes");
     assert_eq!(result.selected, vec![0, 2]);

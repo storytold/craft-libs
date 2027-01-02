@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 
 use craft_behavior::IconId;
 use craft_theme::{LabelColor, Srgba};
-use craft_ui::buttons::ToggleButton;
+use craft_ui::buttons::{ActiveLook, ToggleButton};
 use craft_ui::choice::{Checkbox, Rating};
 use craft_ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::display::Text;
@@ -439,8 +439,11 @@ pub(crate) fn star_bar(ui: &mut Ui, words: &RawDevelopWords, item: &RawFilmItem)
         if let Some(stars) = rated.value() {
             mark = Some(Mark::Rating(*stars));
         }
-        let trash =
-            ToggleButton::new(words.mark_delete.clone(), Bind::given(item.delete)).icon(IconSpec::svg(IconId::new("trash"))).icon_only().show(ui);
+        let trash = ToggleButton::new(words.mark_delete.clone(), Bind::given(item.delete))
+            .icon(IconSpec::svg(IconId::new("trash")))
+            .icon_only()
+            .active_look(ActiveLook::Solid)
+            .show(ui);
         if trash.value().is_some() {
             mark = Some(Mark::Delete);
         }
@@ -452,7 +455,11 @@ pub(crate) fn star_bar(ui: &mut Ui, words: &RawDevelopWords, item: &RawFilmItem)
 /// preview ([`filter_row`]).
 pub(crate) fn browse_bar(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmItem], browse: &mut RawBrowse) {
     Row::new().wrap(true).show(ui, |ui, _| {
-        let grid = ToggleButton::new(words.grid_view.clone(), Bind::given(browse.grid)).icon(IconSpec::svg(IconId::new("grid"))).icon_only().show(ui);
+        let grid = ToggleButton::new(words.grid_view.clone(), Bind::given(browse.grid))
+            .icon(IconSpec::svg(IconId::new("grid")))
+            .icon_only()
+            .active_look(ActiveLook::Solid)
+            .show(ui);
         if let Some(on) = grid.value() {
             browse.grid = *on;
         }
@@ -467,8 +474,11 @@ pub(crate) fn browse_bar(ui: &mut Ui, words: &RawDevelopWords, items: &[RawFilmI
         if let Some(on) = reverse.value() {
             browse.reverse = *on;
         }
-        let filter =
-            ToggleButton::new(words.filter.clone(), Bind::given(browse.filter_bar)).icon(IconSpec::svg(IconId::new("funnel"))).icon_only().show(ui);
+        let filter = ToggleButton::new(words.filter.clone(), Bind::given(browse.filter_bar))
+            .icon(IconSpec::svg(IconId::new("funnel")))
+            .icon_only()
+            .active_look(ActiveLook::Solid)
+            .show(ui);
         if let Some(on) = filter.value() {
             browse.filter_bar = *on;
         }

@@ -136,6 +136,9 @@ pub struct WorkspacePass<E, R> {
     /// The result OK would give, reported in the pass the Accept button is picked under `cx.hold_ok`; `result`
     /// stays `None` then.
     pub held: Option<R>,
+    /// The OK held for the app is taken back: the user cancelled the workspace, which closes in a later pass. An answer
+    /// the app gives after this pass does nothing.
+    pub withdraws_ok: bool,
     /// The canvas the workspace showed its image on this pass (the id of its `FullWindowCanvas`'s response, which
     /// keys the canvas's tool host): where the app's tool input in document points goes while the workspace is open.
     pub canvas: Option<egui::Id>,
@@ -144,13 +147,20 @@ pub struct WorkspacePass<E, R> {
 impl<E, R> WorkspacePass<E, R> {
     /// A pass with `events` that leaves the workspace open.
     pub fn new(response: Response, events: Vec<E>) -> Self {
-        WorkspacePass { response, events, result: None, held: None, canvas: None }
+        WorkspacePass { response, events, result: None, held: None, withdraws_ok: false, canvas: None }
     }
 
     /// The result a held OK gives this pass.
     #[must_use]
     pub fn held(mut self, held: Option<R>) -> Self {
         self.held = held;
+        self
+    }
+
+    /// Takes back the OK held for the app, for a workspace the user cancelled that closes only in a later pass.
+    #[must_use]
+    pub fn withdraw_ok(mut self, withdraw: bool) -> Self {
+        self.withdraws_ok = withdraw;
         self
     }
 
@@ -325,6 +335,9 @@ impl<W: FullWindowWorkspace> StackDialog for HostedWorkspace<W> {
         // nothing more.
         if let Some(result) = pass.held.filter(|_| self.hold_ok && !self.held.is_waiting()) {
             self.file(result);
+        }
+        if pass.withdraws_ok {
+            self.held.withdraw();
         }
         if pass.result.is_some() {
             self.workspace.closed(ui.ctx());

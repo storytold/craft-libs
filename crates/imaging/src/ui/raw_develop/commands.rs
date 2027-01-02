@@ -51,6 +51,12 @@ pub enum RawDevelopCommands {
     /// Gives every selected raw the settings of the raw last opened, or finished with Done.
     #[command(modal = "in_dialogs", label = "Apply Previous Settings")]
     ApplyPrevious,
+    /// Asks for a settings file and loads it.
+    #[command(modal = "in_dialogs", label = "Load Settings…")]
+    LoadSettings,
+    /// Saves the shown raw's settings as a file.
+    #[command(modal = "in_dialogs", label = "Save Settings…")]
+    SaveSettings,
     /// Opens the Save Options window, which saves the selected raws as files.
     #[command(modal = "in_dialogs", label = "Save Images…")]
     SaveImages,

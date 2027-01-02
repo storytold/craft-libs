@@ -2195,6 +2195,29 @@ Each is off, or as before, unless the app sets it.
   process ended.
 - `craft-dpx`: `decode` returns `Error::LimitExceeded` when there is no memory for the picture. Before, the process ended.
 
+### craft-imaging: RAW Develop's Load Settings and Save Settings are in the settings menu
+
+- The "…" menu of `RawDevelopWorkspace` continues after Paste Edit Settings with Load Settings…, Save Settings… and,
+  while raws are being opened, the Save Image submenu. The footer has only Open (or OK), Cancel and Done, so the settings
+  pane is narrower and the picture larger. The app still gets `RawDevelopEvent::LoadSettings` and `SaveSettings`.
+- New commands `RawDevelopCommands::LoadSettings` and `SaveSettings`. The fields `save_settings` and `load_settings` of
+  `RawDevelopWords` are gone: the commands carry the labels.
+
+### craft-imaging: RAW Develop's slider rows are closer together
+
+- The rows under the histogram take the small control size: 48 points for each slider instead of 56 in the Compact size,
+  with the text as large as before. More sections fit without scrolling.
+
+### craft-imaging: Cancel of RAW Develop can ask before it drops changes
+
+- With the new `RawDevelopOpen::ask_before_cancel(true)`, Cancel, Escape and the window's close button ask first when a
+  photo has other settings, stars, labels, marks or another demosaic than it opened with. No returns to the window as it
+  was. Without a change nothing is asked. It is off by default, and the filter never asks.
+- The question has a "Don't show again" box. The app remembers it when the new
+  `RawDevelopEvent::StopAskingBeforeCancel` comes, and passes `false` the next time.
+- New `WorkspacePass::withdraw_ok`: a workspace the user cancelled that closes only in a later pass takes back the OK its
+  app still holds, so a late answer does not turn the Cancel into an OK.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that
@@ -3491,6 +3514,10 @@ Each is off, or as before, unless the app sets it.
 - `InstallPrompt` (`ui` feature) asks before a plug-in is installed. Its OK waits half a second, and an automation client
   cannot press it. The texts of the plug-in's manifest show their hidden characters.
 - The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
+
+### craft-imaging: RAW Develop's Open button says how many photos it opens
+
+- With several photos selected the button reads "Open 3 Images". With one it stays "Open".
 
 ### craft-color-ui: the Color panel's default button shows the default fill over the default stroke
 

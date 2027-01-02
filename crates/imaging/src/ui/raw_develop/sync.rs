@@ -27,6 +27,7 @@ use egui::Ui;
 use serde_json::Value;
 
 use super::commands::RawDevelopCommands;
+use super::save_images::SaveImagesWords;
 use super::words::RawDevelopWords;
 use crate::raw::RawDevelopSettings;
 
@@ -353,10 +354,14 @@ const MENU: &[Option<RawDevelopCommands>] = &[
     Some(RawDevelopCommands::CopySettings),
     Some(RawDevelopCommands::CopySelectedSettings),
     Some(RawDevelopCommands::PasteSettings),
+    None,
+    Some(RawDevelopCommands::LoadSettings),
+    Some(RawDevelopCommands::SaveSettings),
 ];
 
-/// The settings menu's rows: each fires its command, which shows its label, key and enabled state.
-fn menu_rows(ui: &mut Ui) {
+/// The settings menu's rows: each fires its command, which shows its label, key and enabled state. With `save_images`
+/// the Save Image submenu follows them.
+fn menu_rows(ui: &mut Ui, save_images: Option<&SaveImagesWords>) {
     for row in MENU {
         match row {
             Some(command) => {
@@ -367,16 +372,21 @@ fn menu_rows(ui: &mut Ui) {
             }
         }
     }
+    if let Some(words) = save_images {
+        Divider::horizontal().show(ui);
+        super::save_images::menu_rows(ui, words);
+    }
 }
 
-/// The "…" button, More image settings, and the settings menu it opens.
-pub(super) fn settings_button(ui: &mut Ui, words: &RawDevelopWords) {
+/// The "…" button, More image settings, and the settings menu it opens. `save_images` are the words of its Save Image
+/// submenu, while the window offers Save Images.
+pub(super) fn settings_button(ui: &mut Ui, words: &RawDevelopWords, save_images: Option<&SaveImagesWords>) {
     let button = IconButton::new(IconId::new("more"))
         .label(words.more_settings.clone())
         .tooltip(words.more_settings.clone())
         .id_salt("settings-menu")
         .show(ui);
-    Menu::new(words.more_settings.clone()).opened_by(&button, Trigger::Press).show(ui, |ui, _| menu_rows(ui));
+    Menu::new(words.more_settings.clone()).opened_by(&button, Trigger::Press).show(ui, |ui, _| menu_rows(ui, save_images));
 }
 
 /// The settings rows of the filmstrip's right-click menu, in the reference application's order: the copy rows, then

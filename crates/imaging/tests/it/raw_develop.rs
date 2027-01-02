@@ -450,6 +450,32 @@ fn scope_json(host: &Rc<RefCell<DialogHost>>) -> serde_json::Value {
     fields.and_then(|fields| fields.get("scope").cloned()).unwrap_or_default()
 }
 
+/// photocraft#27525: the histogram starts in red, green and blue; a chosen channel stays chosen.
+#[trial]
+fn the_histogram_shows_the_colours_until_a_channel_is_chosen() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    let source = Source::with_histogram();
+    let mut reopen = |set: Option<serde_json::Value>| {
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), source.clone()));
+        fixture.idle(10);
+        if let Some(scope) = set {
+            let probe: &dyn RawDevelopSource = &*source;
+            let mut host = host.borrow_mut();
+            let hosted = host.get_mut::<Hosted>().expect("open");
+            hosted.workspace_mut().set_json_field(fixture.ctx(), probe, "scope", scope).expect("scope field");
+        }
+        let channel = scope_json(&host)["channel"].clone();
+        fixture.idle(4).key(Key::Escape, Modifiers::NONE).idle(4);
+        assert!(host.borrow_mut().take::<Hosted>().is_some());
+        channel
+    };
+    assert_eq!(reopen(None), "colors");
+    assert_eq!(reopen(Some(serde_json::json!({ "channel": "" }))), "colors", "no channel chosen");
+    assert_eq!(reopen(Some(serde_json::json!({ "channel": "red" }))), "red");
+    assert_eq!(reopen(None), "red", "the choice is kept for the next open");
+}
+
 #[trial]
 fn the_docked_histogram_stays_above_the_scrolling_settings() {
     for target in [RawTarget::Filter, RawTarget::OpenRaw] {
