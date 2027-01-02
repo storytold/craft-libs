@@ -1,7 +1,7 @@
 //! Exif / TIFF tags → [`Metadata`] (CIPA DC-008 Exif 2.32, TIFF 6.0, DNG 1.7 tag semantics).
 
 use crate::{DateTime, Flash, Gps, Metadata, Orientation};
-use craft_tiff::{FieldType, Ifd, ParseOptions, Tiff, TiffError, tags as t};
+use craft_tiff::{FieldType, Ifd, ParseOptions, Tiff, TiffError, makernote, tags as t};
 
 /// Strip an `Exif\0\0` (or `Exif\0\xff`) prefix as found in JPEG APP1 and some WebP `EXIF` chunks.
 pub fn strip_exif_header(b: &[u8]) -> &[u8] {
@@ -30,6 +30,11 @@ pub fn try_read_exif_with(bytes: &[u8], opts: &ParseOptions) -> Result<Metadata,
     // Panasonic (and some Canons) write no LensModel, only the name in their maker note
     if m.lens_model.is_none() {
         m.lens_model = panasonic_lens(data, &tiff).or_else(|| canon_maker_note_lens(data, &tiff));
+    }
+    // Nikon Type 1 and headerless Type 2 maker notes store tag offsets relative to the enclosing TIFF header,
+    // which `from_tiff` doesn't have
+    if m.lens_spec.is_none() {
+        m.lens_spec = nikon_maker_note_lens_spec(data, &tiff, m.make.as_deref());
     }
     fill_from_panasonic_raw(&mut m, data, &tiff, opts);
     // the maker note's values are offsets into the stream, which `from_tiff` doesn't have
@@ -107,7 +112,7 @@ pub fn from_tiff(tiff: &Tiff) -> Metadata {
     }
     // Nikon DSLRs write neither LensModel nor LensSpecification, only the same four values in their maker note
     if m.lens_spec.is_none() {
-        m.lens_spec = nikon_lens_spec(exif, m.make.as_deref(), tiff.order);
+        m.lens_spec = nikon_lens_spec_from_note(exif, m.make.as_deref(), tiff.order);
     }
     m.orientation = ifd0.and_then(|i| i.u16(t::ORIENTATION)).filter(|v| (1..=8).contains(v)).map(Orientation::from_exif);
     m.rating = ifd0.and_then(|i| i.i64(t::RATING)).map(|r| {
@@ -303,19 +308,42 @@ fn canon_maker_note_lens(data: &[u8], tiff: &Tiff) -> Option<String> {
 /// widest aperture at each, as rationals, like Exif LensSpecification. Zero for a lens that doesn't report itself.
 const NIKON_LENS: u16 = 0x0084;
 
-/// The lens a Nikon camera records in its maker note, when it's plausible.
-fn nikon_lens_spec(exif: Option<&Ifd>, make: Option<&str>, order: craft_tiff::ByteOrder) -> Option<[f64; 4]> {
-    let make = make?;
-    if !make.trim().to_ascii_uppercase().starts_with("NIKON") {
-        return None;
-    }
-    let note = exif?.bytes(t::MAKER_NOTE)?;
-    let mn = craft_tiff::makernote::parse_makernote(note, 0, note.len() as u64, order, make)?;
-    let s = mn.ifd.f64s(NIKON_LENS)?;
+fn nikon_make(make: Option<&str>) -> Option<&str> {
+    make.filter(|m| m.trim().to_ascii_uppercase().starts_with("NIKON"))
+}
+
+/// Extract and validate Nikon's 4-rational `Lens` tag (`0x0084`) from a parsed maker-note IFD.
+fn lens_spec_from_ifd(ifd: &Ifd) -> Option<[f64; 4]> {
+    let s = ifd.f64s(NIKON_LENS)?;
     let [short, long, wide, narrow] = s.as_slice() else { return None };
     let focal = |f: f64| f.is_finite() && f > 0.0 && f < 10_000.0;
     let aperture = |a: f64| a.is_finite() && a > 0.0 && a < 100.0;
     (focal(*short) && focal(*long) && long >= short && aperture(*wide) && aperture(*narrow)).then_some([*short, *long, *wide, *narrow])
+}
+
+/// The lens in a self-contained Nikon Type 3 maker note (embedded TIFF header), when it's plausible.
+/// Type 1 (`Nikon\0\x01\0`) and headerless Type 2 notes store tag offsets relative to the enclosing TIFF header
+/// and are read in [`try_read_exif_with`] via [`nikon_maker_note_lens_spec`] instead.
+fn nikon_lens_spec_from_note(exif: Option<&Ifd>, make: Option<&str>, order: craft_tiff::ByteOrder) -> Option<[f64; 4]> {
+    let make = nikon_make(make)?;
+    let note = exif?.bytes(t::MAKER_NOTE)?;
+    let mn = makernote::parse_makernote(note, 0, note.len() as u64, order, make)?;
+    if mn.kind != makernote::MakerNoteKind::NikonV3 {
+        return None;
+    }
+    lens_spec_from_ifd(&mn.ifd)
+}
+
+/// The lens in a Nikon maker note of this Exif stream (`data` starts at its TIFF header), covering
+/// Type 1 (`Nikon\0\x01\0`), headerless Type 2 (D1/D1H/D1X/D100), and Type 3 (`Nikon\0\x02...`).
+fn nikon_maker_note_lens_spec(data: &[u8], tiff: &Tiff, make: Option<&str>) -> Option<[f64; 4]> {
+    let make = nikon_make(make)?;
+    let e = tiff.exif()?.get(t::MAKER_NOTE)?;
+    let mn = makernote::parse_makernote(data, e.offset, e.count() as u64, tiff.order, make)?;
+    if !matches!(mn.kind, makernote::MakerNoteKind::NikonV3 | makernote::MakerNoteKind::NikonV1 | makernote::MakerNoteKind::Plain) {
+        return None;
+    }
+    lens_spec_from_ifd(&mn.ifd)
 }
 
 #[cfg(test)]
@@ -809,7 +837,9 @@ pub(crate) mod tests {
     #[test]
     fn nikon_maker_note_lens_fills_the_lens_spec() {
         let zoom = [(18, 1), (135, 1), (35, 10), (56, 10)];
-        assert_eq!(read_exif(&nikon_exif("NIKON CORPORATION", Some(zoom), None)).lens_spec, Some([18.0, 135.0, 3.5, 5.6]));
+        let type3 = nikon_exif("NIKON CORPORATION", Some(zoom), None);
+        assert_eq!(from_tiff(&Tiff::parse(&type3).unwrap()).lens_spec, Some([18.0, 135.0, 3.5, 5.6]));
+        assert_eq!(read_exif(&type3).lens_spec, Some([18.0, 135.0, 3.5, 5.6]));
         // Exif's own LensSpecification wins, another make's note is not read, and a lens that reports nothing is left out
         let prime = [(50, 1), (50, 1), (18, 10), (18, 10)];
         assert_eq!(read_exif(&nikon_exif("NIKON CORPORATION", Some(zoom), Some(prime))).lens_spec, Some([50.0, 50.0, 1.8, 1.8]));
@@ -817,6 +847,92 @@ pub(crate) mod tests {
         assert_eq!(read_exif(&nikon_exif("NIKON CORPORATION", Some([(0, 1), (0, 1), (0, 1), (0, 1)]), None)).lens_spec, None);
         assert_eq!(read_exif(&nikon_exif("NIKON CORPORATION", Some([(200, 1), (80, 1), (28, 10), (28, 10)]), None)).lens_spec, None);
         assert_eq!(read_exif(&nikon_exif("NIKON CORPORATION", None, None)).lens_spec, None);
+    }
+
+    /// An Exif block from a Nikon body using a TIFF-relative maker note: Type 1 (`Nikon\0\x01\0`) or
+    /// headerless Type 2 (`b""`, as written by D1/D1H/D1X/D100). When `decoy` is given, plausible rational
+    /// bytes are placed inside the maker-note slice at the same numeric offset as the real TIFF-relative
+    /// value, so misreading the slice relative to offset 0 would decode `decoy` instead of `lens`.
+    fn nikon_tiff_relative_exif(order: ByteOrder, make: &str, prefix: &[u8], lens: [(u32, u32); 4], decoy: Option<[(u32, u32); 4]>) -> Vec<u8> {
+        let put_rationals = |v: &mut Vec<u8>, rationals: [(u32, u32); 4]| {
+            for (n, d) in rationals {
+                order.put_u32(v, n);
+                order.put_u32(v, d);
+            }
+        };
+        let val_rel = (prefix.len() + 18) as u32;
+        let note = |at: u32, with_decoy: Option<[(u32, u32); 4]>| {
+            let mut v = prefix.to_vec();
+            order.put_u16(&mut v, 1);
+            order.put_u16(&mut v, NIKON_LENS);
+            order.put_u16(&mut v, 5); // RATIONAL
+            order.put_u32(&mut v, 4);
+            order.put_u32(&mut v, at + val_rel);
+            order.put_u32(&mut v, 0);
+            put_rationals(&mut v, lens);
+            if let Some(d) = with_decoy {
+                let decoy_at = (at + val_rel) as usize;
+                assert!(decoy_at >= v.len(), "maker note offset {at} must exceed 32-byte value so decoy does not overlap");
+                v.resize(decoy_at, 0);
+                put_rationals(&mut v, d);
+            }
+            v
+        };
+        let build = |at: u32, with_decoy: Option<[(u32, u32); 4]>| {
+            let mut exif = IfdBuilder::new();
+            // Two out-of-line tags before MAKER_NOTE (0x927c) place MAKER_NOTE at offset >= 48 (> 32 bytes),
+            // leaving room for a non-overlapping decoy at slice offset `at + val_rel`.
+            exif.set(t::DATE_TIME_ORIGINAL, Value::Ascii("2002:05:10 12:00:00".into()));
+            exif.set(t::DATE_TIME_DIGITIZED, Value::Ascii("2002:05:10 12:00:00".into()));
+            exif.set(t::MAKER_NOTE, Value::Undefined(note(at, with_decoy)));
+            let mut ifd0 = IfdBuilder::new();
+            ifd0.set(t::MAKE, Value::Ascii(make.into()));
+            ifd0.set_child(t::EXIF_IFD, exif);
+            TiffWriter::new(order, false).write(&[ifd0]).unwrap()
+        };
+        // MAKER_NOTE is the highest tag in EXIF_IFD, so its starting offset `at` is fixed once preceding tags are laid out.
+        let first = build(0, None);
+        let at = Tiff::parse(&first).unwrap().exif().unwrap().get(t::MAKER_NOTE).unwrap().offset as u32;
+        let bytes = build(at, decoy);
+        assert_eq!(Tiff::parse(&bytes).unwrap().exif().unwrap().get(t::MAKER_NOTE).unwrap().offset as u32, at);
+        bytes
+    }
+
+    #[test]
+    fn nikon_type1_maker_note_lens_resolves_tiff_relative_offset() {
+        let lens = [(28, 1), (105, 1), (35, 10), (45, 10)];
+        for order in [ByteOrder::Little, ByteOrder::Big] {
+            for make in ["NIKON CORPORATION", "NIKON"] {
+                let bytes = nikon_tiff_relative_exif(order, make, b"Nikon\0\x01\0", lens, None);
+                assert_eq!(read_exif(&bytes).lens_spec, Some([28.0, 105.0, 3.5, 4.5]));
+                let with_exif_hdr = [b"Exif\0\0".as_slice(), &bytes].concat();
+                assert_eq!(read_exif(&with_exif_hdr).lens_spec, Some([28.0, 105.0, 3.5, 4.5]));
+            }
+        }
+    }
+
+    #[test]
+    fn nikon_type2_headerless_maker_note_lens_resolves_tiff_relative_offset() {
+        let lens = [(50, 1), (50, 1), (14, 10), (14, 10)];
+        for order in [ByteOrder::Little, ByteOrder::Big] {
+            let bytes = nikon_tiff_relative_exif(order, "NIKON CORPORATION", b"", lens, None);
+            assert_eq!(read_exif(&bytes).lens_spec, Some([50.0, 50.0, 1.4, 1.4]));
+            let other_make = nikon_tiff_relative_exif(order, "Canon", b"", lens, None);
+            assert_eq!(read_exif(&other_make).lens_spec, None);
+        }
+    }
+
+    #[test]
+    fn nikon_type1_and_type2_from_tiff_ignores_slice_decoy_and_read_exif_reads_real_lens() {
+        let real = [(80, 1), (200, 1), (28, 10), (28, 10)];
+        let decoy = [(24, 1), (70, 1), (28, 10), (28, 10)];
+        for prefix in [b"Nikon\0\x01\0".as_slice(), b"".as_slice()] {
+            for order in [ByteOrder::Little, ByteOrder::Big] {
+                let bytes = nikon_tiff_relative_exif(order, "NIKON CORPORATION", prefix, real, Some(decoy));
+                assert_eq!(from_tiff(&Tiff::parse(&bytes).unwrap()).lens_spec, None);
+                assert_eq!(read_exif(&bytes).lens_spec, Some([80.0, 200.0, 2.8, 2.8]));
+            }
+        }
     }
 
     pub(crate) fn sample_exif(order: ByteOrder) -> Vec<u8> {
