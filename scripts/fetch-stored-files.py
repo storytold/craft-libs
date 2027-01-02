@@ -12,12 +12,13 @@ requests stored are never used. "Re-run failed jobs" keeps the artifacts of the 
 removes them.
 
 Without an artifact, or when it cannot be read, DESTINATION stays as it is and the exit status is still 0: the script that
-runs next downloads the files from their own sites and checks them. In a workflow the step gets two outputs:
+runs next downloads the files from their own sites and checks them. In a workflow the step gets three outputs:
 
 - `state` tells about the artifact of main: `fresh`, `old` for an artifact of more than 30 days, which a run on main should
   store again, or `none`.
-- `unread` is `true` when stored files may be missing in DESTINATION because GitHub did not answer or an artifact could not
-  be read, and else `false`. An incomplete set of files must not be stored then: it can have fewer files than the stored one.
+- `unread` is `true` when GitHub did not answer about the artifact of main or the artifact could not be read, and else
+  `false`. Main must not store an incomplete set of files then: it can have fewer files than the stored one.
+- `run_unread` tells the same about the artifact of the same run.
 """
 
 import argparse
@@ -129,24 +130,24 @@ def fetch_own(repository, run, name, destination):
 
 
 def collect(name, run_name, destination, now):
-    """Fetch the files of this run and of main. Returns the two outputs of the module text."""
-    state, unread = "none", False
+    """Fetch the files of this run and of main. Returns the three outputs of the module text."""
+    state, unread, run_unread = "none", False, False
     if destination.exists() and any(destination.iterdir()):
         print(f"::warning::Could not get the stored {name}: {destination} is not empty")
-        return state, True
+        return state, True, True
     # The first attempt of a run has no earlier one.
     if run_name and os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
         try:
             fetch_own(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"], run_name, destination)
         except FAILURES as error:
             print(f"::warning::Could not get the stored {run_name}: {error}")
-            unread = True
+            run_unread = True
     try:
         state = fetch(os.environ["GITHUB_REPOSITORY"], name, destination, now)
     except FAILURES as error:
         print(f"::warning::Could not get the stored {name}: {error}")
         unread = True
-    return state, unread
+    return state, unread, run_unread
 
 
 def main():
@@ -155,10 +156,10 @@ def main():
     parser.add_argument("destination", type=Path)
     parser.add_argument("--run-name", help="the name of the artifact that an earlier attempt of the same run stored")
     args = parser.parse_args()
-    state, unread = collect(args.name, args.run_name, args.destination.resolve(), datetime.now(timezone.utc))
+    state, unread, run_unread = collect(args.name, args.run_name, args.destination.resolve(), datetime.now(timezone.utc))
     if path := os.environ.get("GITHUB_OUTPUT"):
         with open(path, "a", encoding="utf-8") as file:
-            file.write(f"state={state}\nunread={str(unread).lower()}\n")
+            file.write(f"state={state}\nunread={str(unread).lower()}\nrun_unread={str(run_unread).lower()}\n")
 
 
 if __name__ == "__main__":

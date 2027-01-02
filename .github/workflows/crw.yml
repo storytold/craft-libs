@@ -112,9 +112,9 @@ jobs:
           # A rerun of this job replaces them.
           overwrite: true
       # Any other run stores what arrived for its own next attempt ("Re-run failed jobs"), under a name that no other run
-      # reads.
+      # reads. An incomplete set does not replace one of this run that could not be read.
       - name: Store the CC0 sample files for a rerun of this job
-        if: github.ref != 'refs/heads/main' && !cancelled() && steps.samples.outputs.downloaded > 0 && (steps.samples.outcome == 'success' || steps.stored.outputs.unread == 'false')
+        if: github.ref != 'refs/heads/main' && !cancelled() && steps.samples.outputs.downloaded > 0 && (steps.samples.outcome == 'success' || steps.stored.outputs.run_unread == 'false')
         uses: actions/upload-artifact@v7.0.2
         with:
           name: crw-samples-of-this-run

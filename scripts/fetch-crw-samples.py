@@ -11,7 +11,8 @@ reached or stops answering is asked only once in a round. The script ends when e
 when both sites answered for each missing file that they do not serve it, or after 11 minutes. A
 missing file is an error, and the files that arrived stay in the destination for the next run.
 In a workflow the step gets the output `downloaded`, the number of files that arrived, also when
-others are missing. With `--prune`, files in the destination that the manifest does not name are removed.
+others are missing. With `--prune`, files in the destination that the manifest does not name or that
+have another hash are removed first, so the destination never has anything but pinned files.
 """
 
 import argparse
@@ -170,7 +171,7 @@ def write(path, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--prune", action="store_true", help="remove files that the manifest does not name")
+    parser.add_argument("--prune", action="store_true", help="remove files that are not in the manifest or have another hash")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     destination = args.destination.resolve()
@@ -193,7 +194,7 @@ def main():
         else:
             missing.append(Sample(name, urls, digest))
     if args.prune:
-        names = {entry["name"] for entry in manifest}
+        names = {entry["name"] for entry in manifest} - {sample.name for sample in missing}
         for path in destination.iterdir():
             if path.is_file() and path.name not in names:
                 path.unlink()

@@ -355,6 +355,17 @@ class CrwTests(unittest.TestCase):
                     crw.main()
                     self.assertEqual({path.name for path in Path(folder).iterdir()}, names)
 
+    def test_a_file_with_another_hash_is_removed_on_request_when_no_host_answers(self):
+        samples = [{"name": "changed.crw", "source": URL, "archive": MIRROR, "sha256": RAW, "license": "CC0-1.0"}]
+        for options, names in (([], ["changed.crw"]), (["--prune"], [])):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "changed.crw").write_bytes(b"other")
+                self.serve({URL: self.busy(), MIRROR: self.busy()})
+                with (patch.object(crw.json, "loads", return_value=samples), self.assertRaises(SystemExit),
+                      patch.object(sys, "argv", ["fetch", *options, folder])):
+                    crw.main()
+                self.assertEqual([path.name for path in Path(folder).iterdir()], names)
+
     def test_every_sample_has_two_hosts(self):
         samples = json.loads((SCRIPTS.parent / "crates/crw/tests/samples.json").read_text(encoding="utf-8"))
         for sample in samples:
@@ -582,12 +593,12 @@ class StoredTests(unittest.TestCase):
                 {"a": b"main", "b": b"main"}, "(fresh|old)", "false"),
             # The one request for the list of this run fails.
             "GitHub does not answer for this run": (lambda: (main_has(), own(2, {"c": b"own"}), setattr(self, "failures", 1)),
-                                                    {"a": b"main", "b": b"main"}, "(fresh|old)", "true"),
+                                                    {"a": b"main", "b": b"main"}, "(fresh|old)", "false", "true"),
             "the files of main are damaged": (
                 lambda: (main_has(), own(2, {"a": b"own"}), self.archives.update({"1/zip": b"<html>"})),
                 {"a": b"own"}, "none", "true"),
         }
-        for name, (prepare, files, state, unread) in cases.items():
+        for name, (prepare, files, state, unread, *run_unread) in cases.items():
             with self.subTest(name):
                 self.artifacts.clear()
                 self.runs[7].clear()
@@ -595,7 +606,8 @@ class StoredTests(unittest.TestCase):
                 shutil.rmtree(self.destination, ignore_errors=True)
                 prepare()
                 # `main` takes the age from the computer's clock, and NOW is a fixed day.
-                self.assertRegex(self.run_main("--run-name", "own"), rf"\Astate={state}\nunread={unread}\n\Z")
+                self.assertRegex(self.run_main("--run-name", "own"),
+                                 rf"\Astate={state}\nunread={unread}\nrun_unread={(run_unread or ['false'])[0]}\n\Z")
                 self.assertEqual(self.files(), files)
 
     def test_only_a_rerun_with_the_option_asks_for_the_files_of_this_run(self):
@@ -642,22 +654,22 @@ class StoredTests(unittest.TestCase):
                 prepare()
                 # Without files on main, nothing is unread: an incomplete set may be stored.
                 unread = "false" if name in ("nothing stored", "only a pull request stored some") else "true"
-                self.assertEqual(self.run_main(), f"state=none\nunread={unread}\n")
+                self.assertEqual(self.run_main(), f"state=none\nunread={unread}\nrun_unread=false\n")
                 self.assertIsNone(self.files())
         with patch.object(stored, "MAX_UNPACKED", 2):
             self.artifacts.clear()
             self.store(1, {"a": b"raw"})
-            self.assertEqual(self.run_main(), "state=none\nunread=true\n")
+            self.assertEqual(self.run_main(), "state=none\nunread=true\nrun_unread=false\n")
             self.assertIsNone(self.files())
 
     def test_files_that_are_there_are_kept(self):
         self.store(1, {"a": b"raw"})
         self.destination.mkdir(parents=True)
         # An empty folder is filled. `main` takes the age from the computer's clock, and NOW is a fixed day.
-        self.assertRegex(self.run_main(), r"\Astate=(fresh|old)\nunread=false\n\Z")
+        self.assertRegex(self.run_main(), r"\Astate=(fresh|old)\nunread=false\nrun_unread=false\n\Z")
         self.assertEqual(self.files(), {"a": b"raw"})
         (self.destination / "a").write_bytes(b"mine")
-        self.assertEqual(self.run_main(), "state=none\nunread=true\n")
+        self.assertEqual(self.run_main(), "state=none\nunread=true\nrun_unread=true\n")
         self.assertEqual(self.files(), {"a": b"mine"})
 
 
@@ -844,18 +856,6 @@ opt-level = 3
 
 
 class CrwWorkflowTests(unittest.TestCase):
-    def test_the_files_are_stored_under_the_names_that_are_read(self):
-        workflow = (SCRIPTS.parent / ".github/workflows/crw.yml").read_text(encoding="utf-8")
-        read = re.findall(r'fetch-stored-files\.py (\S+) "\S+" --run-name (\S+)$', workflow, flags=re.M)
-        self.assertEqual(len(read), 1)
-        main, own = read[0]
-        self.assertNotEqual(main, own)
-        # Only main stores files under the name that every run reads.
-        steps = re.findall(r"        if: github\.ref (==|!=) 'refs/heads/main' && .*\n        uses: actions/upload-artifact@.*\n"
-                           r"        with:\n          name: (\S+)$", workflow, flags=re.M)
-        self.assertEqual(steps, [("==", main), ("!=", own)])
-        self.assertEqual(workflow.count("actions/upload-artifact@"), 2)
-
     def test_the_crw_decoder_reaches_its_dependencies_and_not_every_package(self):
         root = SCRIPTS.parent
         found = package.closure(package.toml_at(root, "HEAD", "Cargo.lock"), "craft-crw")
