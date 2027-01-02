@@ -383,12 +383,12 @@ fn a_hue_curve_lets_any_point_go_and_wraps_its_ends() {
 /// including on the first frame after a move, a corner change or a change of display units.
 #[trial]
 fn a_dense_curves_point_description_tracks_its_position_corner_and_units() {
-    let state = Rc::new(Cell::new((128.0, false, false)));
+    let state = Rc::new(Cell::new((128.0, false, false, false)));
     let shown = state.clone();
     let formats = Rc::new(Cell::new(0));
     let calls = formats.clone();
     let mut fixture = Fixture::new(move |ui| {
-        let (output, corner, percent) = shown.get();
+        let (output, corner, percent, ink) = shown.get();
         for (label, count) in [("Reference", 3), ("Small", 65), ("Dense", 129)] {
             let mut points: Vec<_> = (0..count).map(|i| [256.0 * i as f32 / (count - 1) as f32; 2]).collect();
             points[count / 2][1] = output;
@@ -396,7 +396,8 @@ fn a_dense_curves_point_description_tracks_its_position_corner_and_units() {
             corners[count / 2] = corner;
             let mut value = Curve::from_parts(points, corners);
             let graph = CurveGraph::new(label, Bind::bound(&mut value)).levels(256).max_points(count).corners();
-            let mut graph = if percent { graph.percent() } else { graph };
+            let graph = if percent { graph.percent() } else { graph };
+            let mut graph = if ink { graph.ink_percent() } else { graph };
             if count == 129 {
                 graph.point_formats = Some(&calls);
             }
@@ -408,7 +409,15 @@ fn a_dense_curves_point_description_tracks_its_position_corner_and_units() {
     assert!(cold > 0, "the first pass formats the dense graph's points");
     fixture.idle(1);
     assert_eq!(formats.get(), 0, "an unchanged graph reuses every point name and description");
-    for change in [(160.0, false, false), (160.0, true, false), (160.0, true, true), (128.0, false, false)] {
+    // Keeping percent, point coordinates and corner state constant isolates the cache's ink-mode key.
+    for change in [
+        (160.0, false, false, false),
+        (160.0, true, false, false),
+        (160.0, true, true, false),
+        (160.0, true, true, true),
+        (160.0, true, true, false),
+        (128.0, false, false, false),
+    ] {
         state.set(change);
         fixture.idle(1);
         let description = |label: &str| {
@@ -417,6 +426,13 @@ fn a_dense_curves_point_description_tracks_its_position_corner_and_units() {
         };
         assert_eq!(description("Point 65 of 129"), description("Point 2 of 3"), "{change:?}");
         assert_eq!(description("Point 33 of 65"), description("Point 2 of 3"), "{change:?}");
+        if change.2 {
+            let expected = if change.3 { "Input 50%, Output 38%, corner" } else { "Input 50%, Output 63%, corner" };
+            assert_eq!(description("Point 65 of 129"), expected, "ink mode complements the cached value");
+        }
+        formats.set(0);
+        fixture.idle(1);
+        assert_eq!(formats.get(), 0, "the unchanged mode reuses its freshly formatted point descriptions");
     }
 }
 

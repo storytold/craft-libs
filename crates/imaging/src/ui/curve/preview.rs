@@ -120,6 +120,6 @@ pub(crate) fn paint_preview(
     domain: CurveDomain,
 ) {
     look.backdrop(painter, rect, None, domain, CurvePlot::Framed);
-    let map = Map { area: rect.shrink(look.pad()), levels };
+    let map = Map { area: rect.shrink(look.pad()), levels, ink: false };
     painter.with_draw(|draw| paint_line(draw, outputs, map, look.curve(color)));
 }
