@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check that the jobs which share the work of one script or one command together do all of it.
 
-- pdf.yml runs every part of scripts/test-pdf-backends.sh in one job.
+- pdf.yml runs every part of scripts/test-pdf-backends.sh in one job, and the script builds hayro-syntax without `std`
+  and has Clippy compare the standard library functions it uses with its `rust-version`.
 - docs.yml has a job for every part of scripts/ci-docs-part.sh, which documents each crate in one part.
 """
 import os
@@ -80,6 +81,32 @@ class SplitJobs(unittest.TestCase):
                 run = subprocess.run(["bash", PDF, "hayro", part], env=self.env, capture_output=True, text=True)
                 self.assertEqual((run.returncode, run.stdout), (2, ""))
                 self.assertIn(f'no part "{part}"', run.stderr)
+
+    def test_hayro_syntax_is_built_without_std_and_compared_with_its_rust_version(self):
+        self.program("cargo", CARGO)
+        # The path in a patch can have spaces.
+        commands = [re.sub(r' --config patch\.crates-io\.[\w-]+\.path="[^"]*"', "", command) for command in self.pdf("hayro")]
+        manifest = f"--manifest-path {self.folder}/copy/hayro-syntax/Cargo.toml"
+        without_std = f"{manifest} --no-default-features --features images"
+        only_msrv = "-- -A warnings -D clippy::incompatible_msrv"
+        checks = [f"build {without_std}",
+                  f"clippy {without_std} {only_msrv}",
+                  f"clippy {manifest} --no-default-features --features std {only_msrv}",
+                  f"clippy {manifest} --all-features {only_msrv}"]
+        self.assertEqual([command for command in commands if not command.startswith("test ")], checks)
+        # Without this line Clippy has no version to compare with and reports nothing.
+        self.assertRegex((ROOT / "vendor/hayro-syntax/Cargo.toml").read_text(encoding="utf-8"), r'(?m)^rust-version = "\d')
+        # Each check that fails ends the script with its status.
+        for number in range(len(checks)):
+            with self.subTest(checks[number]):
+                count = self.folder / "count"
+                count.write_text("", encoding="utf-8")
+                self.program("cargo", CARGO.replace('echo "$@"; exit;', 'echo "$1" >> "$COUNT"; '
+                                                    '[ "$(wc -l < "$COUNT")" -ne "$FAIL_AT" ] || exit 101; exit;'))
+                env = {**self.env, "COUNT": str(count), "FAIL_AT": str(number + 1)}
+                run = subprocess.run(["bash", PDF, "hayro"], env=env, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 101, run.stderr)
+                self.assertEqual(len(count.read_text(encoding="utf-8").splitlines()), number + 1)
 
     def test_the_docs_jobs_document_every_crate_once(self):
         text = workflow("docs.yml")
