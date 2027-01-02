@@ -53,7 +53,7 @@ impl Ctx<'_, '_> {
 
     /// `MISC_MarkupLinkedItem` (204) [WD 7.4.5].
     // prc-rs: a `has_reference_data` flag and its reference data follow the content entity
-    // reference (pdf-issues #722).
+    // reference (pdf-issues #722); the WD's table has the reference data with no flag.
     fn markup_linked_item(&mut self) -> Result<(), PrcError> {
         self.expect_type(MARKUP_LINKED_ITEM)?;
         self.base_with_graphics()?;
@@ -72,7 +72,8 @@ impl Ctx<'_, '_> {
     }
 
     /// `MKP_Leader` (503) [WD 7.7.5; pdf-issues #698].
-    // prc-rs: the leader's field order.
+    // prc-rs: each of the two reference lists is a presence bit and one reference; the WD's
+    // table gives two lists with no count. Tessellation and user data are as the WD has them.
     fn leader(&mut self) -> Result<(), PrcError> {
         self.expect_type(MKP_LEADER)?;
         self.base_with_graphics()?;
@@ -87,7 +88,7 @@ impl Ctx<'_, '_> {
     }
 
     /// `MKP_Markup` (502) [WD 7.7.4].
-    // prc-rs: the markup's field order.
+    // The markup's field order [WD 7.7.4].
     fn mkp_markup(&mut self) -> Result<(), PrcError> {
         self.expect_type(MKP_MARKUP)?;
         self.base_with_graphics()?;
@@ -101,7 +102,8 @@ impl Ctx<'_, '_> {
     }
 
     /// An annotation item (504), set (505) or reference (506) [WD 7.7.6-7.7.8]; sets nest.
-    // prc-rs: the annotation entities' field orders.
+    // The annotation entities' field orders [WD 7.7.6-7.7.8], each ending in user data as
+    // every markup subtype does [WD 8.6].
     fn annotation_entity(&mut self, depth: usize) -> Result<(), PrcError> {
         if depth > MAX_DEPTH {
             return Err(malformed("annotation sets nest too deep".into()));
@@ -154,7 +156,7 @@ impl Ctx<'_, '_> {
     /// `SURF_Plane` (86) [WD 7.11.13; pdf-issues #658]: `ContentSurface` [WD 7.11.3.2], a
     /// `Transformation3D` with no presence flag, the `Domain` [WD 8.2.4] and the
     /// parameterisation's four coefficients.
-    // prc-rs: the plane's field order.
+    // The plane's field order [WD 7.11.13, 7.11.3.2, 8.2.4].
     pub(super) fn plane(&mut self) -> Result<(), PrcError> {
         self.expect_type(SURF_PLANE)?;
         if self.r.bit()? {

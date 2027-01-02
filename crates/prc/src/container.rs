@@ -330,7 +330,8 @@ impl PrcFile {
             return Err(PrcError::Malformed(format!("model file ends at {mf_end}, past the {}-byte stream", data.len())));
         }
 
-        // prc-rs: the last section runs to the model file's start.
+        // prc-rs: the last section runs to the model file's start; the WD gives each
+        // section's start but not the last one's end [WD 6.1, 6.2].
         let last = mf_start.min(data.len());
         let file_structures =
             descriptions.iter().map(|(id, offs)| file_structure(data, *id, &Extent { offs, last }, &mut budget)).collect::<Result<Vec<_>, _>>()?;

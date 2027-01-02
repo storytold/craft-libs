@@ -91,9 +91,12 @@ impl BitWriter {
     }
 
     /// A `Double` [WD 11.17]: ±0 as the two-bit zero code; any other finite
-    /// value as its exponent row, the sign, then the mantissa as literal
-    /// bytes, never as a back-reference to a previous double (the
-    /// simplest form a reader can take; the writer never needs the others).
+    /// value as its exponent row, the sign, the mantissa-present bit, the
+    /// nibble, then all six mantissa bytes as literals (1 + 8 bits each),
+    /// never as back-references to earlier bytes of the value. WriteDouble
+    /// [WD 11.18] emits a literal wherever its byte search finds no match
+    /// and sizes its buffer for this all-literal form; the decoder reads it
+    /// the same way.
     pub(crate) fn double(&mut self, v: f64) -> &mut Self {
         if v == 0.0 {
             return self.put(0b01, 2);
@@ -148,6 +151,38 @@ mod tests {
         for v in values {
             assert_eq!(r.double().unwrap(), v);
         }
+    }
+
+    /// Finite doubles of either sign, including ones whose mantissa bytes repeat (where
+    /// WriteDouble [WD 11.18] would back-reference), read back exactly from the all-literal
+    /// form, and each takes `code + 1 + 1 + 4 + 6 * (1 + 8)` bits.
+    #[test]
+    fn a_double_is_written_with_literal_mantissa_bytes() {
+        let mut values = vec![1.0, 1.5, -2.0, f64::MIN_POSITIVE, f64::MAX, 1e-310];
+        values.push(f64::from_bits(0x4011_1111_1111_1111));
+        values.push(f64::from_bits(0xc0ab_abab_ab00_00ab));
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..2000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            values.push(f64::from_bits(x));
+        }
+        values.retain(|v| v.is_finite() && *v != 0.0);
+        let mut checked = 0;
+        for v in values {
+            let exponent = ((v.to_bits() >> 52) & 0x7ff) as u32;
+            let Some((code_bits, _)) = acof::exponent_code(exponent) else {
+                continue;
+            };
+            let mut w = BitWriter::default();
+            w.double(v);
+            assert_eq!(w.len, code_bits as usize + 1 + 1 + 4 + 6 * 9, "{v:e}");
+            let bytes = w.finish().unwrap();
+            assert_eq!(BitReader::new(&bytes).double().unwrap().to_bits(), v.to_bits(), "{v:e}");
+            checked += 1;
+        }
+        assert!(checked > 1000);
     }
 
     #[test]

@@ -53,7 +53,8 @@ impl Ctx<'_, '_> {
             self.graphics = Graphics { style, bits, fs: 0 };
             bits & SHOW == 0 || bits & REMOVED != 0
         };
-        // prc-rs: schema additions to the base itself follow the graphics.
+        // prc-rs: schema additions to the base itself follow the graphics. The WD puts new
+        // data at the end of each inheritance level [WD 9.1] but does not place this one.
         self.schema.skip_added_fields(BASE_WITH_GRAPHICS, &mut self.r)?;
         Ok((hidden, self.graphics))
     }
@@ -112,14 +113,13 @@ impl Ctx<'_, '_> {
             set_col(&mut m, 1, y);
             set_col(&mut m, 2, z);
         }
+        // A non-uniform scale replaces the uniform one: with both bits set only the vector is
+        // stored [WD 7.4.11.1]. prc-rs reads both and multiplies.
         let mut scale = [1.0; 3];
         if b & 0x10 != 0 {
             scale = self.vector3()?.0;
-        }
-        // prc-rs: with both scale bits set, both are read and multiply.
-        if b & 0x08 != 0 {
-            let s = self.r.double()?;
-            scale = scale.map(|v| v * s);
+        } else if b & 0x08 != 0 {
+            scale = [self.r.double()?; 3];
         }
         for row in m.0.iter_mut().take(3) {
             for (c, s) in row.iter_mut().zip(scale) {
@@ -137,7 +137,7 @@ impl Ctx<'_, '_> {
 
     /// A polymorphic representation item [WD 7.6]; drawable ones are pushed onto `out` with
     /// `local` (the enclosing sets' coordinate systems) prefixed.
-    // prc-rs: the item's own fields follow its local coordinate system and tessellation.
+    // The item's own fields follow its local coordinate system and tessellation [WD 7.6.3.2].
     fn representation_item(&mut self, at: &Item, out: &mut Vec<Item>, depth: usize) -> Result<(), PrcError> {
         if depth > MAX_DEPTH {
             return Err(malformed("representation sets nest too deep".into()));
@@ -278,7 +278,7 @@ impl Ctx<'_, '_> {
     }
 
     /// `MISC_EntityReference` (203) [WD 7.4.4, 7.4.10]; `None` when it names no target.
-    // prc-rs: the local coordinate system precedes the optional reference data.
+    // The local coordinate system precedes the optional reference data [WD 7.4.4, 7.4.10.1].
     fn entity_reference(&mut self) -> Result<Option<Override>, PrcError> {
         self.expect_type(ENTITY_REFERENCE)?;
         let (hidden, graphics) = self.base_with_graphics()?;
@@ -330,7 +330,8 @@ impl Ctx<'_, '_> {
     }
 
     /// `ASM_Filter` (320) [WD 7.3.12]: read past.
-    // prc-rs: the filter's field order.
+    // The filter's field order [WD 7.3.12]; prc-rs: where `is_active`, which the WD's table
+    // does not list, sits, and that the entity filter is always present.
     pub(super) fn filter(&mut self) -> Result<(), PrcError> {
         self.expect_type(FILTER)?;
         self.content_prc_ref_base()?;
