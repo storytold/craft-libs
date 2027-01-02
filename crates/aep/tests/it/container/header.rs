@@ -154,6 +154,28 @@ fn time_stretch_and_the_in_out_start_convention() {
 }
 
 #[test]
+fn a_stretch_with_large_denominators_still_gives_the_in_and_out_points() {
+    // Start, in and out each keep their own time base, and a stretch such as 75 % is stored over
+    // 2^23. The unreduced sum `start + in * stretch` then needs a denominator past `i64` (here
+    // 3e9 * 3e9 * 4), although the points themselves are small fractions.
+    let mut ldta = [0u8; 140];
+    let put = |b: &mut [u8; 140], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_be_bytes());
+    put(&mut ldta, 8, 6_291_456); // stretch, over 2^23: 3/4
+    put(&mut ldta, 108, 8_388_608);
+    put(&mut ldta, 16, 3_000_000_000); // start 0
+    put(&mut ldta, 20, 3_000_000_000); // in 1 s
+    put(&mut ldta, 24, 3_000_000_000);
+    put(&mut ldta, 28, 2_000_000_000); // out 2 s
+    put(&mut ldta, 32, 1_000_000_000);
+    let h = LayerHeader::parse(&ldta).unwrap();
+    let stretch = h.stretch_ratio().unwrap().to_f64().unwrap();
+    let seconds = |r: Rational| r.to_f64().unwrap();
+    let (in_point, out_point) = (h.in_point().map(seconds), h.out_point().map(seconds));
+    assert_eq!(in_point, Some(seconds(h.start) + seconds(h.in_relative) * stretch));
+    assert_eq!(out_point, Some(seconds(h.start) + seconds(h.out_relative) * stretch));
+}
+
+#[test]
 fn parent_link_and_null_object() {
     // 022: a new null layer "Null" (source "Null 1", 100x100) on top; L is its child.
     let bytes = fixture!("022-layer-parent-null.aep");
