@@ -62,6 +62,10 @@ impl PerspectiveCommands {
     }
 }
 
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "warp_look_tests.rs"]
+pub(crate) mod warp_look_tests;
+
 /// The look of the planes.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -70,8 +74,12 @@ pub struct PerspectiveWarpStyle {
     #[style(metrics)]
     #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    /// A plane's outline, its thirds, its corners' outlines and the rubber band of a new plane.
+    /// A plane's outline, its thirds and the rubber band of a new plane.
     pub line: StyleColor,
+    /// The ink of the plane outline and corner rings in Warp mode.
+    pub stroke: StyleColor,
+    /// The contrasting underlay that keeps the outline and rings visible over the image.
+    pub halo: StyleColor,
     /// A corner's fill.
     pub corner_fill: StyleColor,
     /// A corner's diameter.
@@ -399,6 +407,8 @@ impl Component for PerspectiveWarp<'_> {
         PerspectiveWarpStyle {
             metrics: Metrics::new(),
             line: cx.color(overlay.line),
+            stroke: cx.color(overlay.stroke),
+            halo: cx.color(overlay.halo),
             corner_fill: cx.color(overlay.handle_fill),
             corner: tokens.size.handle.md,
             corner_shape: HandleShape::Circle,
@@ -454,20 +464,29 @@ impl Component for PerspectiveWarp<'_> {
         let draw = ui.draw();
         let (style, warp) = (&cx.style, self.warp());
         for plane in planes {
-            for k in 1..3 {
-                let t = f64::from(k) / 3.0;
-                for (a, b) in [((t, 0.0), (t, 1.0)), ((0.0, t), (1.0, t))] {
-                    let line = vec![space.view.to_screen(plane.point(a.0, a.1, warp)), space.view.to_screen(plane.point(b.0, b.1, warp))];
-                    draw.stroke(&PaintShape::Path(line), StrokeWidth::Hairline, style.line);
+            if !warp {
+                for k in 1..3 {
+                    let t = f64::from(k) / 3.0;
+                    for (a, b) in [((t, 0.0), (t, 1.0)), ((0.0, t), (1.0, t))] {
+                        let line = vec![space.view.to_screen(plane.point(a.0, a.1, warp)), space.view.to_screen(plane.point(b.0, b.1, warp))];
+                        draw.stroke(&PaintShape::Path(line), StrokeWidth::Hairline, style.line);
+                    }
                 }
             }
             let mut outline: Vec<Pos2> = corners(plane, warp).iter().map(|&c| space.view.to_screen(c)).collect();
             outline.push(outline[0]);
-            draw.stroke(&PaintShape::Path(outline.clone()), StrokeWidth::Thin, style.line);
+            let border = PaintShape::Path(outline.clone());
+            draw.stroke(&border, StrokeWidth::Thick, style.halo);
+            draw.stroke(&border, StrokeWidth::Thin, if warp { style.stroke } else { style.line });
             for &at in &outline[..4] {
-                let shape = style.corner_shape.outline(at, style.corner);
-                draw.fill(&shape, style.corner_fill);
-                draw.stroke(&shape, StrokeWidth::Thin, style.line);
+                let disc = style.corner_shape.outline(at, style.corner);
+                if warp {
+                    draw.stroke(&disc, StrokeWidth::Thick, style.stroke);
+                    draw.stroke(&disc, StrokeWidth::Thin, style.halo);
+                } else {
+                    draw.fill(&disc, style.corner_fill);
+                    draw.stroke(&disc, StrokeWidth::Thin, style.line);
+                }
             }
         }
         if let Some((start, to)) = cx.recall::<Band>().0 {
