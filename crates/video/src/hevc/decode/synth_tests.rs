@@ -685,6 +685,72 @@ fn slices_without_tiles() {
     run("slices", None, false, segs);
 }
 
+/// A damaged picture comes out the same, with the same error, whether it gets the memory to be split
+/// over threads (that depends on the pictures being decoded beside it) or not, and whether the
+/// windows it is decoded in are new or hold the samples of an earlier picture.
+#[cfg(feature = "threads")]
+#[test]
+fn a_damaged_picture_does_not_depend_on_scratch_memory() {
+    for tiles in [Some((vec![3, 3], vec![2, 2], true, false)), None] {
+        let head = [vps(), sps(false), pps(0, &tiles, false)].concat();
+        let picture = |samples: u32| {
+            let desc = PicDesc {
+                nal_type: 19,
+                poc: 0,
+                intra: true,
+                cu: Cu::Pcm,
+                pps_id: 0,
+                st: vec![],
+                lt: vec![],
+                num_ref: 0,
+                list_entry: None,
+                segments: whole(WC * HC),
+            };
+            let mut nal = Vec::new();
+            encode_picture(&desc, &tiles, &content(samples), &mut nal, &mut None);
+            nal
+        };
+        let (earlier, whole_picture) = (picture(1), picture(0));
+        let run = |picture: &[u8], scratch: bool, before: bool| {
+            let mut dec = Decoder::with_threads(4);
+            dec.set_intra_picture_parallel(Some(true));
+            if !scratch {
+                dec.set_parallel_scratch_budget(0);
+            }
+            let mut pictures = dec.decode(&head, 0).unwrap();
+            if before {
+                pictures.extend(dec.decode(&earlier, 1).unwrap());
+                // its windows can be used again once it has reported
+                while dec.stats().pictures == 0 {
+                    std::thread::yield_now();
+                }
+            }
+            pictures.extend(dec.decode(picture, 2).expect("the headers are whole"));
+            pictures.extend(dec.flush());
+            let error = dec.take_error().map(|e| e.to_string());
+            assert_eq!(dec.stats().parallel_pictures > 0, scratch);
+            let last = pictures.pop().unwrap();
+            (last.y, last.u, last.v, error)
+        };
+        // more bytes than a CTB has, so that the syntax between the PCM samples is hit as well
+        let mut failed = 0;
+        for (at, fill) in (64..whole_picture.len() - 500).step_by(197).flat_map(|at| [(at, 0x55), (at, 0xff)]) {
+            let mut damaged = whole_picture.clone();
+            damaged[at..at + 500].fill(fill);
+            let first = run(&damaged, true, false);
+            // damage can also read as the end of the slice, which is no error
+            failed += usize::from(first.3.is_some());
+            for (scratch, before) in [(true, true), (false, false), (false, true)] {
+                let case = format!("tiles {}, {fill:#x} from byte {at}, scratch {scratch}, a picture before {before}", tiles.is_some());
+                let again = run(&damaged, scratch, before);
+                assert_eq!(first.3, again.3, "{case}: the error");
+                assert!(first == again, "{case}: the picture");
+            }
+        }
+        assert!(failed > 0, "tiles {}: no damage was noticed", tiles.is_some());
+    }
+}
+
 /// Decode with a memory budget of `budget` bytes; true if every picture came out without error.
 fn decodes_within(stream: &[u8], budget: u64) -> bool {
     let mut dec = Decoder::with_threads(1);
