@@ -586,7 +586,11 @@ fn diagram(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, d:
         if let Some(st) = &c.style {
             style_tag(&mut dw, st, "dsp:style");
         }
-        if let Some(tb) = &c.text {
+        if let Some(tb) = &mut c.text {
+            // As in `sp`: an unset anchor is the middle in the model and the top in a file.
+            if c.ph.is_none() && !c.text_box {
+                tb.body.anchor.get_or_insert(crate::text::Anchor::Middle);
+            }
             dml::text_body(&mut dw, &mut Snk(x, &mut dout), "dsp:txBody", tb, false);
         }
         dw.close();

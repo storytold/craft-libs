@@ -149,6 +149,34 @@ fn a_smartart_font_colour_survives_writing_and_reading() {
     assert_eq!(q.slides[0].shapes[0].diagram.as_ref().expect("a SmartArt graphic").text_color, Some(colour));
 }
 
+/// A shape's text with no anchor sits in the middle in the model and at the top in a file, so a
+/// diagram's drawing has to name the middle.
+#[test]
+fn diagram_text_keeps_its_place_in_its_shape() {
+    use craft_pptx::text::Anchor;
+    let anchors = [None, Some(Anchor::Top), Some(Anchor::Bottom)];
+    let mut p = deck();
+    let children = anchors.map(|anchor| {
+        let mut text = TextBody::from_text("Step");
+        text.body.anchor = anchor;
+        Shape { id: ShapeId(p.alloc_id().unwrap()), xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)), text: Some(text), ..Default::default() }
+    });
+    add(
+        &mut p,
+        Shape {
+            xfrm: Some(Xfrm::new(10.0, 20.0, 100.0, 100.0)),
+            kind: ShapeKind::Group { children: children.into(), child: Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+            diagram: Some(craft_pptx::Diagram { kind: "process".into(), nodes: vec![Default::default(); 3], ..Default::default() }),
+            ..Default::default()
+        },
+    );
+    let q = round_trip(&p);
+    let g = &q.slides[0].shapes[0];
+    assert!(g.diagram.is_some(), "still a diagram");
+    let back: Vec<_> = g.children().iter().map(|c| c.text.as_ref().unwrap().body.anchor).collect();
+    assert_eq!(back, anchors);
+}
+
 #[test]
 fn a_deck_without_masters_gets_the_callers() {
     let mut p = Presentation::default();
