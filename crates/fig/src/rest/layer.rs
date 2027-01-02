@@ -275,7 +275,7 @@ impl<'a> Mapper<'a> {
         if ty == "COMPONENT" || ty == "COMPONENT_SET" {
             self.component(&mut o, &view, &rest_id);
         }
-        self.prop_refs(&mut o, &view, inst);
+        self.prop_refs(&mut o, &view, id, inst);
         let slot_content = if own == "FRAME" {
             prop_ref(&view, "SLOT_CONTENT_ID").and_then(|def| inst.and_then(|i| i.slot_contents.get(&self.prop_root(&def)).cloned()))
         } else {

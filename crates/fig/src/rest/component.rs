@@ -164,6 +164,31 @@ impl<'a> Mapper<'a> {
         def.to_string()
     }
 
+    /// The definition `def` stands for on layer `layer`, inside the main around it.
+    fn layer_def(&self, layer: &str, def: String) -> String {
+        let mut at = self.nodes.get(layer).and_then(|n| n.get("parentIndex")).and_then(|p| p.get("guid")).and_then(guid);
+        for _ in 0..=MAX_DEPTH {
+            let Some(id) = at else { break };
+            let Some(node) = self.nodes.get(&id) else { break };
+            if node.get("type").and_then(Kv::str) == Some("SYMBOL") {
+                return self.main_def(&id, def);
+            }
+            at = node.get("parentIndex").and_then(|p| p.get("guid")).and_then(guid);
+        }
+        def
+    }
+
+    /// The definition `def` stands for in main `main`: where the main lists `def` as a copy of
+    /// another definition, that one. Unrelated components can list one id, one as a definition of
+    /// its own and another as such a copy, so the main in question decides.
+    fn main_def(&self, main: &str, def: String) -> String {
+        let defs = self.nodes.get(main).and_then(|n| n.get("componentPropDefs")).map(Kv::list).unwrap_or_default();
+        let copy = defs.iter().find_map(|d| {
+            (is_copy(d) && d.get("id").and_then(guid).as_deref() == Some(def.as_str())).then(|| d.get("parentPropDefId").and_then(guid)).flatten()
+        });
+        copy.unwrap_or(def)
+    }
+
     /// The definition `def` names: its own, or the set's for a variant's copy of it.
     fn prop_def(&self, def: &str) -> Option<&(String, &'a str)> {
         let mut def = def;
@@ -180,7 +205,8 @@ impl<'a> Mapper<'a> {
     pub(super) fn component(&mut self, o: &mut Obj, v: &View<'a>, id: &str) {
         let mut defs = Obj::new();
         for d in v.list("componentPropDefs") {
-            if d.get("isDeleted").and_then(Kv::bool) == Some(true) {
+            // A variant's copy of the set's definition: the set defines it.
+            if d.get("isDeleted").and_then(Kv::bool) == Some(true) || is_copy(d) {
                 continue;
             }
             let Some((name, ty)) = d.get("id").and_then(guid).and_then(|i| self.prop_defs.get(&i).cloned()) else { continue };
@@ -248,7 +274,7 @@ impl<'a> Mapper<'a> {
     }
 
     /// A layer's component property references, and inside an instance the values they take.
-    pub(super) fn prop_refs(&mut self, o: &mut Obj, v: &View<'a>, inst: Option<&Inst<'a>>) {
+    pub(super) fn prop_refs(&mut self, o: &mut Obj, v: &View<'a>, id: &str, inst: Option<&Inst<'a>>) {
         let mut refs = Obj::new();
         for e in v.get("parameterConsumptionMap").and_then(|m| m.get("entries")).map(Kv::list).unwrap_or_default() {
             let field = match e.get("variableField").and_then(Kv::str) {
@@ -263,6 +289,7 @@ impl<'a> Mapper<'a> {
             else {
                 continue;
             };
+            let def = self.layer_def(id, def);
             // Expanded frames must follow their main frame's source link. A direct slot reference
             // makes the engine resolve ownership against the instance, where the property is not defined.
             if !(field == "slot" && inst.is_some())
@@ -320,7 +347,8 @@ impl<'a> Mapper<'a> {
         let assignments = v.list("componentPropAssignments");
         let mut props = Obj::new();
         for a in assignments {
-            let Some((name, ty)) = a.get("defID").and_then(guid).and_then(|d| self.prop_def(&d).cloned()) else { continue };
+            let Some(def) = a.get("defID").and_then(guid).map(|d| self.main_def(&sym, d)) else { continue };
+            let Some((name, ty)) = self.prop_def(&def).cloned() else { continue };
             let val = assigned(a);
             let p = match ty {
                 "BOOL" => val.and_then(|x| x.get("boolValue")).and_then(Kv::bool).map(|b| json!({"type": "BOOLEAN", "value": b})),
@@ -503,4 +531,10 @@ pub(super) fn prop_ref(v: &View, field: &str) -> Option<String> {
         }
         e.get("variableData")?.get("value")?.get("propRefValue")?.get("defId").and_then(guid)
     })
+}
+
+/// Whether definition row `d` is a copy of another definition (a variant's copy of its set's):
+/// it names the original and has no name or type of its own.
+fn is_copy(d: &Kv) -> bool {
+    !(d.get("name").is_some() && d.get("type").is_some()) && d.get("parentPropDefId").is_some()
 }

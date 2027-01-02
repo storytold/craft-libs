@@ -181,6 +181,8 @@ mod image_filter_tests;
 #[cfg(test)]
 mod library_variant_tests;
 #[cfg(test)]
+mod prop_copy_tests;
+#[cfg(test)]
 mod swap_tests;
 #[cfg(test)]
 mod tests;
