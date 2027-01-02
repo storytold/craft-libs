@@ -38,6 +38,8 @@ pub(crate) mod home_end_keys;
 
 pub(crate) mod navigator;
 
+pub(crate) mod navigator_slider_tooltip;
+
 pub(crate) mod node_graph;
 
 pub(crate) mod opacity_keys;
