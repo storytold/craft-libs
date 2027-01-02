@@ -861,8 +861,13 @@ pub(crate) fn open_entries(ctx: &Context) -> Vec<OpenEntry> {
 /// The entry of the layer `id` shown last frame.
 #[doc(hidden)]
 pub fn entry(ctx: &Context, id: Id) -> Option<OpenEntry> {
+    entry_in(ctx, pass::current_viewport(ctx), id)
+}
+
+/// The entry of the layer `id` that `viewport` showed last frame.
+pub(crate) fn entry_in(ctx: &Context, viewport: ViewportId, id: Id) -> Option<OpenEntry> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Overlays);
-    with_pass(ctx, |pass| pass.last.iter().find(|entry| entry.id == id).cloned())
+    with_pass_of(ctx, viewport, |pass| pass.last.iter().find(|entry| entry.id == id).cloned())
 }
 
 /// The actual egui layer registered for `id` in this pass, never an old or exiting entry or an OS-window placeholder.

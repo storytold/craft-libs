@@ -1,10 +1,11 @@
-//! `#[derive(CommandSet)]` with `#[command(prefix = "..", scope = "..", typing, story)]` on the enum and
+//! `#[derive(CommandSet)]` with `#[command(prefix = "..", scope = "..", typing, whole_dialog, story)]` on the enum and
 //! `#[command(label = "..", icon = "..", kind = "..", group = "..", modal = "..", edit = "..", holds = "..", default = "..", path = "..", alias = "..")]`
 //! on variants.
 //! `id = "prefix.segment"` gives a variant the id it answers to, where its name would make another (`prefix.variant_name`).
 //! `edit = ".."` links the command to the `EditCommand` a focused component takes it as.
 //! `holds = ".."` on a `kind = "momentary"` command names the scope whose keys work while the command's key is held.
 //! `typing` on the enum makes the set's scope a typing scope: a text component's own keys, which work while it types.
+//! `whole_dialog` on the enum makes the set's keys work from everywhere in the dialog its panel is in.
 //! `default(mac = "..")` (or `windows`, `linux`) is a default of one platform: it replaces the unqualified defaults there.
 
 use crate::util::ui_crate;
@@ -17,6 +18,7 @@ struct SetAttrs {
     prefix: Option<LitStr>,
     scope: Option<LitStr>,
     typing: bool,
+    whole_dialog: bool,
     story: bool,
 }
 
@@ -229,6 +231,8 @@ fn set_attrs(attrs: &[Attribute]) -> syn::Result<SetAttrs> {
             set.scope = Some(meta.value()?.parse()?);
         } else if meta.path.is_ident("typing") {
             set.typing = true;
+        } else if meta.path.is_ident("whole_dialog") {
+            set.whole_dialog = true;
         } else if meta.path.is_ident("story") {
             set.story = true;
         } else {
@@ -258,6 +262,9 @@ fn registration(k: &TokenStream, ident: &syn::Ident, story: bool) -> TokenStream
                 } else { None },
                 <#ident as #k::runtime::commands::CommandSet>::platform_defaults,
             )
+            .whole_dialog(if <#ident as #k::runtime::commands::CommandSet>::WHOLE_DIALOG {
+                Some(<#ident as #k::runtime::commands::CommandSet>::SCOPE)
+            } else { None })
         }
     }
 }
@@ -354,7 +361,10 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
     if set.typing && set.scope.is_none() {
         return Err(syn::Error::new_spanned(ident, "`typing` belongs to a set with its own `scope`"));
     }
-    let typing = set.typing;
+    if set.whole_dialog && set.scope.is_none() {
+        return Err(syn::Error::new_spanned(ident, "`whole_dialog` belongs to a set with its own `scope`"));
+    }
+    let (typing, whole_dialog) = (set.typing, set.whole_dialog);
     let scope = match &set.scope {
         Some(scope) => quote!(#k::runtime::commands::CommandScope::new(#scope)),
         None => quote!(#k::runtime::commands::CommandScope::APP),
@@ -369,6 +379,7 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
         impl #k::runtime::commands::CommandSet for #ident {
             const SCOPE: #k::runtime::commands::CommandScope = #scope;
             const TYPING: bool = #typing;
+            const WHOLE_DIALOG: bool = #whole_dialog;
 
             fn from_ref(command: &#k::runtime::commands::CommandRef) -> ::core::option::Option<Self> {
                 match command.id.as_str() {

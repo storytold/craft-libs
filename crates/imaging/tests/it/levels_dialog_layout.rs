@@ -7,6 +7,7 @@ use std::rc::Rc;
 use craft_imaging::ui::adjust::{HostedAdjustDialog, Levels, LevelsPanel, ToneChannels, TonePicker, TonePickerRow, ToneSpace};
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{ButtonPlace, DialogHost, DialogResult, StackDialog as _};
+use craft_ui::runtime::env::{AltCodeKeys, RootEnv};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Vec2};
 
@@ -198,4 +199,38 @@ fn the_uncaptioned_picker_row_is_its_three_buttons() {
     bare.advance(craft_ui::contract::tooltip::DELAY);
     bare.settle();
     assert!(text_of(&bare, "Unavailable").is_some(), "the focused picker shows why it is unavailable");
+}
+
+/// Alt+4 and Alt+2 switch the channel at every Tab stop of the dialog and after a click on Auto:
+/// the footer and the button column are outside the panel that takes the keys.
+#[trial]
+fn the_channel_keys_work_from_everywhere_in_the_dialog() {
+    for side in [false, true] {
+        let (host, mut fixture) = opened(side);
+        fixture.root(RootEnv::default().alt_code_keys(AltCodeKeys::Keypad)).settle();
+        let switches = |fixture: &mut Fixture, at: &str| {
+            for (key, channel) in [(Key::Num4, 2), (Key::Num2, 0)] {
+                fixture.key(key, Modifiers::ALT).settle();
+                let shown = host.borrow().get::<LevelsDialog>().map(LevelsDialog::channel);
+                assert_eq!(shown, Some(channel), "column {side}: {key:?} at {at}");
+            }
+        };
+        let mut stops = Vec::new();
+        for _ in 0..16 {
+            let name = fixture.tree().name_of(fixture.tree().focused_key()).unwrap_or_default().to_owned();
+            // A field being typed in keeps Alt with a digit for itself (the app's typing rule).
+            if fixture.focused_role().is_none_or(|role| !role.text) {
+                switches(&mut fixture, &name);
+            }
+            stops.push(name);
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+        }
+        let outside: &[&str] = if side { &["OK", "Cancel"] } else { &["Cancel", "Preview", "Auto"] };
+        for needed in outside {
+            assert!(stops.iter().any(|stop| stop == needed), "column {side}: {needed} is a stop: {stops:?}");
+        }
+        let auto = fixture.by_label("Auto").expect("Auto");
+        fixture.click(&auto).settle();
+        switches(&mut fixture, "a click on Auto");
+    }
 }

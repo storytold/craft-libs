@@ -4515,6 +4515,7 @@ The command board: the registry and typed sets, per-frame state, the queue, firi
 - `craft_ui::runtime::commands::CommandSet`: `pub trait CommandSet: Copy + Send + Sync + 'static`. A typed set of commands, written by `#[derive(CommandSet)]`.
   - `const SCOPE: CommandScope`. The scope the set's commands belong to.
   - `const TYPING: bool`. The set's keys are those of a text component, meant for typing (`#[command(typing)]`): its scope is a keymap context, active while an instance of it is around the focus, so its keys come before every other scope's and work while the component types, as a type tool's formatting keys do.
+  - `const WHOLE_DIALOG: bool`. The set's keys work from everywhere in the dialog its panel is in, its footer included, and in a modal dialog with nothing focused (`#[command(whole_dialog)]`). A text field being typed in and a scope nearer the focus still take a key first.
   - `fn from_ref(command: &CommandRef) -> Option<Self>`. The command of this set that `command` names.
   - `fn id(self) -> &'static str`.
   - `fn defs() -> Result<Vec<CommandDef>, CommandDefError>`.

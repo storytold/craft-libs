@@ -13,7 +13,7 @@ use craft_imaging::ui::curve::Curve;
 use craft_imaging::ui::layer_style::{ContourEditorDialog, ContourRequest, HostedLayerStyle, LayerStyleAsk};
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog, dialog_id};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{AltCodeKeys, Label, RootEnv};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
 
@@ -340,6 +340,7 @@ fn the_curves_dialog_smooths_from_a_footer_button() {
         let _ = CurvesPanel::new("Curves", craft_ui::contract::Bind::bound(&mut value.0), ToneChannels::of(ToneSpace::Rgb, false))
             .context(cx.context)
             .footer_smooth(cx.pressed == Some(0))
+            .channel(craft_ui::contract::Bind::bound(&mut *cx.channel))
             .show(ui);
         None
     })
@@ -371,6 +372,13 @@ fn the_curves_dialog_smooths_from_a_footer_button() {
         _ => None,
     });
     assert!(smoothed.is_some_and(|after| after < roughness(&bumpy)), "a press on Smooth smooths the drawn curve");
+
+    // The dialog opened with the focus on OK, outside the panel; Alt+4 still picks a channel.
+    fixture.root(RootEnv::default().alt_code_keys(AltCodeKeys::Keypad)).settle();
+    assert_eq!(fixture.tree().name_of(fixture.tree().focused_key()), Some("OK"));
+    fixture.key(Key::Num4, Modifiers::ALT).settle();
+    let channel = host.borrow().get::<CurvesDialog>().map(CurvesDialog::channel);
+    assert_eq!(channel, Some(2), "Alt+4 picks the green channel with OK focused");
 }
 
 // An editor's footer button reports its press to the editor and keeps the dialog open, whatever role it was built with.

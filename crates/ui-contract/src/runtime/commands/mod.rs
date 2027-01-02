@@ -171,6 +171,11 @@ pub trait CommandSet: Copy + Send + Sync + 'static {
     /// work while the component types, as a type tool's formatting keys do.
     const TYPING: bool = false;
 
+    /// The set's keys work from everywhere in the dialog its panel is in, its footer included, and in a modal dialog
+    /// with nothing focused (`#[command(whole_dialog)]`). A text field being typed in and a scope nearer the focus
+    /// still take a key first.
+    const WHOLE_DIALOG: bool = false;
+
     /// The command of this set that `command` names.
     fn from_ref(command: &CommandRef) -> Option<Self>;
 
@@ -733,6 +738,11 @@ pub struct CommandChain(Arc<[(CommandScope, Id)]>);
 crate::stays!(CommandChain, CommandState, CommandRef, CommandScope);
 
 impl CommandChain {
+    /// The chain of `instances`, outermost first.
+    pub(crate) fn of(instances: impl Iterator<Item = (CommandScope, Id)>) -> Self {
+        CommandChain(instances.collect())
+    }
+
     pub(crate) fn pushed(&self, scope: CommandScope, id: Id) -> Self {
         CommandChain(self.0.iter().copied().chain([(scope, id)]).collect())
     }

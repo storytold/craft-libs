@@ -25,6 +25,8 @@ pub struct SetEntry {
     pub holds: fn() -> Vec<(&'static str, CommandScope)>,
     /// The set's scope when its keys are meant for typing (`CommandSet::TYPING`).
     pub typing: Option<CommandScope>,
+    /// The set's scope when its keys work in the whole dialog its panel is in (`CommandSet::WHOLE_DIALOG`).
+    pub whole_dialog: Option<CommandScope>,
     /// The defaults of one platform, which replace the command's other defaults there.
     pub platform_defaults: fn() -> Result<Vec<PlatformDefault>, CommandDefError>,
 }
@@ -40,7 +42,14 @@ impl SetEntry {
         typing: Option<CommandScope>,
         platform_defaults: fn() -> Result<Vec<PlatformDefault>, CommandDefError>,
     ) -> Self {
-        SetEntry { name, defs, no_default_on, edits, holds, typing, platform_defaults }
+        SetEntry { name, defs, no_default_on, edits, holds, typing, whole_dialog: None, platform_defaults }
+    }
+
+    /// `scope` is the set's scope when its keys work in the whole dialog its panel is in (`CommandSet::WHOLE_DIALOG`).
+    #[must_use]
+    pub const fn whole_dialog(mut self, scope: Option<CommandScope>) -> Self {
+        self.whole_dialog = scope;
+        self
     }
 }
 
@@ -77,7 +86,12 @@ macro_rules! __register_command_set {
                         ::core::option::Option::None
                     },
                     <$ty as $crate::runtime::commands::CommandSet>::platform_defaults,
-                ))
+                )
+                .whole_dialog(if <$ty as $crate::runtime::commands::CommandSet>::WHOLE_DIALOG {
+                    ::core::option::Option::Some(<$ty as $crate::runtime::commands::CommandSet>::SCOPE)
+                } else {
+                    ::core::option::Option::None
+                }))
             }
         };
     };
@@ -217,6 +231,8 @@ pub(crate) struct Registry {
     holds: HashMap<String, &'static str>,
     /// The scopes whose keys are meant for typing (`CommandSet::TYPING`).
     typing: HashSet<&'static str>,
+    /// The scopes whose keys work in the whole dialog around them (`CommandSet::WHOLE_DIALOG`).
+    whole_dialog: HashSet<&'static str>,
     /// Default keymaps are shared by contexts using this exact registry.
     pub(crate) keymaps: std::sync::Mutex<Vec<(Platform, super::board::BuiltKeymap)>>,
 }
@@ -242,6 +258,7 @@ impl Registry {
             registry.edits.extend((entry.edits)().into_iter().map(|(id, edit)| (id.to_owned(), edit)));
             registry.holds.extend((entry.holds)().into_iter().map(|(id, scope)| (id.to_owned(), scope.name())));
             registry.typing.extend(entry.typing.map(CommandScope::name));
+            registry.whole_dialog.extend(entry.whole_dialog.map(CommandScope::name));
             registry
                 .platform_defaults
                 .extend((entry.platform_defaults)()?.into_iter().map(|(id, platform, binding)| (id.to_owned(), platform, binding)));
@@ -297,6 +314,11 @@ impl Registry {
     /// focus, typing included.
     pub(crate) fn is_typing_scope(&self, scope: &str) -> bool {
         self.typing.contains(scope)
+    }
+
+    /// Whether the keys of `scope` work in the whole dialog an instance of it is in (`CommandSet::WHOLE_DIALOG`).
+    pub(crate) fn is_whole_dialog_scope(&self, scope: &str) -> bool {
+        self.whole_dialog.contains(scope)
     }
 
     pub(crate) fn defs(&self) -> &[CommandDef] {
