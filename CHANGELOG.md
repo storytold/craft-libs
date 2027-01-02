@@ -10,9 +10,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   modifiers. Before, they were a single nudge, so art moved too little while an arrow was held in a drawing that takes
   long to draw. Another key between two arrows (Ctrl+Z, Enter) acts between the two moves.
 - `Intents::take_nudge` returns the next nudge each time it is called. A widget that calls it once in a pass moves by one
-  press however many arrived: change `if let Some((direction, mods)) = intents.take_nudge()` to `while let`, and add the
-  moves up into one edit. A `CanvasTool` in a `ToolHost` needs no change: `CanvasTool::key` gets one `ToolKey::Nudge` for
-  each press.
+  press however many arrived: change `if let Some((direction, mods)) = intents.take_nudge()` to `while let`, and make one
+  edit of all the moves. If the position has a limit, apply the limit after each move. A `CanvasTool` in a `ToolHost`
+  needs no change: `CanvasTool::key` gets one `ToolKey::Nudge` for each press, and the ones it declines stay for the
+  canvas.
 - New `CanvasSpace::take_nudges` returns all arrows that are left for the body of a canvas. Use it in place of a loop over
   `CanvasSpace::take_nudge`.
 - A text field keeps text that arrives in the same frame as an input method's composition or commit, in the order in which

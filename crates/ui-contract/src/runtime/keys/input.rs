@@ -808,12 +808,13 @@ impl Strip<'_> {
     /// (`split_behind`) or a text field replacement that must commit before the next draft. Editors apply replacements in
     /// input order.
     /// An Undo or Redo waits for input before it that may change what there is to undo (`history_moves`), and a second
-    /// press of it for the first one's step (`repeats_step`). Another key, a claimed chord, an Escape or a clipboard event
-    /// waits for a nudge before it (`is_nudge`), and a nudge waits for the keys before it that a component reads apart from
-    /// its nudges (`nudge_waits`), so a move, an undo and a move run in that order. Text and a key that types text wait for
-    /// a key before them that can open a list (`opens_list`, `text_follows_opening`). Nudges with the same modifiers do not
-    /// wait for one another. The auto-repeats of a held key do not wait for one another either: they run in one pass, so
-    /// the key does not go on after its release when frames are slow.
+    /// press of it for the first one's step (`repeats_step`). Another key, text without a press of its own, a claimed
+    /// chord, an Escape or a clipboard event waits for a nudge before it (`is_nudge`), and a nudge waits for the keys before
+    /// it that a component reads apart from its nudges (`nudge_waits`), so a move, an undo and a move run in that order.
+    /// Text and a key that types text wait for a key before them that can open a list (`opens_list`,
+    /// `text_follows_opening`). Nudges with the same modifiers do not wait for one another. The auto-repeats of a held key
+    /// do not wait for one another either: they run in one pass, so the key does not go on after its release when frames
+    /// are slow.
     /// `down` are the keys held before `event`.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, (event, alt_gr): (&KeyEvent, bool), down: &[Key]) -> bool {
         let typed = !batch.texts.is_empty()
@@ -868,7 +869,10 @@ impl Strip<'_> {
                 };
                 after_move || held || waits_for_access() || waits_for_leave()
             }
-            KeyEvent::Text(text) => self.text_follows_opening(batch, text) || waits_for_access() || waits_for_leave(),
+            KeyEvent::Text(text) => {
+                // Text that no press typed is read as a press of its key (`text_as_key`).
+                (batch.last_press.is_none() && nudged()) || self.text_follows_opening(batch, text) || waits_for_access() || waits_for_leave()
+            }
             KeyEvent::Clip { .. } => nudged() || waits_for_access() || waits_for_leave(),
             KeyEvent::Access(request) => {
                 (typed && (request.edits_text() || request.selects_text() || matches!(request.kind(), raw_input::ActionKind::Focus)))

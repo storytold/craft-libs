@@ -455,10 +455,18 @@ fn arrows_in_the_frame_that_focuses_the_canvas_are_nudges() {
 #[trial]
 fn a_command_between_two_arrows_of_a_frame_runs_between_the_moves() {
     let step = CommandRef::new("canvasTrial.step");
-    let keys = [(Key::Z, Modifiers::COMMAND, CommandRef::from(EditCommands::Undo)), (Key::G, Modifiers::NONE, step.clone())];
-    for (key, mods, command) in keys {
+    let stroke = |key: Key, mods: Modifiers| vec![key_press(key, mods), key_release(key, mods)];
+    let (bare, right) = (vec![egui::Event::Text("g".to_owned())], tap(Key::ArrowRight).to_vec());
+    let between = ["move", "command", "move"];
+    let cases = [
+        ("Undo", [stroke(Key::Z, Modifiers::COMMAND), right.clone()].concat(), CommandRef::from(EditCommands::Undo), &between[..]),
+        ("G", [stroke(Key::G, Modifiers::NONE), right.clone()].concat(), step.clone(), &between[..]),
+        // The text of a key that arrives without its press is read as a press of the key.
+        ("the text g", bare, step.clone(), &between[..2]),
+    ];
+    for (name, behind, command, expected) in cases {
         for focused in [false, true] {
-            let case = format!("{key:?}, focused: {focused}");
+            let case = format!("{name}, focused: {focused}");
             let (mut canvas, ..) = session(false);
             let def = CommandDef::new(step.clone(), "Step", Scope::app()).with_default(Binding::parse("G").expect("the trial's chord parses"));
             canvas.fixture().commands(CommandInput::new().catalog(AppCatalog::new(vec![def], 1).expect("the trial's catalog is valid")));
@@ -467,9 +475,7 @@ fn a_command_between_two_arrows_of_a_frame_runs_between_the_moves() {
                 canvas.fixture().key(Key::Tab, Modifiers::NONE).settle();
             }
             take_output(canvas.fixture().ctx());
-            let mut events = tap(Key::ArrowRight).to_vec();
-            events.extend([key_press(key, mods), key_release(key, mods)]);
-            events.extend(tap(Key::ArrowRight));
+            let events = [right.clone(), behind.clone()].concat();
             let mut ran = Vec::new();
             // Within a frame the commands run before the tool gets its keys.
             for events in [events, Vec::new(), Vec::new(), Vec::new(), Vec::new()] {
@@ -478,7 +484,7 @@ fn a_command_between_two_arrows_of_a_frame_runs_between_the_moves() {
                 ran.extend(take_output(canvas.fixture().ctx()).fired.iter().filter(|fired| fired.command.id == command.id).map(|_| "command"));
                 ran.extend(vec!["move"; nudges(&canvas).len() - before]);
             }
-            assert_eq!(ran, ["move", "command", "move"], "{case}");
+            assert_eq!(ran, expected, "{case}");
         }
     }
 }
