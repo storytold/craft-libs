@@ -1986,6 +1986,12 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-ui-canvas: `ToolContext::ease_view_token`
+
+- New `ToolContext::ease_view_token` returns the `EaseToken` of the ease it starts. `ToolContext::ease_view` returns
+  `()` again, as before storytold/craft-libs#6472, so callers written for that signature compile unchanged. A caller that
+  uses the token `ease_view` returned since that change calls `ease_view_token` instead (storytold/craft-libs#6841).
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
