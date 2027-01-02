@@ -424,6 +424,15 @@ fn clr_map_ovr(w: &mut Writer, map: Option<&[(String, String)]>) {
     w.close();
 }
 
+/// Writes the colours `o` has instead of its theme's, in a part of their own.
+fn theme_override(x: &mut Exp, o: &mut Out, colors: Option<&craft_drawingml::color::ColorScheme>) {
+    let Some(colors) = colors else { return };
+    x.n_kept += 1;
+    let name = format!("ppt/theme/themeOverride{}.xml", x.n_kept);
+    x.pkg.xml_part(&name, "application/vnd.openxmlformats-officedocument.themeOverride+xml", craft_drawingml::theme::override_xml(colors));
+    o.rels.add("themeOverride", &craft_opc::relative(&o.name, &name), false);
+}
+
 /// The twelve colour map attributes, each a theme slot (the default for anything else).
 fn clr_map_attrs(map: &[(String, String)]) -> A {
     let mut a = A::new();
@@ -876,6 +885,7 @@ fn layout_xml(x: &mut Exp, o: &mut Out, l: &Layout) -> Vec<u8> {
     );
     csld(&mut w, x, o, &l.name, l.background.as_ref(), &l.shapes, &[]);
     clr_map_ovr(&mut w, l.color_map.as_deref());
+    theme_override(x, o, l.theme_colors.as_ref());
     ext_list(&mut w, ext_children(l.raw_ext.as_deref()).as_deref());
     w.close();
     w.into_bytes()
@@ -912,6 +922,7 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> 
     root_open(&mut w, "p:sld", A::new().o("showMasterSp", (!s.show_master_shapes).then_some("0")).o("show", s.hidden.then_some("0")));
     let ids = csld(&mut w, x, o, &s.name, s.background.as_ref(), &s.shapes, &s.tags);
     clr_map_ovr(&mut w, s.color_map.as_deref());
+    theme_override(x, o, s.theme_colors.as_ref());
     if let Some(t) = &s.transition {
         timing::transition(&mut w, x, o, t);
     }

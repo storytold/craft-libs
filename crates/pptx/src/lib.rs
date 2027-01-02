@@ -778,6 +778,9 @@ pub struct Slide {
     /// the layout.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_map: Option<Vec<(String, String)>>,
+    /// The colours of a `themeOverride`, used instead of the theme's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_colors: Option<craft_drawingml::color::ColorScheme>,
     /// Add-in tags (`p:custDataLst` → `ppt/tags/tagN.xml`): name/value pairs kept for round trip.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<(String, String)>,
@@ -802,6 +805,7 @@ impl Default for Slide {
             has_notes_slide: false,
             comments: vec![],
             color_map: None,
+            theme_colors: None,
             tags: vec![],
             raw_ext: None,
         }
@@ -896,6 +900,9 @@ pub struct Layout {
     /// (dark "section" layouts map `bg1` to `dk1`); None follows the master.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_map: Option<Vec<(String, String)>>,
+    /// The colours of a `themeOverride`, used instead of the theme's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_colors: Option<craft_drawingml::color::ColorScheme>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
 }

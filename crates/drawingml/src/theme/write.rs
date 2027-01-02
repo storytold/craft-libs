@@ -2,7 +2,7 @@
 
 use crate::color::{ColorScheme, Rgba, SchemeSlot};
 use crate::style::{ColorRef, Effects, Fill};
-use crate::theme::{FontSet, Theme, TypefaceAttrs, default_format};
+use crate::theme::{FontSet, SysColor, Theme, TypefaceAttrs, default_format};
 
 use craft_xml::Writer;
 
@@ -77,23 +77,36 @@ fn rows(w: &mut Writer, tints: &[Rgba]) {
     w.close();
 }
 
+fn color_scheme(w: &mut Writer, name: &str, colors: &ColorScheme, sys_colors: &[SysColor]) {
+    w.tag("a:clrScheme").attr("name", name).open();
+    for slot in SchemeSlot::THEME {
+        let tag = format!("a:{}", slot.xml_name());
+        w.open(&tag, &[]);
+        let rgb = colors.get(slot);
+        match sys_colors.iter().find(|s| s.slot == slot && s.last == rgb && crate::color::is_system_name(&s.name)) {
+            Some(s) => w.tag("a:sysClr").attr("val", &s.name).attr("lastClr", rgb.hex()).empty(),
+            None => crate::write::color(w, &crate::style::ColorRef::rgb(rgb)),
+        }
+        w.close();
+    }
+    extra_colors(w, colors);
+    w.close();
+}
+
+/// The part that gives a layout or slide `colors` instead of its theme's.
+pub fn override_xml(colors: &ColorScheme) -> Vec<u8> {
+    let mut w = Writer::document();
+    w.tag("a:themeOverride").attr("xmlns:a", NS_A).open();
+    color_scheme(&mut w, &colors.name, colors, &[]);
+    w.close();
+    w.into_bytes()
+}
+
 pub fn theme_xml(out: &mut dyn Sink, t: &Theme) -> Vec<u8> {
     let mut w = Writer::document();
     w.tag("a:theme").attr("xmlns:a", NS_A).attr("xmlns:r", NS_R).attr("name", if t.name.is_empty() { "Theme" } else { &t.name }).open();
     w.open("a:themeElements", &[]);
-    w.tag("a:clrScheme").attr("name", if t.colors.name.is_empty() { &t.name } else { &t.colors.name }).open();
-    for slot in SchemeSlot::THEME {
-        let tag = format!("a:{}", slot.xml_name());
-        w.open(&tag, &[]);
-        let rgb = t.colors.get(slot);
-        match t.sys_colors.iter().find(|s| s.slot == slot && s.last == rgb && crate::color::is_system_name(&s.name)) {
-            Some(s) => w.tag("a:sysClr").attr("val", &s.name).attr("lastClr", rgb.hex()).empty(),
-            None => w.tag("a:srgbClr").attr("val", rgb.hex()).empty(),
-        }
-        w.close();
-    }
-    extra_colors(&mut w, &t.colors);
-    w.close();
+    color_scheme(&mut w, if t.colors.name.is_empty() { &t.name } else { &t.colors.name }, &t.colors, &t.sys_colors);
     w.tag("a:fontScheme").attr("name", if t.fonts.name.is_empty() { &t.name } else { &t.fonts.name }).open();
     font_set(&mut w, "a:majorFont", &t.fonts.major);
     font_set(&mut w, "a:minorFont", &t.fonts.minor);
