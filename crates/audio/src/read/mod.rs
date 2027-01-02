@@ -3,8 +3,7 @@
 //!
 //! `native.rs` opens a file natively or returns `None`, and `symph.rs` is the fallback, so a new
 //! native decoder takes its formats over without an API change. Removing symphonia means deleting
-//! `symph.rs` and its size checks, the `symphonia` feature and the workspace's
-//! `symphonia-bundle-flac` profile override.
+//! `symph.rs` and its size checks, and the `symphonia` feature.
 
 mod aiff;
 #[cfg(feature = "symphonia")]

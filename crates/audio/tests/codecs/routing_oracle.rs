@@ -4,7 +4,7 @@
 //! applied), within an SNR of ffmpeg's decode; truncated and corrupted copies never panic. Fixtures
 //! are written by ffmpeg (skipped without it).
 
-use craft_audio::{ChannelLayout, CodecId, Container, decode, probe};
+use craft_audio::{ChannelLayout, CodecId, Container, SampleFormat, decode, probe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -732,4 +732,52 @@ fn mp4_with_an_empty_edit_before_its_media_edit_applies_the_media_edit() {
     assert_eq!((probe(&file, None).unwrap().frames, info.frames), (buf.frames() as u64, buf.frames() as u64));
     let s = snr(&buf.channels, &reference);
     assert!(s >= 100.0, "SNR {s:.1} dB: the priming skip is not applied");
+}
+
+/// FLAC of 32 bits per sample decodes to ffmpeg's samples in every container it can be in.
+#[test]
+fn flac_of_32_bits_decodes_in_every_container() {
+    use craft_audio::{DecodeOptions, Decoder};
+    let ff = require_ffmpeg!();
+    let dir = super::testkit::fixtures_dir("routing");
+    let cases = [
+        ("flac-32.flac", Container::Flac, false),
+        ("flac-32.mp4", Container::Mp4, false),
+        ("flac-32.mka", Container::Matroska, false),
+        ("flac-32.ogg", Container::Ogg, false),
+        ("flac-32-5.1.flac", Container::Flac, true),
+    ];
+    for (name, container, surround) in cases {
+        let source = if surround { format!("{STEREO}{SURROUND_EXTRA}:s=44100") } else { format!("{STEREO}:s=48000") };
+        let path = super::testkit::fixtures::generate(&dir.join(name), |tmp| {
+            let tmp = tmp.to_string_lossy();
+            run(
+                &ff,
+                &["-f", "lavfi", "-i", &source, "-t", "2", "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "32", "-strict", "-2", &tmp],
+            )
+        });
+        let Some(path) = path else {
+            assert!(!craft_media_testkit::oracles_required(), "{name}: ffmpeg could not write this fixture");
+            continue;
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        let (info, buf) = decode(&bytes, None).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let found = (info.container, info.codec, info.sample_format, info.damaged);
+        assert_eq!(found, (container, CodecId::Flac, SampleFormat::Int32, 0), "{name}");
+        let reference = reference(&ff, &path);
+        assert_eq!(buf.channels.len(), if surround { 6 } else { 2 }, "{name}");
+        assert_eq!(buf.frames() * buf.channels.len(), reference.len(), "{name}: frames");
+        // Both sides round the same 32-bit samples to `f32`.
+        let s = snr(&buf.channels, &reference);
+        assert!(s >= 140.0, "{name}: SNR {s:.1} dB");
+        if container == Container::Flac {
+            let mut d = Decoder::from_bytes(&bytes, None, &DecodeOptions::default()).unwrap();
+            assert_eq!(d.seek(50_001).unwrap(), 50_001, "{name}");
+            let mut left = Vec::new();
+            while let Some(block) = d.next_block().unwrap() {
+                left.extend_from_slice(&block.channels[0]);
+            }
+            assert!(left == buf.channels[0][50_001..], "{name}: the samples after a seek");
+        }
+    }
 }

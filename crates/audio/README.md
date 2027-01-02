@@ -28,11 +28,11 @@ No default features. The shared types (`AudioBuffer`, `AudioInfo`, `ChannelLayou
 |---|---|---|
 | `decode` | `decode`, `probe`, `Decoder`, `tracks`, `TrackDecoder`; every format in [Format support](#format-support) | `decode-native`, `symphonia` |
 | `decode-native` | the same, native formats only (others are `Unsupported`); `wav_pcm`, `aiff_pcm` (a file's integer PCM bit for bit, as `RawPcm`) | the seven decoders below, craft-media `isobmff`/`matroska`/`ogg`, `log` |
-| `symphonia` | the fallback for formats with no native decoder; turning it on is the same as `decode` | `decode-native`, symphonia |
+| `symphonia` | the fallback for formats with no native decoder; turning it on is the same as `decode` | `decode-native`, `flac-decode`, symphonia |
 | `encode` | every encoder, and every format of `encode` and `FileEncoder` | `lossless-encode`, `aac-encode`, `alac-encode`, `ac3-encode`, `eac3-encode`, `mp3-encode`, `opus-encode`, `vorbis-encode` |
 | `lossless-encode` | WAV, AIFF and FLAC writing | `pcm-encode`, `flac-encode` |
 | `pcm-encode` | `encode`, `FileEncoder` for WAV and AIFF; `wav_float_header`, `wav_float_header_with_bwf`; `repair_wav` (size fields of a WAV left unfinished by a crash); `pcm_wav_file`, `pcm_wav_header`, `pcm_aiff_file`, `pcm_aiff_header` (minimal files around integer PCM bytes, for essence embedded in AAF / OMF) | none |
-| `flac-decode` | `flac::decode` (whole `.flac` files) and `flac::Decoder` (single frames, for callers that demux FLAC themselves); native, CRC-checked, 4 to 32 bits. `decode` still uses symphonia for FLAC files | none |
+| `flac-decode` | `flac::decode` (whole `.flac` files) and `flac::Decoder` (single frames, for callers that demux FLAC themselves); native, CRC-checked, 4 to 32 bits. `decode` still reads FLAC files with symphonia, and decodes those of more than 24 bits with this decoder | none |
 | `flac-encode` | `encode`, `FileEncoder` for FLAC; `flac::Encoder`, the packet encoder for callers that mux FLAC themselves | craft-media `bitstream` |
 | `aac-decode`, `aac-encode` | `aac::Decoder`, `aac::Encoder`; with `aac-decode`, `aac::latm_config` / `latm_split` for LOAS / LATM frames (AAC in MPEG transport streams); with `aac-encode`, `encode`, `FileEncoder` for AAC in M4A and `PacketEncoder` for AAC | craft-media `bitstream`; `aac-encode` also `isobmff` |
 | `alac-decode` | `alac::Decoder` | none |
@@ -57,9 +57,6 @@ No default features. The shared types (`AudioBuffer`, `AudioInfo`, `ChannelLayou
 Any one decoder feature (`aac-decode`, `alac-decode`, `opus-decode`, `ac3-decode`, `mpa-decode`,
 `mp3-decode`)
 also gives `TrackDecoder`, for that codec and PCM.
-
-An app that decodes 32-bit FLAC with `decode` needs a profile override in its workspace; see
-[symphonia](#symphonia).
 
 WAV, AIFF and FLAC export only (no decoders, no demuxers, no symphonia):
 
@@ -518,7 +515,7 @@ match craft_audio::decode(&bytes, None) {
 |---|---|---|
 | WAV, BWF, RF64/BW64 | native | native |
 | AIFF, AIFF-C | native | native |
-| FLAC | symphonia | native |
+| FLAC | symphonia; native above 24 bits | native |
 | AAC-LC | native | native; M4A through `encode` / `FileEncoder`, packets through `aac::Encoder` |
 | HE-AAC v1 | native (SBR) | — |
 | HE-AAC v2 | native, without parametric stereo (see [Limits](#limits)) | — |
@@ -811,14 +808,8 @@ Notes while symphonia is in use:
 - A panic inside symphonia is caught and returned as `AudioError::Malformed` only where panics
   unwind: native builds with the default `panic = "unwind"`. On `wasm32-unknown-unknown`, and in
   an app built with `panic = "abort"`, such a panic aborts. The native decoders do not panic.
-- `symphonia-bundle-flac` overflows an `i32` add on 32-bit LPC FLAC; the wrapped value is correct.
-  Release builds decode correctly; debug builds panic (returned as `Malformed`). Apps that decode
-  32-bit FLAC need this in the workspace `Cargo.toml` (craft-libs has it):
-
-  ```toml
-  [profile.dev.package.symphonia-bundle-flac]
-  overflow-checks = false
-  ```
+- symphonia's FLAC decoder does not decode every stream of more than 24 bits per sample. symphonia
+  demuxes those, and this crate's `flac::Decoder` decodes their frames.
 
 ## Tests
 
