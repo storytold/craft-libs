@@ -116,16 +116,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   end of a list that follows it by coming that much later. All other rows go on meanwhile, and a font that does not come is
   waited for once. A row that was seen keeps its look until it is out of view. One that is written again in a script whose
   font is on its way stays as it was for that time, and then changes once (`ItemSource::has_painted`,
-  `RowWindow::shows_earlier`, `ItemCx::shows_earlier`).
+  `RowWindow::shows_earlier`, `ItemCx::shows_earlier`). A reveal of a row that waits goes to it as it comes, unless the
+  person goes elsewhere first.
 - A list goes on following its end when the person presses something in a row, as a button that copies it. It stops where that
   row then changes or rows come right after it, within a second, so that what the person opens stays under the pointer
   (`RowWindow::act_on`), also for the last row, if that gets higher. An answer that was being written before the press, what
   comes after it, and a last row that goes away or gets its lasting key do not stop it. The app says which rows are being
   written (`RichRows::is_live`, `ItemSource::is_live`), so that an answer may pause for as long as it wants; without that the
   list takes a row for one until two seconds after it changed. For a press that opens something in such a row or right beside
-  it the app calls `hold`. The wheel, End, Page Down and the thumb toward the end start the following again, also where the end is in view. So does closing what was opened, where
-  nothing is left below the view then, also if more comes while the app holds the row that closes. Once the person scrolls up,
-  only their own way back to the end counts.
+  it the app calls `hold`. The wheel, End, Page Down and the thumb toward the end start the following again, also where the
+  end is in view. So does closing what was opened, where nothing is left below the view then, also if more comes while the app
+  holds the row that closes. Once the person scrolls up, only their own way back to the end counts.
 - `PlanRow::marks` shows the hits of a search, `backdrop` washes a row or gives it a bar, `tips` explains words,
   `press_selects_row` gives a press on a text to the row, and `fades_cuts` fades a cut text out. Cards have a tone and can be
   without an outline. None of these changes a height or the `content_hash` of a plan.

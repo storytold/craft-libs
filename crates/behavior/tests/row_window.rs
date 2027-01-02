@@ -755,6 +755,56 @@ fn a_row_does_not_overtake_one_that_waits_to_be_measured_again() {
     assert_eq!(shows(&shown, &rows, 500), Some(rows.height(500, 400.0) + 2.0));
 }
 
+/// A row that is revealed while it waits for a face lands where it was to, however near the view it was, unless the person goes
+/// elsewhere first.
+#[test]
+fn a_row_that_is_revealed_and_waits_lands_where_it_was_to() {
+    use craft_behavior::RevealAlign::{Center, End, Nearest, Start};
+    for (from, to) in [(101, 100), (102, 100), (104, 100), (300, 100), (90, 100)] {
+        for align in [Start, Center, End, Nearest] {
+            for scrolls in [false, true] {
+                let context = format!("from {from} to {to}, {align:?}, scrolls: {scrolls}");
+                let rows = Rows::new(500).in_frame();
+                let mut window = window();
+                painted_with(&mut window, &rows, 1, 0.0);
+                window.list_mut().reveal(&from, Start);
+                painted_with(&mut window, &rows, 1, 1.0);
+                rows.loading.set(true);
+                window.list_mut().reveal(&to, align);
+                for at in 0..12 {
+                    let shown = painted_with(&mut window, &rows, 1, LATER + f64::from(at) * FRAME);
+                    assert_eq!(shows(&shown, &rows, to), None, "{context}: it waits");
+                }
+                if scrolls {
+                    window.list_mut().scroll_by(3.0);
+                }
+                let before = painted_with(&mut window, &rows, 1, LATER + 12.0 * FRAME);
+                rows.loading.set(false);
+                let shown = painted_with(&mut window, &rows, 2, LATER + 13.0 * FRAME);
+                if scrolls {
+                    let stays = |row: &(u64, f64, f32)| seen(&shown, &rows).contains(row);
+                    let (was, now) = (seen(&before, &rows), seen(&shown, &rows));
+                    assert!(was.is_empty() || was.iter().any(stays), "{context}: what the person scrolled to stays, from {was:?} to {now:?}");
+                    continue;
+                }
+                let row = seen(&shown, &rows).into_iter().find(|row| row.0 == to);
+                let (_, top, height) = row.unwrap_or_else(|| panic!("{context}: it is not in view"));
+                let room = f64::from(VIEW - height);
+                let expected = match align {
+                    Start => 0.0,
+                    Center => room / 2.0,
+                    End => room,
+                    _ if from > to => 0.0,
+                    _ => top.clamp(0.0, room),
+                };
+                assert!((top - expected).abs() < 0.1, "{context}: {height} high at {top}, not at {expected}");
+                // It stays there.
+                assert_eq!(seen(&painted_with(&mut window, &rows, 2, LATER + 14.0 * FRAME), &rows), seen(&shown, &rows), "{context}");
+            }
+        }
+    }
+}
+
 /// A row above those in view that is revealed while it waits for a face takes none of them from the view: it comes above them
 /// when it is ready.
 #[test]
@@ -773,8 +823,9 @@ fn a_row_that_is_revealed_and_waits_takes_nothing_from_the_view() {
     }
     rows.loading.set(false);
     let shown = painted_with(&mut window, &rows, 9, LATER + 6.0 * FRAME);
-    assert_eq!(seen(&shown, &rows)[..2], seen(&before, &rows)[..2], "it comes above them");
-    assert!(shown.extents.extent(100) > 0.0);
+    let now = seen(&shown, &rows);
+    assert_eq!((now[0].0, now[0].1), (100, 0.0), "it comes above them, where it was to go");
+    assert_eq!((now[1].0, now[1].2), (101, seen(&before, &rows)[0].2));
 }
 
 /// Rows in the view are written, the person scrolls and more rows come while one at the end waits for its face: all of that

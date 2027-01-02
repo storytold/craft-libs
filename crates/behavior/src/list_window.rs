@@ -660,6 +660,8 @@ pub struct ListWindow<K> {
     origin: Option<Spot<K>>,
     /// The row to reveal at the nearer edge, which is known once the rows in view are measured.
     aim: Option<K>,
+    /// The row that was revealed last, and where it was to land, until it is on screen at its own height or the person goes on.
+    landing: Option<(K, RevealAlign)>,
     /// The move to a row that no known key names, until the source was asked for it.
     sought: Option<Sought<K>>,
     /// The row that is held in place of the one that covers most of the view.
@@ -708,6 +710,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             place: Place::Rest(Rest::Start),
             origin: None,
             aim: None,
+            landing: None,
             sought: None,
             acting: None,
             off_end: None,
@@ -1117,7 +1120,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         self.place = Place::Rest(if self.end_anchored { Rest::End } else { Rest::Start });
         (self.origin, self.aim, self.sought, self.hold) = (None, None, None, None);
         (self.toward, self.was, self.backward, self.moved) = (None, None, false, true);
-        (self.acting, self.off_end) = (None, None);
+        (self.acting, self.off_end, self.landing) = (None, None, None);
         (self.live, self.written) = (None, Vec::new());
         self.shown.clear();
     }
@@ -1149,6 +1152,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     ///   lower end, shows from its top at the view's top edge.
     pub fn hold(&mut self, key: &K) -> bool {
         let Some(at) = self.index_of(key) else { return false };
+        self.landing = None;
         self.acting = Some(Acting { is_written: self.is_written(key), ..Acting::of(key.clone(), true) });
         if !self.leave_end(key, at) {
             self.count_from(key, at);
@@ -1163,7 +1167,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// last one.
     pub(crate) fn act_on(&mut self, key: &K, now: f64) {
         let Some(at) = self.index_of(key) else { return };
-        self.clock = Some(now);
+        (self.clock, self.landing) = (Some(now), None);
         let is_certain = self.acting.as_ref().is_some_and(|acting| acting.is_certain && acting.key == *key);
         let follows = self.follows_end() && self.extents.distance(at + 1, self.len()) <= 0.0;
         let (is_written, time) = (self.is_written(key), Some(now));
@@ -1451,7 +1455,34 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
     /// The rows that name the position, the one that counts first, and the one to reveal.
     pub(crate) fn named(&self) -> impl Iterator<Item = &K> {
         let spot = if let Place::At(spot) = &self.place { Some(spot) } else { None };
-        spot.into_iter().flat_map(|spot| &spot.rows).map(|(key, _)| key).chain(&self.aim)
+        spot.into_iter().flat_map(|spot| &spot.rows).map(|(key, _)| key).chain(&self.aim).chain(self.landing())
+    }
+
+    /// The row that was revealed and is not on screen at its own height yet.
+    pub(crate) fn landing(&self) -> Option<&K> {
+        self.landing.as_ref().map(|(key, _)| key)
+    }
+
+    /// The row that was revealed is on screen.
+    pub(crate) fn landed(&mut self) {
+        self.landing = None;
+    }
+
+    /// The row that was revealed has its own height now: it goes to where it was to land, if it is elsewhere. True if the view
+    /// moved.
+    pub(crate) fn land(&mut self) -> bool {
+        let Some((key, align)) = self.landing.clone() else { return false };
+        let (Some(at), Some(placed), false) = (self.index_of(&key), self.placed(), self.follows_end()) else {
+            self.landing = None;
+            return false;
+        };
+        let spot = Spot::of(key, Edge::Aligned(align));
+        let is_there = |there| (self.top_of(there, at) - self.top_of(placed, at)).abs() < 1.0 / STEPS_PER_POINT;
+        if !self.is_measured(at) || self.placed_by(&spot).is_none_or(is_there) {
+            return false;
+        }
+        (self.place, self.origin) = (Place::At(spot), None);
+        true
     }
 
     /// Replaces the rows at each of `stretches`, which ascend, with as many as it says whose keys are read later. The row to
@@ -1563,6 +1594,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         if self.aim.is_some() {
             self.take_aim();
         }
+        self.landing = None;
         // It starts from what shows now.
         self.commit();
         let toward = if self.backward { Rest::Start } else { Rest::End };
@@ -1651,11 +1683,13 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             return self.sought.is_some();
         };
         self.backward = self.top_of(placed, row) < 0.0;
+        self.landing = None;
         if align == RevealAlign::Nearest {
             self.aim = Some(key.clone());
             self.decide_aim();
         } else {
             self.move_to(Spot::of(key.clone(), Edge::Aligned(align)), None);
+            self.landing = Some((key.clone(), align));
         }
         self.commit();
         true
@@ -1974,6 +2008,7 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             .chain(self.acting.as_mut().map(|acting| &mut acting.key))
             .chain(self.written.iter_mut().map(|(key, _)| key))
             .chain(self.live.iter_mut().flatten())
+            .chain(self.landing.as_mut().map(|(key, _)| key))
             .for_each(renamed);
         let is_own = self.held_row() == Some(&new);
         self.note_change(is_own, is_own);
@@ -2329,13 +2364,13 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
             self.was = Some(rest);
         }
         (self.place, self.origin, self.aim, self.sought) = (Place::At(spot), None, None, None);
-        (self.moved, self.toward, self.acting) = (true, toward, None);
+        (self.moved, self.toward, self.acting, self.landing) = (true, toward, None, None);
     }
 
     /// The person moves the view to an end of the content, where it stays.
     fn stay(&mut self, rest: Rest) {
         (self.place, self.origin, self.aim, self.sought) = (Place::Rest(rest), None, None, None);
-        (self.moved, self.toward, self.was, self.acting) = (true, None, None, None);
+        (self.moved, self.toward, self.was, self.acting, self.landing) = (true, None, None, None, None);
     }
 
     /// Goes back to what was painted before the width or the view changed, if the rows still lie as they do from there; at
@@ -2380,7 +2415,8 @@ impl<K: Clone + Eq + Hash> ListWindow<K> {
         } else {
             return;
         };
-        self.move_to(Spot::of(key, Edge::Aligned(align)), None);
+        self.move_to(Spot::of(key.clone(), Edge::Aligned(align)), None);
+        self.landing = Some((key, align));
     }
 
     /// Takes what shows now for the position, if it is known: at a paint and before and after a move of the person. No other

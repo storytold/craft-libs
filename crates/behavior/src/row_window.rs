@@ -182,6 +182,9 @@ struct Spent {
 ///     ready, as a row that is added then.
 ///   - Where the person scrolls to it, or the list is shown for the first time, a placeholder stands for it. So it does where
 ///     the person opened the row before it, and there the rows after it make room at once.
+///   - Where it is [revealed](ListWindow::reveal) from so near that a placeholder would push out a row that is seen, it is as if
+///     it was not there, and the view goes to it as it comes. So does every reveal land where it was to, whatever height the row
+///     turns out to have, unless the person does something else first.
 /// - What a row waited for in vain no other row waits for, until the source says that it is another search
 ///   ([`AwaitedFaces`](crate::AwaitedFaces)).
 /// - All other rows that rest on the faces are measured again.
@@ -355,7 +358,8 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         let mut spent = self.spent.filter(|spent| spent.now == now).unwrap_or(Spent { now, in_view: 0, near: 0 });
         for _ in 0..MOST_HELD_BACK {
             unmeasured.extend(self.measure_near(source, key, &mut spent));
-            if !self.hold_back(source, key, now) {
+            let is_held_back = self.hold_back(source, key, now);
+            if !self.land() && !is_held_back {
                 break;
             }
         }
@@ -364,6 +368,12 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
         unmeasured.truncate(MOST_IN_FRAME.saturating_sub(spent.in_view));
         self.spent = Some(spent);
         (unmeasured, spent.in_view >= MOST_IN_FRAME)
+    }
+
+    /// Puts the row that was revealed where it was to go, once it does not wait any more.
+    fn land(&mut self) -> bool {
+        let waits = self.list.landing().is_none_or(|key| self.is_held_back(key));
+        !waits && self.list.land()
     }
 
     /// Goes on until the rows in view have heights, or nothing more can be measured in this frame. The rows in view that the
@@ -662,6 +672,9 @@ impl<K: Clone + Eq + Hash> RowWindow<K> {
             let (absent, covered) = (self.absent(), self.covered.clone());
             self.frame = Some(Frame { rows, stamps, has_placeholders, width, view, key, faces, earlier, absent, covered });
             self.waited_for_faces(built);
+            if arranged.showing == Showing::Rows && self.list.landing().is_some_and(|key| !self.is_held_back(key)) {
+                self.list.landed();
+            }
         }
         is_known
     }
