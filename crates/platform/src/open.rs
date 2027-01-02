@@ -47,8 +47,10 @@ pub struct OsRequests {
 /// `apple-events`, the open-documents and quit Apple events (call on the main thread before the event loop starts);
 /// elsewhere none, and the launch's file arguments are the caller's to send with [`IntakeSender::open`].
 /// The macOS listener handles open-documents and quit only: it does not register for GetURL, so an app with its own URL
-/// schemes can register its own GetURL handler. A bookmark opens only when it resolves to the file it recorded, and is
-/// otherwise refused without a reply error. A second call in one process returns a listener that hears nothing, with no
+/// schemes can register its own GetURL handler. A bookmark opens only when it passes craft-appkit's identity check: an
+/// explicit file identifier is matched strictly, and a standard Finder bookmark by its volume UUID, creation date and
+/// stale-path rule. That standard check is a bounded metadata heuristic, not strict identity: two different files on one
+/// volume with equal creation dates cannot be told apart. A bookmark that fails is refused without a reply error. A second call in one process returns a listener that hears nothing, with no
 /// error, and dropping the first listener removes the two handlers even if another handler has since replaced them.
 pub fn listen(sender: IntakeSender) -> OsRequests {
     #[cfg(all(target_os = "macos", feature = "apple-events"))]

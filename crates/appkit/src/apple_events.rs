@@ -10,24 +10,29 @@
 //!
 //! A bookmark (`'bmrk'`) item is resolved by Foundation without UI or volume mounting. When a recorded file is moved or
 //! deleted and another file sits at its old path, Foundation can fall back to the replacement at that path and mark the
-//! bookmark stale. The resolved path is therefore kept only when the resolved file matches the identity recorded in the
-//! bookmark:
-//! - If the bookmark explicitly recorded `NSURLFileResourceIdentifierKey`, the resolved file must carry the same
-//!   identifier.
+//! bookmark stale. The resolved path is therefore kept only when the resolved file passes an identity check against what
+//! the bookmark recorded. The two cases are not equally strong:
+//! - Explicit identifier (strict): if the bookmark recorded `NSURLFileResourceIdentifierKey`, the resolved file must carry
+//!   the same identifier. Two different files do not share one.
 //! - Standard Finder, Dock, and LaunchServices bookmarks omit `NSURLFileResourceIdentifierKey` and record volume UUID,
-//!   creation date, and path instead. Those are accepted only when both `NSURLVolumeUUIDStringKey` and
-//!   `NSURLCreationDateKey` match the resolved file and, if Foundation marked the bookmark stale, resolution landed at
-//!   a different path than the recorded path (showing Foundation tracked the moved original rather than falling back to
-//!   a replacement at the old path).
-//! - A bookmark recording neither a file resource identifier nor both volume UUID and creation date is refused.
+//!   creation date, and path instead. For these the check is a bounded metadata heuristic, not strict identity. The
+//!   resolved path is kept only when both `NSURLVolumeUUIDStringKey` and `NSURLCreationDateKey` match the resolved file
+//!   and, if Foundation marked the bookmark stale, resolution landed at a different path than the recorded path. Two
+//!   different files on the same volume with equal creation dates are indistinguishable by this check. So a replacement
+//!   that shares both values is accepted when the bookmark is not stale, whatever its path. A stale bookmark that resolves
+//!   to the recorded path is refused, since that is the fallback to a replacement at the old name.
+//! - A bookmark recording neither a file resource identifier nor both volume UUID and creation date is refused. Missing
+//!   metadata is refused rather than inferred.
+//!
+//! The decision for standard bookmarks is in the `identity` module. It takes plain values and makes no Foundation calls.
 //!
 //! To inspect what a sender supplies, set `CRAFT_TRACE_APPLE_EVENTS=1` **at build time** for a debug build.
 //! Each document descriptor then writes its type, stored-identifier presence, staleness, and acceptance to stderr.
 //! No paths, identifier values or bookmark bytes are logged.
 //!
 //! Refusals are reported as follows. An open-documents event whose list is longer than [`MAX_ITEMS`] gets an error in its
-//! reply (`-50`, paramErr, with a message). An event with no direct object and a bookmark that cannot be matched to its
-//! recorded file are refused silently. The caller checks the resolved bookmark's path and decides which plain file
+//! reply (`-50`, paramErr, with a message). An event with no direct object, and a bookmark that fails the identity check
+//! or cannot be resolved, are refused silently. The caller checks the resolved bookmark's path and decides which plain file
 //! URLs to open. The reply has already gone when the caller drains the queue.
 //!
 //! [`DocumentEvents`] unregisters the two handlers when it is dropped, whether or not another handler has since replaced
@@ -49,6 +54,10 @@ use objc2_foundation::{
     ns_string,
 };
 
+mod identity;
+
+use identity::default_bookmark_accepted;
+
 /// The most items an open-documents event may carry. A longer list is refused whole, so one event never queues more
 /// than this many items.
 pub const MAX_ITEMS: usize = 4096;
@@ -61,8 +70,8 @@ const PARAM_ERROR: i32 = -50;
 #[non_exhaustive]
 pub struct OpenedItem {
     /// The path of the file the item names, as Foundation gives it. For a bookmark, the path Foundation resolved it to,
-    /// kept only when it is the recorded file (see the module docs); `None` when nothing is kept, or the item is no file
-    /// URL.
+    /// kept only when it passes the identity check (see the module docs); `None` when nothing is kept, or the item is no
+    /// file URL.
     pub path: Option<PathBuf>,
     /// Whether the item is a bookmark (`'bmrk'`) rather than a file URL.
     pub bookmark: bool,
@@ -244,7 +253,7 @@ fn items(direct: &NSAppleEventDescriptor) -> Option<Vec<OpenedItem>> {
 }
 
 /// One item: the path of its file URL, when it has one, and whether it is a bookmark. A bookmark's path is kept only when
-/// it is the recorded file (see [`resolve_bookmark`]).
+/// it passes the identity check (see [`resolve_bookmark`]).
 fn item(descriptor: &NSAppleEventDescriptor) -> OpenedItem {
     // SAFETY: descriptorType returns a DescType, a four-character code with a u32 ABI.
     let descriptor_type: u32 = unsafe { msg_send![descriptor, descriptorType] };
@@ -276,8 +285,9 @@ struct BookmarkTrace {
     stale: &'static str,
 }
 
-/// Resolves a bookmark without UI or volume mounting and verifies that the resolved file matches the bookmark's
-/// recorded identity.
+/// Resolves a bookmark without UI or volume mounting and checks the resolved file against what the bookmark recorded,
+/// returning the path only when the check passes. An explicit `NSURLFileResourceIdentifierKey` is compared strictly. A
+/// standard bookmark without one goes through [`verify_default_bookmark`], which is a metadata heuristic.
 fn resolve_bookmark(bookmark: &NSData) -> (Option<PathBuf>, BookmarkTrace) {
     // SAFETY: NSURL*Key constants are immutable NSString statics initialized by Foundation before app code runs.
     let (file_id_key, volume_uuid_key, creation_date_key, path_key) =
@@ -316,8 +326,12 @@ fn resolve_bookmark(bookmark: &NSData) -> (Option<PathBuf>, BookmarkTrace) {
     (accepted.then_some(path), trace)
 }
 
-/// Verifies a standard macOS bookmark that omits `NSURLFileResourceIdentifierKey` (the form Finder, Dock, and
-/// LaunchServices send) using the recorded volume UUID, creation date, path, and Foundation's staleness flag.
+/// Checks a standard macOS bookmark that omits `NSURLFileResourceIdentifierKey` (the form Finder, Dock, and
+/// LaunchServices send). It reads the recorded volume UUID, creation date, and path from the bookmark and the matching
+/// values from the resolved file, and passes them with Foundation's staleness flag to [`default_bookmark_accepted`].
+///
+/// This is a bounded metadata heuristic, not strict identity: two different files on one volume with equal creation
+/// dates are indistinguishable, so a replacement that shares both is accepted when the bookmark is not stale.
 fn verify_default_bookmark(
     url: &NSURL,
     resolved_path: &Path,
@@ -327,36 +341,11 @@ fn verify_default_bookmark(
     path_key: &NSString,
     is_stale: bool,
 ) -> bool {
-    let Some(recorded_volume) = recorded.objectForKey(volume_uuid_key) else {
-        return false;
-    };
-    let Some(recorded_created) = recorded.objectForKey(creation_date_key) else {
-        return false;
-    };
-    if !resource_value_matches(url, volume_uuid_key, &recorded_volume) || !resource_value_matches(url, creation_date_key, &recorded_created) {
-        return false;
-    }
-    if !is_stale {
-        return true;
-    }
-    // A stale bookmark either tracked a moved original to a new path via its internal file ID, or fell back to a
-    // replacement file sitting at the recorded path. Never accept a stale fallback to the recorded path.
-    let Some(recorded_path) =
-        recorded.objectForKey(path_key).and_then(|value| value.downcast_ref::<NSString>().map(|path| PathBuf::from(path.to_string())))
-    else {
-        return false;
-    };
-    !same_path(&recorded_path, resolved_path)
-}
-
-fn same_path(recorded: &Path, resolved: &Path) -> bool {
-    if recorded == resolved {
-        return true;
-    }
-    match (std::fs::canonicalize(recorded), std::fs::canonicalize(resolved)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
+    let volume = recorded.objectForKey(volume_uuid_key).map(|value| resource_value_matches(url, volume_uuid_key, &value));
+    let created = recorded.objectForKey(creation_date_key).map(|value| resource_value_matches(url, creation_date_key, &value));
+    let recorded_path =
+        recorded.objectForKey(path_key).and_then(|value| value.downcast_ref::<NSString>().map(|path| PathBuf::from(path.to_string())));
+    default_bookmark_accepted(volume, created, is_stale, recorded_path.as_deref(), resolved_path)
 }
 
 /// Compares a live URL resource value against a value recorded in the bookmark.
