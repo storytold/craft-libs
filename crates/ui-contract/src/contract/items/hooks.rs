@@ -1192,6 +1192,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let lane = bar_look(&self.scroll_look(), comp.items().docked_bar).lane();
             let rows = self.rows_rect(cx);
             let acted_on = self.row_acted_on(cx, rows, self.clear_of_bar(rows, lane, cx.core.env.direction().is_rtl()));
+            self.page_for_widget(cx.core, rows);
             self.keep_window(comp, &cx.core.ctx, acted_on);
         }
         // An end-anchored collection follows its end until the user leaves it, and again once they come back to it.

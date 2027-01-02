@@ -214,8 +214,18 @@ struct Rig {
 struct Buttons {
     at: RefCell<HashMap<u64, (Rect, Id)>>,
     opened: Cell<Option<u64>>,
-    /// Fields of one line in place of them.
-    are_fields: bool,
+    kind: Control,
+}
+
+/// What stands for the buttons in the messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Control {
+    #[default]
+    Button,
+    /// A field of one line.
+    Field,
+    /// A button of egui that the app draws over the message after the list.
+    Egui,
 }
 
 /// A box in each message that scrolls what is in it: where the box is and how far it is scrolled.
@@ -255,6 +265,9 @@ impl Rig {
         let stay: Vec<u64> = looks.keys().copied().filter(|key| rows.keys.contains(key)).collect();
         frames.frame(events, |ui: &mut Ui| {
             in_region(ui, Rect::from_min_size(ORIGIN, *view), |ui| {
+                if let Some(places) = buttons.as_ref().filter(|buttons| buttons.kind == Control::Egui) {
+                    places.at.borrow_mut().clear();
+                }
                 let list = RichList::new("Messages", &mut *state);
                 let list = match selection {
                     Some(selection) => list.select(SelectMode::Single).selection(Bind::bound(selection)),
@@ -271,7 +284,9 @@ impl Rig {
                                 Block::new(vec2(100.0, slot.rect.height() * 3.0)).show(ui);
                             });
                         }
-                        if let Some(fields) = buttons.as_ref().filter(|buttons| buttons.are_fields) {
+                        if let Some(places) = buttons.as_ref().filter(|buttons| buttons.kind == Control::Egui) {
+                            places.at.borrow_mut().insert(key, (Rect::from_min_size(slot.rect.min, vec2(60.0, 24.0)), Id::NULL));
+                        } else if let Some(fields) = buttons.as_ref().filter(|buttons| buttons.kind == Control::Field) {
                             let rect = Rect::from_min_size(slot.rect.min, vec2(120.0, 24.0));
                             let shown = ui.child("name", rect, TextField::new("Name", Bind::given(String::new())));
                             fields.at.borrow_mut().insert(key, (rect, shown.response.id));
@@ -286,6 +301,13 @@ impl Rig {
                     })
                 });
                 *id = Some(shown.response.id);
+                if let Some(places) = buttons.as_ref().filter(|buttons| buttons.kind == Control::Egui) {
+                    let view = Rect::from_min_size(ORIGIN, *view);
+                    places.at.borrow_mut().retain(|_, (rect, _)| view.intersects(*rect));
+                    for (key, (rect, id)) in places.at.borrow_mut().iter_mut() {
+                        *id = ui.push_id(key, |ui| ui.put(*rect, egui::Button::new("Open"))).inner.id;
+                    }
+                }
                 let mut fonts = FontsMeasure::of(ui);
                 *faces = fonts.faces();
                 heights = near(rows, state)
@@ -922,19 +944,23 @@ fn the_first_key_goes_on_from_what_is_in_view() {
 /// Page keys that start on a control in a message turn a page with each press, also when the control is out of view by then.
 #[trial]
 fn page_keys_go_on_from_a_control_that_leaves_the_view() {
-    for are_fields in [false, true] {
+    for kind in [Control::Button, Control::Field, Control::Egui] {
         for goes_down in [true, false] {
-            let context = format!("fields: {are_fields}, down: {goes_down}");
+            let context = format!("{kind:?}, down: {goes_down}");
             let jobs = jobs();
             let mut rows = Messages { is_plain: true, line: 32.0, ..Messages::new(0) };
             rows.insert(0, 0..300);
             let mut rig = Rig::new(rows, RichListState::new(), Arc::clone(&jobs) as Arc<dyn Jobs>);
-            let buttons = Rc::new(Buttons { are_fields, ..Buttons::default() });
+            let buttons = Rc::new(Buttons { kind, ..Buttons::default() });
             rig.buttons = Some(Rc::clone(&buttons));
             rig.state.reveal(150, RevealAlign::Start);
             rig.finish(&jobs);
             let (_, control) = buttons.at.borrow()[&150];
-            request(&rig.frames.ctx, FocusTarget::Id(control));
+            if kind == Control::Egui {
+                rig.frames.ctx.memory_mut(|memory| memory.request_focus(control));
+            } else {
+                request(&rig.frames.ctx, FocusTarget::Id(control));
+            }
             (0..3).for_each(|_| rig.frame(Vec::new()));
             let view = f64::from(VIEW.y);
             for press in 0..4 {

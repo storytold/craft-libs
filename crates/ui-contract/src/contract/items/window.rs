@@ -23,8 +23,8 @@ use crate::runtime::{focus, frame, keys, layout_memory, motion, pointer};
 use crate::style::UiTokens;
 use craft_behavior::{
     Arranged, AwaitedFaces, ColumnKey, ContentHash, DisplayOrder, ExtentIndex, ExtentKey, Flow, ItemLayout, ItemSource, ListWindow, MeasuredExtent,
-    NavMove, NavShape, PointerButton, PressPhase, Proposal, Reliance, RevealAlign, RowExtent, RowWindow, ScrollPos, ScrollSpan, SelectionModel as _,
-    Showing, SizeHint,
+    MoveMods, NavMove, NavShape, PointerButton, PressPhase, Proposal, Reliance, RevealAlign, RowExtent, RowWindow, ScrollPos, ScrollSpan,
+    SelectionModel as _, Showing, SizeHint,
 };
 use craft_theme::Contrast;
 use egui::{Context, Id, Pos2, Rect, Ui, UiBuilder, Vec2};
@@ -54,6 +54,16 @@ pub struct PlaceholderRow {
     pub at: usize,
     /// How far the wave over the placeholders is, from 0 to 1, or `None` where motion is reduced: draw them still.
     pub phase: Option<f32>,
+}
+
+/// The egui widget of the app that has the focus and turned the page.
+#[derive(Clone, Copy, Default)]
+struct PagedFrom(Option<Id>);
+
+impl crate::runtime::memory::Resting for PagedFrom {
+    fn at_rest(&self) -> bool {
+        self.0.is_none()
+    }
 }
 
 /// The window of a pass: the collection's own, as the pass moves it, until the real run gives it back.
@@ -517,6 +527,36 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             groups.contains(&row_group(item)) || on.contains(&(id, Some(keys::ITEM_NODE.at(item_hash(ctx, id, key)))))
         };
         if on.is_empty() { None } else { self.shown.iter().map(|row| &row.key).find(|key| is_on(key)).cloned() }
+    }
+
+    /// Page Up and Page Down on an egui widget that the app drew by itself in the `rows` in view, or over them, turn the page, as
+    /// they do on a component in a row: the widget keeps the focus while it is drawn, and then the collection has it. The next
+    /// pass scrolls.
+    pub(super) fn page_for_widget(&self, core: &mut CxCore<'_>, rows: Rect) {
+        if self.window.is_none() {
+            return;
+        }
+        let (ctx, slot) = (core.ctx.clone(), crate::runtime::memory::sub(core.id, "paged from"));
+        let paged = core.memory.recall_session::<PagedFrom>(slot).0;
+        let focused = focus::host_widget(&ctx);
+        let is_here = focused.is_some_and(|widget| focus::is_drawn_over(&ctx, widget, core.id, rows));
+        if paged.is_some_and(|widget| focus::is_lost(&ctx, widget)) {
+            focus::request(&ctx, focus::FocusTarget::Id(core.id));
+        }
+        let page = |event: &egui::Event| match event {
+            egui::Event::Key { key: egui::Key::PageUp, pressed: true, modifiers: egui::Modifiers::NONE, .. } => Some(NavMove::PageUp),
+            egui::Event::Key { key: egui::Key::PageDown, pressed: true, modifiers: egui::Modifiers::NONE, .. } => Some(NavMove::PageDown),
+            _ => None,
+        };
+        let pages: Vec<_> =
+            if is_here { keys::unclaimed_events(&ctx).iter().filter_map(page).map(|mv| (mv, MoveMods::PLAIN)).collect() } else { Vec::new() };
+        let from = if pages.is_empty() { paged.filter(|_| is_here && paged == focused) } else { focused };
+        if from != paged {
+            core.memory.keep_session(slot, PagedFrom(from));
+        }
+        if !pages.is_empty() {
+            steps::scroll_owner::queue_moves(&ctx, core.id, pages);
+        }
     }
 
     /// Gives the window back to the collection, with what the pass painted and the row that the person acted on, which stays

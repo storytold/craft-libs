@@ -1652,6 +1652,28 @@ pub(crate) fn focused_stop(ctx: &Context) -> Option<StopKey> {
     })
 }
 
+/// The app's own egui widget that has the focus, `None` where a component of this library or nothing has it.
+pub(crate) fn host_widget(ctx: &Context) -> Option<Id> {
+    let is_host = with(ctx, |state| state.record.host_focus);
+    egui_focus::focused(ctx).filter(|_| is_host)
+}
+
+/// The egui widget `id` in this pass, or in the last one while it is not drawn yet.
+fn widget_now(ctx: &Context, id: Id) -> Option<egui::WidgetRect> {
+    egui_focus::drawn_widget(ctx, id).or_else(|| egui_focus::last_widget(ctx, id))
+}
+
+/// Whether the egui widget `id` shows in `view`, in the layer of the component `owner`.
+pub(crate) fn is_drawn_over(ctx: &Context, id: Id, owner: Id, view: egui::Rect) -> bool {
+    let (widget, owner) = (widget_now(ctx, id), widget_now(ctx, owner));
+    widget.zip(owner).is_some_and(|(widget, owner)| widget.layer_id == owner.layer_id && view.intersects(widget.rect))
+}
+
+/// Whether the egui widget `id`, which had the focus, is drawn no more, and nothing else has the focus.
+pub(crate) fn is_lost(ctx: &Context, id: Id) -> bool {
+    widget_now(ctx, id).is_none() && egui_focus::focused(ctx).is_none_or(|focused| focused == id)
+}
+
 /// The egui widgets that hold focus for last pass's press-only stops, which only a press reaches, in stop order.
 #[cfg(feature = "testing")]
 pub(crate) fn press_only_roots(ctx: &Context) -> Vec<Id> {
