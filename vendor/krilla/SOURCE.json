@@ -367,7 +367,7 @@
     {
       "path": "src/text/group.rs",
       "upstream_sha256": "28b6b8d98c214d033b6732f1554408032c6f1fb218500570de9e243ade4d5f05",
-      "sha256": "858d0f894f74833c12746669552134a47d148d5f0a09ad69505a0693945df027"
+      "sha256": "5c898bcc04bb9b53bb82ed7abae9f3c6ef4ef01fd143c51d14affbf87ceee8b9"
     },
     {
       "path": "src/text/mod.rs",
