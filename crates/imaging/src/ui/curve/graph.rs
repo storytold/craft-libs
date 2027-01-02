@@ -329,16 +329,14 @@ pub struct CurveGraphStyle {
     pub chosen_fill: StyleColor,
     /// The line round the selected point: `overlay.halo`.
     pub halo: StyleColor,
-    /// The light end of the tone bars per channel, in `ChannelColor::ALL` order. Image data, so a data colour.
+    /// The light end of the tone bars per channel, in `ChannelColor::ALL` order: an ink's own colour, otherwise white.
+    /// Image data, so a data colour.
     pub bar_ends: [DataColor; ChannelColor::ALL.len()],
 }
 
 fn bar_end(color: ChannelColor, cx: &StyleCx<'_>) -> DataColor {
     let data = &cx.tokens.color.data;
     let rgba = match color {
-        ChannelColor::Channel(DataChannel::Red) => data.red,
-        ChannelColor::Channel(DataChannel::Green) => data.green,
-        ChannelColor::Channel(DataChannel::Blue) => data.blue,
         ChannelColor::Channel(DataChannel::Cyan) => data.cyan,
         ChannelColor::Channel(DataChannel::Magenta) => data.magenta,
         ChannelColor::Channel(DataChannel::Yellow) => data.yellow,
