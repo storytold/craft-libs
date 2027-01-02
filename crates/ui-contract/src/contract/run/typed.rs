@@ -970,7 +970,8 @@ pub(crate) fn show_items<'r, C: Collection>(
     }
     let place = Env::of(ui);
     crate::contract::change_kept(slot, &place);
-    let mut hooks = crate::contract::items::ItemsHooks::<C>::new(source, item);
+    let ltr_axis = slot.as_ref().is_some_and(|comp| comp.common(Internal::new()).ltr_axis);
+    let mut hooks = crate::contract::items::ItemsHooks::<C>::new(source, item, ltr_axis);
     let mut typed = Typed::owned(slot, &mut hooks);
     super::run(&mut typed, ui, ShowAt::Flow, None, place);
     typed.output()

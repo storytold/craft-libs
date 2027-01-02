@@ -10,7 +10,8 @@ use craft_ui::contract::{Bind, Scroll, Show as _, ShowContainer as _, WrapWidth}
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::env::{Env, RootEnv};
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, key_release};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use craft_ui::value_drag::Slider;
 use egui::{Key, Modifiers, Rect, pos2, vec2};
@@ -70,6 +71,42 @@ fn home_on_the_focused_preview_centres_the_document_and_end_leaves_the_view() {
     assert_eq!(view.get().center, before, "End leaves the view where it is");
     fixture.key(Key::Home, Modifiers::NONE);
     assert_eq!(view.get().center, Point::new(DOCUMENT.width / 2.0, DOCUMENT.height / 2.0), "Home centres the document");
+}
+
+/// Plus and Minus pressed in one frame step the zoom in the order they were pressed: at the largest zoom the step in
+/// does nothing, so Plus then Minus ends a step below it and Minus then Plus ends at it.
+#[trial]
+fn zoom_keys_of_one_frame_step_in_press_order_at_the_largest_zoom() {
+    let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+    let view = Rc::new(Cell::new(CanvasView::new(canvas, Point::new(1000.0, 750.0), 1.0)));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        let _ = Navigator::new("Navigator", Bind::bound(&mut given), DOCUMENT).show(ui);
+        shown.set(given);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let to_largest = |fixture: &mut Fixture| {
+        for _ in 0..64 {
+            let before = view.get().zoom;
+            fixture.key(Key::Plus, Modifiers::NONE);
+            if view.get().zoom == before {
+                return before;
+            }
+        }
+        panic!("the zoom has a limit");
+    };
+    let largest = to_largest(&mut fixture);
+    assert!(largest > 1.0, "the focused preview takes Plus");
+    let both = |first: Key, second: Key| {
+        [first, second].into_iter().flat_map(|key| [key_press(key, Modifiers::NONE), key_release(key, Modifiers::NONE)]).collect::<Vec<_>>()
+    };
+    fixture.frame(both(Key::Plus, Key::Minus)).settle();
+    assert!(view.get().zoom < largest, "Plus does nothing at the limit, then Minus steps out");
+    assert_eq!(to_largest(&mut fixture), largest);
+    fixture.frame(both(Key::Minus, Key::Plus)).settle();
+    assert_eq!(view.get().zoom, largest, "Minus steps out, then Plus steps back in");
 }
 
 /// What the app of [`panel_over_canvas`] keeps between passes.

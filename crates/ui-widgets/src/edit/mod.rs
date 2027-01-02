@@ -145,8 +145,8 @@ impl<U: UndoMarks> GestureHost<U> {
         }
     }
 
-    /// Applies the frame's outer-gesture steps, then ends the gesture of this host whose component was evicted while it
-    /// ran, as a `Cancel` with `CancelReason::Removed` does. The app passes each frame's `FrameOutput` to every host it
+    /// Applies the frame's outer-gesture steps, then ends the gesture of this host whose component stopped showing while
+    /// it ran, as a `Cancel` with `CancelReason::Removed` does. The app passes each frame's `FrameOutput` to every host it
     /// keeps: each host opens an outer gesture against its own document, and one whose document the dialog did not edit
     /// keeps no step. A host ignores the removals of gestures it does not own.
     pub fn handle_output(&mut self, output: &FrameOutput, doc: &mut U) {

@@ -26,7 +26,7 @@ use crate::style::auto_scroll_mark_look;
 use crate::style::{ComponentStyle as _, ScrollBarKind, ScrollBarLook, ScrollStyle, StyleCx, SurfaceKind, UiTokens, surface_style};
 use craft_behavior::{
     Axis, Buttons, CancelReason, EditEvent, GestureId, Intent, ItemLayout, MiddleButton, MiddleScroll, Mixed, MoveMods, NavMove, PointerButton,
-    PressPhase, Proposal, ScrollPos, ScrollSpan, SelectionModel, Sense, WheelRoom, WheelTaker,
+    PressPhase, Proposal, ScrollPos, ScrollSpan, SelectionModel, Sense, WheelTaker,
 };
 use craft_keymap::Chord;
 use egui::{Context, Id, Pos2, Rect, Ui, UiBuilder, Vec2};
@@ -216,7 +216,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             Some(distance) => Scrolled { y: end.end.unwrap_or(0.0) - distance, ..scrolled },
             None => scrolled,
         });
-        let read = read_scroll(stage, id, bound, (self.scrolls, self.in_view), self.own_wheel);
+        // The layout of this pass is not made yet: the last one says whether the rows mirror.
+        let mirrored = env.direction.is_rtl() && !self.ltr_axis && self.previous.as_ref().is_none_or(|layout| layout.mirrors());
+        let read = read_scroll(stage, id, bound, (self.scrolls, self.in_view), self.own_wheel, mirrored);
         (self.offset, self.offset_x, self.anchor) = (read.offset.y, read.offset.x, read.anchor);
         (self.offset_at_read, self.offset_x_at_read, self.anchor_at_read) = (read.at_read.y, read.at_read.x, read.anchor);
         // A bound distance from the end follows the end at 0; otherwise the end is followed until the user leaves it.
@@ -383,6 +385,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             offset: ScrollPos { x: self.offset_x, y: along },
             rows,
             max_y: extent - f64::from(rows.height()),
+            mirrored: cx.core.flow.is_rtl() && self.layout.as_ref().is_none_or(|layout| layout.mirrors()),
             zooms: comp.zooms(),
         };
         register_wheel(cx.core, sense, &taker);
@@ -1482,6 +1485,8 @@ struct RowsWheel {
     rows: Rect,
     /// The largest offset along y.
     max_y: f64,
+    /// The rows run from right to left.
+    mirrored: bool,
     /// The collection takes the zoom chord of the wheel (`Collection::zooms`).
     zooms: bool,
 }
@@ -1510,7 +1515,7 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
                 .horizontal(horizontal)
                 .scrolls(true)
                 .gated(core.env.wheel() == WheelScope::Gated)
-                .room(WheelRoom::new(offset, max - offset))
+                .room(wheel::scroll_room(offset, max - offset, rows.mirrored))
                 .zoom(rows.zooms),
             Some(core.clip),
         );
@@ -1903,8 +1908,16 @@ struct ReadScroll {
 /// takes the wheel itself (`own_wheel`). `(scrolls, in_view)` say whether the rows scroll and whether the collection
 /// sits in a view's body (a canvas's node graph), where the view pans what it shows and the body it paints at its own
 /// origin (wires, captions) could not follow an offset. A collection whose rows do not scroll, or that sits in a view's
-/// body, stays at the origin; the wheel share is still taken while the rows scroll.
-fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scrolls, in_view): (bool, bool), own_wheel: bool) -> ReadScroll {
+/// body, stays at the origin; the wheel share is still taken while the rows scroll. `mirrored`: the rows run from right
+/// to left.
+fn read_scroll(
+    stage: &mut MemoryStage,
+    id: Id,
+    bound: Option<Scrolled>,
+    (scrolls, in_view): (bool, bool),
+    own_wheel: bool,
+    mirrored: bool,
+) -> ReadScroll {
     let scrolled = match bound {
         Some(bound) => bound,
         None => stage.recall_session::<Scrolled>(sub(id, "scroll")),
@@ -1925,8 +1938,7 @@ fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scroll
         wheel::take(&ctx, id)
     };
     if let Some(share) = taken {
-        read.offset.y -= f64::from(share.scroll.y);
-        read.offset.x -= f64::from(share.scroll.x);
+        read.offset = wheel::scrolled(read.offset, share.scroll, mirrored);
         if moves && !quiet && share.scroll != Vec2::ZERO {
             focus::note_body_scroll(&ctx, id);
         }

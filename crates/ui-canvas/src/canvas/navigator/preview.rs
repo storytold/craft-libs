@@ -464,12 +464,16 @@ impl Component for Navigator<'_> {
                 zoomed |= next.zoom != before.zoom;
             }
         }
-        for (chord, dir) in ZOOM_KEYS {
-            while cx.take_claimed(chord) {
-                if !running {
-                    zoomed |= zoom::step(&mut next, dir, document, ppp, &scheme);
-                }
+        // In the order they were pressed: a step that stops at a zoom limit and the step back do not cancel out.
+        let zoom_chords = ZOOM_KEYS.map(|(chord, _)| chord);
+        while let Some(pressed) = cx.take_first_claimed(&zoom_chords) {
+            if let Some((_, dir)) = ZOOM_KEYS.into_iter().find(|(chord, _)| *chord == pressed)
+                && !running
+            {
+                zoomed |= zoom::step(&mut next, dir, document, ppp, &scheme);
             }
+        }
+        for chord in zoom_chords {
             cx.claim(chord);
         }
 

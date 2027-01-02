@@ -3,15 +3,16 @@
 
 use super::kit::{Count, Dismissed, ROW_H, Row, RowOut};
 use super::table::Table;
+use crate::body::kept_axis::sideways;
 use craft_behavior::{CanvasTransform, ColumnKey, ColumnWidth, ItemSource, PartKey, Selection, SpanLayout};
 use craft_ui::contract::{
     BodyCx, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnEvent, ColumnSpec, Common, Component, ContainerProps, Cx,
-    PaintUi, Props as _, Role, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing, THUMB,
+    PaintUi, Props as _, Role, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing, THUMB, scroll_position,
 };
 use craft_ui::runtime::env::{Direction, Env};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::layout::in_region;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::layout::{Block, in_region};
+use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Pos2, Rect, Ui, Vec2, vec2};
@@ -97,6 +98,55 @@ fn the_vertical_bar_is_painted_where_it_is_pressed() {
             .map(egui::Shape::visual_bounding_rect)
             .any(|bounds| bounds.height() > thumb.height() / 2.0 && bounds.is_positive() && thumb.expand(1.0).contains_rect(bounds));
         assert!(painted, "{case}: the thumb is painted at {thumb:?}");
+    }
+}
+
+/// A sideways wheel moves the content of a wide table the way the wheel turns: toward the table's end on the right when
+/// the content runs left to right, on the left when it runs right to left. At the table's end the wheel goes on to the
+/// page around it, and a wheel back moves the table to its start.
+#[trial]
+fn a_sideways_wheel_follows_the_direction_of_a_wide_table() {
+    let table_view = Rect::from_min_size(ORIGIN + vec2(50.0, 40.0), vec2(250.0, 120.0));
+    for (direction, kept, left_to_right) in CASES {
+        let cells: Rc<RefCell<Vec<(ColumnKey, Rect)>>> = Rc::default();
+        let shown = cells.clone();
+        let page = Id::unique("page");
+        let mut fixture = fixture_in(direction, move |ui| {
+            let around = Slab::new(ContainerProps::new().scroll(Scroll::horizontal())).id(page);
+            let around = if kept { around.ltr_axis() } else { around };
+            around.show(ui, |ui, _| Block::new(vec2(1200.0, VIEW.y)).show(ui));
+            in_region(ui, table_view, |ui| {
+                let columns = ["first", "middle", "last"].map(|name| ColumnSpec::new(ColumnKey::new(name), name, ColumnWidth::Fixed(200.0))).to_vec();
+                let table = Table::new(CollectionProps::new().columns(columns)).id_salt("table");
+                let table = if kept { table.ltr_axis() } else { table };
+                table.show_items(ui, &Count(2), &mut |key, cx| {
+                    if *key == 0 {
+                        *shown.borrow_mut() = cx.cells().to_vec();
+                    }
+                    Row::new()
+                });
+            });
+        });
+        let case = format!("{direction:?}, kept {kept}");
+        let cell = |name: &'static str| cells.borrow().iter().find(|(key, _)| *key == ColumnKey::new(name)).expect("the column's cell").1;
+        let in_view = |rect: Rect| table_view.x_range().contains(rect.center().x);
+        let page_at = |fixture: &Fixture| scroll_position(fixture.ctx(), page).x;
+        let forward = if left_to_right { -1.0 } else { 1.0 };
+        let start = cell("first");
+        assert!(in_view(start) && !in_view(cell("last")), "{case}: premise: the table starts at its first column");
+
+        fixture.frame(vec![pointer::moved(table_view.center())]).frame(vec![sideways(forward * 60.0)]).settle();
+        let moved = cell("first").center().x - start.center().x;
+        assert!(moved * forward > 0.0, "{case}: the rows move with the wheel: {moved}");
+        fixture.frame(vec![sideways(forward * 10_000.0)]).settle();
+        assert!(in_view(cell("last")), "{case}: the wheel reaches the last column: {:?}", cell("last"));
+        assert_eq!(page_at(&fixture), 0.0, "{case}: the page stays while the table takes the wheel");
+
+        // The next gesture starts at the table's end.
+        fixture.advance(1.0).frame(vec![sideways(forward * 60.0)]).settle();
+        assert!(page_at(&fixture) > 0.0, "{case}: at its end the table hands the wheel to the page");
+        fixture.advance(1.0).frame(vec![sideways(-forward * 10_000.0)]).settle();
+        assert!((cell("first").center().x - start.center().x).abs() < 0.5, "{case}: the wheel back returns to the start: {:?}", cell("first"));
     }
 }
 
