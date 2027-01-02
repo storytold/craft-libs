@@ -480,7 +480,7 @@ mod tests {
             let _ = txsm(&bytes, version, usize::MAX);
             let t = crate::synth::TxText { frame: 1, artistic: version % 2 == 0, on_path: false, frame_34: false, paras: vec![crate::synth::TxPara::plain(1, "text")] };
             let mut b = crate::synth::txsm(crate::synth::V(version), &t);
-            prop_assert!(txsm(&b, version, usize::MAX).is_ok());
+            txsm(&b, version, usize::MAX).unwrap();
             let n = b.len();
             for (at, v) in edits {
                 b[at % n] = v;

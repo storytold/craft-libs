@@ -4,7 +4,7 @@
 use std::io::{Cursor, Write};
 use std::ops::ControlFlow;
 
-use craft_zip::{Compression, Error, OfferedEntry, SeekableArchive, SeekableLimits, VerifySink, Writer};
+use craft_zip::{Archive, Compression, Error, Limits, OfferedEntry, SeekableArchive, SeekableLimits, VerifySink, Writer};
 
 const LOCAL: &[u8] = b"PK\x03\x04";
 const CENTRAL: &[u8] = b"PK\x01\x02";
@@ -111,6 +111,72 @@ fn an_entry_that_cannot_be_checked_refuses_the_archive() {
     }
 }
 
+/// A DEFLATE block that stores `data` as it is (RFC 1951, 3.2.4).
+fn stored_block(last: bool, data: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(data.len()).unwrap();
+    [&[u8::from(last)][..], &len.to_le_bytes(), &(!len).to_le_bytes(), data].concat()
+}
+
+/// The stored entry `wanted.cube`, and after it `preview.jpg`, which declares to be deflated, to unpack to
+/// `content`, and to have all of `data` as its compressed data.
+fn deflated(data: &[u8], content: &[u8]) -> Vec<u8> {
+    let mut plain = Writer::new();
+    plain.add("a", content, Compression::Stored).unwrap();
+    let plain = plain.finish().unwrap();
+
+    let mut w = Writer::new();
+    w.add("wanted.cube", b"0 0 0", Compression::Stored).unwrap();
+    w.add("preview.jpg", data, Compression::Stored).unwrap();
+    let mut bytes = w.finish().unwrap();
+    // The method, the checksum and the unpacked length in the local and in the central header.
+    for (at, method, crc, size) in [(header(&bytes, LOCAL, 1), 8, 14, 22), (header(&bytes, CENTRAL, 1), 10, 16, 24)] {
+        bytes[at + method] = 8;
+        bytes[at + crc..at + crc + 4].copy_from_slice(&plain[14..18]);
+        bytes[at + size..at + size + 4].copy_from_slice(&plain[22..26]);
+    }
+    bytes
+}
+
+/// The length and the checksum of the unpacked bytes are right in each of these, so a plain read passes.
+#[test]
+fn a_deflate_stream_must_end_where_the_compressed_data_ends() {
+    let text = b"0 0 0 1 1 1 ".repeat(40);
+    let mut w = Writer::new();
+    w.add("a", &text, Compression::Deflated).unwrap();
+    let packed = w.finish().unwrap();
+    let len = usize::try_from(u32::from_le_bytes(packed[18..22].try_into().unwrap())).unwrap();
+    let coded = &packed[31..31 + len];
+
+    // An empty stream, one stored block, and coded blocks.
+    let mut streams = vec![(vec![3, 0], Vec::new()), (stored_block(true, b"text"), b"text".to_vec()), (coded.to_vec(), text.clone())];
+    // Streams that end around the 8 KiB in which the data is read.
+    for end in 8192 - 9..=8192 + 9 {
+        let filler = content(end - len - 5);
+        streams.push(([stored_block(false, &filler), coded.to_vec()].concat(), [filler, text.clone()].concat()));
+    }
+    for (stream, content) in streams {
+        let end = stream.len();
+        assert_eq!(verify(&deflated(&stream, &content)), Ok(()), "a stream of {end} bytes");
+
+        // One byte, a second stream, and more than is read at once.
+        for after in [&[0][..], &[3, 0], &[0x55; 20_000]] {
+            let bytes = deflated(&[&stream[..], after].concat(), &content);
+            assert_eq!(open(&bytes).read("preview.jpg", ROOMY).unwrap().as_ref(), Some(&content), "a plain read does not notice");
+            let mut sink = Recorder::new(|_| true);
+            let result = open(&bytes).verify_into(ROOMY, &mut sink);
+            let Err(Failure::Archive(Error::Entry { name, msg })) = result else { panic!("{} bytes after {end}: {result:?}", after.len()) };
+            assert!(name == "preview.jpg" && msg.contains(&format!("ends after {end} bytes")), "{name}: {msg}");
+            // The first read of an empty stream already finds its end, so that entry is not offered.
+            let offered = if content.is_empty() { 1 } else { 2 };
+            assert_eq!(sink.names(), [("wanted.cube", true), ("preview.jpg", false)][..offered]);
+        }
+    }
+
+    // All the bytes are there, and the block that says it is the last one is not.
+    let result = verify(&deflated(&stored_block(false, b"text"), b"text"));
+    assert!(matches!(&result, Err(Error::Entry { name, .. }) if name == "preview.jpg"), "{result:?}");
+}
+
 /// Two entries named `notes.txt`.
 fn twice() -> Vec<u8> {
     let mut twice = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -171,6 +237,14 @@ fn streamed_and_empty_deflated_entries_pass() {
     let (l, c) = (header(&bytes, LOCAL, 0), header(&bytes, CENTRAL, 0));
     (bytes[l + 8], bytes[c + 10]) = (8, 8);
     verify(&bytes).unwrap();
+    assert_eq!(open(&bytes).read("empty", 0), Ok(Some(Vec::new())));
+    let limits = Limits { max_entries: 1, max_total_bytes: 0 };
+    assert_eq!(Archive::open(&bytes, limits).unwrap().read("empty", 0), Ok(Some(Vec::new())));
+
+    // A checksum that is not the one of no bytes.
+    bytes[c + 16] = 1;
+    assert!(open(&bytes).read("empty", 0).is_err());
+    assert!(Archive::open(&bytes, limits).unwrap().read("empty", 0).is_err());
 }
 
 /// The data descriptor of a streamed entry, in each form a writer can use.
@@ -513,6 +587,26 @@ fn damage_refuses_the_archive_also_after_data_was_taken() {
     assert_eq!((name.as_str(), sink.names()), ("preview.jpg", vec![("wanted.cube", true), ("preview.jpg", false)]), "too short");
     assert_eq!(sink.taken[1].data.len(), 40 * 28);
 
+    // One byte less is declared than there is. The sink must not get more bytes than the entry declares.
+    let mut long = pack(Compression::Deflated);
+    for at in [header(&long, LOCAL, 1) + 22, header(&long, CENTRAL, 1) + 24] {
+        long[at] -= 1;
+    }
+    let (name, sink) = entry(&long, |_| true);
+    assert_eq!((name.as_str(), sink.names()), ("preview.jpg", vec![("wanted.cube", true)]), "too long");
+
+    // The same in an entry of several blocks, where only the last one shows it.
+    let declared = 3 * 64 * 1024;
+    let mut w = Writer::new();
+    w.add("long.bin", &content(declared + 1), Compression::Deflated).unwrap();
+    let mut long = w.finish().unwrap();
+    for at in [header(&long, LOCAL, 0) + 22, header(&long, CENTRAL, 0) + 24] {
+        long[at..at + 4].copy_from_slice(&u32::try_from(declared).unwrap().to_le_bytes());
+    }
+    let (name, sink) = entry(&long, |_| true);
+    assert_eq!((name.as_str(), sink.names()), ("long.bin", vec![("long.bin", false)]), "too long");
+    assert!((1..=declared).contains(&sink.taken[0].data.len()), "{:?}", sink.blocks);
+
     // A descriptor is compared before its entry is offered.
     let bytes = streamed(FORMS[0], b"0 0 0 1 1 1", |n, descriptor| descriptor[5] ^= u8::from(n == 1));
     let (name, sink) = entry(&bytes, |_| true);
@@ -522,14 +616,16 @@ fn damage_refuses_the_archive_also_after_data_was_taken() {
 
 #[test]
 fn an_entry_that_cannot_be_opened_is_not_offered() {
-    for (what, local, central, value) in [("encrypted", 6, 8, 1), ("unknown method", 8, 10, 99)] {
-        let mut bytes = pack(Compression::Stored);
-        let (l, c) = (header(&bytes, LOCAL, 1), header(&bytes, CENTRAL, 1));
-        (bytes[l + local], bytes[c + central]) = (value, value);
-        let mut sink = Recorder::new(|_| true);
-        let result = open(&bytes).verify_into(ROOMY, &mut sink);
-        assert!(matches!(&result, Err(Failure::Archive(Error::Entry { name, .. })) if name == "preview.jpg"), "{what}: {result:?}");
-        assert_eq!(sink.offered, ["wanted.cube"], "{what}");
+    for compression in [Compression::Stored, Compression::Deflated] {
+        for (what, local, central, value) in [("encrypted", 6, 8, 1), ("unknown method", 8, 10, 99)] {
+            let mut bytes = pack(compression);
+            let (l, c) = (header(&bytes, LOCAL, 1), header(&bytes, CENTRAL, 1));
+            (bytes[l + local], bytes[c + central]) = (value, value);
+            let mut sink = Recorder::new(|_| true);
+            let result = open(&bytes).verify_into(ROOMY, &mut sink);
+            assert!(matches!(&result, Err(Failure::Archive(Error::Entry { name, .. })) if name == "preview.jpg"), "{what}: {result:?}");
+            assert_eq!(sink.offered, ["wanted.cube"], "{what}");
+        }
     }
 }
 

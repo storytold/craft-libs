@@ -5,27 +5,31 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use egui::epaint::text::Tag;
-use egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontPriority, FontProvider, InsertFontFamily};
+use egui::{FallbackRequest, FontData, FontFamily, FontInsert, FontPriority, FontProvider, InsertFontFamily, Rangef};
 use skrifa::MetadataProvider as _;
 
 use super::FontRef;
 use super::stack::{cjk_ink_extent, fitted_name, into_row};
 
+/// `value` within the range of a variation axis, or `None` for an axis whose minimum is above its maximum: no value is in
+/// its range, and the face draws at its default.
+pub(super) fn within_axis(value: f32, range: Rangef) -> Option<f32> {
+    (range.min <= range.max).then(|| value.clamp(range.min, range.max))
+}
+
 /// Sets a variable face's weight axis to `weight`, within the axis's range.
 ///
-/// Leaves a face with no weight axis, or one whose weight is already set, as it is. Returns
-/// whether it changed the face. Variable system fonts often default to their lightest instance,
-/// e.g. Thin (100), so a face installed without this draws as hairlines.
+/// Leaves a face with no weight axis, one whose weight axis has its minimum above its maximum, or
+/// one whose weight is already set, as it is. Returns whether it changed the face. Variable
+/// system fonts often default to their lightest instance, e.g. Thin (100), so a face installed
+/// without this draws as hairlines.
 pub fn set_weight(data: &mut FontData, weight: u16) -> bool {
     let wght = Tag::new(b"wght");
     if data.tweak.coords.as_ref().iter().any(|(tag, _)| *tag == wght) {
         return false;
     }
     let Some(axis) = data.variation_axes().into_iter().find(|axis| axis.tag == wght) else { return false };
-    let value = f32::from(weight).clamp(axis.range.min, axis.range.max);
-    if value == axis.default {
-        return false;
-    }
+    let Some(value) = within_axis(f32::from(weight), axis.range).filter(|value| *value != axis.default) else { return false };
     data.tweak.coords.push(*b"wght", value);
     true
 }
@@ -369,8 +373,7 @@ fn variation_location(font: &skrifa::FontRef<'_>, data: &FontData) -> Option<skr
 fn weight_location(font: &skrifa::FontRef<'_>, weight: u16) -> Option<skrifa::instance::Location> {
     let wght = skrifa::Tag::new(b"wght");
     let axis = font.axes().iter().find(|axis| axis.tag() == wght)?;
-    let (min, max) = (axis.min_value(), axis.max_value());
-    let value = if min <= max { f32::from(weight).clamp(min, max) } else { f32::from(weight) };
+    let value = within_axis(f32::from(weight), Rangef::new(axis.min_value(), axis.max_value()))?;
     (value != axis.default_value()).then(|| font.axes().location([(wght, value)]))
 }
 

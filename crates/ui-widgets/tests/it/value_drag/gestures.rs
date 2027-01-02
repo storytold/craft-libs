@@ -2,12 +2,12 @@
 //! press starts a new one.
 
 use super::{FIELD, START};
-use craft_behavior::{CancelReason, EditEvent};
+use craft_behavior::{CancelReason, EditEvent, Mixed};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::{Frames, pointer, trial};
 use craft_ui::text::NumberField;
-use craft_ui::value_drag::Slider;
-use egui::{Ui, Vec2};
+use craft_ui::value_drag::{AngleDial, RangeSlider, Slider, Thumb, ThumbRow, TrackPress};
+use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 
 /// Where a gesture starts or ends.
@@ -29,6 +29,56 @@ fn bounds<T>(events: &[EditEvent<T>]) -> Vec<Bound> {
             _ => None,
         })
         .collect()
+}
+
+/// Shows a control over the two values, which takes its place in `FIELD` under the id salt.
+type Control = fn(&mut Ui, &mut [f64; 2], &'static str);
+
+fn slider(ui: &mut Ui, values: &mut [f64; 2], salt: &'static str, press: TrackPress) {
+    Slider::new(Bind::bound(&mut values[0]), 0.0..=100.0).track_press(press).label("Level").id_salt(salt).show_at(ui, FIELD);
+}
+
+/// A click off the thumb of a value control moves the value there, also right after a click on another control that stood in
+/// the same place: that one is not the first click of a double click, whose second click moves nothing.
+#[trial]
+fn a_click_that_follows_one_on_another_control_moves_the_value() {
+    let at = FIELD.left_center() + Vec2::new(FIELD.width() * 0.8, 0.0);
+    let controls: [(&str, Pos2, Control); 5] = [
+        ("a slider set at the release", at, |ui, values, salt| slider(ui, values, salt, TrackPress::OnRelease)),
+        ("a slider set at the press", at, |ui, values, salt| slider(ui, values, salt, TrackPress::OnPress)),
+        ("a range slider", at, |ui, values, salt| {
+            let mut ends = (Mixed::Same(values[0]), Mixed::Same(values[1]));
+            RangeSlider::new(Bind::bound(&mut ends), 0.0..=100.0).label("Level").id_salt(salt).show_at(ui, FIELD);
+            if let (Mixed::Same(low), Mixed::Same(high)) = ends {
+                *values = [low, high];
+            }
+        }),
+        ("a row of thumbs", at, |ui, values, salt| {
+            let mut row = Mixed::each(*values);
+            let thumbs = [Thumb::new("low"), Thumb::new("high")];
+            ThumbRow::new(Bind::bound(&mut row), 0.0..=100.0).thumbs(thumbs).label("Level").id_salt(salt).show_at(ui, FIELD);
+            if let [Mixed::Same(low), Mixed::Same(high)] = row {
+                *values = [low, high];
+            }
+        }),
+        ("a dial", FIELD.min + Vec2::new(32.0, 20.0), |ui, values, salt| {
+            let face = Rect::from_min_size(FIELD.min, Vec2::splat(40.0));
+            AngleDial::new(Bind::bound(&mut values[0])).label("Level").id_salt(salt).show_at(ui, face);
+        }),
+    ];
+    for (name, at, control) in controls {
+        let (mut before, mut values) = ([START, START + 10.0], [START, START + 10.0]);
+        let first = Cell::new(true);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| if first.get() { control(ui, &mut before, "first") } else { control(ui, &mut values, "second") };
+        frames.idle(2, &mut show);
+        pointer::click(&mut frames, at, &mut show);
+        first.set(false);
+        frames.idle(1, &mut show);
+        pointer::click(&mut frames, at, &mut show);
+        assert_ne!(values, [START, START + 10.0], "{name}: the click moves the value");
+        assert_eq!(values, before, "{name}: it moves it where the click on the first control moved that one's");
+    }
 }
 
 /// A slider held in a drag whose release lands in a frame that does not show it lost its press with the pass it

@@ -1368,7 +1368,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                             cx.propose(layout.moved(&anchor, picked, &press, false));
                         }
                         cx.commit();
-                    } else if click && start.clicks < 2 {
+                    } else if click && cx.part_presses(part) < 2 {
                         // A tap off the thumbs focuses the nearest one and, in a row whose thumbs jump, moves it there;
                         // a tap on a thumb moves none. A second click is the reset, which the pipeline applies.
                         let layout = Layout::new(rules, rect, size, rtl, reach, false, off);

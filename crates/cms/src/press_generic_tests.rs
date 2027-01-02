@@ -1,5 +1,6 @@
 use super::*;
 use crate::convert::{cmyk_to_srgb_naive, srgb_to_cmyk_naive};
+use crate::press_fixtures::{hsb, presses, shown};
 
 /// The model with black-point compensation on or off, read through the clamping calls an app
 /// makes.
@@ -111,6 +112,154 @@ fn intents_differ() {
     let pr = c.cmyk_to_lab(c.srgb_to_cmyk([0.8, 0.25, 0.25], Intent::Perceptual));
     let rr = c.cmyk_to_lab(c.srgb_to_cmyk([0.8, 0.25, 0.25], Intent::RelativeColorimetric));
     assert!(rr.delta_e2000(red) < pr.delta_e2000(red), "relative is closer for in-gamut colors");
+}
+
+/// Light tints of every hue print as light tints, and white prints as the bare paper.
+#[test]
+fn compressing_intents_keep_light_tints() {
+    for press in presses() {
+        let name = press.name();
+        for intent in [Intent::Perceptual, Intent::Saturation] {
+            assert_eq!(press.from_srgb([1.0; 3], intent, true), [0.0; 4], "{name} {intent:?}");
+            for (saturation, limit) in [(0.02, 2.0), (0.05, 4.5), (0.1, 9.0)] {
+                for hue in 0..24u8 {
+                    let tint = hsb(f32::from(hue) * 15.0, saturation, 1.0);
+                    let print = shown(press, press.from_srgb(tint, intent, true), false);
+                    let off = print.delta_e2000(srgb_to_lab(tint));
+                    assert!(off < limit, "{name} {intent:?}: {tint:?} prints as {print:?}, ΔE2000 {off:.1}");
+                }
+            }
+        }
+    }
+}
+
+/// From L* 80 to white, neutrals and tints of each hue print lighter with each step of every intent,
+/// and the compressing intents print a light gray as light as it is.
+#[test]
+fn ramps_to_paper_white_never_step_back_in_lightness() {
+    const STEPS: u16 = 100;
+    for press in presses() {
+        let name = press.name();
+        for intent in Intent::ALL {
+            let absolute = intent == Intent::AbsoluteColorimetric;
+            let print = |lab| shown(press, press.from_lab(lab, intent, true), absolute).l;
+            let tints = [6.0, 20.0].into_iter().flat_map(|chroma| (0..24u8).map(move |h| (chroma, f32::from(h) * 15.0)));
+            for (chroma, hue) in std::iter::once((0.0, 0.0)).chain(tints) {
+                let mut before = f32::NEG_INFINITY;
+                for step in 0..=STEPS {
+                    let t = f32::from(step) / f32::from(STEPS);
+                    let source = Lab::from_lch(80.0 + 20.0 * t, chroma * (1.0 - t), hue);
+                    let l = print(source);
+                    assert!(l > before - 0.1, "{name} {intent:?} hue {hue}: {source:?} prints at L* {l}, the step before at {before}");
+                    if chroma == 0.0 && !absolute {
+                        assert!((l - source.l).abs() < 1.0, "{name} {intent:?}: gray of L* {} prints at {l}", source.l);
+                    }
+                    before = l;
+                }
+                let paper = shown(press, [0.0; 4], absolute).l;
+                assert!((before - paper).abs() < 1.0, "{name} {intent:?} hue {hue}: white prints at L* {before}, the paper is {paper}");
+            }
+        }
+    }
+}
+
+/// CIELAB of encoded ProPhoto RGB, a space with colors far outside every press: gamma 1.8 and the
+/// D50 matrix of its published primaries.
+fn prophoto_to_lab(rgb: [f32; 3]) -> Lab {
+    let [r, g, b] = rgb.map(|v| v.powf(1.8));
+    xyz_to_lab([0.797_674_9 * r + 0.135_191_7 * g + 0.031_353_4 * b, 0.288_040_2 * r + 0.711_874_1 * g + 0.000_085_7 * b, 0.825_21 * b])
+}
+
+/// Colors on fine ramps to white and to black change evenly, also from colors of a wide space.
+#[test]
+fn compressing_intents_have_no_steps_on_ramps_to_white_and_black() {
+    type ToLab = fn([f32; 3]) -> Lab;
+    let strong = [[0.0, 0.0, 1.0], [0.5, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0]];
+    let spaces: [(&str, ToLab); 2] = [("sRGB", srgb_to_lab), ("ProPhoto RGB", prophoto_to_lab)];
+    for press in presses() {
+        for (space, to_lab) in spaces {
+            for intent in [Intent::Perceptual, Intent::Saturation] {
+                for (from, to) in strong.into_iter().flat_map(|from| [(from, 1.0), (from, 0.0)]) {
+                    let print = |i: u16| {
+                        let color = from.map(|v: f32| v + (to - v) * f32::from(i) / 1024.0);
+                        shown(press, press.from_lab(to_lab(color), intent, true), false)
+                    };
+                    let shown: Vec<_> = (0..=1024).map(print).collect();
+                    let step = shown.windows(2).map(|w| w[0].delta_e76(w[1])).fold(0.0, f32::max);
+                    assert!(step < 2.5, "{} {intent:?}: ΔE {step:.1} from {from:?} to {to} in {space}", press.name());
+                }
+            }
+        }
+    }
+}
+
+/// Colors of one lightness and hue keep close lightnesses as their chroma grows past what the press
+/// prints.
+#[test]
+fn compressing_intents_move_lightness_evenly_with_chroma() {
+    let mut steps = Vec::new();
+    for press in presses() {
+        for intent in [Intent::Perceptual, Intent::Saturation] {
+            let colors =
+                [30.0, 60.0, 85.0, 95.0, 99.49].into_iter().flat_map(|l| (0..18u8).map(move |h| (l, 20.0 * f32::from(h)))).chain([(98.98, 341.03)]);
+            for (l, hue) in colors {
+                let mapped: Vec<_> = (0..=4096u16).map(|i| press.gamut_map(Lab::from_lch(l, f32::from(i) / 32.0, hue), intent, true).l).collect();
+                let step = mapped.windows(2).map(|w| (w[0] - w[1]).abs()).fold(0.0, f32::max);
+                if step > 1.0 {
+                    steps.push((step, press.name(), intent, l, hue));
+                }
+            }
+        }
+    }
+    assert!(steps.is_empty(), "{steps:.2?}");
+}
+
+/// Light colors beyond the gamut keep close lightnesses as their hue turns.
+#[test]
+fn compressing_intents_move_lightness_evenly_with_hue() {
+    let mut steps = Vec::new();
+    for press in presses() {
+        for intent in [Intent::Perceptual, Intent::Saturation] {
+            for (l, chroma) in [80.0, 99.0].into_iter().flat_map(|l| [(l, 40.0), (l, 80.0)]) {
+                let mapped: Vec<_> =
+                    (0..=14_400u16).map(|i| press.gamut_map(Lab::from_lch(l, chroma, f32::from(i) / 40.0), intent, true).l).collect();
+                let step = mapped.windows(2).map(|w| (w[0] - w[1]).abs()).fold(0.0, f32::max);
+                if step > 1.0 {
+                    steps.push((step, press.name(), intent, l, chroma));
+                }
+            }
+        }
+    }
+    assert!(steps.is_empty(), "{steps:.2?}");
+}
+
+/// The gamut warning measures the nearest build, also for a blue that prints with another one.
+#[test]
+fn the_gamut_error_of_a_blue_is_that_of_the_nearest_build() {
+    let press = &presses()[0];
+    let source = srgb_to_lab([0.15, 0.18, 0.61]);
+    let nearest = shown(press, [1.0, 1.0, 0.0, 0.0], false).delta_e2000(source);
+    let printed = shown(press, press.from_lab(source, Intent::RelativeColorimetric, true), false).delta_e2000(source);
+    let error = press.gamut_error(source, true);
+    assert!(error < nearest + 0.02 && error < printed - 0.1, "{error}, the nearest build {nearest}, the printed one {printed}");
+}
+
+/// CIELAB values that no light has still separate to inks between 0 and 100% within the ink limit.
+#[test]
+fn values_beyond_light_separate_within_the_ink_limit() {
+    for press in presses() {
+        for intent in Intent::ALL {
+            for bpc in [false, true] {
+                for l in [-20.0, 0.0, 50.0, 100.0, 140.0] {
+                    for (a, b) in [(-200.0, -200.0), (200.0, -200.0), (0.0, -200.0), (200.0, 200.0), (-200.0, 200.0)] {
+                        let inks = press.from_lab(Lab::new(l, a, b), intent, bpc);
+                        let fits = inks.iter().all(|v| (0.0..=1.0).contains(v)) && inks.iter().sum::<f32>() <= press.params().tac + 2e-3;
+                        assert!(fits, "{} {intent:?} {bpc} L* {l} a* {a} b* {b}: {inks:?}", press.name());
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -446,6 +595,28 @@ fn a_small_ink_limit_keeps_a_gamut() {
     for build in [[0.05, 0.0, 0.0, 0.0], [0.0, 0.05, 0.0, 0.0], [0.0, 0.0, 0.05, 0.0]] {
         let lab = g.to_lab_rel(build);
         assert!(g.max_chroma(lab.l, lab.hue()) > 0.5 * lab.chroma(), "{build:?}: {lab:?}");
+    }
+}
+
+/// With any ink limit the gamut holds the light tints of each single ink, and no chroma at the
+/// paper.
+#[test]
+fn the_gamut_holds_the_light_tints_of_each_ink() {
+    for tac in [0.001, 0.05, 0.5, 0.999, 1.0, 3.0] {
+        let g = GenericCmyk::new(GenericCmykParams { tac, ..swop_like() }).unwrap();
+        for ink in 0..3 {
+            for amount in [0.001, 0.02, 0.05, 0.1, 0.2] {
+                if amount > tac {
+                    continue;
+                }
+                let mut build = [0.0; 4];
+                build[ink] = amount;
+                let lab = g.to_lab_rel(build);
+                let most = g.max_chroma(lab.l, lab.hue());
+                assert!(most > 0.8 * lab.chroma(), "limit {tac}, {build:?}: {lab:?} has more chroma than {most}");
+                assert_eq!(g.max_chroma(100.0, lab.hue()), 0.0, "limit {tac}, {build:?}");
+            }
+        }
     }
 }
 

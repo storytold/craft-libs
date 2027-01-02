@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-/// Font file bytes and the index of a face in that file.
+use harfrust::font::Blob;
+
+/// Font file bytes and the index of a face in that file. [`crate::ShapingFace`] shapes text with it.
 ///
 /// Clones share owned bytes, so collection faces and variable instances do not copy the file.
 /// Static bytes let applications use embedded fonts without allocating a copy.
@@ -54,9 +56,13 @@ impl FaceData {
         skrifa::FontRef::from_index(self.bytes(), self.index).ok()
     }
 
-    /// Parse this face for shaping.
-    pub fn harfrust(&self) -> Option<harfrust::FontRef<'_>> {
-        harfrust::FontRef::from_index(self.bytes(), self.index).ok()
+    /// The font file for the shaper, which shares the bytes.
+    pub(crate) fn blob(&self) -> Blob {
+        match &self.bytes {
+            Bytes::Static(bytes) => Blob::Static(bytes),
+            Bytes::Owned(bytes) => Blob::Shared(bytes.clone()),
+            Bytes::Shared(bytes) => Blob::Shared(Arc::new(bytes.clone())),
+        }
     }
 }
 
@@ -81,7 +87,7 @@ mod tests {
             assert_eq!(clone.bytes().as_ptr(), data.bytes().as_ptr());
             assert_eq!(clone.index(), 2);
             assert!(clone.skrifa().is_none());
-            assert!(clone.harfrust().is_none());
+            assert!(crate::ShapingFace::new(&clone, []).is_none());
         }
         assert_eq!(Arc::strong_count(&owned), 1);
         assert_eq!(Arc::strong_count(&shared), 1);

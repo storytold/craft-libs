@@ -823,7 +823,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             match press.phase {
                 PressPhase::Down { start, .. } => {
                     self.held.active_wire = Some(wire.id);
-                    if press.double_pressed() {
+                    if cx.part_double_pressed(part) {
                         self.wire_events.push(WireEvent::DoubleClicked { wire: wire.id, at: document(start.origin) });
                     }
                     if start.button == PointerButton::Secondary {

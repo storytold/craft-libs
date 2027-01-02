@@ -25,7 +25,7 @@ mod style;
 mod text;
 mod variants;
 
-pub use adjusted::adjusted_case;
+pub use adjusted::{adjusted_case, adjusted_case_until};
 pub use body::title_case;
 pub use drive::values_case;
 pub use purity::measure_pure_case;
