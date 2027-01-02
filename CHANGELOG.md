@@ -16,8 +16,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   no keys then.
 - New `PartBuilder::borrows_focus`, for other parts that open a dropdown, and `Cx::give_back_focus`, for a draft that the
   list put in the field and nobody typed.
-- A layer that closes when the focus leaves it (`Dismiss::focus_left`) stays open when a field inside it gives the focus
-  back to a control outside it.
+- A layer counts a borrowed focus as where its lender is, so a popover with such a field in it does not close when the
+  field gives the focus back. A text field that lends its focus applies its typed text, as when another field is pressed,
+  and gets its caret and selection back with the focus.
 
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
