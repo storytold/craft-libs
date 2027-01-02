@@ -342,4 +342,30 @@ mod tests {
         let region = crate::region::from_windows(reg(&[("LocaleName", "en-US"), ("sDecimal", "."), ("sThousand", ".")]), || None);
         assert_eq!(Format::new(&region, Digits::Locale).number(1234.5, 1), "1234.5");
     }
+
+    /// A decimal or grouping mark the system sets that a number can't carry (a digit, a letter, a
+    /// sign, or for the decimal mark a space) is ignored: the locale's marks stand, and what is
+    /// written reads back. A space stays a valid grouping mark.
+    #[test]
+    fn an_implausible_system_separator_leaves_the_locales() {
+        let windows = |pairs: &[(&str, &str)]| {
+            let values: Vec<(String, String)> = pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            crate::region::from_windows(move |n: &str| values.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()), || None)
+        };
+        for decimal in [" ", "\u{a0}", "5", "\u{663}", "x", "-", "\t"] {
+            let region = windows(&[("LocaleName", "de-DE"), ("sDecimal", decimal), ("sThousand", ".")]);
+            assert_eq!(region.decimal, None, "{decimal:?} is no decimal mark");
+            let format = Format::new(&region, Digits::Locale);
+            assert_eq!(format.number(1234.5, 1), "1.234,5", "{decimal:?}: German marks stand");
+            assert_eq!(format.parse(&format.number(1234.5, 1)), Ok(1234.5), "{decimal:?}: and read back");
+        }
+        for group in ["7", "a", "+"] {
+            assert_eq!(windows(&[("LocaleName", "en-US"), ("sDecimal", "."), ("sThousand", group)]).grouping, None, "{group:?} is no grouping mark");
+        }
+        // Real custom marks still count: a decimal comma, an apostrophe or a space between groups.
+        let region = windows(&[("LocaleName", "en-US"), ("sDecimal", ","), ("sThousand", "\u{a0}")]);
+        assert_eq!((region.decimal, region.grouping), (Some(','), Some(Some('\u{a0}'))));
+        let region = windows(&[("LocaleName", "de-CH"), ("sDecimal", "."), ("sThousand", "'")]);
+        assert_eq!((region.decimal, region.grouping), (Some('.'), Some(Some('\''))));
+    }
 }

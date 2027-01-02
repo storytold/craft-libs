@@ -294,7 +294,7 @@ fn from_posix(var: impl Fn(&str) -> Option<String>, platform: impl FnOnce() -> O
 #[cfg(any(test, windows))]
 pub(crate) fn from_windows(value: impl Fn(&str) -> Option<String>, platform: impl FnOnce() -> Option<String>) -> Region {
     let mut region = Region::from_tag(&value("LocaleName").or_else(platform).unwrap_or_default());
-    region.decimal = value("sDecimal").as_deref().and_then(single_char);
+    region.decimal = value("sDecimal").as_deref().and_then(decimal_mark);
     region.grouping = value("sThousand").as_deref().and_then(grouping);
     match value("iMeasure").as_deref().map(str::trim) {
         Some("0") => region.measurement = Measurement::Metric,
@@ -317,18 +317,34 @@ pub(crate) fn from_windows(value: impl Fn(&str) -> Option<String>, platform: imp
 fn from_apple(identifier: &str, metric: bool, decimal: &str, grouping: &str, hours: Option<&str>) -> Region {
     let mut region = Region::from_tag(identifier);
     region.measurement = if metric { Measurement::Metric } else { Measurement::Us };
-    region.decimal = single_char(decimal);
+    region.decimal = decimal_mark(decimal);
     region.grouping = self::grouping(grouping);
     region.hour_cycle = hours.and_then(hour_cycle_of).or(region.hour_cycle);
     region
 }
 
+/// A decimal mark the system sets, when it is one a number can carry: not a digit, a letter, a
+/// space, a control character or a sign. Windows takes any one to three characters for
+/// `sDecimal`; a mark that would read as part of the number, or vanish, leaves the locale's.
+#[cfg(any(test, windows, target_vendor = "apple"))]
+fn decimal_mark(s: &str) -> Option<char> {
+    single_char(s).filter(|&c| plausible_mark(c) && !c.is_whitespace())
+}
+
 /// A grouping separator the system sets: none at all when empty (Windows' `sThousand` the user
-/// cleared), else one character.
+/// cleared), else one character a number can carry (spaces included, as French groups with them);
+/// an implausible one leaves the locale's.
 #[cfg(any(test, windows, target_vendor = "apple"))]
 #[expect(clippy::option_option, reason = "The public setting distinguishes following the locale, no grouping, and a custom separator")]
 fn grouping(s: &str) -> Option<Option<char>> {
-    if s.is_empty() { Some(None) } else { single_char(s).map(Some) }
+    if s.is_empty() { Some(None) } else { single_char(s).filter(|&c| plausible_mark(c)).map(Some) }
+}
+
+/// Whether `c` can separate the parts of a number: not a digit of any script, a letter, a
+/// control character or a sign.
+#[cfg(any(test, windows, target_vendor = "apple"))]
+fn plausible_mark(c: char) -> bool {
+    !(c.is_numeric() || c.is_alphabetic() || c.is_control() || matches!(c, '-' | '+' | '\u{2212}'))
 }
 
 /// A separator that is one character; Windows allows up to three, which the region can't carry.
