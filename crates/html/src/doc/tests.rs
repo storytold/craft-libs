@@ -187,7 +187,7 @@ fn omitted_head_keeps_body_text() {
         "<span>Hello world</span>",
         "<a href='https://example.test'>Hello world</a>",
         "<custom>Hello world</custom>",
-        "<textarea>ignored</textarea>Hello world",
+        "<textarea>Hello</textarea> world",
     ] {
         let f = parse(&format!(
             "<html><head><title>T &amp; U</title><meta name='author' content='Ann'><style>p{{}}</style><script>ignored</script>{body}",
@@ -206,6 +206,39 @@ fn styles_and_links() {
     assert!(matches!(&p.inlines[0], Inline::Text(t, f) if t == "red" && f.bold && f.color == Some(craft_wordmodel::Rgb(255,0,0))));
     assert!(p.inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "l" && f.link.as_deref() == Some("http://x"))));
     assert!(p.text().ends_with("l\nn"));
+}
+
+#[test]
+fn textarea_text_is_kept_as_text() {
+    // The issue's case: both lines survive, with the line break `<br>` makes between them.
+    let text = |html: &str| import(html).plain_text(Default::default());
+    assert_eq!(text("<p>Notes [<textarea>A\nB</textarea>]</p>"), text("<p>Notes [A<br>B]</p>"));
+    // Escapable raw text: a tag inside is text, a character reference is decoded, and the one
+    // newline after the start tag is dropped (a second one is kept).
+    assert_eq!(text("<p><textarea><b>x</b> &amp; y</textarea></p>"), "<b>x</b> & y");
+    assert_eq!(text("<p>[<textarea>\nA</textarea>]</p>"), "[A]");
+    assert_eq!(text("<p>[<textarea>\n\nA</textarea>]</p>"), text("<p>[<br>A]</p>"));
+}
+
+#[test]
+fn textarea_keeps_indent_after_a_leading_line_break() {
+    let text = import("<textarea>\n\n  A</textarea>").plain_text(Default::default());
+    assert!(text.ends_with("  A"), "{text:?}");
+}
+
+#[test]
+fn textarea_line_break_in_pre_counts_as_pre_text() {
+    // The textarea's newline ends a line as `<br>` does, so the pre's newline after it makes a
+    // blank line rather than being taken for the one right after `<pre>`.
+    let text = |html: &str| import(html).plain_text(Default::default());
+    assert_eq!(text("<pre><textarea>A\n</textarea>\nB</pre>"), text("<pre>A<br>\nB</pre>"));
+}
+
+#[test]
+fn textarea_incomplete_end_tag_stays_text() {
+    // `</textarea` with no `>` before the end of the input does not close it.
+    let text = import("<p><textarea>A</textarea").plain_text(Default::default());
+    assert_eq!(text, "A</textarea");
 }
 
 /// The paragraphs of every cell of the first table, row by row.
