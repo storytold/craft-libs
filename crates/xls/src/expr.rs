@@ -71,6 +71,21 @@ pub(crate) enum BinOp {
 }
 
 impl BinOp {
+    /// How tightly the operator binds, as formula text is read: `:` 90, space 85, `,` 80, `^` 50,
+    /// `*` `/` 40, `+` `-` 30, `&` 20, comparisons 10.
+    fn precedence(self) -> u8 {
+        match self {
+            BinOp::Range => 90,
+            BinOp::Intersect => 85,
+            BinOp::Union => 80,
+            BinOp::Pow => 50,
+            BinOp::Mul | BinOp::Div => 40,
+            BinOp::Add | BinOp::Sub => 30,
+            BinOp::Concat => 20,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => 10,
+        }
+    }
+
     fn symbol(self) -> &'static str {
         match self {
             BinOp::Add => "+",
@@ -233,11 +248,41 @@ fn sheet_split(n: &str) -> Option<(&str, &str)> {
     at.and_then(|i| Some((n.get(..i)?, n.get(i + 1..)?)))
 }
 
-/// Prints an expression in A1 notation.
+/// How tightly a sign binds: `-2^2` is `(-2)^2`.
+const SIGN: u8 = 60;
+
+/// How tightly an expression binds when printed; anything but an operator is one operand.
+fn binding(e: &Expr) -> u8 {
+    match e {
+        Expr::Binary(op, ..) => op.precedence(),
+        Expr::Unary(UnOp::Neg | UnOp::Plus, _) => SIGN,
+        Expr::Unary(UnOp::Percent, _) => 70,
+        _ => u8::MAX,
+    }
+}
+
+/// A union's `,` reads as an argument separator inside a call.
+fn is_union(e: &Expr) -> bool {
+    matches!(e, Expr::Binary(BinOp::Union, ..))
+}
+
+/// Prints an expression in A1 notation, with the parentheses the text needs to mean the same. The
+/// tokens are reverse Polish, so grouping lives in their order: Excel adds `PtgParen` wherever its
+/// text has parentheses, but another writer's `1 2 + 3 *` has none.
 pub(crate) fn print(e: &Expr) -> String {
     let mut s = String::new();
     write_expr(&mut s, e);
     s
+}
+
+fn write_grouped(s: &mut String, e: &Expr, parens: bool) {
+    if parens {
+        s.push('(');
+    }
+    write_expr(s, e);
+    if parens {
+        s.push(')');
+    }
 }
 
 fn write_args(s: &mut String, args: &[Expr], sep: char) {
@@ -245,7 +290,7 @@ fn write_args(s: &mut String, args: &[Expr], sep: char) {
         if i > 0 {
             s.push(sep);
         }
-        write_expr(s, a);
+        write_grouped(s, a, is_union(a));
     }
 }
 
@@ -279,22 +324,27 @@ fn write_expr(s: &mut String, e: &Expr) {
             }
             None => s.push_str(n),
         },
-        Expr::Unary(UnOp::Neg, x) => {
-            s.push('-');
-            write_expr(s, x);
-        }
-        Expr::Unary(UnOp::Plus, x) => {
-            s.push('+');
-            write_expr(s, x);
-        }
-        Expr::Unary(UnOp::Percent, x) => {
-            write_expr(s, x);
-            s.push('%');
+        Expr::Unary(op, x) => {
+            match op {
+                UnOp::Neg => s.push('-'),
+                UnOp::Plus => s.push('+'),
+                UnOp::Percent => {}
+            }
+            // Excel's tokens for `-1%` are `(-1)%`, which reads back as `-(1%)`: the same value, so a
+            // sign under `%` keeps Excel's spelling.
+            write_grouped(s, x, binding(x) < SIGN || is_union(x));
+            if *op == UnOp::Percent {
+                s.push('%');
+            }
         }
         Expr::Binary(op, a, b) => {
-            write_expr(s, a);
+            // Operators are read left to right, so a right operand that binds no tighter needs
+            // parentheses, except under `&` and `,`, where the order of joining makes no difference.
+            let joins = matches!(op, BinOp::Concat | BinOp::Union) && matches!(&**b, Expr::Binary(inner, ..) if inner == op);
+            let union_operand = |e: &Expr| is_union(e) && *op != BinOp::Union;
+            write_grouped(s, a, binding(a) < op.precedence() || union_operand(a));
             s.push_str(op.symbol());
-            write_expr(s, b);
+            write_grouped(s, b, binding(b) <= op.precedence() && !joins || union_operand(b));
         }
         Expr::Call(name, args) => {
             s.push_str(name);

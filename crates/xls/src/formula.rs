@@ -528,6 +528,40 @@ mod tests {
     }
 
     #[test]
+    fn printed_formulas_group_as_their_tokens_do() {
+        let int = |n: u8| vec![0x1E, n, 0];
+        let cell = |row: u8| vec![0x24, row, 0, 0, 0xC0];
+        let word = |c: u8| vec![0x17, 1, 0, c];
+        let sum = vec![0x19, 0x10, 0, 0];
+        let cases: Vec<(Vec<Vec<u8>>, &str)> = vec![
+            // No PtgParen in the tokens: the text gets the parentheses it needs.
+            (vec![int(1), int(2), vec![0x03], int(3), vec![0x05]], "(1+2)*3"),
+            (vec![int(1), int(2), int(3), vec![0x04, 0x04]], "1-(2-3)"),
+            (vec![int(2), int(3), int(2), vec![0x07, 0x07]], "2^(3^2)"),
+            (vec![int(2), int(2), vec![0x07, 0x13]], "-(2^2)"),
+            (vec![int(1), int(2), vec![0x03, 0x14]], "(1+2)%"),
+            (vec![int(1), int(2), int(2), vec![0x0B, 0x0B]], "1=(2=2)"),
+            // A union's comma would separate arguments, also below an operator.
+            (vec![cell(0), cell(1), vec![0x10], sum.clone()], "SUM((A1,A2))"),
+            (vec![cell(0), cell(1), vec![0x10, 0x13], sum.clone()], "SUM(-(A1,A2))"),
+            (vec![cell(0), cell(1), vec![0x10], cell(2), vec![0x0F]], "(A1,A2) A3"),
+            // And no more than it needs.
+            (vec![int(1), int(2), vec![0x04], int(3), vec![0x04]], "1-2-3"),
+            (vec![int(1), int(2), int(3), vec![0x05, 0x03]], "1+2*3"),
+            (vec![int(2), vec![0x13], int(2), vec![0x07]], "-2^2"),
+            (vec![int(1), vec![0x13, 0x14]], "-1%"),
+            (vec![word(b'a'), word(b'b'), word(b'c'), vec![0x08, 0x08]], "\"a\"&\"b\"&\"c\""),
+            (vec![cell(0), cell(1), cell(2), vec![0x10, 0x10]], "A1,A2,A3"),
+            // Excel's own parentheses are not doubled.
+            (vec![int(1), int(2), vec![0x03, 0x15], int(3), vec![0x05]], "(1+2)*3"),
+            (vec![cell(0), cell(1), vec![0x10, 0x15], sum], "SUM((A1,A2))"),
+        ];
+        for (tokens, want) in cases {
+            assert_eq!(text(&tokens.concat(), &[]).as_deref(), Ok(want));
+        }
+    }
+
+    #[test]
     fn deep_nesting_is_refused_not_a_stack_overflow() {
         // 1 followed by thousands of PtgParen / PtgUminus tokens: a hostile file used to build a
         // 16K-deep tree that overflowed the stack when printed or dropped.
