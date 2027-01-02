@@ -520,10 +520,11 @@ impl CellGrid<'_> {
             self.pass.edits.push(GridEdit::Paste(text.to_string()));
         }
         // An arrow that extends the current range scrolls the end that moved into view, also after another key of the pass
-        // moved the active cell. Otherwise a key that moves the active cell moves the collection's lead there and scrolls
-        // it into view. The key that selects a whole row makes its first cell active, and the sheet keeps its place across.
-        // The keys that select whole lines or the whole sheet scroll to no end of it.
-        if reveal == KeyReveal::Extension && selection.current() != before.current() {
+        // moved the active cell, and also when the two keys leave the range as it was and change which end moves. Otherwise
+        // a key that moves the active cell moves the collection's lead there and scrolls it into view. The key that selects
+        // a whole row makes its first cell active, and the sheet keeps its place across. The keys that select whole lines
+        // or the whole sheet scroll to no end of it.
+        if reveal == KeyReveal::Extension && (selection.current(), selection.anchor_cell()) != (before.current(), before.anchor_cell()) {
             let space = self.space(&order, &hidden_rows, &hidden_columns);
             let (row, column) = selection.head_lines(before.head(&space), &space).unwrap_or_default();
             self.reveal_lines(row, column);
