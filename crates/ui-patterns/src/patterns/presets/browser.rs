@@ -415,8 +415,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     browser_id: Option<Id>,
     state: Bind<'a, PresetState<K>>,
     source: &'a PresetSource<'a, K>,
-    /// The host's selection. With `Bind::given`, every change comes out as `PresetEvent::Selection`; with
-    /// `Bind::bound`, the browser writes the binding.
+    /// The host's selection. The browser writes user edits to `Bind::bound` and reports them as `PresetEvent::Selection`
+    /// with `Bind::given`. With `view_selection`, the view keeps the selection and reports user edits for either binding
+    /// without writing to it. If the selected rows disappear, the view can restore the host's selection without an event.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
     /// How picks select: `Single` by default; `Multi` gives the collection rules in both views.
@@ -1400,7 +1401,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 shown_keys = Some(run.shown_keys);
                 for event in run.events {
                     match event {
-                        // A bound selection takes the change; a given one reports it.
+                        // A selection kept in the view reports the change even with a bound selection.
                         PresetEvent::Selection(change) => {
                             let before = held.clone();
                             held.apply(change.clone());
