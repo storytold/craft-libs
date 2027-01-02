@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-cfb: a caller can tell that a file was cut inside its directory
+
+- `CompoundFile::open` accepts a file that ends inside its last directory sector, without the entries after the end,
+  because some writers do not pad that sector. The new `CompoundFile::directory_complete` is `false` when the end falls
+  inside a 128-byte entry, or between two entries with a storage or sibling link that still names an entry after the
+  end. It is `true` for a sector that ends after its last linked entry. What `open` accepts and refuses is unchanged.
+
 ### craft-theme, craft-ui-widgets, craft-ui-panels: a large warning icon beside an alert's message
 
 - `Alert::icon` shows a catalog icon beside the message. `Alert::icon_size(IconExtent::Message)`, and the same on

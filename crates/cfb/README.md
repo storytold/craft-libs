@@ -41,6 +41,10 @@ for &child in &cf.entries[vba].children { /* its children, in sibling order */ }
 - A file that ends inside its last sector (some writers do not pad it). The sector reads short;
   a stream that needs bytes the file does not hold is still an error, and a short sector in the
   middle of a chain is an error.
+  When that sector is the directory's last, the entries after the end are missing and the file
+  still opens: `directory_complete()` is `false` when the end falls inside an entry, or before an
+  entry that a storage or sibling link still names, and `true` when the sector just has no padding
+  after its last linked entry.
 - A mini stream that is damaged or shorter than the root entry says. The file opens and streams in
   regular sectors read; only the streams that need the missing part fail.
 - Sibling and child links to directory entries that do not exist. They are treated as no link.

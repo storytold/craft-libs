@@ -118,6 +118,8 @@ pub struct CompoundFile<'a> {
     /// the sectors before the damage, and `mini_error` says what is wrong.
     mini_sectors: Vec<u32>,
     mini_error: Option<Error>,
+    /// What [`CompoundFile::directory_complete`] answers.
+    directory_complete: bool,
     /// The sector chains [`CompoundFile::copy_stream_range`] has followed, so that copying a stream
     /// page by page does not follow its chain from the start for every page. Clones share it.
     chains: Arc<Mutex<Chains>>,
@@ -217,6 +219,7 @@ impl<'a> CompoundFile<'a> {
             minifat: Vec::new(),
             mini_sectors: Vec::new(),
             mini_error: None,
+            directory_complete: true,
             chains: Arc::default(),
             entries: Vec::new(),
         };
@@ -226,7 +229,10 @@ impl<'a> CompoundFile<'a> {
         cf.load_fat(&header, n_fat, first_difat)?;
         // Directory.
         let dir = cf.read_table(first_dir, limits.max_dir_entries.saturating_mul(128))?;
-        let (raw_entries, _) = dir.as_chunks::<128>();
+        let (raw_entries, partial) = dir.as_chunks::<128>();
+        // Only the last sector of the chain can be short, and it is never empty.
+        let slots = dir.len().div_ceil(sector_size).saturating_mul(sector_size / 128);
+        cf.directory_complete = partial.is_empty();
         if raw_entries.len() > limits.max_dir_entries {
             return Err(Error::LimitExceeded(format!("{} directory entries, the limit is {}", raw_entries.len(), limits.max_dir_entries)));
         }
@@ -264,7 +270,7 @@ impl<'a> CompoundFile<'a> {
                 }
             }
         }
-        cf.build_tree()?;
+        cf.build_tree(slots)?;
         Ok(cf)
     }
 
@@ -538,8 +544,10 @@ impl<'a> CompoundFile<'a> {
     }
 
     /// Fill in `children`, `parent` and the by-name index of every storage the root reaches.
-    /// Entries nothing reaches (orphans) are left alone, whatever they point at.
-    fn build_tree(&mut self) -> Result<()> {
+    /// Entries nothing reaches (orphans) are left alone, whatever they point at. `slots` is how
+    /// many entries the directory's sectors hold when the last is whole: a link to one of those the
+    /// file does not hold makes the directory incomplete.
+    fn build_tree(&mut self, slots: usize) -> Result<()> {
         let n = self.entries.len();
         let mut owner = vec![false; n];
         if let Some(root) = owner.first_mut() {
@@ -567,6 +575,9 @@ impl<'a> CompoundFile<'a> {
                     }
                     stack.push(i);
                     cur = left;
+                }
+                if usize::try_from(cur).is_ok_and(|i| (n..slots).contains(&i)) {
+                    self.directory_complete = false;
                 }
                 let Some(top) = stack.pop() else { break };
                 kids.push(top);
@@ -614,6 +625,23 @@ impl<'a> CompoundFile<'a> {
             child: NOSTREAM,
         };
         self.entries.first().unwrap_or(&EMPTY)
+    }
+
+    /// Whether the file holds every directory entry it should. `false` when the file ends inside the
+    /// directory's last sector and either
+    ///
+    /// - the end falls inside a 128-byte entry, in use or not, or
+    /// - the end falls between two entries and a storage or sibling link that the root reaches
+    ///   names an entry after it in that sector.
+    ///
+    /// Either way the file was cut short and [`CompoundFile::entries`] lacks the entries after the
+    /// cut, so a name that is not found may have been in the file. A last directory sector that
+    /// ends after its last linked entry is complete: some writers do not pad it. A link to an
+    /// entry past the directory's last sector is not a sign of a cut and does not count. A
+    /// directory sector that is missing altogether, or cut short before the chain's last, fails
+    /// `open` instead.
+    pub fn directory_complete(&self) -> bool {
+        self.directory_complete
     }
 
     /// Reject a cycle or invalid link anywhere in the root mini-stream sector chain, a root
