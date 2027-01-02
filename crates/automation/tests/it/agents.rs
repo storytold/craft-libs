@@ -790,7 +790,10 @@ fn recovery_checks_a_linked_refused_token_file_once() {
     match symlink(&bad) {
         Ok(()) => {}
         // ERROR_PRIVILEGE_NOT_HELD: creating a symbolic link needs a privilege on some Windows setups.
-        Err(e) if cfg!(windows) && e.raw_os_error() == Some(1314) => return,
+        Err(e) if cfg!(windows) && e.raw_os_error() == Some(1314) => {
+            let _ = craft_testkit::skip::skip(&format!("this account cannot make a link to a file: {e}"), craft_testkit::skip::REQUIRED_VAR);
+            return;
+        }
         Err(e) => panic!("symlink: {e}"),
     }
     for _ in 0..3 {

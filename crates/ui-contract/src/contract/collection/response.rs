@@ -25,8 +25,8 @@ pub struct CollectionResponse<K, E> {
     pub rename: bool,
     /// The collection reorders items.
     pub reorder: bool,
-    /// The click count of the press behind this pass's `Activate`: 2 for the second click of a double click, 0 when a
-    /// key or no pointer activated.
+    /// How many clicks in a row on the item the press behind this pass's `Activate` makes: 2 for the second click of a
+    /// double click on it, 1 after a click on something else, 0 when a key or no pointer activated.
     pub activation_clicks: u8,
     /// The row a primary press went down on, and the press. `None` for a press on a part of a row, on a toggle cell and
     /// for a Cmd press where the collection takes `command_click`. A press whose input shares a pass with the release of

@@ -723,7 +723,10 @@ fn a_watch_checks_for_a_missing_font_folder() {
 #[test]
 fn a_watch_checks_for_a_font_folder_on_a_missing_drive() {
     let mut drives = (b'A'..=b'Z').map(|letter| PathBuf::from(format!("{}:\\", char::from(letter))));
-    let Some(drive) = drives.find(|drive| std::fs::canonicalize(drive).is_err()) else { return };
+    let Some(drive) = drives.find(|drive| std::fs::canonicalize(drive).is_err()) else {
+        eprintln!("SKIPPED: every drive letter is in use");
+        return;
+    };
     let missing = drive.join("Fonts");
     let list = WatchedFolders { roots: vec![missing.clone()], all: vec![missing.clone()] };
     let (notices, _inbox) = mpsc::channel();

@@ -126,6 +126,7 @@ fn truetype_system_font_if_present() {
             return;
         }
     }
+    let _ = craft_testkit::skip::skip("this system has none of the fonts that the test reads", craft_testkit::skip::REQUIRED_VAR);
 }
 
 #[test]

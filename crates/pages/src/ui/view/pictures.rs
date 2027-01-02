@@ -448,10 +448,13 @@ impl PxRect {
     }
 }
 
+/// The device pixels of `rect`: a side flagged in `grow` (`[top, bottom, left, right]`) is rounded outward and moved
+/// one pixel further out, and the others are rounded to the nearest pixel. An edge beyond the `i32` range is first
+/// moved to the nearer end of that range, and growth never moves it past that end.
 fn px_bounds(rect: Rect, ppp: f32, grow: [bool; 4]) -> PxRect {
     let [top, bottom, left, right] = grow;
-    let lo = |v: f32, grow: bool| if grow { (v * ppp).floor() as i32 - 1 } else { (v * ppp).round() as i32 };
-    let hi = |v: f32, grow: bool| if grow { (v * ppp).ceil() as i32 + 1 } else { (v * ppp).round() as i32 };
+    let lo = |v: f32, grow: bool| if grow { ((v * ppp).floor() as i32).saturating_sub(1) } else { (v * ppp).round() as i32 };
+    let hi = |v: f32, grow: bool| if grow { ((v * ppp).ceil() as i32).saturating_add(1) } else { (v * ppp).round() as i32 };
     PxRect { min_x: lo(rect.min.x, left), min_y: lo(rect.min.y, top), max_x: hi(rect.max.x, right), max_y: hi(rect.max.y, bottom) }
 }
 
@@ -874,6 +877,51 @@ pub(crate) mod tests {
             assert_eq!(bands, vec![base.union(grown)]);
             assert_disjoint_and_pixel_aligned(&bands, ppp);
         }
+    }
+
+    /// Growth adds its pixel up to the last edge an `i32` holds and stops at the ends of the range.
+    #[trial]
+    fn grown_pixel_bounds_stop_at_the_ends_of_the_range() {
+        // 2^31, the first whole number past `i32::MAX`, and the largest `f32` below it.
+        let (end, below) = (2_147_483_648.0, 2_147_483_520.0);
+        let (min, max) = (i32::MIN, i32::MAX);
+        for (edge, ppp, grow, near, far) in [
+            (below, 1.0, true, -2_147_483_521, 2_147_483_521),
+            (end, 1.0, false, min, max),
+            (end, 1.0, true, min, max),
+            (end / 2.0, 2.0, true, min, max),
+            (1.0e12, 1.5, true, min, max),
+        ] {
+            let rect = Rect::from_min_max(pos2(-edge, -edge), pos2(edge, edge));
+            let expected = PxRect { min_x: near, min_y: near, max_x: far, max_y: far };
+            assert_eq!(px_bounds(rect, ppp, [grow; 4]), expected, "edges at {edge}, {ppp}x, grow={grow}");
+        }
+    }
+
+    /// At a zoom that puts page edges beyond the `i32` range of device pixels, a gapless page still paints
+    /// everything of it in view: its near edges grow by their pixel and a shared seam stays where it is.
+    #[trial]
+    fn gapless_clips_of_a_page_past_the_pixel_range_cover_the_view() {
+        const FAR: f32 = 3.0e9;
+        let inside = Rect::from_min_max(pos2(-1000.0, -1000.0), pos2(1000.0, 1000.0));
+        let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        for (page, neighbour, ppp, expected) in [
+            (rect(-FAR, -FAR, FAR, FAR), None, 1.0, inside),
+            (rect(10.3, 20.7, FAR, FAR), None, 1.0, rect(9.0, 19.0, 1000.0, 1000.0)),
+            (rect(10.3, 20.7, FAR, FAR), None, 2.0, rect(9.5, 20.0, 1000.0, 1000.0)),
+            (rect(-FAR, -FAR, 110.3, 70.7), None, 1.0, rect(-1000.0, -1000.0, 112.0, 72.0)),
+            (rect(-FAR, -FAR, 100.0, FAR), Some(rect(100.0, -FAR, FAR, FAR)), 1.0, rect(-1000.0, -1000.0, 100.0, 1000.0)),
+            (rect(100.0, -FAR, FAR, FAR), Some(rect(-FAR, -FAR, 100.0, FAR)), 1.0, rect(100.0, -1000.0, 1000.0, 1000.0)),
+        ] {
+            let main = placed(0, page);
+            let mut pages = vec![main.clone()];
+            pages.extend(neighbour.map(|other| placed(1, other)));
+            assert_eq!(page_clip_bands(&main, &pages, false, ppp, inside), vec![expected], "{page:?} beside {neighbour:?} at {ppp}x");
+        }
+
+        let away = placed(0, rect(FAR, FAR, 2.0 * FAR, 2.0 * FAR));
+        let bands = page_clip_bands(&away, std::slice::from_ref(&away), false, 1.0, inside);
+        assert!(bands.iter().all(|band| !band.is_positive()), "a page wholly past the range paints nothing in view: {bands:?}");
     }
 
     /// Corner growth stays out of a neighbouring page's snapped band, including a page that

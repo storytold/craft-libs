@@ -142,6 +142,55 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DialogSizes` has the new public field `message_icon`, so code that builds or destructures it field by field must
   name it. No consumer that could be searched uses `DialogSizes`.
 
+### craft-font-catalog: text is shaped with harfrust 0.16, and no function takes or returns its types
+
+- `ShapingFace` is a font face at one setting of its axes. `ShapingFace::new` makes it from a `FaceData`, and its
+  `shape_run` shapes a run. It shares the font's bytes and keeps the face's latest shaping plans, so an app needs no
+  plan cache of its own.
+- VectorCraft is the only Craft app that was found to use the changed items: it calls `shape_run` with a `RunInput` in
+  `crates/text/src/shape.rs`. No app was found to use `ShapePlanCache`, `FaceData::harfrust` or `ShapeRunError`.
+- An app that shapes runs changes these calls:
+  - `shape_run(&shaper, &input, map, plan)` is now `face.shape_run(&input, map)`.
+  - `FaceData::harfrust` and `ShapePlanCache` are removed. `ShapingFace` replaces both, and
+    `ShapingFace::kept_plans` gives the number of plans.
+  - `RunInput` takes a `RunDirection`, a `RunLanguage` and `RunFeature`s. The end of a feature's range is left out, and
+    a feature applies to every grapheme cluster whose first character starts in its range, or to single characters in
+    a run with `character_clusters`. Of two settings of one feature the later wins, also when it covers the whole run.
+    A language tag that is empty or has other characters than ASCII letters, digits, `-` and `_` is an error when it
+    is parsed.
+  - `ShapeRunError` is an enum. `SourceOffset` is the error it had before. `Limit` is new: a run that needs more steps
+    than the shaper allows is an error, where the incomplete glyphs were returned before.
+  - `ShapingFace::new` gives `None` for an axis setting that is not a finite number.
+- `is_hidden` is true for U+180F, the fourth Mongolian variation selector, which the shaper now hides as it does the
+  other three. Text with it stays in a font that has no glyph for it.
+- `ShaperRules::in_face` composes Hebrew letters and points into presentation forms in more fonts, as the shaper now
+  does: where no GPOS table names the Hebrew script, and where a kerx table takes the place of GPOS.
+- Some complex text is shaped differently, for example Indic conjuncts, Khmer, Arabic stretched letters and vertical
+  kerning. The harfrust release notes for 0.14 to 0.16.2 list the corrections.
+
+### craft-ui-canvas: the task bar's More menu refuses a wrapped dock row in a debug build
+
+- `TaskBar::more_rows` panics in a debug build on a dock row (`PanelRow::Item`) under `PanelRow::Keyed`,
+  `PanelRow::Tinted` or `PanelRow::Hidden` too. Before, only a bare one or one in a submenu was found, and picking a
+  wrapped one did nothing. Give the menu a command row instead.
+
+### craft-ui-patterns: the preset manager deselects a preset that becomes a group
+
+- `HostedPresetManager::rows` deselects a preset whose row is now a group of the same name, and takes it out of the
+  presses of Rename…, Delete and the item actions that the app has not taken yet. An event not yet taken that names the
+  preset, such as a Delete of its row menu, is dropped. Before, Delete could report the index of the group. The other
+  selected presets stay selected, and a Shift range starts at one of them.
+
+### craft-zip: `verify` refuses an entry with bytes after the end of its DEFLATE stream
+
+- `SeekableArchive::verify` and `verify_into` refuse an archive when the DEFLATE stream of an entry ends before the
+  compressed size that the entry declares. The bytes between the two passed without notice before. Reading the entry
+  still ignores them.
+- craft-zip needs flate2 1.1.10 or later. With it, `verify` and every read refuse a DEFLATE stream that is cut off before
+  its last block, also when all the declared bytes are there.
+- `Archive`, `SeekableArchive` and `lenient::read_entry` read an empty entry that is marked as deflated and has no
+  compressed data at all. They refused it as a damaged stream before, and `verify` accepted it.
+
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
@@ -151,12 +200,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A name tagged `zh-Hant` has the ID of `zh-TW`, and a name tagged `sr` that of `sr-Cyrl-RS`. Before, they had the IDs
   0x7c04 and 0x7c1a, which Windows takes for Hong Kong and for Serbian in Latin script. A program that asks for the name
   for Hong Kong no longer finds one tagged `zh-Hant`, so tag a name `zh-HK` for it.
-- `no`, `ckb`, `qu` and `tl` take the IDs that are published for `nb`, `ku`, `quz` and `fil`.
-  `authored_names::published_language` gives that other language subtag.
+- `no`, `ckb`, `qu` and `tl` take the IDs that are published for `nb`, for `ku` in Arabic script, for `quz` and for
+  `fil`. `authored_names::published_language` gives that other language subtag.
 - A name keeps its language tag, or the ID of its own tag, when another name of the same field has the ID of the main
-  region, as `fr` does beside `fr-FR`. `en` keeps its tag, because the default names are in US English.
+  region, as `fr` does beside `fr-FR`. `en` keeps its tag, because the default names are in US English. `ku` keeps its
+  tag, because it is in Latin script without a region and the one ID of Kurdish is for Arabic script.
 - `authored_names::record_language_ids` gives the numeric ID under which each name of a list is stored.
   `windows_language_id` still gives the ID of a tag itself. It is `None` for `ja`, whose ID 0x0011 names no region.
+- `authored_names::record_language` gives the published tag of the ID that a name with a given tag is stored under:
+  `es-ES` for `es`, and `zh-TW` for `zh-Hant`.
 - `az-Cyrl-AZ`, `uz-Cyrl-UZ` and `mn-Mong-CN` have the numeric IDs 0x082c, 0x0843 and 0x0850, in both directions.
 
 ### craft-font-catalog: localized family names include more Windows languages
@@ -171,12 +223,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The font picker takes `no` and `nb` as one language when it looks for the name of a family, and likewise `ckb` and
   `ku`, `qu` and `quz`, and `tl` and `fil`. An interface in `ckb` shows the name under the Windows ID of Central Kurdish.
 - Of several names in one script, none of them under the interface's own tag, the picker shows the one of the interface's
-  region, also when only one of the two tags names the script, such as `zh-SG` for an interface in `zh-Hans-SG`.
+  region, also when only one of the two tags names the script, such as `zh-SG` for an interface in `zh-Hans-SG`. An
+  interface without a region shows the name of the language's main region, such as `es-ES` before `es-MX` for `es`.
 
 ### craft-design-lint: `test-lint` compares the files of vendored copies with their recorded hashes
 
 - New rule `vendor/stale-hash`: a file of a copy in `vendor` whose SHA-256 is not the `sha256` that the copy's
   `SOURCE.json` records. A repository with such a copy records the hash of its file when it changes the file.
+- The rule also reports a `.rs` file of such a copy that has no entry in `SOURCE.json`. A repository that adds a source
+  to a copy adds its entry, with `null` as the hash of the package.
 - Git keeps the line endings of the files in `vendor` as committed on every system.
 
 ### craft-ui: one Escape closes the layer over a list that selects several rows
@@ -238,6 +293,66 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The body of a popover or a dialog stays where it is scrolled to while the layer fades out. Before, it went to the top
   during the fade.
 
+### craft-cms: light tints stay light with the Perceptual and Saturation intents in the built-in ink spaces
+
+- This is about the models of `press_generic` and `measured`: the SWOP-like one, FOGRA51 and FOGRA52. With the Perceptual
+  and Saturation intents, a light tint or a light gray prints about as light as its source, and a ramp to white has no step
+  back in lightness. Before, such colors could print as a middle gray. A light color with more chroma than the press has
+  at that lightness still prints darker.
+- A strong blue or violet that the press cannot print keeps looking blue or violet with every intent. Before, it turned
+  purple. The correction fades out for light tints and for dark colors, and ends at 30% black ink. Printable
+  colors, grays and other hues keep their inks with the two colorimetric intents, and `gamut_error` still measures the
+  nearest CIELAB match.
+- The ICC profiles in `builtin` come from another model and do not change. An app that stored inks or tables computed
+  with `GenericCmyk::from_lab`, `from_srgb` or `separate` has to compute them again to get the new inks.
+
+### craft-behavior, craft-table, craft-ui-contract: keys scroll a sheet sideways to the active cell
+
+- A key that moves the active cell of a `CellGrid`, or of another collection that selects cells, scrolls the sheet
+  sideways as well as up and down until the cell shows beside the frozen columns. Before, the sheet stayed where it was
+  sideways, and the active cell left the view at the last visible column. A screen reader is on the cell then.
+- A click on a cell that the view cuts off scrolls the sheet until the cell shows whole. In a merged cell that is larger
+  than the view, the clicked part shows whole. What is around the sheet stays where it is.
+- Columns beside a docked scroll bar (`CollectionProps::docked_bar`) scroll sideways until the last one is clear of the
+  bar's gutter. Before, the end of the last column stayed under the gutter.
+- Shift+Cmd/Ctrl+arrow in a `CellGrid`, and End followed by Shift+arrow, scroll to the end of the range that moves.
+  Before, they did not scroll. `CellSelection::head_lines` is new and names the row and the column of that end.
+- `Collection::reveal_column` is new and asks once for a column to scroll into view. `Collection::reveal` leaves the lead
+  on the active cell of a collection that selects cells. Before, it moved the lead to the row it names.
+- `ItemLayout::column_extent` and `ItemLayout::frozen_columns` are new, and `SheetLayout` and `SpanLayout` have them. An
+  app that gives a collection its own layout with columns has to implement them for the collection to scroll sideways.
+- An arrow in a collection that selects cells goes past the cells of a disabled item and of a section header. Before, it
+  selected them. `CellSpace::is_selectable` is new and says whether a click or a move may land on a cell.
+- `CellSelection::toggle` makes the range that holds the cell the current one. Before, another range could be current: the
+  stored selection was refused when it was loaded, and the next Shift+arrow or Tab dropped the other ranges. A merged
+  cell goes as a whole at a click on any part of it. `toggle` changes nothing at a cell that `select` refuses.
+- A cell that Cmd/Ctrl+click took out stays out until a range is drawn over it, and Tab and Enter go past it. Before, it
+  was selected again as soon as another range was added or the current one changed.
+- `CellSelection::extend_current` takes the active cell and the anchor into the new range. Before, they could stay outside
+  it, and the stored selection was refused when it was loaded.
+- `CellSelection::select` and `CellSelection::advance` return true when anything in the selection changed. Before, `select`
+  returned false when it ended a run of Tabs alone, and `advance` when only the current range changed.
+- `CellSpace::landing`, the cell that a click makes active, `CellSpace::is_whole_rows`, `CellSpace::is_whole_columns`,
+  `CellRange::top_left` and `PlacedSelection::removed_cell` are new.
+- A press on any part of a merged cell leaves the lead of a collection that selects cells at the first cell of it, or at
+  the first part that shows when that cell is hidden. An arrow leaves such a merged cell. Before, it went nowhere along a
+  hidden row or column. `CellSpace::shown_part` is new and gives that part.
+- A range of a `CellGrid` that is dragged by its border stays in the sheet as a whole, and `GridEdit::MoveCells` names a
+  place where all of it fits. Before, the place could be past the last row or column.
+- A press or a drag on the headers of a `CellGrid` without cells starts no selection.
+
+### craft-image-codecs, craft-pdf: a JPEG 2000 image opens when its components have different numbers of levels
+
+- A JPEG 2000 image whose components have different numbers of decomposition levels is decoded, such as one whose opacity
+  has fewer levels than its colors. Before, `decode` returned an error for some of these files, and a PDF page was drawn
+  without the image.
+- `decode` converts a raw codestream with brightness and smaller color difference components to RGB. Before, it gave the
+  three components as red, green and blue.
+- When the system refuses to reserve the memory for a JPEG 2000 image, `decode` returns `CodecError::LimitExceeded`, and a
+  PDF page is drawn without the image. Before, the decoder ended the process. This is checked before the decoder runs, so
+  the decoder can still fail when the memory is taken in between, or when the system grants more than it has.
+- An app has to do nothing for these changes.
+
 ### craft-draw: artboard Size preset groups and the stored preset
 
 - `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
@@ -266,8 +381,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
-- `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
-  opacity has fewer decomposition levels than their colors. Before, the panic reached the caller.
+- `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics. Before, the panic reached
+  the caller.
 - A PDF page is drawn without such an image or mask, as it is without one that cannot be decoded. Before, rendering the
   page returned an error.
 - Where a panic aborts, as on wasm32, it still ends the program.
@@ -287,8 +402,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   that is added later is checked without a new test.
 - `commands::check` covers undo steps, undo, redo, failed commands, and parameters of the wrong type, out of their range or
   with a fraction for a whole number. `writers::check` covers all files of a write and those around its destination, also
-  when the write is canceled, and with each failure that the app can cause. `painting::check` compares the paint of each
-  scene with its reported bounds, and a picture drawn in parts with the whole one.
+  when the write is canceled, and with each failure that the app can cause. It prints a `SKIPPED:` line for each destination
+  in a locked folder that it cannot check, because the user of the tests can write there all the same. `painting::check`
+  compares the paint of each scene with its reported bounds, and a picture drawn in parts with the whole one.
 - `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
 
 ### craft-behavior, craft-table, craft-ui-contract: the active cell stays in a table that loses rows or columns
@@ -363,6 +479,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The outline of a hatch of 393 lines (2,093 contours with 25,491 segments) is united in 0.29 s instead of 0.81 s, and
   that of a denser hatch of 776 lines (1,895 contours with 19,590 segments) in 0.25 s instead of 1.12 s.
 
+### craft-ui-contract: fonts with an empty glyph record or a backward weight axis are drawn
+
+- A font can give its space, or another glyph without an outline, a record that holds more bytes than its header and its
+  instructions, such as padding. Text in such a font is laid out and drawn. Before, drawing that glyph panicked, and the
+  pass that showed the text stopped there. The change is in `vendor/skrifa`, which an app takes with its own `skrifa`
+  entry in `[patch.crates-io]`.
+- The automatic hinter of `vendor/skrifa` takes a font whose `maxp` table counts no glyphs. Before, it panicked when the
+  font had substitutions.
+- `fonts::set_weight`, and with it the fonts that the system provides, leaves a face at its default weight when its weight
+  axis has a minimum above its maximum. Before, it panicked.
+
 ### craft-ui: an app can underline its links only under the pointer
 
 - `LinkLook::Hovered` underlines a `Link` that stands alone only while the pointer is over it or it shows the focus
@@ -395,6 +522,51 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They
   came to the front of their tab group, and the tab that the user had selected went behind them. That tab now stays
   selected. A new panel that cannot close still shows, and a tab group that is new as a whole shows the default's tab.
+
+### craft-ui: floating dock windows and flyouts keep the least height of their panels
+
+- The least height of a floating window in a `DockArea` holds the tab strip and the least height (`PanelSpec::limits`) of
+  each open group, and the strip of each minimized one. It used to be the first panel's least height alone, so a window
+  made as low as it goes cut off the foot of its panel or scrolled its groups. A window saved lower than that opens at
+  its least height, moved up where its foot would be off the screen. The least height is never more than the float
+  area, or the work area of an OS window's monitor, unless that is lower than the title row.
+- The most height of such a window counts the strips and every open group too. It used to be the first panel's alone, so
+  a panel with a most height did not show all of it.
+- A flyout of a collapsed column is never shorter than its tab strip over the least height of the panel it shows, as far
+  as the room it opens in allows. It could be made as low as the dock's least group height.
+- A floating window whose title row names its one panel (`DockConfig::titled_headers`) counts no tab strip in its
+  height, as it shows none. One that fits low content has no empty band at its foot, and one whose group is minimized is
+  its title row alone.
+- Dragging the top or bottom edge of a floating window whose groups are all minimized no longer changes the steps of its
+  column. It set a toolbar with more steps to one.
+- At an interface zoom, a floating OS window reopens inside the work area of its monitor. Its saved size and place were
+  compared with the monitors without the zoom, so it could open past the end of the work area or be moved without need.
+- `column_height_limits` and `placement::place_with_monitor` are new. The second one is `place` with the monitor the
+  window lands on.
+
+### craft-ui: windows stay within the monitor they are on, also at an interface zoom
+
+- A floating OS window of a `DockArea` that its content sizes (`PanelSpec::float_fits_content`, or a toolbar with steps)
+  is never taller than the work area of its monitor. It was as tall as its content, so its foot could be off the screen.
+- A minimized group that the host draws (`DockPanels::group_view`) is as tall as the tab strip of any other minimized
+  group. A tool rail shows its grip alone there, and a double click on the grip, or Enter or Space on it, opens it.
+  Before, a floating toolbar kept its height while it was minimized, and a docked one showed the top of its view.
+  `GroupGripOutput::key_pressed` is new.
+- At an interface zoom other than 100 percent, `DocumentWindow::wrap_in` sizes a document window to the work area of its
+  own monitor, `DocumentWindow::cascaded` steps on the monitor of the window it follows, and the recorded placement of a
+  window names the monitor that shows most of it. They scaled the window's points without the zoom. On macOS the
+  monitors are compared in points, so displays of different scales are told apart. `placement::monitor_of_points` is new
+  for that.
+- `DocumentWindow::wrap_in` also moves the window the least that puts all of it in the work area. It kept the center, so
+  a window near an edge could grow past that edge.
+- `WindowFacts::zoom` is new: the interface zoom that the rects are points at. The `scale` that
+  `DocumentWindow::cascade_in` takes is now named `pixels_per_point`. An app that calls it at an interface zoom has to
+  pass the window's scale times that zoom.
+
+### craft-design-lint: `contract/monitor-zoom` finds a monitor lookup that leaves out the interface zoom
+
+- A function that calls `craft_behavior::placement::monitor_of` or `monitor_of_points` has to name the interface zoom or
+  `pixels_per_point`.
 
 ### craft-text: signs such as ≥ have a mirror image in right-to-left text
 
@@ -855,6 +1027,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - When two fonts draw a letter and its first accent as one glyph and each lacks another mark after it, the fallback font
   gives the mark that it has. Before, that mark stayed an empty box.
+
+### craft-design-lint: `test-lint` finds tests that end early and print nothing, and reads the tests in `proptest!`
+
+- `test/silent-skip` reports a test that returns for what the computer has or lacks, such as a program, a file, a variable
+  or the rights of root, and prints no line about it. The run then says only that the test passed. Print a line with the
+  word "skipped" first, as `craft_testkit::skip::skip(..)` does. A repository that moves to this version gets these
+  findings for its own tests: add the line to each, or count them with
+  `craft-design-lint test-lint --write-baseline design/test-lint.toml`.
+- `test/lost-error` and `test/either-outcome` also read the functions and the closures in `proptest!`.
+- A marker above a function in `proptest!` covers that function for every rule for tests. Before, it did so only in a file
+  that draws random values.
+
+### craft-testkit, craft-media-testkit: `hostile::full_run` names a test that waits for the nightly run
+
+- `hostile::full_run("a table of 1,000,000 cells")` is true when `CRAFT_HOSTILE_DIVISOR` is 1 or not set. Otherwise it
+  prints a `SKIPPED:` line with that text and returns `false`. It is for a test, or a part of one, whose input cannot be
+  smaller.
 
 ### craft-design-lint: `test-lint` finds paths of the build computer, and assertions that hide an error or accept every outcome
 

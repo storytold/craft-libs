@@ -1,6 +1,6 @@
 //! [`EffectParameters`]: the selected effect layer's filter select and parameters.
 
-use craft_ui::contract::{Bind, NoValue, Outcome, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, NoValue, Outcome, Remember as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::DrawnColors;
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;

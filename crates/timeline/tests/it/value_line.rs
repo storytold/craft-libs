@@ -515,6 +515,21 @@ fn the_draw_tools_click_off_a_clips_line_adds_a_key_where_it_clicks() {
     }
 }
 
+/// The pencil's click on a clip's body adds its key also right after a click just above the clip: that one is no first
+/// click of a double click on the clip.
+#[trial]
+fn the_draw_tools_click_on_a_clip_right_after_one_above_it_adds_a_key() {
+    let (mut fixture, _, seen) = panel();
+    let place = Place::of(&fixture);
+    seen.borrow_mut().tool = TimelineTool::Draw;
+    fixture.settle();
+    let (x, top) = (place.at(4.0).x + 3.0, place.clip.top());
+    fixture.click_at(pos2(x, top - 1.5)).click_at(pos2(x, top + 1.5));
+    let seen = seen.borrow();
+    assert!(matches!(sets(&seen).as_slice(), [ValueLineEdit::AddKey { .. }]), "the click on the clip adds one key: {:?}", sets(&seen));
+    assert!(!seen.edits.iter().any(|edit| matches!(edit, TimelineEdit::OpenClip(_))), "and opens no clip: {:?}", seen.edits);
+}
+
 /// A double click on a clip's line under the pencil opens the clip, as one on its body does (LoopCraft's automation
 /// clip opens its editor): the first click adds its key, and the second adds none.
 #[trial]
