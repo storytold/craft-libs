@@ -64,10 +64,12 @@ pub struct FlattenDocumentOptions {
     /// and a DeviceN space of more than 8 colorants is a [`WriteError::Colorants`].
     pub version: PdfVersion,
     /// The PDF/X version claimed: `/GTS_PDFXVersion` in the information dictionary and
-    /// `pdfxid:GTS_PDFXVersion` in XMP. For PDF/X-1a:2003 it is `PDF/X-1:2003`. Not checked.
+    /// `pdfxid:GTS_PDFXVersion` in XMP. For PDF/X-1a:2003 it is `PDF/X-1a:2003`, the value the
+    /// CGATS registry lists; that standard has no conformance level. Not checked.
     pub pdfx_version: Option<String>,
     /// The PDF/X conformance level claimed, `/GTS_PDFXConformance` in the information
-    /// dictionary: `PDF/X-1a:2003` for PDF/X-1a:2003. Not checked.
+    /// dictionary. The registry lists conformance levels only for the 2001 edition
+    /// (`PDF/X-1:2001` and `PDF/X-1a:2001`), so PDF/X-1a:2003 leaves this `None`. Not checked.
     pub pdfx_conformance: Option<String>,
 }
 
