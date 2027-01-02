@@ -565,7 +565,7 @@ impl Lp {
                 }
                 let t = self.raw_arg(true);
                 let name = vec![MNode::Run(MRun::plain(t))];
-                let color = self.color_decls();
+                let color = self.defer_leading_tags(None);
                 if starred && self.peek() == Some(&Tok::Sub) {
                     self.i += 1;
                     let lim = paint_if_set(self.arg(), color, &self.lost);
@@ -706,7 +706,7 @@ impl Lp {
             name if FUNCTION_NAMES.contains(&name) => {
                 let plain = vec![MNode::Run(MRun::plain(name))];
                 let limits = matches!(name, "lim" | "liminf" | "limsup" | "max" | "min" | "sup" | "inf" | "det" | "gcd" | "Pr");
-                let color = self.color_decls();
+                let color = self.defer_leading_tags(None);
                 let named = if limits && self.peek() == Some(&Tok::Sub) {
                     self.i += 1;
                     let lim = paint_if_set(self.arg(), color, &self.lost);
@@ -741,15 +741,22 @@ impl Lp {
         }
     }
 
-    /// A function name applied to the next atom (with its scripts).
-    /// `color` is the `\color` read after the name: it colours the scripts and the operand.
-    fn apply(&mut self, name: Arg, mut color: Option<Rgb>) -> Arg {
+    /// Defer any leading `\tag` / `\tag*` tokens (and read intervening `\color` declarations)
+    /// when `row_tags` is active, returning the active colour.
+    fn defer_leading_tags(&mut self, mut color: Option<Rgb>) -> Option<Rgb> {
         color = self.color_decls().or(color);
         while self.row_tags.is_some() && matches!(self.peek(), Some(Tok::Cmd(c)) if c == "tag") {
             self.i += 1;
             let _ = self.defer_tag(color);
             color = self.color_decls().or(color);
         }
+        color
+    }
+
+    /// A function name applied to the next atom (with its scripts).
+    /// `color` is the `\color` read after the name: it colours the scripts and the operand.
+    fn apply(&mut self, name: Arg, color: Option<Rgb>) -> Arg {
+        let mut color = self.defer_leading_tags(color);
         // `\textcolor{red}{\sin}x`: the `}` ends the group, it is not the operand.
         if self.at_seq_end() {
             return name;
@@ -1990,12 +1997,15 @@ mod tests {
         assert!(matches!(in_matrix.as_slice(), [MNode::Delim { .. }]), "matrix tag must not leak to top-level EqArr: {in_matrix:#?}");
         assert!(!to_latex(&in_matrix).contains(r"\tag"));
 
-        // `\tag` between a function name (or `\operatorname`) and its operand must not drop the application.
+        // `\tag` between a function name (or `\operatorname`) and its scripts/operand must not drop them.
         for (mid_tag, end_tag, round_trips) in [
             (r"\sin\tag{1} x", r"\sin x\tag{1}", true),
+            (r"\sin\tag{1}^2 x", r"\sin^2 x\tag{1}", true),
             (r"\sin^2\tag*{A} x", r"\sin^2 x\tag*{A}", true),
+            (r"\lim\tag{1}_{x} f", r"\lim_{x} f\tag{1}", true),
             (r"\operatorname{log}\tag{1} x", r"\operatorname{log} x\tag{1}", true),
             (r"\operatorname{sgn}\tag{1} x", r"\operatorname{sgn} x\tag{1}", false),
+            (r"\operatorname*{arg}\tag{1}_{x} f", r"\operatorname*{arg}_{x} f\tag{1}", false),
         ] {
             let nodes = parse_latex_checked(mid_tag).expect("checked mid-tag func");
             let end_nodes = parse_latex_checked(end_tag).expect("checked end-tag func");
