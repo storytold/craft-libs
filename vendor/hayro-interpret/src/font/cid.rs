@@ -61,11 +61,12 @@ pub(crate) struct Type0Font {
     /// such text as the code's Unicode value; the identity CMap the name resolves to maps codes
     /// to CIDs only and gave no text at all.
     identity_to_unicode: bool,
-    /// PdfCraft patch: an Arial or a Times New Roman the PDF doesn't embed, as a TrueType CID
-    /// font (`CIDFontType2`) whose CIDs aren't of an Adobe character collection. Its CIDToGIDMap
-    /// gives glyph indexes in the author's font, which numbers its first 258 glyphs in the
-    /// standard Macintosh order of the TrueType `post` table (#5889, #6449).
-    mac_glyph_order: bool,
+    /// PdfCraft patch (mac-order routes): an Arial or a Times New Roman the PDF doesn't embed,
+    /// as a TrueType CID font (`CIDFontType2`) whose CIDs aren't of an Adobe character
+    /// collection. Its CIDToGIDMap gives glyph indexes in the author's font, which numbers
+    /// its first 258 glyphs in the standard Macintosh order of the TrueType `post` table
+    /// (#5889, #6449), with the verified above-258 blocks of `MacFace::unicode` (#9371).
+    mac_face: Option<MacFace>,
     /// Whether a non-embedded stand-in chosen from the font name or descriptor is italic/oblique.
     substitute_italic: bool,
 }
@@ -203,14 +204,20 @@ impl Type0Font {
             .get::<Name<'_>>(BASE_FONT)
             .map(|n| strip_subset_prefix(n.as_str()).to_string());
 
-        // PdfCraft patch: the descendant names the font program itself; a Type 0 font's own
-        // `/BaseFont` may carry the CMap's name after it.
-        let mac_glyph_order = fallback
+        // PdfCraft patch (mac-order routes): the descendant names the font program itself; a
+        // Type 0 font's own `/BaseFont` may carry the CMap's name after it. Only an unembedded
+        // (fallback) TrueType descendant outside an Adobe collection qualifies: an embedded
+        // subset's glyphs are reached by index, and an Adobe collection's numbering is its
+        // own (guarded at `map_code`).
+        let mac_face = (fallback
             && !adobe_collection
-            && true_type
-            && descendant_font
-                .get::<Name<'_>>(BASE_FONT)
-                .is_some_and(|n| numbers_glyphs_in_mac_order(strip_subset_prefix(n.as_str())));
+            && true_type)
+            .then(|| {
+                descendant_font
+                    .get::<Name<'_>>(BASE_FONT)
+                    .and_then(|n| mac_face(strip_subset_prefix(n.as_str())))
+            })
+            .flatten();
 
         // Extract font flags from descriptor
         let font_flags = font_descriptor
@@ -236,7 +243,7 @@ impl Type0Font {
             adobe_collection,
             vertical_forms,
             identity_to_unicode,
-            mac_glyph_order,
+            mac_face,
             substitute_italic,
         })
     }
@@ -246,20 +253,31 @@ impl Type0Font {
             return GlyphId::NOTDEF;
         };
 
+        // PdfCraft patch (mac-order routes): for an unembedded Arial/Times the author's glyph
+        // order, not an identity /ToUnicode, says what a code draws — issue5801's codes are
+        // Mac-order glyph indexes under an identity map, so Unicode-first drew '3' for P.
+        // The name route covers the standard 258; the verified blocks cover Cyrillic and
+        // Latin Extended above it. Both key by the author glyph index the CIDToGIDMap
+        // gives (computed once; a CID that does not fit or map skips both routes, as the
+        // Unicode rescue below allows). Fonts whose codes are UTF-16 code units under a
+        // `/ToUnicode /Identity-H` name are the exception: there the Unicode route is
+        // authoritative and the Mac order must not reinterpret the codes.
+        if let Some(face) = self.mac_face
+            && !self.identity_to_unicode
+            && let Some(gid) = u16::try_from(cid).ok().map(|c| self.cid_to_gid_map.map(c))
+        {
+            if let Some(glyph) = self.mac_name_glyph(gid) {
+                return glyph;
+            }
+            if let Some(glyph) = self.mac_block_glyph(face, gid) {
+                return glyph;
+            }
+        }
+
         if self.fallback
             && let Some(glyph) = self.map_via_unicode(code, cid)
         {
             // Yay, Unicode worked!
-            return glyph;
-        }
-
-        // PdfCraft patch: the CID of an Arial or a Times New Roman the PDF doesn't embed names
-        // one of that font's glyphs, which the substitute draws by that name. Taken as the
-        // substitute's own glyph index it drew an unrelated glyph: "Low Power" as
-        // "@ck 'Dck Yf" (#5889), "Salarié(e) du régime" as "Salari²*g+f w't²i lo" (#6449).
-        if self.mac_glyph_order
-            && let Some(glyph) = self.map_via_mac_glyph_name(cid)
-        {
             return glyph;
         }
 
@@ -418,7 +436,7 @@ impl Type0Font {
                     .or_else(|| {
                         // An explicit Latin scalar in an unembedded Arial/Times CID font can
                         // name a letter missing from the substitute (PdfCraft #8924).
-                        if !self.mac_glyph_order || c.is_cid() || selector.is_some() {
+                        if self.mac_face.is_none() || c.is_cid() || selector.is_some() {
                             return None;
                         }
                         composite_id(u32::from(character), glyph_names::get_reverse(character)?, |name| c.glyph_index_by_name(name))
@@ -435,25 +453,83 @@ impl Type0Font {
         }
     }
 
-    /// PdfCraft patch: the substitute's glyph for the author's glyph that `cid` gives, found by
-    /// that glyph's name in the standard Macintosh order. `None` past the 258 glyphs the order
-    /// names, and for a substitute that isn't a name-keyed CFF font (the standard substitutes
-    /// are); .notdef for a name the substitute has no glyph for.
-    fn map_via_mac_glyph_name(&self, cid: u32) -> Option<GlyphId> {
-        let FontType::Cff(c) = &self.font_type else {
-            return None;
-        };
-        if c.is_cid() {
+    /// PdfCraft patch (mac-order routes): the substitute's glyph for the author's glyph at
+    /// `gid`, found by that glyph's name in the standard Macintosh order. `None` past the
+    /// 258 glyphs the order names, for a `.notdef` name (a mapped-missing CID the Unicode
+    /// route may still rescue), and for an OpenType name with no single-character mapping;
+    /// `.notdef` for a name the substitute has no glyph for. The name and its space alias
+    /// are computed before branching on the substitute kind: CFF substitutes are keyed by
+    /// name, OpenType substitutes are reached name → character (AFL) → cmap, which also
+    /// draws the `fi`/`fl` ligature codepoints U+FB01/U+FB02 that the Unicode route's
+    /// string path cannot. Mac faces are never of an Adobe collection, so `vertical_forms`
+    /// is `None` here and no vertical-form handling is owed.
+    fn mac_name_glyph(&self, gid: GlyphId) -> Option<GlyphId> {
+        let name = *DEFAULT_GLYPH_NAMES.get(usize::try_from(gid.to_u32()).ok()?)?;
+        if name == ".notdef" {
             return None;
         }
-        let gid = self.cid_to_gid_map.map(u16::try_from(cid).ok()?);
-        let name = *DEFAULT_GLYPH_NAMES.get(usize::try_from(gid.to_u32()).ok()?)?;
         // `.null` and `nonmarkingreturn` draw nothing, and `nonbreakingspace` is a space.
         let name = match name {
             ".null" | "nonmarkingreturn" | "nonbreakingspace" => "space",
             name => name,
         };
-        Some(c.glyph_index_by_name(name).unwrap_or(GlyphId::NOTDEF))
+        // The name's character, where the AFL gives exactly one (ligature names give their
+        // single ligature codepoint).
+        let single_char = |name: &str| -> Option<char> {
+            let s = glyph_names::get(name)?;
+            let mut chars = s.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            Some(ch)
+        };
+        match &self.font_type {
+            FontType::Cff(c) if !c.is_cid() => Some(
+                c.glyph_index_by_name(name)
+                    .or_else(|| {
+                        let ch = single_char(name)?;
+                        composite_id(u32::from(ch), name, |n| c.glyph_index_by_name(n))
+                    })
+                    .unwrap_or(GlyphId::NOTDEF),
+            ),
+            FontType::OpenType(t) => {
+                let ch = single_char(name)?;
+                // The AFL gives `Omega` as U+2126 (OHM SIGN), which some substitutes omit
+                // while mapping its canonically equivalent U+03A9 (GREEK CAPITAL OMEGA).
+                let glyph = t
+                    .font_ref()
+                    .charmap()
+                    .map(ch)
+                    .or_else(|| (ch == '\u{2126}').then(|| t.font_ref().charmap().map('\u{03A9}')).flatten());
+                Some(glyph.unwrap_or(GlyphId::NOTDEF))
+            }
+            _ => None,
+        }
+    }
+
+    /// PdfCraft patch (mac-order routes): the substitute's glyph for an author glyph index
+    /// in `face`'s verified above-258 blocks (`MacFace::unicode`), resolved by character.
+    /// A block hit always resolves here — `Some(.notdef)` when the substitute lacks the
+    /// character (a CFF substitute without the named glyph composes it from base and
+    /// accent where both exist, as the Unicode route does) — never the raw glyph index,
+    /// which in another font's order is an unrelated glyph. `None` outside the blocks.
+    fn mac_block_glyph(&self, face: MacFace, gid: GlyphId) -> Option<GlyphId> {
+        let ch = face.unicode(gid.to_u32())?;
+        let glyph = match &self.font_type {
+            FontType::OpenType(t) => t.font_ref().charmap().map(ch),
+            FontType::Cff(c) if !c.is_cid() => glyph_names::get_reverse(ch)
+                .and_then(|name| c.glyph_index_by_name(name))
+                .or_else(|| {
+                    let name = glyph_names::get_reverse(ch)?;
+                    composite_id(u32::from(ch), name, |n| c.glyph_index_by_name(n))
+                })
+                .or_else(|| c.glyph_index_by_name(&format!("uni{:04X}", u32::from(ch)))),
+            // A CID-keyed CFF substitute (or a Type1) is reached by its own CID lookup
+            // below; declining here leaves that path intact instead of forcing .notdef.
+            _ => return None,
+        };
+        Some(glyph.unwrap_or(GlyphId::NOTDEF))
     }
 
     /// The CID of a code, looked up at the code's own length (Craft patch, unmapped codes).
@@ -1077,25 +1153,73 @@ fn is_variation_selector(c: char) -> bool {
     matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
-/// PdfCraft patch: whether `name`, a `/BaseFont` without its subset tag, is one of the four
-/// faces of Arial or Times New Roman as exporters name them: `ArialMT`, `Arial-BoldMT`,
-/// `Arial-ItalicMT`, `Arial-BoldItalicMT`, `TimesNewRomanPSMT`, `TimesNewRomanPS-BoldMT` and so
-/// on, or `Arial` or `TimesNewRoman` followed by `,Bold`, `,Italic` or `,BoldItalic`. Both
-/// number their first 258 glyphs in the standard Macintosh order. Arial Narrow, Arial Black,
-/// Arial Unicode MS and Arial Rounded are other fonts, numbered their own way. Letter case
-/// doesn't matter, `MT` included.
-fn numbers_glyphs_in_mac_order(name: &str) -> bool {
+/// PdfCraft patch (mac-order routes): which Mac-order face `name`, a `/BaseFont` without its
+/// subset tag, names, among the faces of Arial and Times New Roman as exporters name them:
+/// `ArialMT`, `Arial-BoldMT`, `Arial-ItalicMT`, `Arial-BoldItalicMT`, the `Arial,`/`Arial-`
+/// comma and hyphen forms, `ArialBlack,Bold` and `Arial-Black`, `TimesNewRomanPSMT`, and so
+/// on. All of them number their first 258 glyphs in the standard Macintosh order — Arial
+/// Black included: issue5801's `ArialBlack,Bold` codes decode exactly under that order
+/// (#9371). Arial Narrow, Arial Unicode MS, Arial Rounded and Times (non-NewRoman) are other
+/// fonts, numbered their own way. Letter case doesn't matter, `MT` included.
+fn mac_face(name: &str) -> Option<MacFace> {
     let (family, style) = name.split_once([',', '-', ' ']).unwrap_or((name, ""));
     let style: String = style
         .chars()
         .filter(|c| !matches!(c, ',' | '-' | ' '))
         .collect();
-    ["Arial", "TimesNewRoman", "TimesNewRomanPS"]
-        .iter()
-        .any(|f| without_mt(family).eq_ignore_ascii_case(f))
-        && ["", "Regular", "Bold", "Italic", "BoldItalic"]
+    let family = without_mt(family);
+    let style = without_mt(&style);
+    let styled = |face: MacFace| {
+        ["", "Regular", "Bold", "Italic", "BoldItalic"]
             .iter()
-            .any(|s| without_mt(&style).eq_ignore_ascii_case(s))
+            .any(|s| style.eq_ignore_ascii_case(s))
+            .then_some(face)
+    };
+    if family.eq_ignore_ascii_case("Arial") {
+        // `Arial-Black`, `Arial-BlackBold`, `Arial-Black-Bold`: the Black weight of Arial.
+        let black = style.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Black"))
+            && style
+                .get(5..)
+                .is_some_and(|rest| ["", "Bold", "Italic", "BoldItalic"].iter().any(|s| rest.eq_ignore_ascii_case(s)));
+        if black {
+            Some(MacFace::ArialBlack)
+        } else {
+            styled(MacFace::Arial)
+        }
+    } else if family.eq_ignore_ascii_case("ArialBlack") {
+        styled(MacFace::ArialBlack)
+    } else if family.eq_ignore_ascii_case("TimesNewRoman") || family.eq_ignore_ascii_case("TimesNewRomanPS") {
+        styled(MacFace::TimesRoman)
+    } else {
+        None
+    }
+}
+
+/// PdfCraft patch (mac-order routes): a Mac-order face whose author's glyph indexes the
+/// substitute must reproduce. The above-258 blocks are only those verified from the public
+/// pdf.js test files themselves (issue2840's `/ToUnicode` for Cyrillic, issue5801's decoded
+/// lines for ą/Ś); Arial's full order is not reproduced here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MacFace {
+    Arial,
+    ArialBlack,
+    TimesRoman,
+}
+
+impl MacFace {
+    /// The character an author glyph index above the standard 258 draws, where verified.
+    fn unicode(self, gid: u32) -> Option<char> {
+        match self {
+            // ą and Ś: issue5801's own lines ("piątek", "Śr"), the ArialBlack file.
+            Self::Arial | Self::ArialBlack if gid == 264 => Some('\u{0105}'),
+            Self::Arial | Self::ArialBlack if gid == 291 => Some('\u{015A}'),
+            // Cyrillic А–я: issue2840's /ToUnicode (Arial Bold) and issue19550's codes
+            // (Arial) agree on one sequential block; the slots its map omits interpolate
+            // on the same sequence with no exception among the 61 present.
+            Self::Arial if (570..=633).contains(&gid) => char::from_u32(0x410 + (gid - 570)),
+            _ => None,
+        }
+    }
 }
 
 /// PdfCraft patch: `name` without a trailing `MT` in any letter case (Monotype's mark in
@@ -1199,6 +1323,34 @@ mod tests {
         assert_eq!(map.get(&10), Some(&[900.0, 450.0, 860.0]));
         assert_eq!(map.get(&25), Some(&[800.0, 400.0, 870.0]));
         assert_eq!(map.len(), 12);
+    }
+
+    /// PdfCraft patch (mac-order routes) test: the face spellings exporters write, and the
+    /// near-miss families that are not Mac-ordered.
+    #[test]
+    fn mac_face_names_the_faces_it_reads_in_mac_order() {
+        use super::{MacFace, mac_face};
+
+        for name in ["Arial", "ArialMT", "Arial-Regular", "Arial,Bold", "Arial-ItalicMT", "Arial-BoldItalic", "arialmt", "Arial-Boldmt"] {
+            assert_eq!(mac_face(name), Some(MacFace::Arial), "{name}");
+        }
+        for name in ["ArialBlack", "ArialBlack,Bold", "ArialBlackMT", "ArialBlack-BoldMT", "Arial-Black", "Arial-BlackBold", "Arial-Black-Bold"] {
+            assert_eq!(mac_face(name), Some(MacFace::ArialBlack), "{name}");
+        }
+        for name in ["TimesNewRoman", "TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRoman,BoldItalic"] {
+            assert_eq!(mac_face(name), Some(MacFace::TimesRoman), "{name}");
+        }
+        for name in ["ArialNarrow", "ArialNarrow-Bold", "ArialUnicodeMS", "ArialRoundedMTBold", "TimesNewRomanMTStd", "Times-Bold", "Times-Black", "CourierNew", "Helvetica"] {
+            assert_eq!(mac_face(name), None, "{name}");
+        }
+        // Above-258 blocks: only the verified ranges resolve.
+        assert_eq!(MacFace::Arial.unicode(570), Some('\u{0410}'));
+        assert_eq!(MacFace::Arial.unicode(633), Some('\u{044F}'));
+        assert_eq!(MacFace::Arial.unicode(569), None);
+        assert_eq!(MacFace::ArialBlack.unicode(570), None);
+        assert_eq!(MacFace::Arial.unicode(264), Some('\u{0105}'));
+        assert_eq!(MacFace::ArialBlack.unicode(291), Some('\u{015A}'));
+        assert_eq!(MacFace::TimesRoman.unicode(570), None);
     }
 }
 
