@@ -519,7 +519,7 @@ fn letters_typed_while_a_searchable_list_opens_are_in_its_search_field() {
 
 /// A paste right behind the key that opens a searchable select is in its search field, whichever of the two frames has the
 /// chord's modifiers and its clipboard event. A chord with Shift that the app binds to a command runs that command, once.
-/// The command closes the list, as every key command does, and the select keeps its value.
+/// The command closes the list, as a key command does by default, and the select keeps its value.
 #[trial]
 fn a_paste_while_a_searchable_list_opens_acts_in_its_search_field() {
     for os in EVERY_OS {

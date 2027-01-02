@@ -178,12 +178,14 @@ pub struct TakenPress {
 }
 
 /// What the pointer read with the press `press` in the viewport whose pass runs; `None` for one several presses ago,
-/// or one another viewport took.
+/// or one another viewport took. A part in a transformed body has the place of its press in the body's coordinates, so a
+/// press at another place counts where none at the same place has the same button, time and click count, the newest first.
 pub fn taken_press(ctx: &Context, press: &PressStart) -> Option<TakenPress> {
     let viewport = pass::current_viewport(ctx);
-    let is = |held: &PressStart| (held.origin, held.button, held.time, held.clicks) == (press.origin, press.button, press.time, press.clicks);
+    let is = |held: &PressStart| (held.button, held.time, held.clicks) == (press.button, press.time, press.clicks);
     crate::runtime::pass_state::with::<PressCount, _>(ctx, |presses| {
-        presses.recent.iter().find(|(own, held, _)| *own == viewport && is(held)).map(|(_, _, taken)| *taken)
+        let known = presses.recent.iter().filter(|(own, held, _)| *own == viewport && is(held));
+        known.min_by_key(|(_, held, _)| held.origin != press.origin).map(|(_, _, taken)| *taken)
     })
 }
 

@@ -25,6 +25,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `AngleGrid` reports a primary and a secondary click with the modifiers that were held when the button went down. Before,
   it reported the ones held when the button came up.
+- `craft_ui_contract::runtime::pointer::taken_press` also finds the press of a part in a transformed body, which has the
+  place of its press in the coordinates of the body.
 
 ### craft-ui-contract: a paste right behind the key that opens a list is in its search field
 

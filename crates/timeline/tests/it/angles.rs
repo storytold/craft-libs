@@ -1,6 +1,6 @@
 //! The angle grid's bounded keyboard navigation and activation.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_timeline::ui::{AngleCell, AngleGrid};
@@ -100,26 +100,19 @@ fn angle_grid_reports_a_secondary_activation_apart_from_a_press() {
 }
 
 /// A primary and a secondary click report the modifiers held as the button went down, whatever the user let go of or
-/// pressed before it came up.
+/// pressed before it came up. They also do in a zoomed body, where the grid has the place of the press in the body's own
+/// coordinates.
 #[trial]
 fn angle_grid_reports_the_modifiers_of_the_press() {
+    use craft_behavior::CanvasTransform;
+    use craft_ui::contract::{ContainerProps, Sizing};
+    use craft_ui::testing::layout::in_region;
     use craft_ui::testing::pointer;
+    use craft_ui_test_kit::body::Slab;
     use egui::PointerButton::{Primary, Secondary};
+    use egui::{Pos2, Rect, Vec2};
     // The button, the cell, and whether Control, Alt and Shift are reported.
     type Seen = Vec<(egui::PointerButton, usize, [bool; 3])>;
-    let seen: Rc<RefCell<Seen>> = Rc::default();
-    let sink = seen.clone();
-    let mut fixture = Fixture::new(move |ui| {
-        let cells: Vec<_> = ["A", "B", "C", "D"].into_iter().map(AngleCell::new).collect();
-        let output = AngleGrid::new("Angles", &cells, 2, 2).show(ui);
-        let mut seen = sink.borrow_mut();
-        // Off macOS the keymap represents Control as the platform command key.
-        seen.extend(output.pressed.map(|(cell, mods)| (Primary, cell, [mods.ctrl || mods.cmd, mods.alt, mods.shift])));
-        seen.extend(output.secondary.map(|s| (Secondary, s.cell, [s.mods.ctrl || s.mods.cmd, s.mods.alt, s.mods.shift])));
-    });
-    fixture.settle();
-    let at = fixture.by_label("B").expect("the second cell's node").center();
-    fixture.frame(vec![pointer::moved(at)]);
     // (button, modifiers at the press, modifiers at the release, the modifiers reported). On macOS a primary click with
     // Control is a secondary click, so the primary rows hold Alt.
     let cases = [
@@ -131,16 +124,45 @@ fn angle_grid_reports_the_modifiers_of_the_press() {
         (Primary, Modifiers::NONE, Modifiers::SHIFT, [false, false, false]),
         (Primary, Modifiers::ALT | Modifiers::SHIFT, Modifiers::ALT, [false, true, true]),
     ];
-    for (button, pressed_with, released_with, reported) in cases {
-        seen.borrow_mut().clear();
-        fixture.advance(1.0);
-        for (modifiers, pressed) in [(pressed_with, true), (released_with, false)] {
-            fixture.hold(modifiers);
-            fixture.frame(vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers }]);
+    for zoomed in [false, true] {
+        let seen: Rc<RefCell<Seen>> = Rc::default();
+        let second_cell = Rc::new(Cell::new(None::<Pos2>));
+        let (sink, place) = (seen.clone(), second_cell.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let grid = |ui: &mut egui::Ui| {
+                let area = Rect::from_min_size(ui.cursor().min, Vec2::new(200.0, 120.0));
+                let center = Pos2::new(area.left() + 150.0, area.top() + 30.0);
+                place.set(Some(ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(center, |to_window| to_window * center)));
+                let cells: Vec<_> = ["A", "B", "C", "D"].into_iter().map(AngleCell::new).collect();
+                let output = in_region(ui, area, |ui| AngleGrid::new("Angles", &cells, 2, 2).show(ui));
+                let mut seen = sink.borrow_mut();
+                // Off macOS the keymap represents Control as the platform command key.
+                seen.extend(output.pressed.map(|(cell, mods)| (Primary, cell, [mods.ctrl || mods.cmd, mods.alt, mods.shift])));
+                seen.extend(output.secondary.map(|s| (Secondary, s.cell, [s.mods.ctrl || s.mods.cmd, s.mods.alt, s.mods.shift])));
+            };
+            if zoomed {
+                let transform = CanvasTransform::new(1.5, Vec2::new(90.0, 25.0));
+                let props = ContainerProps::new().sizing(Sizing::Fill).arena(true).transform(transform);
+                Slab::new(props).show(ui, |ui, _| grid(ui));
+            } else {
+                grid(ui);
+            }
+        });
+        fixture.settle();
+        let at = second_cell.get().expect("the grid was shown");
+        fixture.frame(vec![pointer::moved(at)]);
+        for (button, pressed_with, released_with, reported) in cases {
+            seen.borrow_mut().clear();
+            fixture.advance(1.0);
+            for (modifiers, pressed) in [(pressed_with, true), (released_with, false)] {
+                fixture.hold(modifiers);
+                fixture.frame(vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers }]);
+            }
+            fixture.hold(Modifiers::NONE);
+            fixture.frame(Vec::new());
+            let case = format!("zoomed: {zoomed}, pressed with {pressed_with:?} and released with {released_with:?}");
+            assert_eq!(*seen.borrow(), vec![(button, 1, reported)], "{case}");
         }
-        fixture.hold(Modifiers::NONE);
-        fixture.frame(Vec::new());
-        assert_eq!(*seen.borrow(), vec![(button, 1, reported)], "pressed with {pressed_with:?} and released with {released_with:?}");
     }
 }
 
