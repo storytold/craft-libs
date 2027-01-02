@@ -2924,6 +2924,165 @@ fn arrow_keys_step_from_a_typed_sum() {
     assert!(rig.frames.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays visible");
 }
 
+/// On a field with default options, a wheel notch and a press on the upper step button apply typed text and step from it
+/// as an Up key does, and text that is no number stays with the value unchanged. Quarter lines apply it once they make a
+/// notch; over a field that steps by part notches (`proportional_wheel`) the first one does. An AccessKit Increment, a
+/// wheel notch over a field with a popup slider, with and without `dialog_step_keys`, and one over a field that steps its
+/// keys alone from typed text (`step_from_typed`) start from the applied value.
+#[trial]
+fn the_wheel_and_the_step_buttons_step_from_a_typed_sum() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
+    use craft_ui::text::StepArrows;
+    use std::rc::Rc;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Step {
+        UpKey,
+        Wheel,
+        QuarterLines(usize),
+        UpButton,
+        Increment,
+    }
+    type Shape = for<'a> fn(NumberField<'a>) -> NumberField<'a>;
+    // Types `typed` over an applied 100 and steps once: the value, and whether the field still shows `typed`.
+    let stepped = |shape: Shape, typed: &str, step: Step| {
+        let value = Rc::new(Cell::new(Some(100.0)));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let (held, seen) = (value.clone(), id.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").range(0.0..=1000.0);
+            let out = shape(field.step_arrows(StepArrows::Leading)).show(ui);
+            seen.set(out.response.id);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        if typed.is_empty() {
+            fixture.key(Key::Backspace, Modifiers::NONE).settle();
+        } else {
+            fixture.type_text(typed).settle();
+        }
+        assert_eq!(value.get(), Some(100.0), "{typed:?} waits in the draft");
+        match step {
+            Step::UpKey => {
+                fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            }
+            Step::Wheel => {
+                fixture.frame(vec![moved(field.rect.center())]);
+                fixture.frame(vec![wheel_lines(1.0)]);
+                fixture.advance(GESTURE_GAP * 2.0).idle(3);
+            }
+            Step::QuarterLines(count) => {
+                fixture.frame(vec![moved(field.rect.center())]);
+                for _ in 0..count {
+                    fixture.frame(vec![wheel_lines(0.25)]);
+                }
+                fixture.advance(GESTURE_GAP * 2.0).idle(3);
+            }
+            Step::UpButton => {
+                let up = fixture.part_rect(id.get(), NumberField::STEP_UP).expect("the upper step button").center();
+                fixture.frame(vec![moved(up)]);
+                fixture.frame(vec![press(up)]);
+                fixture.frame(vec![release(up)]).settle();
+            }
+            Step::Increment => {
+                fixture.access(AccessActionKind::Increment, &field).settle();
+            }
+        }
+        let shows = fixture.texts().iter().any(|text| text.text == typed);
+        (value.get(), shows)
+    };
+
+    let plain: Shape = |field| field;
+    for step in [Step::Wheel, Step::QuarterLines(4), Step::UpButton] {
+        assert_eq!(stepped(plain, "30+10", step), (Some(41.0), false), "{step:?} applies 30+10 and steps from 40");
+        assert_eq!(stepped(plain, "abc", step), (Some(100.0), true), "{step:?} leaves text that is no number");
+    }
+    assert_eq!(stepped(plain, "30+10", Step::QuarterLines(1)), (Some(100.0), true), "less than a notch leaves the sum open");
+    let parts = stepped(|field| field.fixed_decimals(3).proportional_wheel(), "30+10", Step::QuarterLines(1)).0;
+    assert!(parts > Some(40.0) && parts < Some(41.0), "a part notch steps from the sum: {parts:?}");
+    let emptied = stepped(plain, "", Step::UpKey).0;
+    assert_ne!(emptied, Some(101.0), "Up steps an emptied field from blank");
+    for step in [Step::Wheel, Step::UpButton] {
+        assert_eq!(stepped(plain, "", step).0, emptied, "{step:?} steps an emptied field as Up does");
+    }
+
+    assert_eq!(stepped(plain, "30+10", Step::Increment).0, Some(101.0), "an AccessKit Increment steps the applied value");
+    let others: [(&str, Shape); 3] = [
+        ("a popup slider", |field| field.popup_slider(0.0..=1000.0)),
+        ("dialog_step_keys", |field| field.popup_slider(0.0..=1000.0).dialog_step_keys()),
+        ("step_from_typed", |field| field.step_from_typed()),
+    ];
+    for (name, shape) in others {
+        assert_eq!(stepped(shape, "30+10", Step::Wheel).0, Some(101.0), "{name}: the wheel steps the applied value");
+    }
+}
+
+/// Wheel motion that steps nothing leaves typed text open: an Alt notch in an options bar over a field with a fractional
+/// step, a sideways swipe over a field that steps by part notches (`proportional_wheel`), and a part notch over such a
+/// field that `whole_steps` holds to whole ones. A plain notch in the bar applies the text and steps from it.
+#[trial]
+fn wheel_motion_that_steps_nothing_leaves_a_typed_sum_open() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::rc::Rc;
+
+    type Shape = for<'a> fn(NumberField<'a>) -> NumberField<'a>;
+    // Types a sum over an applied 100 and turns the wheel: the value, and whether the field still shows the sum.
+    let turned = |scope: WheelScope, shape: Shape, held: Modifiers, event: Event| {
+        let value = Rc::new(Cell::new(Some(100.0)));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.get();
+            with_env(
+                ui,
+                |env| env.wheel = Some(scope),
+                |ui| {
+                    shape(NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").range(0.0..=1000.0)).show(ui);
+                },
+            );
+            shown.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text("30+10").settle();
+        fixture.frame(vec![moved(field.rect.center())]);
+        fixture.hold(held).frame(vec![event]);
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        (value.get(), fixture.texts().iter().any(|text| text.text == "30+10"))
+    };
+    let sideways = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(40.0, 0.0),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+    };
+    let tenths: Shape = |field| field.step(0.1).fixed_decimals(1);
+    let parts: Shape = |field| field.fixed_decimals(3).proportional_wheel();
+    let whole: Shape = |field| field.proportional_wheel().whole_steps();
+
+    let mut alt_notch = wheel_lines(1.0);
+    if let Event::MouseWheel { modifiers, .. } = &mut alt_notch {
+        *modifiers = Modifiers::ALT;
+    }
+    let open = (Some(100.0), true);
+    assert_eq!(turned(WheelScope::Bar, tenths, Modifiers::ALT, alt_notch), open, "an Alt notch in a bar");
+    assert_eq!(turned(WheelScope::Free, parts, Modifiers::NONE, sideways), open, "a sideways swipe");
+    assert_eq!(turned(WheelScope::Free, whole, Modifiers::NONE, wheel_lines(0.25)), open, "a part notch with whole steps");
+    let (stepped, shows) = turned(WheelScope::Bar, tenths, Modifiers::NONE, wheel_lines(1.0));
+    assert!(stepped.is_some_and(|value| (value - 40.1).abs() < 1e-9) && !shows, "a plain notch in a bar: {stepped:?}");
+}
+
 /// A whole-number field with a slider waits to decide a draft until the next value step.
 #[trial]
 fn whole_rejection_fields_commit_the_draft_before_value_steps() {

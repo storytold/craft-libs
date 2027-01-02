@@ -3,9 +3,10 @@
 use kurbo::{BezPath, ParamCurve, ParamCurveExtrema, PathSeg};
 
 /// The x of every place where `bp` passes from one side of each of `lines` (heights) to the other,
-/// in ascending order. The lines meet the curves themselves, because flattening moves a wall thinner
-/// than its tolerance.
-pub(crate) fn crossings<const N: usize>(bp: &BezPath, lines: [f64; N]) -> [Vec<f64>; N] {
+/// in ascending order, with 1 where y grows along `bp` there and -1 where it falls. Between two places,
+/// the sum of these numbers up to there is the winding number of a closed `bp`, or its negative. The
+/// lines meet the curves themselves, because flattening moves a wall thinner than its tolerance.
+pub(crate) fn crossings<const N: usize>(bp: &BezPath, lines: [f64; N]) -> [Vec<(f64, i32)>; N] {
     let mut crossings = [const { Vec::new() }; N];
     for seg in bp.segments() {
         // Between two extrema a segment only rises or only falls, so it meets each line at most once.
@@ -14,14 +15,14 @@ pub(crate) fn crossings<const N: usize>(bp: &BezPath, lines: [f64; N]) -> [Vec<f
             let y1 = if t1 < 1.0 { seg.eval(t1).y } else { seg.end().y };
             for (&y, xs) in lines.iter().zip(&mut crossings) {
                 if (y0 <= y) != (y1 <= y) {
-                    xs.push(x_at_height(&seg, t0, t1, y));
+                    xs.push((x_at_height(&seg, t0, t1, y), if y0 <= y { 1 } else { -1 }));
                 }
             }
             (t0, y0) = (t1, y1);
         }
     }
     for xs in &mut crossings {
-        xs.sort_by(f64::total_cmp);
+        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
     crossings
 }

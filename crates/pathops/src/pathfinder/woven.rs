@@ -11,7 +11,7 @@ use super::{
     each_classified_group, found_faces, keyed, one, outlines, pathfinder_checked, regions_found, renumber,
 };
 use crate::PathOpsError;
-use crate::boolean::{Arrangement, DEFAULT_PRECISION, contours_to_path, eps_for, fill_bezpath};
+use crate::boolean::{Arrangement, DEFAULT_PRECISION, contours_to_path, eps_for, fill_bezpath, unite_all_outcome};
 
 /// A run of a Pathfinder stack whose parts pass over and under each other. Outside the areas of
 /// `raised`, the parts lie in their order in the stack. Shapes of the stack before and after the run
@@ -48,7 +48,8 @@ pub enum WovenSplit {
 struct Woven<'a> {
     shapes: usize,
     weaves: &'a [Weave],
-    /// The weave and area indices of sweepable areas that overlap their parts' bounds, in order.
+    /// The weave and area indices of the areas with finite coordinates whose bounds overlap those of a shape of
+    /// their part, in order.
     areas: Vec<(usize, usize)>,
 }
 
@@ -58,16 +59,20 @@ impl<'a> Woven<'a> {
         let finite = |a: &PathData| a.subpaths.iter().flat_map(|sp| &sp.anchors).all(|a| [a.p, a.h_in, a.h_out].iter().all(|p| p.is_finite()));
         let mut areas = vec![];
         for (i, w) in weaves.iter().enumerate().filter(|(_, w)| w.parts.len() > 1 && !w.raised.is_empty()) {
-            let bounds: Vec<_> = w
+            // The bounds of each part and of each of its shapes.
+            let bounds: Vec<Option<(Rect, Vec<Rect>)>> = w
                 .parts
                 .iter()
-                .map(|p| shapes.get(p.start..p.end.min(shapes.len()))?.iter().filter_map(|s| s.path.control_bounds()).reduce(|a, b| a.union(b)))
+                .map(|p| {
+                    let each: Vec<Rect> = shapes.get(p.start..p.end.min(shapes.len()))?.iter().filter_map(|s| s.path.control_bounds()).collect();
+                    Some((each.iter().copied().reduce(|a, b| a.union(b))?, each))
+                })
                 .collect();
             for (k, r) in w.raised.iter().enumerate() {
-                if let Some(&Some(b)) = bounds.get(r.part)
+                if let Some(Some((whole, each))) = bounds.get(r.part)
                     && !r.area.is_empty()
                     && finite(&r.area)
-                    && r.area.control_bounds().is_some_and(|a| overlap(a, b))
+                    && r.area.control_bounds().is_some_and(|a| overlap(a, *whole) && each.iter().any(|&b| overlap(a, b)))
                 {
                     areas.push((i, k));
                 }
@@ -81,9 +86,9 @@ impl<'a> Woven<'a> {
         self.weaves.get(w)?.raised.get(k)
     }
 
-    /// The arrangement of `shapes`, which are this stack's, and the areas.
-    fn arrangement(&self, shapes: &[Shape], precision: f64) -> Option<Arrangement> {
-        arrangement_of(self.with_areas(outlines(shapes), 0..self.areas.len()), precision).ok()
+    /// The arrangement of `shapes`, which are this stack's, and the areas, or why the sweep refuses them.
+    fn arrangement(&self, shapes: &[Shape], precision: f64) -> Result<Arrangement, PathOpsError> {
+        arrangement_of(self.with_areas(outlines(shapes), 0..self.areas.len()), precision)
     }
 
     /// `outlines`, which are closed, and `areas` after them. The areas are cut off where they would
@@ -127,6 +132,20 @@ impl<'a> Woven<'a> {
     }
 }
 
+/// What an operation on a [`Woven`] stack found, and why it left out the raised areas if it did.
+struct Raising<T> {
+    found: Found<T>,
+    areas: Result<(), PathOpsError>,
+}
+
+impl<T> Raising<T> {
+    /// The pieces and the first error, that of finding them before that of the areas.
+    fn outcome(self) -> Found<T> {
+        let (pieces, outcome) = self.found;
+        (pieces, outcome.and(self.areas))
+    }
+}
+
 /// The class of the face on each side of every edge of `arr`, which `class` gives for the inputs that
 /// cover it.
 fn classes(arr: &Arrangement, class: impl FnMut(&Vec<usize>) -> Option<usize>) -> Sides {
@@ -160,7 +179,29 @@ fn positive(precision: f64) -> f64 {
 /// cover.
 pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Vec<Shape> {
     let precision = positive(precision);
-    raised_result(op, shapes, weaves, precision).map_or_else(|| super::pathfinder_with(op, shapes, precision), |(pieces, _)| pieces)
+    raised_result(op, shapes, weaves, precision, || (super::pathfinder_with(op, shapes, precision), Ok(()))).found.0
+}
+
+/// The pieces of [`pathfinder_woven`], and `Ok` when nothing is missing from them. The error is there
+/// beside the pieces when
+///
+/// - the shapes cannot all be combined, as [`try_pathfinder_woven`] says;
+/// - the map of Divide with open paths is refused, and the pieces are those of the filled areas without
+///   the open paths;
+/// - the raised areas are left out, because the sweep refuses the shapes with them or there is too much
+///   to go through. The pieces are then those of the plain stacking order.
+///
+/// An area that reaches over no shape of its part, or that has a coordinate that isn't finite, raises
+/// nothing and is no error. Nor are areas for an operation that takes each shape as a whole.
+pub fn pathfinder_woven_outcome(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> (Vec<Shape>, Result<(), PathOpsError>) {
+    let precision = positive(precision);
+    if op == PathfinderOp::Unite {
+        // The union of the shapes that are not refused.
+        let paths: Vec<(&PathData, FillRule)> = shapes.iter().map(|s| (&s.path, s.rule)).collect();
+        let (path, outcome) = unite_all_outcome(&paths, precision);
+        return (shapes.last().map(|front| one(path, front.key)).unwrap_or_default(), outcome);
+    }
+    raised_result(op, shapes, weaves, precision, || pathfinder_checked(op, shapes, precision)).outcome()
 }
 
 /// [`pathfinder_woven`], or why the shapes cannot be combined without the areas. Unite fails when one
@@ -171,42 +212,46 @@ pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], pr
 /// [`PathOpsError::Degenerate`]. For a [`PathOpsError::TooComplex`] map error, it returns the
 /// pieces from dividing the filled areas without the open paths, [`PathOpsError::Degenerate`]
 /// if a contour pass left a piece out, or [`PathOpsError::TooComplex`] if there are no pieces.
+/// Pieces in the plain stacking order, because the raised areas were left out, are no error here:
+/// [`pathfinder_woven_outcome`] tells of them.
 pub fn try_pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Result<Vec<Shape>, PathOpsError> {
     let precision = positive(precision);
-    let (pieces, outcome) = raised_result(op, shapes, weaves, precision).unwrap_or_else(|| pathfinder_checked(op, shapes, precision));
+    let (pieces, outcome) = raised_result(op, shapes, weaves, precision, || pathfinder_checked(op, shapes, precision)).found;
     found_faces(pieces, outcome)
 }
 
 /// The result with raised areas and its outcome, which for Divide with open paths is that of the map it
-/// cuts them with, or `None` to use the plain operation.
-fn raised_result(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Option<Found<Shape>> {
+/// cuts them with. Where no area counts or the areas are left out, it is that of `plain`, the operation
+/// on the plain stack.
+fn raised_result(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64, plain: impl FnOnce() -> Found<Shape>) -> Raising<Shape> {
     let by_front = matches!(
         op,
         PathfinderOp::Divide | PathfinderOp::Trim | PathfinderOp::Merge | PathfinderOp::Crop | PathfinderOp::HardMix | PathfinderOp::SoftMix
     );
-    if !by_front {
-        return None;
-    }
-    let woven = Woven::new(shapes, weaves)?;
+    let woven = if by_front { Woven::new(shapes, weaves) } else { None };
+    let (Some(woven), Some(front)) = (woven, shapes.len().checked_sub(1)) else {
+        return Raising { found: plain(), areas: Ok(()) };
+    };
     if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
-        return Some(divide_with_open_paths(&woven, shapes, precision));
+        return divide_with_open_paths(&woven, shapes, precision);
     }
-    let arr = woven.arrangement(shapes, precision)?;
-    Some(match op {
+    let arr = match woven.arrangement(shapes, precision) {
+        Ok(arr) => arr,
+        Err(refused) => return Raising { found: plain(), areas: Err(refused) },
+    };
+    let found = match op {
         PathfinderOp::Merge => merge(&woven, &arr, shapes),
         PathfinderOp::Trim => visible_parts(&arr, shapes, |cover| woven.order(cover).last().copied()),
-        PathfinderOp::Crop => {
-            let front = shapes.len().checked_sub(1)?;
-            visible_parts(&arr, shapes, |cover| {
-                let order = woven.order(cover);
-                if order.contains(&front) { order.into_iter().rev().find(|&i| i != front) } else { None }
-            })
-        }
+        PathfinderOp::Crop => visible_parts(&arr, shapes, |cover| {
+            let order = woven.order(cover);
+            if order.contains(&front) { order.into_iter().rev().find(|&i| i != front) } else { None }
+        }),
         _ => {
             let (regions, outcome) = regions_of(&woven, &arr, WovenSplit::Front);
             (keyed(regions, shapes), outcome)
         }
-    })
+    };
+    Raising { found, areas: Ok(()) }
 }
 
 /// [`regions_with`](super::regions_with) of a stack whose shapes pass over and under each other as `weaves` say
@@ -219,29 +264,41 @@ fn raised_result(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision
 /// not know the edges that raised areas make, and takes a face for all of the area that its shapes
 /// cover.
 pub fn regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Vec<Region> {
-    found_regions(shapes, weaves, precision, split).0
+    found_regions(shapes, weaves, precision, split).found.0
+}
+
+/// The faces of [`regions_woven`], and `Ok` when none is missing and the raised areas count in them. The
+/// error is there beside the faces when [`try_regions_woven`] fails, and when the sweep refuses the
+/// shapes with the areas: the faces are then those of the plain stacking order. An area that raises
+/// nothing is no error, as [`pathfinder_woven_outcome`] says.
+pub fn regions_woven_outcome(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> (Vec<Region>, Result<(), PathOpsError>) {
+    found_regions(shapes, weaves, precision, split).outcome()
 }
 
 /// [`regions_woven`], or why the sweep refuses the shapes without the areas. It also fails with
 /// [`PathOpsError::Degenerate`] when the sweep cannot tell the outlines of one of the faces;
-/// [`regions_woven`] gives the others then.
+/// [`regions_woven`] gives the others then. Faces in the plain stacking order, because the sweep
+/// refuses the shapes with the areas, are no error here: [`regions_woven_outcome`] tells of them.
 pub fn try_regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Result<Vec<Region>, PathOpsError> {
-    let (regions, outcome) = found_regions(shapes, weaves, precision, split);
+    let (regions, outcome) = found_regions(shapes, weaves, precision, split).found;
     outcome.map(|()| regions)
 }
 
-/// [`regions_woven`] and why faces are missing.
-fn found_regions(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Found<Region> {
+/// [`regions_woven`], why faces are missing and why the areas are left out.
+fn found_regions(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Raising<Region> {
     let precision = positive(precision);
-    if let Some(woven) = Woven::new(shapes, weaves)
-        && let Some(arr) = woven.arrangement(shapes, precision)
-    {
-        return regions_of(&woven, &arr, split);
+    let mut areas = Ok(());
+    if let Some(woven) = Woven::new(shapes, weaves) {
+        match woven.arrangement(shapes, precision) {
+            Ok(arr) => return Raising { found: regions_of(&woven, &arr, split), areas },
+            Err(refused) => areas = Err(refused),
+        }
     }
-    match arrangement_of(outlines(shapes), precision) {
+    let found = match arrangement_of(outlines(shapes), precision) {
         Ok(arr) => regions_found(&arr),
         Err(e) => (vec![], Err(e)),
-    }
+    };
+    Raising { found, areas }
 }
 
 /// The faces of `arr`, those of one set of shapes (and of one front or order of them) in turn.
@@ -433,18 +490,23 @@ fn crossing(at: impl Fn(f64) -> f64, run: &Range<f64>, side: f64) -> Option<f64>
 /// Divide of `shapes` with open paths among them: the pieces that the paths cut, each split where
 /// another shape is in front. A piece whose contour passes fail stays whole with its plain Divide
 /// key. All pieces come from plain Divide when the paths are too many to cut with or
-/// [`split_by_areas`] gives none. The outcome reports the map error first, then any error from a split it uses.
-fn divide_with_open_paths(woven: &Woven, shapes: &[Shape], precision: f64) -> Found<Shape> {
+/// [`split_by_areas`] gives none, and the areas are then left out. The outcome of the pieces reports the map
+/// error first, then any error from a split it uses.
+fn divide_with_open_paths(woven: &Woven, shapes: &[Shape], precision: f64) -> Raising<Shape> {
     let (map, outcome, filled) = crate::planar::builder_capped(shapes, false, 0.0, precision, true);
-    let split = if outcome == Err(PathOpsError::TooComplex) { None } else { split_by_areas(woven, shapes, &map.regions, precision) };
-    let (pieces, splitting) = split.unwrap_or_else(|| (keyed(map.regions, shapes), Ok(())));
-    (pieces, divide_outcome(outcome, filled, shapes).and(splitting))
+    let split =
+        if outcome == Err(PathOpsError::TooComplex) { Err(PathOpsError::TooComplex) } else { split_by_areas(woven, shapes, &map.regions, precision) };
+    let ((pieces, splitting), areas) = match split {
+        Ok(found) => (found, Ok(())),
+        Err(refused) => ((keyed(map.regions, shapes), Ok(())), Err(refused)),
+    };
+    Raising { found: (pieces, divide_outcome(outcome, filled, shapes).and(splitting)), areas }
 }
 
 /// `pieces` of `shapes`, each split where another shape is in front. A piece whose contour passes
-/// fail stays whole with its plain Divide key, and the split comes with that error. `None` when a
-/// sweep cannot build its map or there is too much to go through.
-fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision: f64) -> Option<Found<Shape>> {
+/// fail stays whole with its plain Divide key, and the split comes with that error. `Err` when a
+/// sweep refuses a piece with its areas or there is too much to go through.
+fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision: f64) -> Result<Found<Shape>, PathOpsError> {
     let areas: Vec<Option<(Rect, usize)>> = (0..woven.areas.len())
         .map(|a| {
             let r = woven.raised(a)?;
@@ -466,7 +528,7 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
         } else {
             work = work.saturating_add(areas.len() / 16);
             if work > crate::SHAPE_BUILDER_MAX_SEGMENTS {
-                return None;
+                return Err(PathOpsError::TooComplex);
             }
             areas.iter().enumerate().filter(|(_, a)| reaches(a)).map(|(i, _)| i).collect()
         };
@@ -476,11 +538,11 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
         }
         work = near.iter().filter_map(|&a| areas.get(a).copied().flatten()).fold(work + segments(&piece.path), |t, (_, n)| t.saturating_add(n));
         if work > crate::SHAPE_BUILDER_MAX_SEGMENTS {
-            return None;
+            return Err(PathOpsError::TooComplex);
         }
         let outlines = woven.with_areas(vec![(fill_bezpath(&piece.path), FillRule::NonZero)], near.iter().copied());
         // Never more than the limit is taken off: a sweep of more pieces than are left gives none.
-        let arr = arrangement_within(outlines, precision, crate::SHAPE_BUILDER_MAX_MAP_EDGES - edges).ok()??;
+        let arr = arrangement_within(outlines, precision, crate::SHAPE_BUILDER_MAX_MAP_EDGES - edges).map_err(|_| PathOpsError::TooComplex)??;
         edges += arr.top.segment_indices().count();
         // The first input is the piece, and the others are the areas of `near`.
         let classes = classes(&arr, |inputs| {
@@ -501,7 +563,7 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
             out.extend(whole());
         }
     }
-    Some((out, outcome))
+    Ok((out, outcome))
 }
 
 #[cfg(test)]

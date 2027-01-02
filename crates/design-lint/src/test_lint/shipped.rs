@@ -144,7 +144,7 @@ pub(super) fn bare(mut expr: &Expr) -> &Expr {
 }
 
 /// The names that a pattern binds.
-pub(super) fn bound_names(pat: &Pat) -> Vec<&syn::Ident> {
+pub(crate) fn bound_names(pat: &Pat) -> Vec<&syn::Ident> {
     struct Names<'ast>(Vec<&'ast syn::Ident>);
     impl<'ast> Visit<'ast> for Names<'ast> {
         fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {

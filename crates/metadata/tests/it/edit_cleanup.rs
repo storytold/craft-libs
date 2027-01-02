@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use craft_metadata::edit::exif_with_resolution;
+use craft_metadata::edit::{exif_resolution, exif_with_resolution};
 
 #[derive(Clone, Copy)]
 struct Layout {
@@ -104,7 +104,11 @@ fn layouts() -> impl Iterator<Item = Layout> {
 fn compaction_preserves_complete_blocks_for_removal_patterns() {
     for layout in layouts() {
         for mask in 0..256 {
-            let cases: Vec<u8> = (0..8).map(|i| if mask & (1 << i) != 0 { 1 + (i % 3) as u8 } else { [0, 4, 5, 6][i % 4] }).collect();
+            let mut cases: Vec<u8> = (0..8).map(|i| if mask & (1 << i) != 0 { 1 + (i % 3) as u8 } else { [0, 4, 5, 6][i % 4] }).collect();
+            // A valid XResolution without a valid YResolution gets a new IFD0 and is not compacted.
+            if cases.contains(&4) && !cases.contains(&5) {
+                cases.push(5);
+            }
             let (source, expected) = layout.fixture(&cases);
             for prefix in [b"".as_slice(), b"Exif\0\0".as_slice()] {
                 let source = [prefix, &source].concat();
@@ -114,6 +118,23 @@ fn compaction_preserves_complete_blocks_for_removal_patterns() {
         }
         let (source, expected) = layout.fixture(&[7, 4, 1, 4, 8, 5, 2, 5, 3, 6, 9, 0]);
         assert_eq!(exif_with_resolution(&source, (240.0, 240.0)).as_ref(), expected);
+    }
+}
+
+/// An XResolution without a valid YResolution gets one in every layout. The two values differ, so
+/// the reader cannot return them from XResolution alone.
+#[test]
+fn a_missing_y_resolution_is_added_in_every_layout() {
+    for layout in layouts() {
+        for cases in [&[4][..], &[0, 4, 3], &[1, 4, 6, 0], &[4, 2, 8]] {
+            let (source, _) = layout.fixture(cases);
+            for prefix in [b"".as_slice(), b"Exif\0\0".as_slice()] {
+                let source = [prefix, &source].concat();
+                let out = exif_with_resolution(&source, (240.0, 120.0));
+                assert_eq!(exif_resolution(&out), Some((240.0, 120.0)), "{cases:?}");
+                assert!(out.starts_with(prefix) && out.len() > source.len(), "{cases:?}");
+            }
+        }
     }
 }
 

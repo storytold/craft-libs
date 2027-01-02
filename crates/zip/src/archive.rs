@@ -1,10 +1,11 @@
 //! An archive open for reading: entry-count guard, duplicate names, budgeted entry reads.
 
 use std::borrow::Cow;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
-use crate::entry::{has_traversal_component, has_traversal_component_bytes, sanitize_path, zip_file_has_no_data};
+use crate::entry::{has_traversal_component, has_traversal_component_bytes, indexed_name, sanitize_path, zip_file_has_no_data};
 use crate::preflight::{ReadError, read_entry};
 use crate::{Budget, Error, check_entry_count};
 
@@ -24,6 +25,8 @@ pub struct Limits {
 #[derive(Clone)]
 pub struct Archive<'a> {
     zip: zip::ZipArchive<Cursor<Input<'a>>>,
+    /// The bytes under `zip`.
+    input: Input<'a>,
     budget: Budget,
     duplicates: bool,
 }
@@ -46,17 +49,31 @@ impl AsRef<[u8]> for Input<'_> {
 const CENTRAL_HEADER: &[u8; 4] = b"PK\x01\x02";
 const CENTRAL_HEADER_LEN: usize = 46;
 
-/// The central directory headers that follow one another from `start`, counted up to `stop`.
-fn count_central_headers(bytes: &[u8], start: u64, stop: usize) -> usize {
-    let u16_at = |at: usize| bytes.get(at..at.checked_add(2)?).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])));
-    let Ok(mut at) = usize::try_from(start) else { return 0 };
-    let mut count = 0;
-    while count < stop && bytes.get(at..).is_some_and(|b| b.starts_with(CENTRAL_HEADER)) {
-        let (Some(name), Some(extra), Some(comment)) = (u16_at(at + 28), u16_at(at + 30), u16_at(at + 32)) else { break };
-        count += 1;
-        at = at.saturating_add(CENTRAL_HEADER_LEN + name + extra + comment);
+/// The central directory headers that follow one another from `start`: the name and the extra
+/// fields of each.
+fn central_headers(bytes: &[u8], start: u64) -> impl Iterator<Item = (&[u8], &[u8])> {
+    let mut rest = usize::try_from(start).ok().and_then(|start| bytes.get(start..)).unwrap_or_default();
+    std::iter::from_fn(move || {
+        let (header, tail) = rest.split_at_checked(CENTRAL_HEADER_LEN)?;
+        if !header.starts_with(CENTRAL_HEADER) {
+            return None;
+        }
+        let len = |at: usize| header.get(at..at + 2).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])));
+        let (name, tail) = tail.split_at_checked(len(28)?)?;
+        let (extra, tail) = tail.split_at_checked(len(30)?)?;
+        rest = tail.get(len(32)?..).unwrap_or_default();
+        Some((name, extra))
+    })
+}
+
+/// An entry name in a virtual namespace, as [`Archive::virtual_entry_name`] gives it.
+fn virtual_name(raw: &[u8]) -> Option<String> {
+    let start = raw.iter().position(|b| *b != b'/' && *b != b'\\').unwrap_or(raw.len());
+    if raw[start..].is_empty() || has_traversal_component_bytes(&raw[start..]) {
+        return None;
     }
-    count
+    // `zip` decodes a non-UTF-8 name as CP437, which would admit a name no writer spelled.
+    sanitize_path(std::str::from_utf8(raw).ok()?).map(str::to_string)
 }
 
 impl<'a> Archive<'a> {
@@ -68,16 +85,15 @@ impl<'a> Archive<'a> {
 
     fn open_input(input: Input<'a>, limits: Limits) -> Result<Self, Error> {
         check_entry_count(input.as_ref(), limits.max_entries)?;
-        let bytes = input.clone();
-        let zip = zip::ZipArchive::new(Cursor::new(input)).map_err(|e| Error::NotZip(e.to_string()))?;
+        let zip = zip::ZipArchive::new(Cursor::new(input.clone())).map_err(|e| Error::NotZip(e.to_string()))?;
         let found = zip.len() as u64;
         if found > limits.max_entries {
             return Err(Error::TooManyEntries { declared: found, limit: limits.max_entries });
         }
         // `zip` keeps one entry per name, so a directory with more headers than `zip` has entries
         // repeats a name.
-        let duplicates = count_central_headers(bytes.as_ref(), zip.central_directory_start(), zip.len().saturating_add(1)) > zip.len();
-        Ok(Archive { zip, budget: Budget::new("archive", limits.max_total_bytes), duplicates })
+        let duplicates = central_headers(input.as_ref(), zip.central_directory_start()).nth(zip.len()).is_some();
+        Ok(Archive { zip, input, budget: Budget::new("archive", limits.max_total_bytes), duplicates })
     }
 
     /// The number of distinct entry names.
@@ -129,14 +145,7 @@ impl<'a> Archive<'a> {
         let Ok(file) = self.zip.by_index_data(index) else {
             return Ok(None);
         };
-        let raw = file.name_raw();
-        let start = raw.iter().position(|b| *b != b'/' && *b != b'\\').unwrap_or(raw.len());
-        if raw[start..].is_empty() || has_traversal_component_bytes(&raw[start..]) {
-            return Ok(None);
-        }
-        // `zip` decodes a non-UTF-8 name as CP437, which would admit a name no writer spelled.
-        let Ok(name) = std::str::from_utf8(raw) else { return Ok(None) };
-        Ok(sanitize_path(name).map(str::to_string))
+        Ok(virtual_name(file.name_raw()))
     }
 
     /// The size the entry at `index` declares, when it has a [`Self::virtual_entry_name`]. Like
@@ -191,6 +200,23 @@ impl<'a> Archive<'a> {
     /// is not known: a format that must not guess refuses the archive.
     pub fn has_duplicate_names(&self) -> bool {
         self.duplicates
+    }
+
+    /// The names that several entries share, each listed once and in byte order, as
+    /// [`Self::virtual_entry_name`] gives names. A name that it leaves out is left out here too. The names are those that
+    /// `zip` tells entries apart by, so an Info-ZIP Unicode Path field counts.
+    pub fn repeated_virtual_names(&self) -> Vec<String> {
+        if !self.duplicates {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        // Names that differ in a leading separator are one virtual name.
+        let repeated: BTreeSet<String> = central_headers(self.input.as_ref(), self.zip.central_directory_start())
+            .map(|(name, extra)| indexed_name(name, extra))
+            .filter(|name| !seen.insert(*name))
+            .filter_map(virtual_name)
+            .collect();
+        repeated.into_iter().collect()
     }
 
     /// Whether any entry in the archive contains path-traversal components (`..`, absolute paths,
@@ -363,6 +389,24 @@ mod ownership_tests {
         let mut archive = Archive::open(&bytes, Limits { max_entries: 1, max_total_bytes: 3 }).unwrap();
         assert!(matches!(archive.read("a", 3), Err(Error::Entry { name, .. }) if name == "a"));
         assert_eq!(archive.budget().remaining(), 3);
+    }
+
+    #[test]
+    fn repeated_virtual_names_are_the_names_zip_indexes_by() {
+        let limits = Limits { max_entries: 10, max_total_bytes: 0 };
+        for (entries, expected) in [
+            (vec![("a.xml", Some(("ä.xml", true))), ("ä.xml", None), ("b.xml", None)], vec!["ä.xml"]),
+            (vec![("a.xml", Some(("ä.xml", true))), ("b.xml", Some(("ä.xml", true))), ("c.xml", Some(("ä.xml", true)))], vec!["ä.xml"]),
+            (vec![("a.xml", Some(("/ä.xml", true))), ("b.xml", Some(("/ä.xml", true)))], vec!["ä.xml"]),
+            (["a", "b", "c", "d"].into_iter().zip(["/ä", "/ä", "ä", "ä"]).map(|(name, path)| (name, Some((path, true)))).collect(), vec!["ä"]),
+            // A field with another name's checksum does not count.
+            (vec![("a.xml", Some(("ä.xml", false))), ("ä.xml", None)], vec![]),
+            (vec![("a.xml", Some(("../ä.xml", true))), ("b.xml", Some(("../ä.xml", true)))], vec![]),
+        ] {
+            let bytes = crate::entry::entries_with_unicode_paths(&entries);
+            let archive = Archive::open(&bytes, limits).unwrap();
+            assert_eq!(archive.repeated_virtual_names(), expected, "{entries:?}");
+        }
     }
 
     #[test]

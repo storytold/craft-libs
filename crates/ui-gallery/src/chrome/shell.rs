@@ -19,7 +19,7 @@ use craft_ui::shell::AppShell;
 use craft_ui::shell::app::ShellApp;
 use craft_ui::shell::embed::CloseDecision;
 use egui::Ui;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use web_time::Instant;
 
@@ -27,10 +27,8 @@ use web_time::Instant;
 pub struct Gallery {
     viewer: Viewer,
     persisted: Persisted,
-    /// The notes already shown as toasts.
-    noted: HashSet<String>,
-    /// A command changed the viewer since the settings were last compared.
-    command_ran: bool,
+    /// How many toasts each note was shown in.
+    noted: HashMap<String, usize>,
     /// The app-scope command states of the front component's stories, and that component: rebuilt only when another
     /// component comes to the front, so an idle frame keeps one revision.
     command_states: (Option<&'static str>, Tracked<CommandStates>),
@@ -45,16 +43,24 @@ impl Gallery {
     /// The viewer of `catalog` over `persisted`.
     pub fn new(catalog: Catalog, persisted: Persisted) -> Self {
         let viewer = Viewer::new(catalog, persisted.get());
-        Gallery { viewer, persisted, noted: HashSet::new(), command_ran: false, command_states: (None, Tracked::default()) }
+        Gallery { viewer, persisted, noted: HashMap::new(), command_states: (None, Tracked::default()) }
     }
 
-    /// Shows what the settings have to say, once each, as toasts.
+    /// Shows what the settings have to say, once each, as toasts. A note that is in the list twice, as after two saves
+    /// that each reset a setting, is shown twice.
     fn announce(&mut self, ctx: &egui::Context) {
+        let mut listed: HashMap<String, usize> = HashMap::new();
         for note in self.persisted.notes() {
-            if self.noted.insert(note.clone()) {
+            let listed = listed.entry(note.clone()).or_default();
+            *listed += 1;
+            let shown = self.noted.entry(note.clone()).or_default();
+            if *listed > *shown {
+                *shown = *listed;
                 toast::post(ctx, &WindowKey::main(), Toast::new(note));
             }
         }
+        // Every note is on screen now, so none of them holds a close.
+        self.persisted.take_untold();
     }
 }
 
@@ -145,11 +151,13 @@ impl ShellApp for Gallery {
     }
 
     fn output(&mut self, output: FrameOutput) {
-        for fired in output.fired {
-            if let Some(command) = GalleryCommands::from_ref(&fired.command) {
-                self.command_ran = true;
+        let mut commands = output.fired.iter().filter_map(|fired| GalleryCommands::from_ref(&fired.command)).peekable();
+        if commands.peek().is_some() {
+            for command in commands {
                 self.viewer.run(command);
             }
+            // A tick or close can save and restore merged settings before the next UI pass.
+            self.persisted.set(GallerySettings::of(&self.viewer));
         }
     }
 
@@ -162,8 +170,18 @@ impl ShellApp for Gallery {
     }
 
     fn close_requested(&mut self) -> CloseDecision {
+        // A window that closes cannot show a note, so it stays open once for the notes that no pass has shown. They can
+        // come from this save, from a tick just before it or from opening the settings. A hidden window runs no pass, so
+        // the next close goes through even if the notes are still not shown.
         self.persisted.save();
-        CloseDecision::Close
+        if self.persisted.take_untold() {
+            if let Some(settings) = self.persisted.take_merged_change() {
+                self.viewer.restore(&settings);
+            }
+            CloseDecision::Hold
+        } else {
+            CloseDecision::Close
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui) {
@@ -173,9 +191,8 @@ impl ShellApp for Gallery {
             .body(body)
             .show(ui, &mut self.viewer);
         self.announce(ui.ctx());
-        // The controls change the viewer only on input, and a command only in `output`: a pass with neither has
-        // nothing new to save.
-        let edited = std::mem::take(&mut self.command_ran) || ui.ctx().input(|input| input.events.iter().any(is_edit));
+        // The controls change the viewer only on input. Commands are staged in `output`.
+        let edited = ui.ctx().input(|input| input.events.iter().any(is_edit));
         if edited && self.persisted.set(GallerySettings::of(&self.viewer)) {
             // The pass after a change ticks the store, which names when the save is due.
             ui.ctx().request_repaint();

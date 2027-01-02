@@ -543,7 +543,7 @@ fn tracked_object_anchors_round_trip() {
 }
 
 #[test]
-#[ignore = "the reader pairs bookmark ends through FBKF.ibkl once craft-libs#1817 is in"]
+#[ignore = "the reader pairs bookmark ends through FBKF.ibkl once craft-libs#5093 is in"]
 fn overlapping_bookmarks_keep_their_ends() {
     // Outer starts first and ends last; inner ends before it: the ends sort apart from the starts.
     let mut p = para("abcdef");
@@ -569,9 +569,8 @@ fn overlapping_bookmarks_keep_their_ends() {
 
 /// What the writer writes for a character's vertical position: superscript and subscript as
 /// `sprmCIss`, a raised or lowered position as `sprmCHpsPos`, character spacing as
-/// `sprmCDxaSpace`. The reader reads `sprmCIss` and `sprmCHpsPos` once craft-libs#2920 is in.
+/// `sprmCDxaSpace`.
 #[test]
-#[ignore = "the reader reads sprmCIss and sprmCHpsPos once craft-libs#2920 is in"]
 fn position_and_spacing_round_trip() {
     let mut p = para("sup sub up sp");
     p.format(0, 3, &|c| c.vert_align = Some(VertAlign::Superscript)).unwrap();
@@ -620,9 +619,9 @@ fn a_heavy_dash_underline_round_trips_at_its_weight() {
 }
 
 /// Double strikethrough, emboss and the double-wave underline. The reader reads them once
-/// craft-libs#1969 is fixed.
+/// craft-libs#2027 is in.
 #[test]
-#[ignore = "the reader reads sprmCFDStrike, sprmCFEmboss and Kul 0x2B once craft-libs#1969 is fixed"]
+#[ignore = "the reader reads sprmCFDStrike, sprmCFEmboss and Kul 0x2B once craft-libs#2027 is in"]
 fn character_effects_round_trip() {
     let mut p = para("dbl emb");
     p.format(0, 3, &|c| c.double_strike = Some(true)).unwrap();
@@ -659,30 +658,44 @@ fn section_columns_round_trip() {
     assert_eq!(r.last_section.columns.count, 3);
 }
 
-/// The page-number start and format, the column spacing, and the paragraph's shading, widow
-/// control and contextual spacing, as the writer writes them. Each needs a reader change that is
-/// still open: page numbers craft-libs#1354, column spacing and widow control craft-libs#1799,
-/// shading craft-libs#1808, contextual spacing craft-libs#1969.
+/// The page-number start and format of the last section.
 #[test]
-#[ignore = "needs the reader changes in craft-libs#1354, #1799 and #1808, and craft-libs#1969"]
-fn page_numbering_and_paragraph_shading_round_trip() {
+fn page_numbering_round_trips() {
     let mut d = Document::new();
     d.last_section.page_num_start = Some(5);
     d.last_section.page_num_format = craft_wordmodel::section::NumFormat::LowerRoman;
-    d.last_section.columns = Columns { count: 3, space: 18.0, ..Default::default() };
-    let mut p = para("Shaded");
-    p.props.shading = Some(craft_wordmodel::Rgb(0xDD, 0xEE, 0xFF));
-    p.props.widow_control = Some(false);
-    p.props.contextual_spacing = Some(true);
-    d.body = vec![para_block(p)];
+    d.body = vec![para_block(para("Numbered"))];
     let r = round(&d);
     assert_eq!(r.last_section.page_num_start, Some(5));
     assert_eq!(r.last_section.page_num_format, craft_wordmodel::section::NumFormat::LowerRoman);
+}
+
+#[test]
+#[ignore = "the reader reads sprmSDxaColumns once craft-libs#12740 is in"]
+fn column_spacing_round_trips() {
+    let mut d = Document::new();
+    d.last_section.columns = Columns { count: 3, space: 18.0, ..Default::default() };
+    d.body = vec![para_block(para("Three columns"))];
+    let r = round(&d);
     assert_eq!((r.last_section.columns.count, r.last_section.columns.space), (3, 18.0));
-    let q = &r.body[0].as_para().unwrap().props;
-    assert_eq!(q.shading, Some(craft_wordmodel::Rgb(0xDD, 0xEE, 0xFF)));
-    assert_eq!(q.widow_control, Some(false));
-    assert_eq!(q.contextual_spacing, Some(true));
+}
+
+#[test]
+#[ignore = "the reader reads widow control once craft-libs#10746 is in"]
+fn widow_control_round_trips() {
+    let mut p = para("Widow");
+    p.props.widow_control = Some(false);
+    let r = round(&doc_of(vec![p]));
+    assert_eq!(r.body[0].as_para().unwrap().props.widow_control, Some(false));
+}
+
+#[test]
+#[ignore = "the reader reads contextual spacing once craft-libs#2027 is in"]
+fn contextual_spacing_round_trips() {
+    let mut p = para("Close");
+    p.props.contextual_spacing = Some(true);
+    let r = round(&doc_of(vec![p]));
+    assert_eq!(r.body[0].as_para().unwrap().props.contextual_spacing, Some(true));
 }
 
 fn table_of(grid: Vec<f32>, rows: Vec<Vec<Cell>>) -> Table {

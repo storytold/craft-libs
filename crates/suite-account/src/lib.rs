@@ -150,6 +150,8 @@ mod own_entries_tests;
 pub mod paths;
 #[cfg(test)]
 mod race_hook;
+#[cfg(test)]
+mod race_tests;
 mod secret;
 #[cfg(test)]
 mod service_tests;

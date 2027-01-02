@@ -144,15 +144,19 @@ pub struct TextOptions {
     /// inserted. Pasted and composed text is not typing.
     pub commit_on: &'static [char],
     /// Apply a pending draft before a routed value step (an Arrow or Page key, a wheel notch, an AccessKit Increment or
-    /// Decrement, or a press on one of `step_parts`), without claiming Alt+Arrow for fine steps. A part that steps its
-    /// value (`steps_value`) applies it before a key step anyway; without this its wheel steps the applied value and
-    /// leaves the draft open.
+    /// Decrement, or a press on one of `step_parts`) and before a scrub starts, without claiming Alt+Arrow for fine
+    /// steps. A part that steps its value (`steps_value`) applies it before a key step, and without
+    /// `commit_before_arrow_step` also before a wheel notch and a press on one of `step_parts`; without this its
+    /// AccessKit steps and its scrub start from the applied value.
     pub commit_before_step: bool,
     /// Apply a pending draft before an Up or Down key step only, as `commit_before_step` does before every step: Page
-    /// keys, the wheel, AccessKit Increment and Decrement and presses on `step_parts` leave the draft open.
+    /// keys, the wheel, AccessKit Increment and Decrement and presses on `step_parts` leave the draft open. With
+    /// `steps_value` the Page keys apply it too. `commit_before_step` comes before this: with both set, every step
+    /// applies the draft.
     pub commit_before_arrow_step: bool,
-    /// The parts of the component whose press steps the value (a number field's step halves): with
-    /// `commit_before_step`, a press that goes down on one applies a pending draft first, as a step key does.
+    /// The parts of the component whose press steps the value (a number field's step halves). A press that goes down on
+    /// one applies a pending draft first, as a step key does, with `commit_before_step`, or with `steps_value` and no
+    /// `commit_before_arrow_step`.
     pub step_parts: &'static [PartKey],
     /// A typed character the codec's `takes_key` refuses is taken out before it reaches the text, so it neither
     /// replaces the selection nor moves the caret; it goes silently, without refusing the pass, so the app plays no
@@ -163,8 +167,13 @@ pub struct TextOptions {
     /// Whether the part edits and takes focus. A disabled part shows its text in the disabled text colour while the
     /// rest of the component stays enabled.
     pub enabled: bool,
-    /// The text is a value its arrows step: Alt with Up or Down is a fine move.
+    /// The text is a value its arrows step: Alt with Up or Down is a fine move. An Arrow or Page key, a wheel notch and a
+    /// press on one of `step_parts` apply a pending draft first; with `commit_before_arrow_step` and no
+    /// `commit_before_step` only the keys do. Less than a wheel notch leaves the draft open.
     pub steps_value: bool,
+    /// How the component reads the wheel that steps its value, so a draft is applied only before motion that steps it.
+    #[doc(hidden)]
+    pub wheel_steps: WheelSteps,
     /// The component steps an unapplied draft itself (`Cx::set_draft`): an Arrow or Page key, the wheel, a step part
     /// or an AccessKit step leaves the draft unapplied instead of applying it before the step (`steps_value`,
     /// `commit_before_step`).
@@ -254,6 +263,27 @@ pub struct TextOptions {
     pub elide: Wrap,
     /// Who splits and joins lines at the field's edges: the field itself, or the host of a document of lines.
     pub breaks: LineBreaks,
+}
+
+/// The wheel motion that steps the value of a component with a text part ([`TextOptions::wheel_steps`]).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum WheelSteps {
+    /// Whole notches, with part notches added up across a gesture (`Pointer::take_value_wheel`).
+    #[default]
+    Notches,
+    /// The notches of an options bar's field whose step is `step` (`WheelRule::Bar`).
+    Bar {
+        /// The step of one notch.
+        step: f64,
+    },
+    /// Every turn over the field, part notches included (`CxCore::field_wheel_turns`).
+    Turns,
+}
+
+impl WheelSteps {
+    /// The lines one page of scroll counts as under [`Turns`](Self::Turns).
+    pub const PAGE_LINES: f32 = 3.0;
 }
 
 /// Who acts on the keys that would break or join a line in a single-line text part.
@@ -348,6 +378,7 @@ impl Default for TextOptions {
             refuse_keys: false,
             enabled: true,
             steps_value: false,
+            wheel_steps: WheelSteps::Notches,
             steps_draft: false,
             select_on_focus: false,
             select_name_on_focus: false,
@@ -425,6 +456,11 @@ impl TextOptions {
             Some(LetterCase::Upper) => Cow::Owned(crate::runtime::env::Env::folder_of(ctx).to_upper(text.as_str())),
             _ => Cow::Borrowed(text.as_str()),
         })
+    }
+
+    /// Whether a wheel notch and a press on one of `step_parts` apply a pending draft before they step the value.
+    pub(crate) fn applies_before_pointer_step(&self) -> bool {
+        self.commit_before_step || (self.steps_value && !self.commit_before_arrow_step)
     }
 
     #[doc(hidden)]

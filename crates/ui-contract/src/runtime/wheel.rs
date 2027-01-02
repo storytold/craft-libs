@@ -1504,6 +1504,23 @@ pub(crate) fn reset_scroll_owner(ctx: &Context, id: Id) {
     });
 }
 
+/// Whether [`carry`] makes a whole notch for the value control `id` of `wheel`, its share of this pass, with no part notch
+/// or waiting notch taken. The notches of the gesture number `blocked` do not count.
+pub(crate) fn completes_notch(ctx: &Context, id: Id, wheel: Wheel, blocked: Option<u64>) -> bool {
+    PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
+        let notch = state.notch(id);
+        let serial = state.serials.iter().find(|(owner, _)| *owner == id).map_or(state.serial, |(_, serial)| *serial);
+        let ends = matches!(wheel.phase, WheelPhase::End | WheelPhase::Cancel);
+        match state.counted.iter().find(|counted| counted.owner == id && !ends) {
+            Some(counted) => {
+                counted.steps.iter().any(|step| Some(step.gesture) != blocked)
+                    || counted.running.is_some_and(|running| whole_notches(&mut part_of(counted.part, Some(serial)), running, notch) != Vec2::ZERO)
+            }
+            None => whole_notches(&mut part_of(state.carries.get(&id).copied(), Some(serial)), wheel, notch) != Vec2::ZERO,
+        }
+    })
+}
+
 /// `wheel`, a share `id` took, as whole notches of the value control `id` ([`WheelCarry::carry`]): the part notch an
 /// earlier share of the running gesture left carries into it, and the part it leaves waits for the next share. A new
 /// gesture starts from no part, also when the share joins it with the one that ended before it in the pass. Notches of

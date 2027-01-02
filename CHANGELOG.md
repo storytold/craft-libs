@@ -4,6 +4,72 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: the wheel and the step buttons of a number field step from a typed expression
+
+- A wheel notch or a press on a step button of a plain `NumberField`, or a wheel notch over the number field of a
+  `SliderField`, applies typed text such as `30+10` before it steps, as the arrow keys do: one notch up gives 41 with a
+  step of 1. Before, it stepped the last applied value.
+- While the typed text is no number, the wheel and the step buttons leave the text and the value as they are. Less than a
+  wheel notch leaves the typed text open, also on a field with `commit_typed`.
+- Fields with a presets list or a popup slider, `step_from_typed`, `applies_on_commit`, screen reader steps and scrubs
+  are unchanged. An app that shows a plain `TextOptions::steps_value` part gets the same rule for its wheel and its
+  `step_parts`.
+
+### craft-docx, craft-opc, craft-zip: recipient data stored twice stops a save
+
+- craft-docx refuses to save a mail merge whose recipient data the file holds more than once, in a ZIP package or a
+  Flat OPC file, or whose text is damaged UTF-16. `WriteOptions::discard_unusable_mail_merge` saves without the merge.
+- craft-docx saves a mail merge whose settings part is UTF-16, and keeps the settings in it that the model does not hold.
+- `craft_opc::Package::has_ambiguous_spelling` reports a part that several entries stand for. The new
+  `Package::note_repeated` records one for a package made from parts.
+- New `craft_zip::Archive::repeated_virtual_names` lists the names that several entries share.
+  `SeekableArchive::duplicate_names` now reads Info-ZIP Unicode Path fields, as the index does.
+
+### craft-pathops: a stack with raised areas tells when the areas were left out
+
+- New `pathfinder_woven_outcome` and `regions_woven_outcome` give the pieces of `pathfinder_woven` and `regions_woven`
+  together with a `Result`. It is an error when the shapes and their raised areas are more than one sweep takes, so that
+  the pieces follow the plain stacking order, and when Divide leaves open paths out. Before, a caller could not tell
+  either from a complete result without making the map again. The existing functions return what they did.
+
+### craft-pathops: a point inside a path is found in one pass for each line
+
+- `interior_point` takes the winding of each run of a line from the directions in which the path passes the line. It
+  tests the widest run against the whole path, and narrower ones only when rounding makes that fail. Before, a path whose gaps widen from left to right was
+  gone through once for each gap. The point is the same, except that a run so far from 0 that no number lies between
+  its ends gives none, and that the number of runs it tests has a limit. When rounding makes the widest runs of a path
+  with more runs than that fail, it tests some of the others, spread down to the narrowest. It can then give a
+  different point, or `None` when all of these fail too.
+
+### craft-pathops: path tools find crossings close to an anchor of a segment with long handles
+
+- `crossings`, `crossings_on`, `insert_at`, `insert_at_mapped` and `spans` took every place with a parameter within 1e-6
+  of a segment's end for its anchor, and all but `spans` took two places that close for one. With handles 100,000 pt
+  long these can be 0.1 pt apart. They now count as one only when the segment also stays within 0.001 pt between them.
+  `spans` still joins places that the path runs between without moving 0.001 pt away, whatever their parameters are.
+- `slide_anchor` now makes such a small move on a long segment too, and `slide_stops` gives the stops there.
+  `slide_stops` also finds stops that are close together, in both directions of the path, a stop close to an anchor
+  without a handle, and one where the tangent only touches a multiple of 45°.
+
+### craft-design-lint: new rules for recursive matches, double clicks and types of font crates
+
+- `contract/recursive-match` reports a function that calls itself on a variant that holds its own enum and takes another
+  such variant by the wildcard arm.
+- `contract/double-press` reports a double click that is read by the click count alone, which also counts a first press on
+  something else. `DOUBLE_PRESS` in `src/workspace.rs` lists the functions that already do so.
+- `test-lint` has the new rule `api/font-type`. It reports a public function whose signature names a type of a font crate
+  such as `skrifa`, because its callers then need the same version of that crate. The 13 functions that do so today are
+  on a list in the rule.
+- The `check` command that apps run has no new rule.
+
+### craft-settings: a save that takes in an outside edit reports the values it could not read
+
+- `SettingsStore::take_reset_values` lists, once, each value that did not fit the settings type after a save merged an
+  outside edit to `config.toml`. Before, the value was reset without a report. Call it after `tick` or `flush`, next to
+  `take_moved_aside`, and tell the user.
+- That save also replaces the value in the file: by the app's own change to the setting if there is one, otherwise by
+  the default. `config.toml.bak` keeps the edited text.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`
@@ -72,6 +138,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `TaskBar::more_rows` panics in a debug build on a dock row (`PanelRow::Item`) under `PanelRow::Keyed`,
   `PanelRow::Tinted` or `PanelRow::Hidden` too. Before, only a bare one or one in a submenu was found, and picking a
   wrapped one did nothing. Give the menu a command row instead.
+
+### craft-ui-contract: a pointer's clear margin does not count toward the largest cursor image
+
+- On Linux, where the window takes cursor images, a pointer an icon draws, such as `PaintedCursor::drawn`, is one
+  wherever its visible part fits in 255 pixels a side. Before, the whole box of the icon had to fit, so at a high
+  display and interface scale some tool pointers were painted in the window and followed the mouse a frame late. An icon
+  wider than 1024 pixels still counts with its whole box.
 
 ### craft-ui-patterns: the preset manager deselects a preset that becomes a group
 
@@ -1385,6 +1458,23 @@ Each is off, or as before, unless the app sets it.
   an `EXIF` chunk larger than `max_alloc` and does not turn the image, so the values then stay as stored.
 - `probe_size` turns a PNG whose orientation is in an `eXIf` chunk after the image data, as `decode` does. It gave the
   stored size.
+
+### craft-metadata, craft-image-codecs: EXIF with only an XResolution keeps its resolution
+
+- `exif_resolution` uses XResolution for both axes when YResolution is absent, so a JPEG, PNG or WebP with such EXIF
+  opens at its resolution. It gave none. A YResolution that is there and not valid still gives none, and XMP still needs
+  both properties.
+- `exif_with_resolution` and `export_exif` write XResolution, YResolution and the unit inch for EXIF that has a valid
+  XResolution and no valid YResolution, also when the resolution stays the same. They changed XResolution only. The tags
+  go into a new IFD0 at the end of the block, so the block gets longer.
+- New `export_exif_in_place` in `craft-metadata` does the same as `export_exif` without making the block longer. A JPEG
+  uses it for EXIF that has no room in its segment for the added tags.
+- EXIF whose XResolution and YResolution point to one shared value gets a new IFD0 when the two axes differ. Both tags
+  read as the vertical value.
+- Resolution tags added to a BigTIFF structure hold their values. They held offsets, which read as another resolution.
+- A resolution below 1/1000 pixel per inch is written as a positive number in EXIF and XMP. It could become 0.
+- `fidelity_warnings` checks the size of a JPEG's EXIF and XMP with the resolution that is written into them. EXIF that
+  had no room for added resolution tags was left out without a warning.
 
 ### craft-host, craft-ui-contract: an app can remove the thumbnails of a closed document
 

@@ -130,6 +130,7 @@ fn unpack_within(bytes: &[u8], part_elements: usize) -> Result<Package, DocxErro
     let mut elements = 0usize;
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut types: Vec<(String, String)> = Vec::new();
+    let mut repeated: Vec<String> = Vec::new();
     let mut total: u64 = 0;
     let mut part: Option<Part> = None;
     // `xmlns` declarations on the package, part and data elements, in scope for the inline XML.
@@ -188,7 +189,7 @@ fn unpack_within(bytes: &[u8], part_elements: usize) -> Result<Package, DocxErro
                     if depth == 2
                         && let Some(p) = part.take()
                     {
-                        finish_part(p, &mut files, &mut types, &mut total)?;
+                        finish_part(p, &mut files, &mut types, &mut repeated, &mut total)?;
                     }
                     if depth <= 3 {
                         scope.pop();
@@ -209,12 +210,12 @@ fn unpack_within(bytes: &[u8], part_elements: usize) -> Result<Package, DocxErro
                         return Err(DocxError::Limit(format!("part {} is larger than the size limit", p.name)));
                     }
                     let xml = with_scope(frag, &scope);
-                    store(&p.name, &p.content_type, xml, &mut files, &mut types, &mut total)?;
+                    store(&p.name, &p.content_type, xml, &mut files, &mut types, &mut repeated, &mut total)?;
                 }
                 if depth == 2
                     && let Some(p) = part.take()
                 {
-                    finish_part(p, &mut files, &mut types, &mut total)?;
+                    finish_part(p, &mut files, &mut types, &mut repeated, &mut total)?;
                 }
                 if depth <= 3 {
                     scope.pop();
@@ -252,17 +253,27 @@ fn unpack_within(bytes: &[u8], part_elements: usize) -> Result<Package, DocxErro
         w.close("Types");
         files.insert("[Content_Types].xml".into(), w.into_bytes());
     }
-    Ok(Package::from_parts(files))
+    let mut package = Package::from_parts(files);
+    for name in &repeated {
+        package.note_repeated(name);
+    }
+    Ok(package)
 }
 
 /// End of a `pkg:part`: store its binary data (inline XML was stored when it ended).
-fn finish_part(p: Part, files: &mut BTreeMap<String, Vec<u8>>, types: &mut Vec<(String, String)>, total: &mut u64) -> Result<(), DocxError> {
+fn finish_part(
+    p: Part,
+    files: &mut BTreeMap<String, Vec<u8>>,
+    types: &mut Vec<(String, String)>,
+    repeated: &mut Vec<String>,
+    total: &mut u64,
+) -> Result<(), DocxError> {
     match p.data {
         Some(Data::Binary(b64)) => {
             let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
                 .decode(b64.trim_end_matches('='))
                 .map_err(|_| DocxError::Xml(format!("part {} has invalid base64 data", p.name)))?;
-            store(&p.name, &p.content_type, bytes, files, types, total)
+            store(&p.name, &p.content_type, bytes, files, types, repeated, total)
         }
         // A part without data, or whose inline XML was already stored.
         _ => Ok(()),
@@ -283,13 +294,14 @@ fn add_base64(part: &mut Option<Part>, text: &[u8], total: u64) -> Result<(), Do
 }
 
 /// Add a part, within the size limits; a repeated or empty name isn't stored but counts against
-/// them all the same (as a repeated zip entry does).
+/// them all the same (as a repeated zip entry does). A repeated name goes to `repeated`.
 fn store(
     name: &str,
     content_type: &str,
     bytes: Vec<u8>,
     files: &mut BTreeMap<String, Vec<u8>>,
     types: &mut Vec<(String, String)>,
+    repeated: &mut Vec<String>,
     total: &mut u64,
 ) -> Result<(), DocxError> {
     let name = name.trim_start_matches('/');
@@ -301,7 +313,11 @@ fn store(
     if *total > MAX_TOTAL {
         return Err(DocxError::Limit("the package is larger than the size limit".into()));
     }
-    if name.is_empty() || files.contains_key(name) {
+    if name.is_empty() {
+        return Ok(());
+    }
+    if files.contains_key(name) {
+        repeated.push(name.to_string());
         return Ok(());
     }
     if !content_type.is_empty() && !content_type.contains(['\r', '\n']) {
@@ -658,15 +674,16 @@ mod tests {
 
     #[test]
     fn repeated_and_nameless_parts_count_against_the_size_limits() {
-        let (mut files, mut types, mut total) = (BTreeMap::new(), Vec::new(), 0u64);
+        let (mut files, mut types, mut repeated, mut total) = (BTreeMap::new(), Vec::new(), Vec::new(), 0u64);
         for name in ["/a.bin", "/a.bin", ""] {
-            store(name, "", vec![0; 10], &mut files, &mut types, &mut total).unwrap();
+            store(name, "", vec![0; 10], &mut files, &mut types, &mut repeated, &mut total).unwrap();
         }
         assert_eq!((files.len(), total), (1, 30));
+        assert_eq!(repeated, ["a.bin"]);
         // Near the package limit, what's left of it is all the next part may have.
         total = MAX_TOTAL - 5;
         assert_eq!(room(total), 5);
         assert_eq!(max_base64(5), 8);
-        assert!(matches!(store("/b.bin", "", vec![0; 6], &mut files, &mut types, &mut total), Err(DocxError::Limit(_))));
+        assert!(matches!(store("/b.bin", "", vec![0; 6], &mut files, &mut types, &mut repeated, &mut total), Err(DocxError::Limit(_))));
     }
 }

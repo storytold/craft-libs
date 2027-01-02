@@ -24,6 +24,7 @@
 //! than as a wrong one.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use super::{Order, ifd0_entries, tiff_body, upright_exif, upright_xmp};
 
@@ -50,10 +51,29 @@ fn same(a: (f32, f32), b: (f32, f32)) -> bool {
     (f64::from(a.0) - f64::from(b.0)).abs() < SAME_PPI && (f64::from(a.1) - f64::from(b.1)).abs() < SAME_PPI
 }
 
-/// `ppi` as a TIFF RATIONAL: a whole number over 1 when it is one, else over 1000.
+/// `ppi` as a TIFF RATIONAL: a whole number over 1 when it is one, else over 1000, and 1 over a
+/// whole number below 1/1000. A positive `ppi` never gives 0.
 fn rational(ppi: f32) -> (u32, u32) {
     let p = f64::from(ppi);
-    if (p - p.round()).abs() < SAME_PPI { (p.round() as u32, 1) } else { ((p * 1000.0).round() as u32, 1000) }
+    if p * 1000.0 < 1.0 {
+        // The cast saturates, so the smallest value is 1 / `u32::MAX`.
+        (1, (1.0 / p).round() as u32)
+    } else if (p - p.round()).abs() < SAME_PPI {
+        (p.round() as u32, 1)
+    } else {
+        ((p * 1000.0).round() as u32, 1000)
+    }
+}
+
+/// The resolution tags that a rewrite may add to IFD0.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Add {
+    /// None, so the block never gets longer.
+    Nothing,
+    /// The ones that complete a well-formed XResolution.
+    Partner,
+    /// All that are missing or malformed.
+    Missing,
 }
 
 /// One of the three resolution entries of IFD0.
@@ -138,7 +158,9 @@ fn value_at(order: Order, b: &[u8], e: usize, big: bool, ty: u16, count: u64) ->
 /// The resolution (pixels per inch, horizontal and vertical) recorded in IFD0 of an EXIF block
 /// (with or without the JPEG `Exif\0\0` prefix) or a TIFF structure.
 ///
-/// Both XResolution and YResolution must be one RATIONAL each with a non-zero denominator.
+/// XResolution must be one RATIONAL with a non-zero denominator. An absent YResolution takes the
+/// value of XResolution, as Exif 3.1 (4.6.5.1.9) has writers do; one that is there must be as
+/// well-formed as XResolution, or the result is `None`. YResolution alone gives `None`.
 /// ResolutionUnit 2 (inch, also when the tag is absent) is used as is, 3 (centimetre) is
 /// converted; 1 (no absolute unit), any other value or a malformed unit entry gives `None`.
 /// The first of duplicated entries wins.
@@ -155,50 +177,78 @@ pub fn exif_resolution(exif: &[u8]) -> Option<(f32, f32)> {
         _ => return None,
     };
     let x = ifd.first_of(TAG_X_RESOLUTION)?.rational(ifd.order, b)?;
-    let y = ifd.first_of(TAG_Y_RESOLUTION)?.rational(ifd.order, b)?;
+    let y = match ifd.first_of(TAG_Y_RESOLUTION) {
+        None => x,
+        Some(f) => f.rational(ifd.order, b)?,
+    };
     ppi_pair(x * scale, y * scale)
 }
 
 /// `exif` with its IFD0 resolution set to `ppi` (pixels per inch), borrowed when it has no
-/// resolution entries, already records that resolution, or cannot be parsed.
+/// resolution entries, already records that resolution in both tags, or cannot be parsed.
 ///
 /// Existing well-formed XResolution / YResolution (one RATIONAL) entries are rewritten in place,
 /// and every well-formed ResolutionUnit (one SHORT) becomes 2 (inch). Malformed entries are
 /// removed from IFD0 instead, so no stale value survives; all other bytes are kept.
+///
+/// A block with a well-formed XResolution and no well-formed YResolution gets both tags and the
+/// unit, also when the value stays the same. They are written in a new IFD0 at the end of the
+/// block, and the data that the other entries point to stays in place. When the new IFD0 has no
+/// room for them, XResolution is rewritten in place if both values of `ppi` are equal and removed
+/// if they differ. Two entries that point to one shared value are handled the same way when the
+/// values of `ppi` differ.
 pub fn exif_with_resolution(exif: &[u8], ppi: (f32, f32)) -> Cow<'_, [u8]> {
-    exif_with_resolution_inner(exif, ppi, false)
+    exif_with_resolution_inner(exif, ppi, Add::Partner)
 }
 
-/// Like [`exif_with_resolution`], but adds X/Y resolution tags when a valid IFD0 has none.
+/// Like [`exif_with_resolution`], but also adds X/Y resolution tags when a valid IFD0 has none.
 /// Existing TIFF data stays in place, so its offsets remain valid. Used by CMYK JPEG, which
 /// cannot carry a JFIF density marker.
 pub fn exif_with_resolution_adding_missing(exif: &[u8], ppi: (f32, f32)) -> Cow<'_, [u8]> {
-    exif_with_resolution_inner(exif, ppi, true)
+    exif_with_resolution_inner(exif, ppi, Add::Missing)
 }
 
-/// Rewrite valid IFD0 resolution tags and optionally append tags that are missing or malformed.
-fn exif_with_resolution_inner(exif: &[u8], ppi: (f32, f32), add_missing: bool) -> Cow<'_, [u8]> {
+/// Rewrite valid IFD0 resolution tags and append the tags that `add` names.
+fn exif_with_resolution_inner(exif: &[u8], ppi: (f32, f32), add: Add) -> Cow<'_, [u8]> {
     if ppi_pair(f64::from(ppi.0), f64::from(ppi.1)).is_none() {
         return Cow::Borrowed(exif);
     }
     if exif.is_empty() {
-        if !add_missing {
+        if add != Add::Missing {
             return Cow::Borrowed(exif);
         }
         // An image with DPI but no source EXIF still needs a valid EXIF block when the output
         // format cannot carry resolution in its own header (CMYK JPEG has no valid JFIF marker).
-        return Cow::Owned(exif_with_resolution_inner(b"II*\0\x08\0\0\0\0\0\0\0\0\0\0", ppi, true).into_owned());
+        return Cow::Owned(exif_with_resolution_inner(b"II*\0\x08\0\0\0\0\0\0\0\0\0\0", ppi, Add::Missing).into_owned());
     }
     let body = tiff_body(exif);
     let prefix = exif.len() - body.len();
     let Some(ifd) = Ifd0::parse(body) else { return Cow::Borrowed(exif) };
-    if exif_resolution(body).is_some_and(|r| same(r, ppi)) {
+    let order = ifd.order;
+    let rational_values = |tag| {
+        ifd.fields.iter().filter(move |f| f.tag == tag).filter_map(move |f| {
+            f.rational(order, body)?;
+            f.value
+        })
+    };
+    let lone_x = rational_values(TAG_X_RESOLUTION).next().is_some() && rational_values(TAG_Y_RESOLUTION).next().is_none();
+    if !lone_x && exif_resolution(body).is_some_and(|r| same(r, ppi)) {
         return Cow::Borrowed(exif);
     }
     let missing_xy = ifd.first_of(TAG_X_RESOLUTION).and_then(|f| f.rational(ifd.order, body)).is_none()
         || ifd.first_of(TAG_Y_RESOLUTION).and_then(|f| f.rational(ifd.order, body)).is_none();
-    if add_missing && missing_xy {
-        let Some(body) = append_resolution_ifd(body, &ifd, ppi) else { return Cow::Borrowed(exif) };
+    let differ = rational(ppi.0) != rational(ppi.1);
+    // Two writable entries can point to the same value, which cannot hold two different ones.
+    let split = differ && {
+        let x_values: HashSet<usize> = rational_values(TAG_X_RESOLUTION).collect();
+        rational_values(TAG_Y_RESOLUTION).any(|at| x_values.contains(&at))
+    };
+    let append = match add {
+        Add::Nothing => false,
+        Add::Partner => lone_x || split,
+        Add::Missing => missing_xy || split,
+    };
+    if append && let Some(body) = append_resolution_ifd(body, &ifd, ppi) {
         let mut full = exif.get(..prefix).unwrap_or_default().to_vec();
         full.extend_from_slice(&body);
         return Cow::Owned(full);
@@ -206,13 +256,14 @@ fn exif_with_resolution_inner(exif: &[u8], ppi: (f32, f32), add_missing: bool) -
     if ifd.fields.is_empty() {
         return Cow::Borrowed(exif);
     }
-    let order = ifd.order;
+    // XResolution without YResolution reads as both axes, so it cannot hold two different values.
+    let drop_xy = split || (lone_x && differ);
     let mut out = body.to_vec();
     let mut removed = Vec::new();
     for f in &ifd.fields {
         let bytes = match f.tag {
             TAG_RESOLUTION_UNIT if f.short(order, body).is_some() => put_u16(order, 2).to_vec(),
-            TAG_X_RESOLUTION | TAG_Y_RESOLUTION if f.rational(order, body).is_some() => {
+            TAG_X_RESOLUTION | TAG_Y_RESOLUTION if !drop_xy && f.rational(order, body).is_some() => {
                 let (n, d) = rational(if f.tag == TAG_X_RESOLUTION { ppi.0 } else { ppi.1 });
                 [put_u32(order, n), put_u32(order, d)].concat()
             }
@@ -263,9 +314,18 @@ fn append_resolution_ifd(body: &[u8], ifd: &Ifd0, ppi: (f32, f32)) -> Option<Vec
         return None;
     }
 
-    entries.push((TAG_X_RESOLUTION, resolution_entry(ifd.order, ifd.big, TAG_X_RESOLUTION, u64::try_from(rational_at).ok()?)?));
-    entries.push((TAG_Y_RESOLUTION, resolution_entry(ifd.order, ifd.big, TAG_Y_RESOLUTION, u64::try_from(y_rational_at).ok()?)?));
-    entries.push((TAG_RESOLUTION_UNIT, resolution_entry(ifd.order, ifd.big, TAG_RESOLUTION_UNIT, 2)?));
+    let value = |ppi: f32| {
+        let (n, d) = rational(ppi);
+        [put_u32(ifd.order, n), put_u32(ifd.order, d)].concat()
+    };
+    let (x, y) = (value(ppi.0), value(ppi.1));
+    // A RATIONAL fits in the 8-byte value field of BigTIFF; the classic field holds its offset.
+    let field = |value: &[u8], at: usize| {
+        if ifd.big { Some(value.to_vec()) } else { u32::try_from(at).ok().map(|at| put_u32(ifd.order, at).to_vec()) }
+    };
+    entries.push((TAG_X_RESOLUTION, resolution_entry(ifd.order, ifd.big, TAG_X_RESOLUTION, &field(&x, rational_at)?)?));
+    entries.push((TAG_Y_RESOLUTION, resolution_entry(ifd.order, ifd.big, TAG_Y_RESOLUTION, &field(&y, y_rational_at)?)?));
+    entries.push((TAG_RESOLUTION_UNIT, resolution_entry(ifd.order, ifd.big, TAG_RESOLUTION_UNIT, &put_u16(ifd.order, 2))?));
     entries.sort_by_key(|(tag, _)| *tag);
 
     let mut out = body.to_vec();
@@ -279,13 +339,11 @@ fn append_resolution_ifd(body: &[u8], ifd: &Ifd0, ppi: (f32, f32)) -> Option<Vec
         out.extend_from_slice(&entry);
     }
     out.extend_from_slice(next_ifd);
-    out.resize(rational_at, 0);
-    let (xn, xd) = rational(ppi.0);
-    let (yn, yd) = rational(ppi.1);
-    out.extend_from_slice(&put_u32(ifd.order, xn));
-    out.extend_from_slice(&put_u32(ifd.order, xd));
-    out.extend_from_slice(&put_u32(ifd.order, yn));
-    out.extend_from_slice(&put_u32(ifd.order, yd));
+    if !ifd.big {
+        out.resize(rational_at, 0);
+        out.extend_from_slice(&x);
+        out.extend_from_slice(&y);
+    }
 
     let offset_at: usize = if ifd.big { 8 } else { 4 };
     if ifd.big {
@@ -296,29 +354,21 @@ fn append_resolution_ifd(body: &[u8], ifd: &Ifd0, ppi: (f32, f32)) -> Option<Vec
     Some(out)
 }
 
-/// One IFD entry. Rational fields store an offset; the SHORT unit is inline.
-fn resolution_entry(order: Order, big: bool, tag: u16, value: u64) -> Option<Vec<u8>> {
+/// One IFD entry with one value. `field` is what its value field starts with: the value, or the
+/// offset of one that does not fit there.
+fn resolution_entry(order: Order, big: bool, tag: u16, field: &[u8]) -> Option<Vec<u8>> {
     let entry_bytes = if big { 20 } else { 12 };
     let count_at = 4;
-    let value_at = if big { 12 } else { 8 };
+    let value_at: usize = if big { 12 } else { 8 };
     let mut entry = vec![0; entry_bytes];
     entry.get_mut(..2)?.copy_from_slice(&put_u16(order, tag));
     entry.get_mut(2..4)?.copy_from_slice(&put_u16(order, if tag == TAG_RESOLUTION_UNIT { TYPE_SHORT } else { TYPE_RATIONAL }));
     if big {
         entry.get_mut(count_at..count_at + 8)?.copy_from_slice(&put_u64(order, 1));
-        if tag == TAG_RESOLUTION_UNIT {
-            entry.get_mut(value_at..value_at + 2)?.copy_from_slice(&put_u16(order, value as u16));
-        } else {
-            entry.get_mut(value_at..value_at + 8)?.copy_from_slice(&put_u64(order, value));
-        }
     } else {
         entry.get_mut(count_at..count_at + 4)?.copy_from_slice(&put_u32(order, 1));
-        if tag == TAG_RESOLUTION_UNIT {
-            entry.get_mut(value_at..value_at + 2)?.copy_from_slice(&put_u16(order, value as u16));
-        } else {
-            entry.get_mut(value_at..value_at + 4)?.copy_from_slice(&put_u32(order, u32::try_from(value).ok()?));
-        }
     }
+    entry.get_mut(value_at..value_at.checked_add(field.len())?)?.copy_from_slice(field);
     Some(entry)
 }
 
@@ -489,7 +539,8 @@ const XMP_Y: &str = "tiff:YResolution";
 const XMP_UNIT: &str = "tiff:ResolutionUnit";
 
 /// The resolution (pixels per inch) in an XMP packet's `tiff:XResolution` / `tiff:YResolution`
-/// (with `tiff:ResolutionUnit`, 2 when absent, 3 converted from centimetres), or `None`.
+/// (with `tiff:ResolutionUnit`, 2 when absent, 3 converted from centimetres), or `None`. Both
+/// properties are needed.
 pub fn xmp_resolution(xmp: &str) -> Option<(f32, f32)> {
     let first = |key: &str| xmp_values(xmp, key).first().and_then(|&(a, b)| xmp.get(a..b));
     let unit = match first(XMP_UNIT) {
@@ -759,25 +810,31 @@ fn thumbnail_range(order: Order, body: &[u8], ptr: usize) -> Option<(usize, usiz
 /// [`upright_exif`]), no thumbnail of the source image (see `exif_without_thumbnail`) and,
 /// when `ppi` is known, the resolution (see [`exif_with_resolution`]).
 pub fn export_exif(exif: &[u8], ppi: Option<(f32, f32)>) -> Cow<'_, [u8]> {
-    export_exif_inner(exif, ppi, false)
+    export_exif_inner(exif, ppi, Add::Partner)
+}
+
+/// Like [`export_exif`], for a block that must not get longer. An XResolution without a
+/// well-formed YResolution is rewritten in place if both values of `ppi` are equal, and removed
+/// if they differ. So are two entries that point to one shared value.
+pub fn export_exif_in_place(exif: &[u8], ppi: Option<(f32, f32)>) -> Cow<'_, [u8]> {
+    export_exif_inner(exif, ppi, Add::Nothing)
 }
 
 /// Export EXIF for a format without its own resolution field, adding missing X/Y resolution
 /// entries to valid metadata when necessary.
 pub fn export_exif_adding_missing_resolution(exif: &[u8], ppi: Option<(f32, f32)>) -> Cow<'_, [u8]> {
-    export_exif_inner(exif, ppi, true)
+    export_exif_inner(exif, ppi, Add::Missing)
 }
 
-/// Normalize EXIF orientation and thumbnails, optionally adding missing output resolution tags.
-fn export_exif_inner(exif: &[u8], ppi: Option<(f32, f32)>, add_missing: bool) -> Cow<'_, [u8]> {
+/// Normalize EXIF orientation and thumbnails, adding the output resolution tags that `add` names.
+fn export_exif_inner(exif: &[u8], ppi: Option<(f32, f32)>, add: Add) -> Cow<'_, [u8]> {
     let up = upright_exif(exif);
     let up = match exif_without_thumbnail(&up) {
         Some(v) => Cow::Owned(v),
         None => up,
     };
     let Some(ppi) = ppi else { return up };
-    let result = if add_missing { exif_with_resolution_adding_missing(&up, ppi) } else { exif_with_resolution(&up, ppi) };
-    if let Cow::Owned(v) = result {
+    if let Cow::Owned(v) = exif_with_resolution_inner(&up, ppi, add) {
         return Cow::Owned(v);
     }
     up

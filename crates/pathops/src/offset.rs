@@ -358,10 +358,10 @@ fn deep_point(bp: &BezPath) -> Option<kurbo::Point> {
     let lines = [0.5, 0.3, 0.7].map(|f| r.y0 + r.height() * f);
     let mut best: Option<(f64, kurbo::Point)> = None;
     for (y, xs) in lines.into_iter().zip(crossings(bp, lines)) {
-        for w in xs.as_chunks::<2>().0 {
-            let span = w[1] - w[0];
+        for &[(from, _), (to, _)] in xs.as_chunks::<2>().0 {
+            let span = to - from;
             if best.is_none_or(|(b, _)| span > b) {
-                best = Some((span, kurbo::Point::new((w[0] + w[1]) / 2.0, y)));
+                best = Some((span, kurbo::Point::new((from + to) / 2.0, y)));
             }
         }
     }

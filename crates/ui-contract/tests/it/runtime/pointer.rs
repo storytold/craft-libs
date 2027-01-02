@@ -15,6 +15,43 @@ use std::sync::Arc;
 
 const BACKGROUND: PartKey = PartKey::new("background");
 
+/// What `response_of` gives of a root with its own widget and of an arena member in the run that shows them, in a
+/// measuring run and in a sizing `Ui`: each has the component's place, and only the run that shows them reports the
+/// press, its position and the click.
+#[trial]
+fn a_response_read_while_measuring_has_the_place_and_no_press() {
+    use craft_ui::contract::{clicked, pressed, response_of};
+
+    let area = |x: f32| Rect::from_min_size(Pos2::new(x, 0.0), Vec2::splat(100.0));
+    let roots = [
+        ProbeRoot::new("read root", area(0.0), Sense::CLICK),
+        ProbeRoot::new("read arena", area(200.0), Sense::empty()).arena().member(ProbeMember::new("read member", area(200.0), Sense::CLICK)),
+    ];
+    for (name, rect) in [("read root", area(0.0)), ("read member", area(200.0))] {
+        let (id, at) = (ProbeRoot::id(name), rect.center());
+        let mut frames = Frames::new();
+        let mut read = |events| {
+            let mut seen = Vec::new();
+            frames.frame(events, |ui| {
+                show(ui, &roots);
+                let shown = response_of(ui, id);
+                let measured = craft_ui::runtime::measure::run(ui.ctx(), || response_of(ui, id));
+                let sized = ui.scope_builder(egui::UiBuilder::new().sizing_pass(), |ui| response_of(ui, id)).inner;
+                seen = [shown, measured, sized].map(|response| response.expect("the component is shown")).to_vec();
+            });
+            for response in &seen {
+                assert_eq!(response.rect, rect, "{name}: every run reads the place");
+            }
+            let reports = |response: &egui::Response| (pressed(response), clicked(response), !response.interact_pointer_pos_or_nan.any_nan());
+            seen.iter().map(reports).collect::<Vec<_>>()
+        };
+        let none = (false, false, false);
+        read(vec![pointer::moved(at)]);
+        assert_eq!(read(vec![pointer::press(at)]), [(true, false, true), none, none], "{name}: the press");
+        assert_eq!(read(vec![pointer::release(at)]), [(false, true, true), none, none], "{name}: the click");
+    }
+}
+
 /// A transient true result must run again before idle passes can replay false.
 #[trial]
 fn memoized_pointer_position_changes_clear_before_idle_replay() {

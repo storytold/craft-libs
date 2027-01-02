@@ -5,8 +5,8 @@
 use craft_geom::{Anchor, AnchorKind, SubPath};
 use kurbo::{CubicBez, ParamCurve, Point};
 
-/// A parameter this close to a segment's end is its anchor.
-const END: f64 = 1e-6;
+use super::crossings::at_end;
+
 /// Places closer than this (pt) are one.
 const SAME: f64 = 1e-3;
 
@@ -39,14 +39,7 @@ pub fn spans(sp: &SubPath, places: &[(usize, f64)]) -> Vec<Span> {
         .iter()
         .filter(|(seg, t)| *seg < n && t.is_finite())
         .map(|&(seg, t)| {
-            let t = if t <= END {
-                0.0
-            } else if t >= 1.0 - END {
-                1.0
-            } else {
-                t
-            };
-            let u = seg as f64 + t;
+            let u = seg as f64 + at_end(&sp.segment(seg), t);
             if sp.closed && u >= nf { u - nf } else { u }
         })
         .collect();

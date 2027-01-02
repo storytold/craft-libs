@@ -11,7 +11,7 @@ use toml_edit::DocumentMut;
 
 use crate::Settings;
 use crate::document::{self, merge_changes, merge_into, set_schema_version};
-use crate::error::{LoadReport, ReadOnlyReason, SaveStatus, SettingsError, Source, TickResult};
+use crate::error::{LoadReport, ReadOnlyReason, SaveStatus, SectionError, SettingsError, Source, TickResult};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::files::DiskFiles;
 #[cfg(target_arch = "wasm32")]
@@ -134,6 +134,8 @@ pub struct SettingsStore<T: Settings> {
     merged_change: bool,
     /// Files that were damaged on disk at save time and moved aside; see [`SettingsStore::take_moved_aside`].
     moved_aside: Vec<PathBuf>,
+    /// Values of an outside edit that a save could not take in; see [`SettingsStore::take_reset_values`].
+    reset_values: Vec<SectionError>,
 }
 
 impl<T: Settings> std::fmt::Debug for SettingsStore<T> {
@@ -186,6 +188,7 @@ impl<T: Settings> SettingsStore<T> {
                     log::warn!("settings: the values from the backup are not written back: {e}");
                 }
                 report.broken_moved_to = store.moved_aside.pop();
+                report.section_errors.extend(store.take_reset_values());
             }
             // A program that takes no lock can replace the file after that look by one that this build must not overwrite.
             // The save then makes the store read-only, and loading the file again puts the reason in the report.
@@ -246,6 +249,7 @@ impl<T: Settings> SettingsStore<T> {
             retry_at: None,
             seen_text: None,
             moved_aside: Vec::new(),
+            reset_values: Vec::new(),
             merged_change: false,
         };
         (store, report)
@@ -281,6 +285,17 @@ impl<T: Settings> SettingsStore<T> {
     /// Failed saves add no path. See [`LoadReport::broken_moved_to`].
     pub fn take_moved_aside(&mut self) -> Vec<PathBuf> {
         std::mem::take(&mut self.moved_aside)
+    }
+
+    /// Drains the values that a save could not take in. A save merges the changes that another program or a hand edit
+    /// made to `config.toml` while the store was open with this store's own; a value of the merged file that `T` cannot
+    /// read is listed here. The file is written with this store's value in its place if this store changed it, otherwise
+    /// with the default (or, for a map's entry, without it). A list that merges entry by entry keeps its readable
+    /// entries if the resulting list fits, and is listed once. A value that the merge itself replaces by this store's
+    /// change is not listed, so an empty list does not mean that the whole edit could be read. Failed saves add nothing.
+    /// Values reset when the store opens are in [`LoadReport::section_errors`].
+    pub fn take_reset_values(&mut self) -> Vec<SectionError> {
+        std::mem::take(&mut self.reset_values)
     }
 
     /// True once a save merged another instance's changes into [`SettingsStore::get`]; drains
@@ -551,11 +566,11 @@ impl<T: Settings> SettingsStore<T> {
         let mut doc = self.doc.clone();
         merge_into(&mut doc, &self.value).map_err(|e| SettingsError::Serialize(e.to_string()))?;
         set_schema_version(&mut doc, T::SCHEMA_VERSION);
-        let theirs = theirs.map(|mut theirs| {
-            merge_changes::<T>(&self.base, &doc, &mut theirs);
-            theirs
+        let merged = theirs.map(|mut theirs| {
+            let (value, errors) = document::merge_and_repair::<T>(&self.base, &doc, &mut theirs);
+            (theirs, value, errors)
         });
-        let text = document::render(theirs.as_ref().unwrap_or(&doc));
+        let text = document::render(merged.as_ref().map_or(&doc, |(theirs, ..)| theirs));
         // A file over the limit would not be read back at the next start; keep the old file.
         if text.len() as u64 > MAX_CONFIG_BYTES {
             return Err(SettingsError::Io(too_large()));
@@ -569,16 +584,16 @@ impl<T: Settings> SettingsStore<T> {
             OnDisk::MoveAside => self.moved_aside.push(self.files.replace_damaged(path, &text)?),
         }
         self.doc = doc;
-        if let Some(theirs) = theirs {
+        if let Some((theirs, value, errors)) = merged {
             let (ours, _) = document::deserialize_sections::<T>(&self.doc);
-            self.doc = theirs;
             // The merged document is what is on disk now. Taking the value from it keeps the next
             // save from writing this store's old values over the other instance's keys.
-            let (merged, _) = document::deserialize_sections::<T>(&self.doc);
-            if merged != ours {
+            self.doc = theirs;
+            if value != ours {
                 self.merged_change = true;
             }
-            self.value = merged;
+            self.value = value;
+            self.reset_values.extend(errors);
         }
         self.base = self.doc.clone();
         self.seen_text = Some(text);

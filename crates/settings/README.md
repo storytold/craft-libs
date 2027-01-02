@@ -55,7 +55,7 @@ Rules for the type:
 - Put `#[serde(default)]` on every struct, so a missing key falls back to its default.
 - Do not use `#[serde(deny_unknown_fields)]`: keys the application does not know are kept in
   the file on purpose.
-- Each top-level field becomes a `[section]`. A value that does not fit resets only its section.
+- Each top-level field becomes a `[section]`. A value that does not fit resets only itself.
 
 ## Using the store
 
@@ -148,7 +148,7 @@ things that do not belong in `config.toml`.
 | Blank | The values of `config.toml.bak`, written back to `config.toml` at once; `report.restored_from`. Without a good backup, defaults. |
 | Not valid TOML, or not UTF-8 | With a good `config.toml.bak`, its values are used and written back as for a blank file. The built-in file backends keep a copy of the damaged file when the write succeeds and leave the damaged file in place when it fails. The store retries a failed write. Without a good backup: moved aside, defaults, and read-only if it cannot be moved. `report.broken_moved_to` is the new name. |
 | Blank or not valid TOML, and the backup cannot be read or used (an I/O error, larger than the limit, a newer `schema_version`, a failed migration) | Store read-only, both files untouched. The values of a newer backup are shown; otherwise defaults. |
-| Valid TOML, a section does not fit | That section's defaults; the rest kept; `report.section_errors`. |
+| Valid TOML, a value does not fit | That value's default, written with the next save; the rest kept; `report.section_errors`. |
 | Older `schema_version` | `Settings::migrate` once per step, then saved; `report.migrated_from`. |
 | Newer `schema_version` | Values shown, store read-only, so an older build never overwrites a newer file. |
 | Migration step fails | Store read-only, file untouched. |
@@ -170,6 +170,13 @@ the rule for each key path; the default is `MergeRule::ByKey`:
 | `Whole` | This store's value replaces the other's whole, so a window's place and size never come from two processes. |
 | `Recent { cap, key }` | A most-recently-used list: entries this store added or used again lead, entries it removed stay removed, the other's follow in their order, cut to `cap`. |
 | `Entries { key }` | A list of user entries: additions from both are kept, removals from both hold, an entry both changed takes this store's version, and an added entry follows the entry before it. |
+
+A value of the merged file that does not fit the settings type is replaced, in memory and in the file: by this
+store's value if this store changed it, otherwise by its default. A map's entry without a default is left out,
+and a list with the rule `Recent` or `Entries` keeps its readable entries if the resulting list fits.
+`config.toml.bak` keeps the text from before the save. `take_reset_values()` lists these values once with
+their key paths; call it after `tick` or `flush` to tell the user. A wrong value that the merge rule already
+replaced by this store's change is not listed.
 
 `key` names a list entry; an entry it answers `None` for is dropped, so a value the settings type
 cannot read is not carried into the merged list.
