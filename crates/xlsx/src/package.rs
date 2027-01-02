@@ -111,6 +111,11 @@ impl<'a> Package<'a> {
         Options { unknown_entity: UnknownEntity::Literal, ..Options::canonical(&crate::ns::CANONICAL) }.with_limits(self.limits.xml)
     }
 
+    // A synthesized end tag would deliver an incomplete row, string or record as complete.
+    fn streaming_options(&self) -> Options<'static> {
+        Options { strict_end_tags: true, ..self.xml_options() }
+    }
+
     /// Part `part` as XML; `Ok(None)` when there is no such part.
     pub fn read_xml(&mut self, part: &str) -> Result<Option<El>, Error> {
         let options = self.xml_options();
@@ -229,7 +234,7 @@ impl<'a> Package<'a> {
             return Ok(Vec::new());
         };
         let mut items = Vec::new();
-        let (_, err) = self.xml_options().parse_streaming_partial(&bytes, &["si"], |si| {
+        let (_, err) = self.streaming_options().parse_streaming_partial(&bytes, &["si"], |si| {
             items.push(StringItem::read(&si));
             Ok::<(), craft_xml::Error>(())
         });
@@ -294,7 +299,7 @@ impl<'a> Package<'a> {
         let bytes = self.required(&part)?;
         let rels = self.opc.rels(&part)?;
         let mut rows = RowReader::default();
-        let (root, err) = self.xml_options().parse_streaming_partial(&bytes, &["row"], |e| match rows.row(&e) {
+        let (root, err) = self.streaming_options().parse_streaming_partial(&bytes, &["row"], |e| match rows.row(&e) {
             Some(row) => each(row).map_err(Stop::Caller),
             None => Ok(()),
         });
@@ -403,7 +408,7 @@ impl<'a> Package<'a> {
             self.warn(format!("missing part {part}"));
             return Ok(());
         };
-        let (_, err) = self.xml_options().parse_streaming_partial(&bytes, &["r"], |e| each(read_record(&e)).map_err(Stop::Caller));
+        let (_, err) = self.streaming_options().parse_streaming_partial(&bytes, &["r"], |e| each(read_record(&e)).map_err(Stop::Caller));
         match err {
             Some(Stop::Caller(e)) => Err(e),
             Some(Stop::Xml(e)) if e.is_limit() => Err(e.into()),

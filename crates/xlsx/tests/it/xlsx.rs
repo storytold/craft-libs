@@ -102,11 +102,33 @@ fn a_strict_workbook_with_prefixes() {
 
 #[test]
 fn a_damaged_sheet_keeps_the_rows_before_the_damage() {
-    let bytes =
-        workbook(&[("S", r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row><!-- never closed"#)], &[]).unwrap();
-    let wb = read(&bytes).unwrap();
-    assert_eq!(wb.sheets[0].cells.len(), 2);
-    assert!(wb.warnings.iter().any(|w| w.contains("is damaged") && w.contains("kept 2 rows")), "{:?}", wb.warnings);
+    let prefix = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row>"#;
+    for tail in ["<!-- never closed", "", r#"<row r="3"><c r="A3"><v>3"#, r#"<row r="3"><c r="A3"><v>3</c></row>"#] {
+        let bytes = with_sheet_and_strings(&format!("{prefix}{tail}"), "<sst/>");
+        let mut package = Package::open(&bytes, &Limits::default()).unwrap();
+        let wb = package.workbook().unwrap();
+        let mut seen = 0;
+        let sheet = package
+            .sheet(&wb.sheets[0], |_| {
+                seen += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(seen, 2, "{tail:?}");
+        assert!(sheet.damaged.is_some(), "{tail:?}");
+        assert!(package.warnings().iter().any(|w| w.contains("is damaged") && w.contains("kept 2 rows")), "{tail:?}");
+    }
+}
+
+#[test]
+fn damaged_shared_strings_keep_only_complete_items() {
+    let strings = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Tea</t></si><si><t>Cof"#;
+    let bytes = with_sheet_and_strings("<worksheet/>", strings);
+    let mut package = Package::open(&bytes, &Limits::default()).unwrap();
+    let items = package.shared_strings().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].text.as_ref(), "Tea");
+    assert!(package.warnings().iter().any(|w| w.contains("shared strings are damaged")));
 }
 
 #[test]
@@ -181,8 +203,7 @@ fn a_missing_shared_strings_part_is_a_warning() {
     assert!(wb.warnings.iter().any(|w| w.contains("missing part xl/sharedStrings.xml")), "{:?}", wb.warnings);
 }
 
-#[test]
-fn shared_strings_at_the_conventional_path_work_without_a_relationship() {
+fn with_sheet_and_strings(worksheet: &str, strings: &str) -> Vec<u8> {
     const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
     const DOC_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -192,17 +213,22 @@ fn shared_strings_at_the_conventional_path_work_without_a_relationship() {
     let workbook_rels = format!(
         r#"<Relationships xmlns="{REL_NS}"><Relationship Id="s" Type="{DOC_REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
     );
-    let worksheet = format!(r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>"#);
-    let strings = format!(r#"<sst xmlns="{MAIN}"><si><t>Tea</t></si></sst>"#);
-    let bytes = zip(&[
+    zip(&[
         ("_rels/.rels", root_rels.as_bytes()),
         ("xl/workbook.xml", workbook.as_bytes()),
         ("xl/_rels/workbook.xml.rels", workbook_rels.as_bytes()),
         ("xl/worksheets/sheet1.xml", worksheet.as_bytes()),
         ("xl/sharedStrings.xml", strings.as_bytes()),
     ])
-    .unwrap();
+    .unwrap()
+}
 
+#[test]
+fn shared_strings_at_the_conventional_path_work_without_a_relationship() {
+    const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let worksheet = format!(r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>"#);
+    let strings = format!(r#"<sst xmlns="{MAIN}"><si><t>Tea</t></si></sst>"#);
+    let bytes = with_sheet_and_strings(&worksheet, &strings);
     let mut package = Package::open(&bytes, &Limits::default()).unwrap();
     let strings = package.shared_strings().unwrap();
     assert_eq!(strings.iter().map(|item| item.text.as_ref()).collect::<Vec<_>>(), ["Tea"]);

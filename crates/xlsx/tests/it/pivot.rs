@@ -21,9 +21,27 @@ fn rels(items: &[(&str, &str, &str)]) -> String {
     format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{r}</Relationships>"#)
 }
 
+#[test]
+fn damaged_pivot_records_stop_at_the_last_complete_record() {
+    let bytes = with_records(RECORDS.strip_suffix("</r></pivotCacheRecords>").unwrap());
+    let mut p = Package::open(&bytes, &Limits::default()).unwrap();
+    let mut seen = 0;
+    p.pivot_records("xl/pivotCache/pivotCacheDefinition1.xml", |_| {
+        seen += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, 1);
+    assert!(p.warnings().iter().any(|w| w.contains("pivotCacheRecords1.xml is damaged")));
+}
+
 /// A workbook with a pivot cache (with records) whose table relates to it, and an OLAP cache
 /// whose table is found by its `cacheId` only.
 fn with_pivots() -> Vec<u8> {
+    with_records(RECORDS)
+}
+
+fn with_records(records: &str) -> Vec<u8> {
     let book = format!(
         r#"<workbook xmlns="{MAIN}" xmlns:r="{RT}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets><pivotCaches><pivotCache cacheId="5" r:id="rId3"/><pivotCache cacheId="7" r:id="rId4"/></pivotCaches></workbook>"#
     );
@@ -57,7 +75,7 @@ fn with_pivots() -> Vec<u8> {
         ("xl/pivotTables/pivotTable2.xml", OLAP_TABLE.as_bytes()),
         ("xl/pivotCache/pivotCacheDefinition1.xml", CACHE.as_bytes()),
         ("xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels", rels(&[("rId1", "pivotCacheRecords", "pivotCacheRecords1.xml")]).as_bytes()),
-        ("xl/pivotCache/pivotCacheRecords1.xml", RECORDS.as_bytes()),
+        ("xl/pivotCache/pivotCacheRecords1.xml", records.as_bytes()),
         ("xl/pivotCache/pivotCacheDefinition2.xml", OLAP.as_bytes()),
     ])
     .unwrap()
