@@ -4,6 +4,7 @@ mod animation;
 mod atn_contract;
 mod atn_v12;
 mod builder;
+mod caller_limits;
 mod corpus;
 mod corpus_atn;
 mod layer_block_order;
@@ -32,3 +33,9 @@ fn tests_build_with_the_test_support_feature() {
     assert_eq!(file.header.version, craft_psd::Version::Psd);
     let _sample: fn(u32, u32, u32, bool) -> u8 = craft_psd::fixtures::sample;
 }
+
+mod atn_sidecar;
+mod csh;
+mod metadata_resources;
+mod resource_limits;
+mod tbr;

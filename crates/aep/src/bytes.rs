@@ -37,6 +37,10 @@ pub(crate) fn be_i32(b: &[u8], at: usize) -> Option<i32> {
     array::<4>(b, at).map(i32::from_be_bytes)
 }
 
+pub(crate) fn le_u16(b: &[u8], at: usize) -> Option<u16> {
+    array::<2>(b, at).map(u16::from_le_bytes)
+}
+
 pub(crate) fn le_u32(b: &[u8], at: usize) -> Option<u32> {
     array::<4>(b, at).map(u32::from_le_bytes)
 }

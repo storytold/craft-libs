@@ -7,6 +7,7 @@ use crate::math;
 use crate::pipeline::Stage;
 use crate::profile::{LutKind, Pcs, Profile};
 use md5::{Digest, Md5};
+use std::borrow::Cow;
 
 fn s15(v: f64) -> [u8; 4] {
     ((v * 65536.0).round() as i32).to_be_bytes()
@@ -113,13 +114,28 @@ fn lut_parts(stages: &[Stage]) -> Option<LutParts<'_>> {
     }
 }
 
+/// Most points along a channel that a LUT tag can hold: it stores them in one byte.
+const MAX_GRID: usize = 255;
+
+/// `clut` as a tag can hold it: with [`MAX_GRID`] points along a channel that has more, sampled
+/// from it.
+fn fitting(clut: &Clut) -> Cow<'_, Clut> {
+    if clut.grid.iter().all(|points| *points <= MAX_GRID) {
+        return Cow::Borrowed(clut);
+    }
+    let grid = clut.grid.iter().map(|points| (*points).min(MAX_GRID)).collect();
+    // A smaller table than one within the limits is within them.
+    Clut::sample(grid, clut.outputs, |at, out| clut.interp(at, out)).map_or(Cow::Borrowed(clut), Cow::Owned)
+}
+
 /// `None` unless the stages are `[matrix?] curves, clut, curves` with a uniform grid.
 fn encode_mft(stages: &[Stage], wide: bool) -> Option<Vec<u8>> {
     let (mat, a, clut, b) = lut_parts(stages)?;
-    let g = *clut.grid.first()?;
-    if !clut.grid.iter().all(|x| *x == g) {
+    if !clut.grid.iter().all(|x| Some(x) == clut.grid.first()) {
         return None;
     }
+    let clut = fitting(clut);
+    let g = *clut.grid.first()?;
     let mut o = if wide { b"mft2\0\0\0\0".to_vec() } else { b"mft1\0\0\0\0".to_vec() };
     o.extend_from_slice(&[clut.inputs as u8, clut.outputs as u8, g as u8, 0]);
     let m = mat.unwrap_or_else(|| vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
@@ -228,6 +244,7 @@ fn encode_ab(stages: &[Stage], a2b: bool, inputs: usize, outputs: usize) -> Opti
         curves(&mut o, m_curves?);
     }
     if let Some(c) = clut {
+        let c = fitting(c);
         offs[3] = o.len() as u32;
         let mut g = [0u8; 16];
         for (k, n) in c.grid.iter().enumerate() {
@@ -250,7 +267,8 @@ fn encode_ab(stages: &[Stage], a2b: bool, inputs: usize, outputs: usize) -> Opti
 
 /// Encodes `p` as ICC v4.3 bytes (identical tag data is shared between tags). A LUT whose
 /// stage layout its tag type can't store (only possible for a parsed profile whose LUT tag
-/// used the other direction's type) is left out; the matrix/TRC tags still describe it.
+/// used the other direction's type) is left out; the matrix/TRC tags still describe it. A table
+/// with more than 255 points along a channel, which only code can make, is written with 255.
 pub fn encode(p: &Profile) -> Vec<u8> {
     let mut tags: Vec<([u8; 4], Vec<u8>)> = Vec::new();
     tags.push((*b"desc", mluc(&p.description)));
@@ -279,17 +297,23 @@ pub fn encode(p: &Profile) -> Vec<u8> {
     if let Some(k) = &p.gray_trc {
         tags.push((*b"kTRC", curve_elem(k)));
     }
-    for (luts, names, a2b) in [(&p.a2b, [b"A2B0", b"A2B1", b"A2B2"], true), (&p.b2a, [b"B2A0", b"B2A1", b"B2A2"], false)] {
-        for (l, name) in luts.iter().zip(names) {
-            if let Some(l) = l {
-                let data = match l.kind {
-                    LutKind::Lut16 => encode_mft(&l.stages, true),
-                    LutKind::Lut8 => encode_mft(&l.stages, false),
-                    LutKind::Ab => encode_ab(&l.stages, a2b, l.inputs, l.outputs),
-                };
-                if let Some(data) = data {
-                    tags.push((*name, data));
-                }
+    // The gamut tag maps the PCS to one channel, so it is stored as a BToA table is. A table of
+    // other dimensions is not a gamut tag and is left out.
+    let gamut = match &p.gamut {
+        Some(g) if g.inputs == 3 && g.outputs == 1 => &p.gamut,
+        _ => &None,
+    };
+    let luts = p.a2b.iter().zip([b"A2B0", b"A2B1", b"A2B2"]).map(|(l, name)| (l, name, true));
+    let luts = luts.chain(p.b2a.iter().zip([b"B2A0", b"B2A1", b"B2A2"]).map(|(l, name)| (l, name, false)));
+    for (l, name, a2b) in luts.chain([(gamut, b"gamt", false)]) {
+        if let Some(l) = l {
+            let data = match l.kind {
+                LutKind::Lut16 => encode_mft(&l.stages, true),
+                LutKind::Lut8 => encode_mft(&l.stages, false),
+                LutKind::Ab => encode_ab(&l.stages, a2b, l.inputs, l.outputs),
+            };
+            if let Some(data) = data {
+                tags.push((*name, data));
             }
         }
     }
@@ -371,4 +395,39 @@ pub fn profile_id(bytes: &[u8]) -> Result<[u8; 16], CmsError> {
     md5.update(&h);
     md5.update(bytes.get(128..).unwrap_or_default());
     Ok(md5.finalize().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The count of points is one byte in the file: 257 was written as 1, over all the samples.
+    #[test]
+    fn a_table_with_more_points_than_a_file_holds_is_written_with_255() {
+        let curves = |n| Stage::Curves(vec![Curve::Identity; n]);
+        // Bent along the first channel, so that the file's table must follow it there.
+        let table = |grid| Clut::sample(grid, 1, |i, o| o[0] = i[0] * i[0] * 0.5 + i[1..].iter().sum::<f32>() * 0.25).unwrap();
+        for (kind, grid) in [
+            (LutKind::Ab, vec![255, 2, 2]),
+            (LutKind::Ab, vec![256, 2, 2]),
+            (LutKind::Ab, vec![257, 2, 2]),
+            (LutKind::Lut16, vec![257]),
+            (LutKind::Lut8, vec![257]),
+        ] {
+            let n = grid.len();
+            let made = table(grid.clone());
+            let stages = [curves(n), Stage::Clut(made.clone()), curves(1)];
+            let bytes = if kind == LutKind::Ab { encode_ab(&stages, false, n, 1) } else { encode_mft(&stages, kind == LutKind::Lut16) };
+            let read = crate::profile::parse_lut(&bytes.unwrap(), false).unwrap();
+            let Some(Stage::Clut(read)) = read.stages.get(1) else { panic!("{:?}", read.stages) };
+            assert_eq!(read.grid()[0], 255, "{kind:?} {grid:?}");
+            let tolerance = if kind == LutKind::Lut8 { 3e-3 } else { 1e-4 };
+            for at in [[0.0, 0.0, 0.0], [0.37, 1.0, 0.0], [0.5, 0.5, 1.0], [1.0, 1.0, 1.0]] {
+                let [mut a, mut b] = [[0.0f32]; 2];
+                made.eval(&at[..n], &mut a).unwrap();
+                read.eval(&at[..n], &mut b).unwrap();
+                assert!((a[0] - b[0]).abs() < tolerance, "{kind:?} {grid:?} at {at:?}: {a:?}, {b:?}");
+            }
+        }
+    }
 }

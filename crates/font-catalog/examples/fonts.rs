@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use craft_font_catalog::{Catalog, font_dirs, font_store_dir};
+use craft_font_catalog::{Catalog, Generic, font_dirs, font_store_dir};
 
 fn main() {
     let catalog = Catalog::global();
@@ -18,6 +18,9 @@ fn main() {
     let faces = catalog.faces();
     println!("{} families, {} faces, first scan {:?}", families.len(), faces.len(), start.elapsed());
     println!("font store: {:?}", font_store_dir(catalog.env()));
+    for generic in Generic::ALL {
+        println!("{}: {:?}", generic.css_name(), catalog.generic_family(generic));
+    }
     for dir in font_dirs(catalog.env()).iter().filter(|d| d.is_dir()) {
         println!("folder: {}", dir.display());
     }
@@ -30,6 +33,8 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("--watch") => {
             let _watch = catalog.watch(Duration::from_secs(2), |c| println!("changed: {} families", c.families().len()));
+            // On macOS a font registered for the login session shows within 30 seconds here: this main thread runs no run
+            // loop, so it gets no notice.
             println!("watching; install or remove a font, Ctrl+C to stop");
             loop {
                 std::thread::sleep(Duration::from_secs(3600));

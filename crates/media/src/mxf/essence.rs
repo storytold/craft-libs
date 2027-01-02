@@ -273,6 +273,9 @@ pub enum SoundFormat {
 pub struct SoundInfo {
     pub sample_rate: Rational,
     pub channels: u32,
+    /// The descriptor supplied the channel count explicitly. Playback can assume
+    /// one channel when it is missing, while a relink needs descriptor evidence.
+    pub channels_declared: bool,
     pub bits: u32,
     pub block_align: u32,
     pub locked: Option<bool>,

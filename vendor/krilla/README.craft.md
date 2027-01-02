@@ -28,6 +28,15 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/16-modification-date.patch` | Modification date | `interchange/metadata.rs` |
 | `patches/17-color-precision.patch` | Color precision | `graphics/{color,shading_function}.rs` |
 | `patches/18-subset-os2.patch` | Embedding permissions in TrueType subsets | `text/cid.rs` |
+| `patches/19-image-row-prediction.patch` | Sampled-image row prediction | `graphics/image.rs`, `stream.rs` |
+| `patches/21-actualtext-interword-space.patch` | Keep a mapped space between forward replacement spans | `content.rs`, `text/group.rs` |
+| `patches/22-custom-structure-types.patch` | Application-named structure types with a role-map entry | `interchange/tagging/{fmt,generated,mod,tag}.rs`, `serialize.rs` |
+| `patches/23-luma-mask-group-cs.patch` | Grayscale group color space for shading opacity soft masks | `graphics/{mask,xobject}.rs` |
+| `patches/26-free-written-chunks.patch` | Each chunk is freed once it is written to the file | `chunk_container.rs`, `pdf.rs` |
+| `patches/27-device-n-registration.patch` | DeviceN colors that hold registration | `graphics/{color,device_n,shading_function}.rs` |
+| `patches/28-png-palette-length.patch` | PNG palettes that end inside a color | `graphics/image.rs` |
+| `patches/29-separation-images.patch` | Images in the tints of one spot color | `graphics/image.rs` |
+| `patches/30-replacement-text.patch` | One replacement text for glyphs drawn in several calls | `content.rs`, `error.rs`, `graphics/optional_content.rs`, `surface.rs`, `text/group.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -451,3 +460,202 @@ font with no `OS/2` is embedded as before. CFF programs are still embedded bare 
 
 craft-pdf's `font_tables` test embeds a TrueType font with `fsType` 4 and checks the program's
 `OS/2` matches the source, its table order and checksums, and that it still parses.
+
+## 19: sampled-image row prediction
+
+Sampled colour and independent grayscale alpha planes retain raw Flate encoding as a fallback.
+The optional encoding uses byte-wise PNG Up with a tag of 2 on every row and a zero previous
+row initially, including the individual bytes of 16-bit samples. A single row has no previous-row
+signal, so it keeps the raw path without allocating predictor scratch or recompressing. Width,
+component count and bit depth are carried for gray, RGB, CMYK and DeviceN images. Existing opaque
+8-bit alpha omission, 16-bit alpha retention, ICC/colorant order, image identity and interpolation
+are unchanged; JPEG remains DCT encoded.
+
+[Adobe PDF Reference 1.7, section 3.3.3, Table 3.8](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/pdfreference1.7old.pdf)
+assigns Predictor 12 to PNG Up. The equivalent predictor and filter-parameter rules are in
+[ISO 32000-1:2008, sections 7.3.8 and 7.4.4](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf).
+The [PNG Up definition](https://www.w3.org/TR/png/#9Filter-type-2-Up) operates on bytes modulo 256.
+Flate's DecodeParms dictionary includes Predictor, Columns, Colors and BitsPerComponent. When
+ASCIIHex wraps Flate, DecodeParms is `[null, dictionary]` in the same decoding order as the filters.
+
+The encoder streams one fallibly reserved row through the existing flate2 dependency. Optional
+output is fallible and bounded below the raw compressed length; failed optional allocation or
+compression falls back to raw output. Selection waits for the actual ASCII and pdf-writer settings
+and compares serialized filter/parameter bytes, Length digits and encoded payload length, including
+ASCII newlines. It selects prediction only when the whole stream is smaller. No public API,
+dependency, accepted-input limit or global deflate/hex implementation changes.
+
+Validation uses the public craft-pdf Writer image path, full decoded sample bytes and PDF filter
+metadata for the original synthetic gradient, all sampled layouts/depths and masks, ASCII wrapping,
+raw fallback. JPEG DCT data and inversion remain unchanged by source review. The original #561 investigation is by OPUZZLES; no unpublished
+patch or historical measurement is used as new validation. Execution results are recorded by the
+consumer test run rather than inferred from this ledger.
+
+## 21: interword space between replacement spans
+
+Krilla wraps a shaped cluster of several glyphs in a marked-content span with `/ActualText`, so
+the cluster copies and searches as its original characters (for example `e` plus a combining
+accent shaped as two glyphs, mapped to `é`). The writer also draws the space between two words
+and maps its glyph to U+0020. PDFium can drop that space when it falls between two separate
+`/ActualText` spans: the line `á é ñ ä x` shows its spaces but PDFium copies `á éñä x`, and a
+search for `é ñ` finds nothing. Text outside such spans, such as an ASCII line or an ordinary
+accented sentence, extracts correctly.
+
+The patch moves the space into the replacement text of the span before it. The span's text then
+reads `é ` (U+00E9, U+0020), so the separator survives extraction without relying on the
+space's own mapping. The rule is narrow:
+
+- The next glyph maps to exactly U+0020, and its text range starts where the preceding cluster
+  ends.
+- The run is forward. Reversed (right-to-left) runs keep upstream's grouping.
+- The preceding cluster and the cluster after the space each have more than one glyph. A space
+  before a single-glyph cluster or ordinary text stays outside the replacement, and the space
+  before such text keeps its regular Unicode mapping.
+- The glyphs are not split by an incompatible change (font, Type 3 font, y shift) at the space.
+
+The space keeps its own drawing operation. `GlyphSpan::Spanned` carries it as `trailing_space`,
+and `GlyphSpan::glyph_runs` yields the cluster glyphs and then the space as separate runs, which
+`ContentBuilder` feeds to `GlyphGrouper` one at a time. Glyph positions, advances and the
+page's rendering do not change; only the text payload of the span differs. Output without a
+qualifying space is the same as upstream's.
+
+Test: `crates/pdf/tests/unicode_writing.rs`
+(`actual_text_keeps_the_space_between_forward_multi_glyph_clusters`) serializes a synthetic
+glyph run and checks the `/ActualText` payloads: the first includes the space, and the space
+before ordinary text stays outside the second. It checks the serialized spans, not what PDFium
+returns. A PDFium copy and search check on the rebuilt output remains pending.
+
+Dropping the patch: remove it once a Krilla release keeps the space itself, or once the PDFium
+versions the apps ship extract a space between adjacent `/ActualText` spans. To check, export a
+line such as `á é ñ ä x` without the patch, copy it from PDFium, and search for `é ñ`; if both
+return the original spaces exactly once, the patch is no longer needed.
+
+## 22: custom structure types
+
+`TagKind::custom(name, role)` makes a structure type with the application's own `name`
+(for example `Story`) that stands for a standard kind (`role`, for example `Section`). The
+element is written as `/S /<name>`; a PDF before 2.0 gets `/RoleMap <</<name> /Sect>>`, and a
+PDF 2.0 gets the element in the krilla namespace with a `RoleMapNS` entry to the standard
+structure namespace, the way `Datetime` and `Terms` already are. Names that are standard or
+built-in types, and roles with no PDF 2.0 type (`Article`, `TOC`, ...), are refused with
+`CustomTagError`. Nothing changes for documents that don't use `TagKind::custom`.
+
+`generated.rs` has no generator in this vendored copy, so the `Custom` variant is added by
+hand beside the generated ones.
+
+Tests: `crates/pdf/tests/structure_types.rs`.
+
+Dropping the patch: remove it once Krilla can write application-named structure types.
+
+## 23: grayscale group color space for shading opacity soft masks
+
+`Mask::new_from_shading` encodes a gradient's stop or corner opacities as a `/Luminosity` soft
+mask whose stream draws a single `ShadingFunction` in `luma::color_space(no_device_cs)`
+(`/DeviceGray`, or sGrey when `no_device_cs` is set). Previously, the soft mask's `/G` Form
+XObject used the document's blending color space (`/DeviceRGB` under `GroupColorSpace::Rgb`, or
+`/DeviceCMYK` under `GroupColorSpace::Cmyk` without `no_device_cs`). Readers that apply color
+management between the shading's `/DeviceGray` space and the group's `/DeviceRGB` space (such as
+Illustrator) brighten the opacity gradient significantly.
+
+This patch records `luma_group: true` on masks created by `Mask::new_from_shading`, maps them to
+`GroupRole::GradientOpacity`, and writes `luma::color_space(no_device_cs)` (`/DeviceGray`, or
+sGrey when `no_device_cs` is set) as the mask group's `/CS` so it matches the opacity shading.
+Explicit masks created via `Mask::new` keep their existing group color space role.
+
+Tests: `crates/pdf/tests/print_color.rs`
+(`gradient_opacity_mask_uses_gray_group_colorspace`,
+`gradient_opacity_mask_renders_linear_ramp`).
+
+Dropping the patch: remove it once Krilla writes a matching grayscale `/CS` for
+`Mask::new_from_shading`'s soft-mask group.
+
+## 26: chunks freed as they are written
+
+`ChunkContainer::finish` numbers all objects first and then copies every chunk into the output
+buffer. Upstream keeps all chunks until the function returns, so the chunks and the finished file
+are in memory together. With the patch, `take_sources` moves the chunks into one list in the order
+they are written, and `write_chunks` drops each one before it writes the next, so only one chunk at
+a time is in memory next to its written copy. A file that is mostly one large chunk still needs
+room for that chunk twice. With `rayon`, a worker thread that has just finished a chunk can hold it
+until its closure returns. The output buffer is reserved in one step at its estimated size, so the
+saving is in the memory the process touches, and a sum of the allocated sizes does not show it.
+
+A placed PDF (`draw_pdf_page`, feature `pdf`) is renumbered twice. Its first chunk is dropped after
+the first renumbering; upstream keeps both copies until `finish` returns.
+
+The written bytes do not change.
+
+Tests: the unit tests of `src/chunk_container.rs`, which `scripts/test-pdf-backends.sh` runs, and
+`an_attached_file_is_listed_in_the_catalog` in `crates/pdf/tests/writing.rs`.
+
+Dropping the patch: remove it once Krilla frees the chunks while it writes the file.
+
+## 27: DeviceN colors that hold registration
+
+A DeviceN space can't name the colorant `All` (ISO 32000-1, 8.6.6.5), so a gradient between
+registration and a spot names every ink, and registration is one tint of all of them. The tint
+transform of patch 06 then combines the CMYK alternate of every spot with the process inks:
+where the plates aren't shown, 50% registration is darker than 50% of each process ink.
+
+- `DeviceNSpace::with_registration()` returns the same colorants with another tint transform,
+  and `None` for a space without all four process inks. The transform takes the least tint of a
+  color from the tint of each spot. Registration shows as its tint of the process inks, and a
+  mix of registration and a spot shows both without counting the spot twice. The tints in the
+  file, and so the plates, are the same.
+- Such a space keeps `/Colorants` and has no `/Subtype /NChannel` or `/Process` entry. A reader
+  of an NChannel space may mix the colorants itself instead of using the tint transform.
+- A gradient keeps registration only when all of its stops share one space. When patch 07
+  rewrites stops in different spaces into one DeviceN space, that space has no registration.
+- `DeviceNSpace::new` gives a space without it, whose bytes don't change.
+
+Tests: `crates/pdf/tests/print_color.rs` (`a_registration_space_has_no_nchannel_entries`,
+`a_gradient_keeps_registration_when_its_stops_share_the_space`,
+`registration_shows_as_its_tint_of_the_process_inks`).
+
+Dropping the patch: remove it once Krilla has DeviceN colors with registration.
+
+## 28: PNG palettes that end inside a color
+
+`png` 0.18 panics when it expands a palette that ends inside a color. `Image::from_png` returns an error for an indexed PNG with such a palette, so the
+deferred decoder and the bitmap glyphs of a font don't get to it.
+
+Test: `a_png_with_a_cut_palette_is_refused` in `crates/pdf/tests/writing.rs`.
+
+Dropping the patch: remove it once the `png` release Krilla uses returns an error.
+
+## 29: images in the tints of one spot color
+
+The tint transform of a DeviceN space (patch 06) is a PostScript calculator function, which PDF/A
+export refuses, so a PDF/A file can't have the images of patch 07. A Separation space has an
+exponential function, and its fallback color can be RGB or gray as well as CMYK.
+
+- `CustomImage::separation_space` (default `None`) gives an `ImageColorspace::DeviceN` image a
+  Separation space: one sample per pixel, 0 = no ink. `CustomImage::device_n_space` is then not
+  read. `ImageColorspace` has no new variant, so exhaustive matches still compile.
+- Images without it are written as before.
+
+Tests: `crates/pdf/tests/print_color.rs` (`a_separation_image_*`).
+
+Dropping the patch: remove it once Krilla has images in Separation spaces.
+
+## 30: replacement text over several draws
+
+`Surface::draw_glyphs` writes `/ActualText` for a cluster of several glyphs only when one call draws
+them all. The parts of a cluster that are turned by different angles, as on a curved path, need a
+call each. Each call wrote the text of the whole cluster, so readers repeated it for every part.
+
+- `Surface::start_replacement_text(text)` and `Surface::end_replacement_text()`, both returning
+  `KrillaResult<()>`, write `/Span << /ActualText (…) >> BDC` … `EMC` around the calls.
+- The calls inside, also those in a group, opacity or mask pushed there, write no `/ActualText` and
+  no `/ReversedChars`. They still set the character mappings of their glyphs
+  (`map_replaced_glyphs`), but a glyph with an empty text range gets none, so that a use of it
+  outside the replacement text can set one. The validators that require a mapping for every glyph
+  report a glyph without one.
+- The marks share the stack of the optional content marks (patch 12) and its rules, and return
+  `KrillaError::UnbalancedOptionalContent`. A replacement text inside another is refused too.
+- Text drawn without them is written as before.
+
+Tests: `crates/pdf/tests/unicode_writing.rs` (`a_cluster_drawn_in_turned_parts_has_one_replacement_text`,
+`a_replacement_text_left_open_is_an_error`).
+
+Dropping the patch: remove it once Krilla can write one replacement text around several draws.

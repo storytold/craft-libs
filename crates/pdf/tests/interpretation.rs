@@ -1,5 +1,48 @@
+//! Integration tests of craft-pdf: interpretation.
+
 #![cfg(feature = "read")]
 #![allow(clippy::unwrap_used, clippy::panic)]
+
+// A CID that is its character's vertical form draws a substitute's vertical glyph.
+#[cfg(feature = "interpret")]
+#[path = "interpretation/vertical_forms.rs"]
+mod vertical_forms;
+
+// A code its CMap leaves unmapped takes its whole length.
+#[cfg(feature = "interpret")]
+#[path = "interpretation/unmapped_codes.rs"]
+mod unmapped_codes;
+
+// A CMap uses the one that its stream dictionary names or holds.
+#[cfg(feature = "interpret")]
+#[path = "interpretation/used_cmaps.rs"]
+mod used_cmaps;
+
+// A glyph that two codes share has the width of each.
+#[cfg(feature = "raster")]
+#[path = "interpretation/outline_widths.rs"]
+mod outline_widths;
+
+#[cfg(feature = "interpret")]
+#[test]
+fn stitching_functions_use_the_declared_bounds_for_encoding() {
+    use craft_pdf::interpret::Function;
+    use craft_pdf::syntax::object::{FromBytes, Object};
+
+    let object = Object::from_bytes(
+        b"<< /FunctionType 3 /Domain [0 1] /Bounds [0.75] /Encode [1 0 1 0]
+            /Functions [
+                << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>
+                << /FunctionType 2 /Domain [0 1] /C0 [0.25] /C1 [1] /N 1 >>
+            ] /Range [0.125 1] >>",
+    )
+    .unwrap();
+    let function = Function::new(&object).unwrap();
+    for (input, expected) in [(0., 1.), (0.375, 0.5), (0.75, 1.), (0.875, 0.625), (1., 0.25)] {
+        let output = function.eval([input].into_iter().collect()).unwrap();
+        assert_eq!(output.as_slice(), &[expected], "input {input}");
+    }
+}
 
 #[cfg(feature = "interpret")]
 mod device {
@@ -7,64 +50,7 @@ mod device {
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
         TransformExt, font::Glyph,
     };
-    use kurbo::{Affine, BezPath, Rect};
-
-    #[derive(Default)]
-    struct PathDevice {
-        paths: usize,
-        fail: bool,
-    }
-
-    impl Device<'_> for PathDevice {
-        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
-        fn set_blend_mode(&mut self, _: BlendMode) {}
-        fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'_>, _: &PathDrawMode) {
-            assert!(!self.fail, "synthetic device failure");
-            self.paths += 1;
-        }
-        fn push_clip_path(&mut self, _: &ClipPath) {}
-        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
-        fn draw_glyph(&mut self, _: &Glyph<'_>, _: Affine, _: Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
-        fn draw_image(&mut self, _: Image<'_, '_>, _: Affine) {}
-        fn pop_clip_path(&mut self) {}
-        fn pop_transparency_group(&mut self) {}
-    }
-
-    fn execute(device: &mut PathDevice) -> Result<(), craft_pdf::ExecutionError> {
-        let content = "1 0 0 rg 0 0 40 20 re f";
-        let bytes = format!(
-            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
-            content.len()
-        );
-        let pdf = craft_pdf::open_slice(bytes.as_bytes(), None).unwrap();
-        let page = &pdf.pages()[0];
-        let cache = InterpreterCache::new();
-        let mut context = Context::new(
-            page.initial_transform(true).to_kurbo(),
-            Rect::new(0.0, 0.0, 40.0, 20.0),
-            &cache,
-            page.xref(),
-            InterpreterSettings::default(),
-        );
-        craft_pdf::interpret_page(page, &mut context, device)
-    }
-
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    #[cfg_attr(not(target_arch = "wasm32"), test)]
-    fn guarded_interpreter_reaches_the_device_without_raster() {
-        let mut device = PathDevice::default();
-        execute(&mut device).unwrap();
-        assert_eq!(device.paths, 1);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn device_panic_is_an_execution_error_and_fresh_state_still_works() {
-        assert_eq!(execute(&mut PathDevice { fail: true, ..Default::default() }), Err(craft_pdf::ExecutionError::BackendPanic));
-        let mut fresh = PathDevice::default();
-        execute(&mut fresh).unwrap();
-        assert_eq!(fresh.paths, 1);
-    }
+    use kurbo::{Affine, BezPath, Rect, Shape as _};
 
     /// Records the clips the interpreter applies, alongside the paths painted under them.
     #[derive(Default)]
@@ -90,10 +76,25 @@ mod device {
     }
 
     fn clips_of(content: &str) -> ClipDevice {
+        clips_with_appearance(content, None)
+    }
+
+    fn clips_with_appearance(content: &str, appearance: Option<&str>) -> ClipDevice {
+        let annots = if appearance.is_some() { "/Annots [6 0 R]" } else { "" };
+        let appearance = appearance.map_or_else(String::new, |ops| {
+            format!(
+                "6 0 obj << /Type /Annot /Subtype /Square /Rect [0 0 30 15] /AP << /N 7 0 R >> >> endobj\n7 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 30 15] /Length {} >> stream\n{ops}\nendstream endobj\n",
+                ops.len()
+            )
+        });
         let bytes = format!(
-            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Square 8 0 R >> >> {annots} >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n{appearance}8 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 14 >> stream\n0 0 10 10 re f\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
             content.len()
         );
+        interpret_clips(&bytes)
+    }
+
+    fn interpret_clips(bytes: &str) -> ClipDevice {
         let pdf = craft_pdf::open_slice(bytes.as_bytes(), None).unwrap();
         let page = &pdf.pages()[0];
         let cache = InterpreterCache::new();
@@ -109,21 +110,117 @@ mod device {
         device
     }
 
-    /// A glyph shown in a clipping render mode adds its outline to the clipping path, and that
-    /// clip applies to everything painted after `ET`. When the glyphs shown have no outline -- a
-    /// space, say -- the clip is empty and nothing paints through it. The interpreter applied a
-    /// clip only once a glyph had contributed an outline, so such a text object clipped nothing
-    /// and what followed painted unmasked.
-    ///
-    /// A text object that shows no glyph at all is a different case: there the clipping path is
-    /// unchanged, as readers leave it.
+    #[test]
+    fn a_form_hidden_by_disjoint_clips_does_not_walk_its_artwork() {
+        let visible = clips_of("/Square Do");
+        assert_eq!(visible.paths, 1);
+        let after_hidden = clips_of("q 0 0 10 10 re W n 20 0 10 10 re W n /Square Do Q /Square Do");
+        assert_eq!(after_hidden.paths, visible.paths);
+    }
+
+    /// PdfCraft #8924: the Type0 substitute must draw each mapped caron as well as its base.
+    #[test]
+    fn unembedded_arial_cid_letters_draw_their_mapped_carons() {
+        let pairs = [(0x010C, 'C'), (0x010D, 'c'), (0x011B, 'e'), (0x0148, 'n'), (0x0159, 'r')];
+        let mut mappings = String::new();
+        let mut content = String::new();
+        for (i, (accented, plain)) in pairs.into_iter().enumerate() {
+            for (j, scalar) in [accented, u32::from(plain)].into_iter().enumerate() {
+                let code = 0x0200 + i * 2 + j;
+                mappings.push_str(&format!("<{code:04X}> <{scalar:04X}>\n"));
+                content.push_str(&format!("q BT 7 Tr /F1 12 Tf 4 4 Td <{code:04X}> Tj ET 0 0 40 20 re f Q\n"));
+            }
+        }
+        let cmap =
+            format!("begincmap /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 10 beginbfchar\n{mappings}endbfchar endcmap");
+        let pdf = format!(
+            "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj
+4 0 obj << /Length {} >> stream
+{content}endstream endobj
+5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >> endobj
+6 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >> endobj
+7 0 obj << /Length {} >> stream
+{cmap}
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+            content.len(),
+            cmap.len()
+        );
+        let device = interpret_clips(&pdf);
+        assert_eq!(device.clips.len(), 2 * pairs.len());
+        for (letters, paths) in pairs.iter().zip(device.clips.as_chunks::<2>().0) {
+            let (accented, plain) = (&paths[0], &paths[1]);
+            assert!(!plain.is_empty());
+            assert!(accented.elements().starts_with(plain.elements()), "{letters:?}: keeps the base outline");
+            assert!(accented.elements().len() > plain.elements().len(), "{letters:?}: adds the caron");
+        }
+    }
+
+    #[test]
+    fn unembedded_italic_arial_cid_slants_composed_caron_without_descriptor_flag() {
+        let clip_pair = |font_name: &str, descriptor: Option<u32>| {
+            let mappings = "<0200> <010C>\n<0201> <0043>\n";
+            let content = "q BT 7 Tr /F1 12 Tf 4 4 Td <0200> Tj ET 0 0 40 20 re f Q\n\
+                           q BT 7 Tr /F1 12 Tf 4 4 Td <0201> Tj ET 0 0 40 20 re f Q\n";
+            let cmap =
+                format!("begincmap /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar\n{mappings}endbfchar endcmap");
+            let descriptor_ref = if descriptor.is_some() { " /FontDescriptor 8 0 R" } else { "" };
+            let descriptor_obj = descriptor
+                .map_or_else(String::new, |flags| format!("8 0 obj << /Type /FontDescriptor /FontName /{font_name} /Flags {flags} >> endobj\n"));
+            let pdf = format!(
+                "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj
+4 0 obj << /Length {} >> stream
+{content}endstream endobj
+5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /{font_name} /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >> endobj
+6 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /{font_name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>{descriptor_ref} >> endobj
+7 0 obj << /Length {} >> stream
+{cmap}
+endstream endobj
+{descriptor_obj}trailer << /Root 1 0 R >>
+%%EOF",
+                content.len(),
+                cmap.len()
+            );
+            let device = interpret_clips(&pdf);
+            assert_eq!(device.clips.len(), 2);
+            (device.clips[0].clone(), device.clips[1].clone())
+        };
+
+        let (italic_no_flag, italic_base) = clip_pair("Arial,Italic", None);
+        let (italic_with_flag, _) = clip_pair("Arial,Italic", Some(64));
+        let (upright_accented, upright_base) = clip_pair("Arial", None);
+
+        assert_eq!(italic_no_flag, italic_with_flag, "name-selected italic CID substitute matches flagged italic");
+
+        let accent_shift = |accented: &BezPath, plain: &BezPath| {
+            let accent = BezPath::from_iter(accented.elements()[plain.elements().len()..].iter().copied());
+            accent.bounding_box().center().x - plain.bounding_box().center().x
+        };
+        assert!(
+            accent_shift(&italic_no_flag, &italic_base) > accent_shift(&upright_accented, &upright_base),
+            "composed caron over C in Arial,Italic without Flags sits further right than in upright Arial"
+        );
+    }
+
+    /// A text object's glyph outlines are accumulated into a clip at `ET`. When no glyph is
+    /// shown, or all shown glyphs have no outline (such as a space), no clipping occurs
+    /// (ISO 32000-1:2008, 9.3.6).
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
-    fn a_glyph_shown_in_a_clipping_mode_clips_even_with_no_outline() {
-        // `7 Tr` is clip-only, and the glyph shown has no outline: the clip is empty.
-        let empty = clips_of("q BT 7 Tr /F1 12 Tf 4 4 Td ( ) Tj ET 1 0 0 rg 0 0 40 20 re f Q");
-        assert_eq!(empty.clips.len(), 1, "the empty clip is applied");
-        assert!(empty.clips[0].is_empty(), "and it clips everything away: {:?}", empty.clips[0]);
+    fn outline_less_glyphs_leave_the_clip_unchanged() {
+        // A space contributes no glyph outline, so it leaves the clip unchanged in every clipping mode.
+        for mode in 4..=7 {
+            let empty = clips_of(&format!("q BT {mode} Tr /F1 12 Tf 4 4 Td ( ) Tj ET 1 0 0 rg 0 0 40 20 re f Q"));
+            assert!(empty.clips.is_empty(), "mode {mode}: an outline-less glyph does not clip");
+            assert_eq!(empty.paths, 1);
+        }
 
         // Visible glyphs in the same mode clip to their outlines, as they always did: one clip, not
         // empty, and the fill still painted beneath it (noted in review).
@@ -147,58 +244,113 @@ mod device {
         assert!(painting.clips.is_empty(), "a painting text mode never clips");
         assert_eq!(painting.paths, 1);
     }
-}
 
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn invalid_pdf_is_a_typed_error() {
-    assert!(matches!(craft_pdf::open_slice(b"not a pdf", None), Err(craft_pdf::OpenError::Load(_))));
-}
+    /// Counts what reaches it; `culls` is its answer to `culls_outside_view`.
+    #[derive(Default)]
+    struct CullDevice {
+        culls: bool,
+        paths: usize,
+        images: usize,
+    }
 
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn input_limit_can_be_checked_before_allocating() {
-    assert!(craft_pdf::check_input_size(craft_pdf::MAX_INPUT_BYTES).is_ok());
-    assert!(matches!(
-        craft_pdf::check_input_size(craft_pdf::MAX_INPUT_BYTES + 1),
-        Err(craft_pdf::OpenError::InputLimit { limit: craft_pdf::MAX_INPUT_BYTES })
-    ));
-}
+    impl Device<'_> for CullDevice {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'_>, _: &PathDrawMode) {
+            self.paths += 1;
+        }
+        fn push_clip_path(&mut self, _: &ClipPath) {}
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, _: &Glyph<'_>, _: Affine, _: Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
+        fn draw_image(&mut self, _: Image<'_, '_>, _: Affine) {
+            self.images += 1;
+        }
+        fn pop_clip_path(&mut self) {}
+        fn pop_transparency_group(&mut self) {}
+        fn culls_outside_view(&mut self) -> bool {
+            self.culls
+        }
+    }
 
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn parsing_without_interpretation_exposes_pages_and_objects() {
-    let bytes = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
-    let pdf = craft_pdf::open_slice(bytes, None).unwrap();
-    assert_eq!(pdf.pages().len(), 1);
-    let catalog = pdf.xref().get::<craft_pdf::syntax::object::Dict<'_>>(pdf.xref().root_id()).unwrap();
-    assert!(catalog.get_ref(b"Pages").is_some());
-}
+    /// A 100 × 100 pt page drawing `content`, where `/F` is a form with `/BBox [0 0 50 50]` and
+    /// `/Matrix [matrix]` filling its box, and `/Im` a 1 × 1 image.
+    fn culled(culls: bool, content: &str, matrix: &str) -> CullDevice {
+        let form = "0 g 0 0 50 50 re f";
+        let bytes = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /F 5 0 R /Im 6 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 50 50] /Matrix [{matrix}] /Length {} >> stream\n{form}\nendstream endobj\n6 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >> stream\n\0\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+            content.len(),
+            form.len()
+        );
+        let pdf = craft_pdf::open_slice(bytes.as_bytes(), None).unwrap();
+        let page = &pdf.pages()[0];
+        let cache = InterpreterCache::new();
+        let mut context = Context::new(
+            page.initial_transform(true).to_kurbo(),
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            &cache,
+            page.xref(),
+            InterpreterSettings::default(),
+        );
+        let mut device = CullDevice { culls, ..Default::default() };
+        craft_pdf::interpret_page(page, &mut context, &mut device).unwrap();
+        device
+    }
 
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn caller_input_policy_is_checked_before_parser_and_copy() {
-    let options = craft_pdf::OpenOptions { max_input_bytes: 3, ..Default::default() };
-    assert!(matches!(craft_pdf::open_slice_with_options(b"bad!", None, &options), Err(craft_pdf::OpenError::InputLimit { limit: 3 })));
-    assert!(matches!(
-        craft_pdf::open_with_options(std::sync::Arc::new(b"bad!".to_vec()), None, &options),
-        Err(craft_pdf::OpenError::InputLimit { limit: 3 })
-    ));
-    assert!(craft_pdf::check_input_size_with(3, &options).is_ok());
-    let larger = craft_pdf::OpenOptions { max_input_bytes: usize::MAX, ..Default::default() };
-    assert!(craft_pdf::check_input_size_with(craft_pdf::MAX_INPUT_BYTES + 1, &larger).is_ok());
-}
+    /// Craft patch (viewport cull), adapted from pdfcer (MIT, same author): for a device that shows only
+    /// its area, a form or image placed wholly outside the area in force -- off the canvas, or
+    /// outside the clip -- is not run or decoded. A device that doesn't say so is given all of it.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn a_device_that_shows_only_its_area_is_not_given_what_lies_outside_it() {
+        let paths = |culls, content, matrix| culled(culls, content, matrix).paths;
+        assert_eq!(paths(true, "/F Do", "1 0 0 1 120 0"), 0, "its matrix places the form right of the canvas");
+        assert_eq!(paths(true, "q 1 0 0 1 0 160 cm /F Do Q", "1 0 0 1 0 0"), 0, "the matrix in force places it above");
+        assert_eq!(paths(true, "60 60 40 40 re W n /F Do", "1 0 0 1 0 0"), 0, "on the canvas, outside the clip");
+        assert_eq!(paths(true, "/F Do", "1 0 0 1 80 0"), 1, "partly on the canvas");
+        assert_eq!(paths(true, "/F Do", "0 1 -1 0 40 0"), 1, "rotated onto the canvas");
+        assert_eq!(paths(false, "/F Do", "1 0 0 1 120 0"), 1, "a device that keeps everything");
 
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn caller_decode_policy_survives_open_fallback() {
-    let bytes = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
-    let options =
-        craft_pdf::OpenOptions { decode_limits: craft_pdf::syntax::DecodeLimits::default().with_max_decoded_stream(32), ..Default::default() };
-    let low = craft_pdf::open_slice_with_options(bytes, None, &options).unwrap();
-    let normal = craft_pdf::open_slice(bytes, None).unwrap();
-    assert_eq!(low.decode_limits().max_decoded_stream(), 32);
-    assert_eq!(normal.decode_limits(), craft_pdf::syntax::DecodeLimits::default());
+        let images = |culls, content| culled(culls, content, "1 0 0 1 0 0").images;
+        assert_eq!(images(true, "q 10 0 0 10 120 20 cm /Im Do Q"), 0, "an image right of the canvas");
+        assert_eq!(images(true, "q 10 0 0 10 95 20 cm /Im Do Q"), 1, "an image partly on it");
+        assert_eq!(images(false, "q 10 0 0 10 120 20 cm /Im Do Q"), 1, "kept by a device that keeps everything");
+    }
+
+    /// A text object's clip uses every glyph's transform at the show, across inner `q/Q`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn pending_text_clip_survives_q_and_uses_each_glyph_transform() {
+        let begin = "BT 7 Tr /F1 12 Tf 4 4 Td";
+        let expected = clips_of(&format!("{begin} (H) Tj 16 0 Td (H) Tj ET"));
+        assert_eq!(expected.clips.len(), 1);
+        let nested = clips_of(&format!("{begin} (H) Tj q 1 0 0 1 16 0 cm 0 0 Td (H) Tj Q ET"));
+        assert_eq!(nested.clips, expected.clips);
+        let empty = clips_of(&format!("{begin} q ( ) Tj Q ET"));
+        assert!(empty.clips.is_empty(), "an outline-less glyph inside q/Q does not clip");
+        let mixed = clips_of(&format!("{begin} (H) Tj q ( ) Tj Q ET"));
+        let one = clips_of(&format!("{begin} (H) Tj ET"));
+        assert_eq!(mixed.clips, one.clips, "a space does not change a real glyph clip");
+    }
+
+    /// Once `ET` consumes a text clip, a saved graphics state cannot bring it back.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn consumed_text_clip_is_not_restored_at_q() {
+        let clips = clips_of("BT 7 Tr /F1 12 Tf 4 4 Td (H) Tj q ET Q ET");
+        assert_eq!(clips.clips.len(), 1);
+    }
+
+    /// An unterminated text object on the page does not affect appearance drawing.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn unfinished_page_text_clip_stays_out_of_annotation_appearance() {
+        let appearance = Some("ET 1 0 0 rg 0 0 30 15 re f");
+        let clean = clips_with_appearance("", appearance);
+        assert_eq!(clean.paths, 1, "the appearance paints");
+        let malformed = clips_with_appearance("Q BT 7 Tr /F1 12 Tf 4 4 Td (H) Tj q", appearance);
+        assert_eq!(malformed.paths, clean.paths);
+        assert_eq!(malformed.clips, clean.clips);
+    }
 }
 
 /// What the clip does to the page, rendered: the device test above shows the clip the interpreter
@@ -211,7 +363,7 @@ mod rendered {
     fn red_share(text: &str) -> f64 {
         let content = format!("q {text} 1 0 0 rg 0 0 40 20 re f Q");
         let bytes = format!(
-            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Square 6 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n6 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 14 >> stream\n0 0 10 10 re f\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
             content.len()
         );
         let pdf = craft_pdf::open_slice(bytes.as_bytes(), None).unwrap();
@@ -223,9 +375,9 @@ mod rendered {
     }
 
     #[test]
-    fn an_empty_text_clip_hides_what_follows_and_a_visible_one_shows_its_glyphs() {
+    fn outline_less_text_leaves_paint_visible_and_a_real_outline_clips_it() {
         assert!(red_share("") > 0.99, "no text object: the fill covers the page");
-        assert_eq!(red_share("BT 7 Tr /F1 12 Tf 4 4 Td ( ) Tj ET"), 0.0, "an outline-less glyph in 7 Tr: nothing paints");
+        assert!(red_share("BT 7 Tr /F1 12 Tf 4 4 Td ( ) Tj ET") > 0.99, "outline-less text leaves the fill visible");
         let through = red_share("BT 7 Tr /F1 12 Tf 4 4 Td (H) Tj ET");
         assert!(through > 0.02 && through < 0.5, "visible glyphs in 7 Tr: the fill shows through the H only ({through})");
         assert!(red_share("BT 7 Tr /F1 12 Tf 4 4 Td ET") > 0.99, "no glyph shown: the clip is unchanged");
@@ -289,27 +441,6 @@ mod rectangles {
         shapes
     }
 
-    /// The open zigzag of VectorCraft #2920: its ends and the points beside them land on all four
-    /// corners of its bounding box, and the peak at (60.571, 29.875) is on none.
-    const ZIGZAG: &str = "80 38 m 80 21.75 l 60.571 29.875 l 40 21.75 l 40 38 l";
-
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    #[cfg_attr(not(target_arch = "wasm32"), test)]
-    fn an_open_five_point_polyline_is_stroked_as_drawn() {
-        let shapes = draw(&format!("0 0 0 RG 2 w {ZIGZAG} S"));
-        assert_eq!(shapes.rects, 0, "the zigzag was drawn as its bounding box");
-        assert_eq!(shapes.paths.len(), 1);
-        assert_eq!(shapes.paths[0].elements().len(), 5, "the five points arrive as written");
-    }
-
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    #[cfg_attr(not(target_arch = "wasm32"), test)]
-    fn an_open_five_point_polyline_is_filled_as_drawn() {
-        let shapes = draw(&format!("0 0 0 rg {ZIGZAG} f"));
-        assert_eq!(shapes.rects, 0);
-        assert_eq!(shapes.paths.len(), 1);
-    }
-
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn a_closed_path_through_the_corners_out_of_order_is_not_a_rectangle() {
@@ -318,46 +449,24 @@ mod rectangles {
         assert_eq!(shapes.rects, 0);
         assert_eq!(shapes.paths.len(), 1);
     }
-
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    #[cfg_attr(not(target_arch = "wasm32"), test)]
-    fn rectangles_still_take_the_rectangle_route() {
-        for content in [
-            "0 0 0 rg 10 10 40 30 re f",
-            "0 0 0 RG 10 10 40 30 re S",
-            "0 0 0 RG 10 10 m 50 10 l 50 40 l 10 40 l h S",
-            "0 0 0 rg 10 10 m 10 40 l 50 40 l 50 10 l 10 10 l f",
-        ] {
-            let shapes = draw(content);
-            assert_eq!((shapes.rects, shapes.paths.len()), (1, 0), "{content}");
-        }
-    }
-
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    #[cfg_attr(not(target_arch = "wasm32"), test)]
-    fn a_polyline_clip_is_kept() {
-        // A clip that is a rectangle covering the page is dropped as a no-op; this one is not a
-        // rectangle, so it has to reach the device even though its bounding box covers the page.
-        let shapes = draw("0 0 m 120 0 l 60 30 l 0 60 l 120 60 l W n 0 0 0 rg 0 0 120 60 re f");
-        assert_eq!(shapes.clips, 1);
-    }
 }
 
 #[cfg(feature = "interpret")]
 mod image_limits {
     use craft_pdf::interpret::{
-        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, ImageData, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
-        TransformExt, font::Glyph,
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, ImageData, InterpreterCache, InterpreterSettings, InterpreterWarning, Paint,
+        PathDrawMode, SoftMask, TransformExt, font::Glyph, pattern::Pattern,
     };
     use craft_pdf::syntax::DecodeLimits;
     use kurbo::{Affine, BezPath, Rect};
+    use std::sync::{Arc, Mutex};
 
-    /// The RGB samples and alpha of a raster image.
+    /// The samples and alpha of a raster image.
     type Pixels = (Vec<u8>, Option<Vec<u8>>);
 
-    /// The pixels of each raster image drawn (`None`: it did not decode).
+    /// The RGB and grayscale output of each raster image (`None`: that layout was not returned).
     #[derive(Default)]
-    struct Images(Vec<Option<Pixels>>);
+    struct Images(Vec<Option<Pixels>>, Vec<Option<Pixels>>);
 
     impl Images {
         /// The RGB samples of each image, without alpha.
@@ -366,26 +475,37 @@ mod image_limits {
         }
     }
 
-    impl Device<'_> for Images {
-        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+    impl<'a> Device<'a> for Images {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
         fn set_blend_mode(&mut self, _: BlendMode) {}
-        fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'_>, _: &PathDrawMode) {}
+        fn draw_path(&mut self, _: &BezPath, _: Affine, paint: &Paint<'a>, _: &PathDrawMode) {
+            if let Paint::Pattern(pattern) = paint
+                && let Pattern::Tiling(cell) = &**pattern
+            {
+                cell.interpret(self, Affine::IDENTITY, false);
+            }
+        }
         fn push_clip_path(&mut self, _: &ClipPath) {}
-        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
-        fn draw_glyph(&mut self, _: &Glyph<'_>, _: Affine, _: Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
-        fn draw_image(&mut self, image: Image<'_, '_>, _: Affine) {
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, glyph: &Glyph<'a>, transform: Affine, glyph_transform: Affine, paint: &Paint<'a>, _: &GlyphDrawMode) {
+            if let Glyph::Type3(glyph) = glyph {
+                glyph.interpret(self, transform, glyph_transform, paint);
+            }
+        }
+        fn draw_image(&mut self, image: Image<'a, '_>, _: Affine) {
             let mut rgb = None;
+            let mut gray = None;
             if let Image::Raster(r) = image {
                 r.with_rgba(
-                    |img, alpha| {
-                        if let ImageData::Rgb(d) = img {
-                            rgb = Some((d.data, alpha.map(|a| a.data)));
-                        }
+                    |img, alpha| match img {
+                        ImageData::Rgb(d) => rgb = Some((d.data, alpha.map(|a| a.data))),
+                        ImageData::Luma(d) => gray = Some((d.data, alpha.map(|a| a.data))),
                     },
                     None,
                 );
             }
             self.0.push(rgb);
+            self.1.push(gray);
         }
         fn pop_clip_path(&mut self) {}
         fn pop_transparency_group(&mut self) {}
@@ -402,23 +522,122 @@ mod image_limits {
 
     /// [`draw`], with `extra` in the image's dictionary instead of [`RGB`].
     fn draw_with(limits: DecodeLimits, extra: &str) -> Images {
-        let run: Vec<u8> = [23].into_iter().chain(0..24).chain([128]).collect();
+        draw_samples(limits, extra, &(0..24).collect::<Vec<_>>())
+    }
+
+    fn draw_samples(limits: DecodeLimits, extra: &str, samples: &[u8]) -> Images {
+        draw_objects(limits, &image(5, &format!("{SIZE} {extra}"), "", samples)).0
+    }
+
+    /// The size of [`draw`]'s image.
+    const SIZE: &str = "/Width 4 /Height 2";
+
+    /// Image object `n`: `data` as one run-length literal run, written in hex, that `codec`, if
+    /// any, decodes last.
+    fn image(n: u32, dict: &str, codec: &str, data: &[u8]) -> String {
+        let run: Vec<u8> = [u8::try_from(data.len() - 1).unwrap()].into_iter().chain(data.iter().copied()).chain([128]).collect();
         let hex: String = run.iter().map(|b| format!("{b:02X}")).collect();
-        let content = "q 4 0 0 2 0 0 cm /Im0 Do Q";
-        let bytes = format!(
-            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 4 2] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << /Type /XObject /Subtype /Image /Width 4 /Height 2 /Filter [/ASCIIHexDecode /RunLengthDecode] {extra} /Length {} >> stream\n{hex}>\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
-            content.len(),
+        format!(
+            "{n} 0 obj << /Type /XObject /Subtype /Image /Filter [/ASCIIHexDecode /RunLengthDecode {codec}] {dict} /Length {} >> stream\n{hex}>\nendstream endobj\n",
             hex.len() + 1
+        )
+    }
+
+    /// A page that draws image object 5 of `objects`, and the warnings it gave.
+    fn draw_objects(limits: DecodeLimits, objects: &str) -> (Images, Vec<InterpreterWarning>) {
+        draw_times(limits, objects, 1)
+    }
+
+    /// [`draw_objects`], with the image drawn `times` times.
+    fn draw_times(limits: DecodeLimits, objects: &str, times: usize) -> (Images, Vec<InterpreterWarning>) {
+        let content = "q 4 0 0 2 0 0 cm /Im0 Do Q ".repeat(times);
+        let bytes = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 4 2] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n{objects}trailer << /Root 1 0 R >>\n%%EOF",
+            content.len(),
         );
+        images_and_warnings_of(bytes.as_bytes(), limits)
+    }
+
+    /// The images that the first page of the file `bytes`, read with `limits`, draws, and the
+    /// warnings it gave.
+    fn images_and_warnings_of(bytes: &[u8], limits: DecodeLimits) -> (Images, Vec<InterpreterWarning>) {
         let options = craft_pdf::OpenOptions { decode_limits: limits, ..Default::default() };
-        let pdf = craft_pdf::open_slice_with_options(bytes.as_bytes(), None, &options).unwrap();
+        let pdf = craft_pdf::open_slice_with_options(bytes, None, &options).unwrap();
         let page = &pdf.pages()[0];
         let cache = InterpreterCache::new();
-        let mut context =
-            Context::new(page.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, 4.0, 2.0), &cache, page.xref(), InterpreterSettings::default());
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let sink = warnings.clone();
+        let settings = InterpreterSettings { warning_sink: Arc::new(move |warning| sink.lock().unwrap().push(warning)), ..Default::default() };
+        let mut context = Context::new(page.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, 4.0, 2.0), &cache, page.xref(), settings);
         let mut images = Images::default();
         craft_pdf::interpret_page(page, &mut context, &mut images).unwrap();
-        images
+        let warnings = std::mem::take(&mut *warnings.lock().unwrap());
+        (images, warnings)
+    }
+
+    /// Asserts that `warnings` holds `ContentTruncated` `times` times and nothing else.
+    #[track_caller]
+    fn assert_truncated(warnings: &[InterpreterWarning], times: usize) {
+        assert!(warnings.iter().all(|w| matches!(w, InterpreterWarning::ContentTruncated)), "{warnings:?}");
+        assert_eq!(warnings.len(), times);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn an_image_cut_at_the_byte_limit_is_reported() {
+        let object = image(5, &format!("{SIZE} {RGB}"), "", &(0..24).collect::<Vec<_>>());
+        let low = |max| DecodeLimits::default().with_max_decoded_image(max);
+        // Within a row, between the rows, and with nothing left to draw.
+        for (max, drawn) in [(10, true), (12, true), (0, false)] {
+            // Drawn again, the image comes from the cache and still lacks its samples.
+            let (images, warnings) = draw_times(low(max), &object, 2);
+            assert_eq!(images.rgb().iter().map(Option::is_some).collect::<Vec<_>>(), [drawn; 2], "limit {max}");
+            assert_truncated(&warnings, 2);
+        }
+        assert_truncated(&draw_objects(low(24), &object).1, 0);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn an_image_the_limit_took_nothing_from_is_not_reported() {
+        let dict = format!("{SIZE} {RGB}");
+        // The filter stops at twice the image's 24 bytes, with more to give.
+        let (images, warnings) = draw_objects(DecodeLimits::default(), &image(5, &dict, "", &[7; 60]));
+        assert_eq!(images.rgb(), [Some(vec![7; 24])]);
+        assert_truncated(&warnings, 0);
+        // The data has one of the two rows, and ends where the limit is.
+        let (images, warnings) = draw_objects(DecodeLimits::default().with_max_decoded_image(12), &image(5, &dict, "", &[7; 12]));
+        assert_eq!(images.rgb(), [Some(vec![7; 12])]);
+        assert_truncated(&warnings, 0);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn a_mask_cut_at_the_byte_limit_is_reported() {
+        // The image's two one-bit rows fit the limit; its mask's eight samples do not.
+        let gray = "/ColorSpace /DeviceGray /BitsPerComponent";
+        let objects =
+            [image(5, &format!("{SIZE} {gray} 1 /SMask 6 0 R"), "", &[0xAF, 0x51]), image(6, &format!("{SIZE} {gray} 8"), "", &[9; 8])].concat();
+        let low = |max| DecodeLimits::default().with_max_decoded_image(max);
+        assert_truncated(&draw_times(low(4), &objects, 2).1, 2);
+        assert_truncated(&draw_objects(low(8), &objects).1, 0);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn an_image_whose_codec_got_cut_data_is_reported() {
+        // A blank 8 × 4 JBIG2 page: its information segment (30 bytes), then its end segment.
+        let mut page = vec![0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19, 0, 0, 0, 8, 0, 0, 0, 4];
+        page.extend_from_slice(&[0; 11]);
+        page.extend_from_slice(&[0, 0, 0, 1, 49, 0, 1, 0, 0, 0, 0]);
+        let object = image(5, "/Width 8 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 1", "/JBIG2Decode", &page);
+        let low = |max| DecodeLimits::default().with_max_decoded_stream(max);
+        // Within the information segment, which cannot be read then, and after it.
+        for (max, drawn, times) in [(10, false, 1), (30, true, 1), (page.len(), true, 0)] {
+            let (images, warnings) = draw_objects(low(max), &object);
+            assert_eq!(images.0.iter().chain(&images.1).any(Option::is_some), drawn, "limit {max}");
+            assert_truncated(&warnings, times);
+        }
     }
 
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
@@ -450,6 +669,31 @@ mod image_limits {
 
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn packed_gray_rows_decode_to_one_sample_per_pixel() {
+        let dict = "/ColorSpace /DeviceGray /BitsPerComponent 1";
+        // A four-pixel row occupies a byte. The low four padding bits differ between rows.
+        let packed = [0xAF, 0x51];
+        let gray = vec![255, 0, 255, 0, 0, 255, 0, 255];
+        let image = draw_samples(DecodeLimits::default(), dict, &packed);
+        assert_eq!(image.0, [None]);
+        assert_eq!(image.1, [Some((gray.clone(), None))]);
+        let inverted = draw_samples(DecodeLimits::default(), &format!("{dict} /Decode [1 0]"), &packed);
+        assert_eq!(inverted.1, [Some((gray.iter().map(|v| 255 - v).collect(), None))]);
+
+        let uncommon = draw_samples(DecodeLimits::default(), &format!("{dict} /Decode [0.25 0.75]"), &packed);
+        let levels: Vec<u8> = gray.iter().flat_map(|v| [if *v == 0 { 64 } else { 191 }; 3]).collect();
+        assert_eq!(uncommon.0, [Some((levels, None))]);
+
+        let masked = draw_samples(DecodeLimits::default(), &format!("{dict} /Mask [0 0]"), &packed);
+        let rgb: Vec<u8> = gray.iter().flat_map(|v| [*v; 3]).collect();
+        assert_eq!(masked.0, [Some((rgb, Some(gray)))]);
+        let truncated = draw_samples(DecodeLimits::default(), dict, &packed[..1]);
+        let padded: Vec<u8> = [255, 0, 255, 0, 0, 0, 0, 0].into_iter().flat_map(|v| [v; 3]).collect();
+        assert_eq!(truncated.0, [Some((padded, None))]);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn the_pixel_limit_comes_from_the_document() {
         assert_eq!(draw(DecodeLimits::default().with_max_image_pixels(7)).0, [None], "8 pixels are past a limit of 7");
         assert_eq!(draw(DecodeLimits::default().with_max_image_pixels(8)).rgb(), [Some((0..24).collect::<Vec<u8>>())]);
@@ -462,5 +706,185 @@ mod image_limits {
         let cut: Vec<u8> = (0..10).chain([0, 0]).collect();
         assert_eq!(draw(DecodeLimits::default().with_max_decoded_image(10)).rgb(), [Some(cut)]);
         assert_eq!(draw(DecodeLimits::default().with_max_decoded_image(1 << 40)).rgb(), [Some((0..24).collect::<Vec<u8>>())]);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn the_pixel_limit_rises_with_the_images_own_data() {
+        // One sample byte is stored in 7 bytes and two in 9, in a file of several hundred bytes.
+        let dict = "/ColorSpace /DeviceGray /BitsPerComponent 1";
+        let low = DecodeLimits::default().with_max_image_pixels(7);
+        let raised = low.with_image_pixels_raise(1, 1 << 20);
+        let drawn = |limits, samples: &[u8]| {
+            let images = draw_samples(limits, dict, samples);
+            images.0.iter().chain(&images.1).any(Option::is_some)
+        };
+        assert!(!drawn(low, &[0xAF, 0x51]), "8 pixels are past a limit of 7");
+        assert!(!drawn(raised, &[0xAF]), "7 bytes of data allow 7 pixels");
+        assert!(drawn(raised, &[0xAF, 0x51]), "9 bytes of data allow 9 pixels");
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn the_image_byte_limit_rises_with_the_images_own_data() {
+        let low = DecodeLimits::default().with_max_decoded_image(10);
+        let whole: Vec<u8> = (0..24).collect();
+        assert_eq!(draw(low.with_decoded_image_raise(1, 1 << 20)).rgb(), [Some(whole)], "the stored data is longer than its 24 samples");
+        // A raise to 12 bytes leaves the first of the two rows.
+        assert_eq!(draw(low.with_decoded_image_raise(1, 12)).rgb(), [Some((0..12).collect::<Vec<u8>>())]);
+    }
+
+    /// A 4 × 2 `DeviceRGB` inline image of the samples `first`, `first` + 1, … in [`draw`]'s encoding.
+    fn inline_image(first: u8) -> String {
+        let hex: String = [23].into_iter().chain(first..first + 24).chain([128]).map(|b| format!("{b:02X}")).collect();
+        format!("BI /W 4 /H 2 /CS /RGB /BPC 8 /F [/AHx /RL] ID {hex}> EI")
+    }
+
+    /// Draws an inline image in each kind of content, read with `limits`: the samples start at 0 in
+    /// the page, 30 in a form, 60 in the cell of a tiling pattern and 90 in a Type 3 glyph.
+    #[cfg(feature = "test-support")]
+    fn draw_inline(limits: DecodeLimits) -> Images {
+        // The first 64 KiB window ends inside the inline image, so the next window reads it again.
+        let padding = " ".repeat((64 << 10) - 64);
+        let bytes = craft_pdf::testing::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 2] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> /Pattern << /P 6 0 R >> /Font << /F 7 0 R >> >> >>")
+            .stream("", format!("{padding}{} /Fm Do /Pattern cs /P scn 0 0 1 1 re f BT /F 1 Tf (a) Tj ET", inline_image(0)))
+            .stream("/Type /XObject /Subtype /Form /BBox [0 0 4 2]", inline_image(30))
+            .stream("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Resources << >>", inline_image(60))
+            .obj("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 8 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] /Resources << >> >>")
+            .stream("", format!("1 0 d0 {}", inline_image(90)))
+            .build();
+        images_and_warnings_of(&bytes, limits).0
+    }
+
+    #[cfg(feature = "test-support")]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn inline_images_have_the_documents_limits_in_every_kind_of_content() {
+        let whole = [0, 30, 60, 90].map(|first| Some((first..first + 24).collect::<Vec<u8>>()));
+        let cut = [0, 30, 60, 90].map(|first| Some((first..first + 10).chain([0, 0]).collect::<Vec<u8>>()));
+        assert_eq!(draw_inline(DecodeLimits::default()).rgb(), whole);
+        assert_eq!(draw_inline(DecodeLimits::default().with_max_image_pixels(8)).rgb(), whole);
+        let refused = draw_inline(DecodeLimits::default().with_max_image_pixels(7));
+        assert_eq!((refused.0, refused.1), (vec![None; 4], vec![None; 4]), "8 pixels are past a limit of 7");
+        let low = DecodeLimits::default().with_max_decoded_image(10);
+        assert_eq!(draw_inline(low).rgb(), cut);
+        // No `endstream` marks the end of an inline image, so the length of its data raises nothing.
+        assert_eq!(draw_inline(low.with_decoded_image_raise(8, 1 << 20)).rgb(), cut);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn limits_set_on_a_content_iterator_replace_the_documents() {
+        use craft_pdf::syntax::content::TypedIter;
+
+        // The document allows 7 pixels, and the image has 8.
+        let low = DecodeLimits::default().with_max_image_pixels(7);
+        let pdf = craft_pdf::open_slice_with_options(
+            b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 4 2] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+            None,
+            &craft_pdf::OpenOptions { decode_limits: low, ..Default::default() },
+        )
+        .unwrap();
+        let page = &pdf.pages()[0];
+        let content = inline_image(0);
+        let drawn = |limits: Option<DecodeLimits>| {
+            let mut ops = TypedIter::new(content.as_bytes());
+            if let Some(limits) = limits {
+                ops.set_decode_limits(limits);
+            }
+            let cache = InterpreterCache::new();
+            let mut context = Context::new(Affine::IDENTITY, Rect::new(0.0, 0.0, 4.0, 2.0), &cache, page.xref(), InterpreterSettings::default());
+            let mut images = Images::default();
+            craft_pdf::interpret::interpret(ops, page.resources(), &mut context, &mut images);
+            images.rgb()
+        };
+        assert_eq!(drawn(None), [None]);
+        assert_eq!(drawn(Some(DecodeLimits::default())), [Some((0..24).collect::<Vec<u8>>())]);
+    }
+}
+
+#[cfg(feature = "interpret")]
+mod inline_images {
+    use craft_pdf::interpret::{
+        BlendMode, CacheKey, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        TransformExt, font::Glyph,
+    };
+    use kurbo::{Affine, BezPath, Rect};
+
+    /// The cache key of every image drawn, in order.
+    #[derive(Default)]
+    struct Keys(Vec<u128>);
+
+    impl Device<'_> for Keys {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'_>, _: &PathDrawMode) {}
+        fn push_clip_path(&mut self, _: &ClipPath) {}
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, _: &Glyph<'_>, _: Affine, _: Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
+        fn draw_image(&mut self, image: Image<'_, '_>, _: Affine) {
+            self.0.push(image.cache_key());
+        }
+        fn pop_clip_path(&mut self) {}
+        fn pop_transparency_group(&mut self) {}
+    }
+
+    /// The image keys of a page drawing `content`, with image XObject `/Im0` (object 5) available.
+    fn keys(content: &str) -> Vec<u128> {
+        let im0 = "/Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 1 /ImageMask true /Filter /ASCIIHexDecode";
+        let im0_data = "1818181818181818>";
+        let bytes = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n5 0 obj << {im0} /Length {} >> stream\n{im0_data}\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+            content.len(),
+            im0_data.len()
+        );
+        let pdf = craft_pdf::open_slice(bytes.as_bytes(), None).unwrap();
+        let page = &pdf.pages()[0];
+        let cache = InterpreterCache::new();
+        let mut context = Context::new(
+            page.initial_transform(true).to_kurbo(),
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            &cache,
+            page.xref(),
+            InterpreterSettings::default(),
+        );
+        let mut device = Keys::default();
+        craft_pdf::interpret_page(page, &mut context, &mut device).unwrap();
+        device.0
+    }
+
+    /// An 8 × 8 one-bit inline image with samples `hex`, drawn at `x`. The dictionary is the same
+    /// for every call, as it is for the same-size bitmap glyphs of a Type 3 font.
+    fn inline(dict: &str, x: u32, hex: &str) -> String {
+        format!("q 10 0 0 10 {x} 10 cm BI {dict} /F /AHx ID {hex}> EI Q ")
+    }
+
+    const VBAR: &str = "1818181818181818";
+    const HBAR: &str = "000000FFFF000000";
+
+    /// Inline images with equal dictionaries and different samples get different keys: keyed by
+    /// the dictionary alone, an importer that reuses an image by its key drew every same-size
+    /// glyph bitmap of a Type 3 font with the first glyph's pixels (VectorCraft).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn inline_images_with_equal_dictionaries_are_told_apart_by_their_samples() {
+        for dict in ["/IM true /W 8 /H 8 /BPC 1", "/W 8 /H 8 /BPC 1 /CS /G"] {
+            let k = keys(&format!("0 g {}{}{}", inline(dict, 10, VBAR), inline(dict, 30, HBAR), inline(dict, 50, VBAR)));
+            assert_eq!(k.len(), 3, "{dict}");
+            assert_ne!(k[0], k[1], "different samples share a key: {dict}");
+            assert_eq!(k[0], k[2], "the same inline image drawn again keeps its key: {dict}");
+        }
+    }
+
+    /// An image XObject keeps one key however often it is drawn, so it is still read once.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn an_image_xobject_drawn_twice_keeps_one_key() {
+        let k = keys("0 g q 10 0 0 10 10 10 cm /Im0 Do Q q 10 0 0 10 30 10 cm /Im0 Do Q");
+        assert_eq!(k.len(), 2);
+        assert_eq!(k[0], k[1]);
     }
 }

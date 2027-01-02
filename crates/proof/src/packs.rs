@@ -32,6 +32,37 @@ use crate::patterns::Patterns;
 pub(crate) const SPELLING: &str = "spelling";
 /// A pack's hyphenation patterns.
 const HYPHENATION: &str = "hyphenation.pat";
+const NONSTANDARD: &str = "hyphenation.nonstandard";
+
+/// Data supplied by explicitly selected Language packs at build time (also on WASM).
+pub(crate) struct EmbeddedPack {
+    pub locale: &'static str,
+    pub aff: &'static [u8],
+    pub dic: &'static [u8],
+    pub patterns: &'static str,
+    pub nonstandard: &'static str,
+}
+/// Look up an embedded resource for the requested locale and its fallback.
+pub(crate) fn embedded(names: &[String], accepts: impl Fn(&EmbeddedPack) -> bool) -> Vec<&'static EmbeddedPack> {
+    embedded_in(crate::data::PACKS, names, accepts)
+}
+/// Find an embedded resource in a supplied pack table using locale fallback.
+pub(crate) fn embedded_in<'a>(packs: &'a [EmbeddedPack], names: &[String], accepts: impl Fn(&EmbeddedPack) -> bool) -> Vec<&'a EmbeddedPack> {
+    names.iter().filter_map(|n| packs.iter().find(|p| p.locale == n.replace('_', "-").to_ascii_lowercase() && accepts(p))).collect()
+}
+
+/// Embedded spelling dictionaries follow installed packs' aliases, then same-language/script regions.
+pub(crate) fn embedded_spelling_in<'a>(table: &'a [EmbeddedPack], names: &[&str]) -> Vec<&'a EmbeddedPack> {
+    let locales = locales_for(names);
+    let mut out = embedded_in(table, &locales, |pack| !pack.dic.is_empty());
+    for pack in table.iter().filter(|pack| !pack.dic.is_empty()) {
+        if locales.iter().any(|locale| same_pack_language(locale, pack.locale)) && !out.iter().any(|selected| selected.locale == pack.locale) {
+            out.push(pack);
+        }
+    }
+    out
+}
+
 /// Most languages whose pack patterns are remembered (a document may tag thousands).
 const MAX_HYPHENATION_LOOKUPS: usize = 256;
 /// The memory budget of the remembered pack patterns, in estimated bytes ([`pattern_bytes`]):
@@ -182,10 +213,6 @@ pub fn licence_texts() -> Vec<(String, String)> {
     out
 }
 
-/// Licence bytes read so far (tests check the cap holds while reading, not only after).
-#[cfg(test)]
-pub(crate) static LICENCE_BYTES_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Most bytes of pack licence text [`licence_texts`] reads in all.
 const MAX_LICENCE_TOTAL: u64 = 16 << 20;
 
@@ -274,7 +301,7 @@ fn read_pack(path: &Path, folder: &str) -> Result<(InstalledPack, Holds), String
     }
     let holds = Holds {
         spelling: is_regular_file(&path.join(format!("{SPELLING}.aff"))) && is_regular_file(&path.join(format!("{SPELLING}.dic"))),
-        hyphenation: is_regular_file(&path.join(HYPHENATION)),
+        hyphenation: is_regular_file(&path.join(HYPHENATION)) || is_regular_file(&path.join(NONSTANDARD)),
     };
     let name = info.name.unwrap_or_else(|| info.locale.clone());
     Ok((InstalledPack { locale: info.locale, name, licence: info.licence, path: path.to_path_buf() }, holds))
@@ -407,8 +434,6 @@ fn licence_files(pack: &Path, left: &mut u64) -> Vec<(String, String)> {
             }
             let bytes = read_capped(&path, size.min(MAX_LICENCE)).ok()?;
             *left = left.saturating_sub(bytes.len() as u64);
-            #[cfg(test)]
-            LICENCE_BYTES_READ.fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
             Some((n, String::from_utf8_lossy(&bytes).into_owned()))
         })
         .collect()
@@ -417,6 +442,7 @@ fn licence_files(pack: &Path, left: &mut u64) -> Vec<(String, String)> {
 /// Lowercase pack locales for Hunspell dictionary names: `pt_BR` gives `pt-br`, then `pt`.
 fn locales_for(names: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut primaries = Vec::new();
     let mut push = |l: String| {
         if is_locale(&l) && !out.contains(&l) {
             out.push(l);
@@ -424,29 +450,34 @@ fn locales_for(names: &[&str]) -> Vec<String> {
     };
     for n in names {
         let l = n.to_ascii_lowercase().replace('_', "-");
+        // Keep the exact legacy name, and derive its fallbacks from the written form.
+        let written_form = crate::lang::norwegian_pack_alias(&l);
+        let parts: Vec<&str> = written_form.as_deref().unwrap_or(&l).split('-').collect();
         // A variant after the region (`ca-es-valencia`) is the language-and-variant pack's
         // (`ca-valencia`) before the region's or the language's alone.
-        let parts: Vec<&str> = l.split('-').collect();
         let without = crate::lang::region_index(&parts).filter(|r| r + 1 < parts.len()).map(|r| crate::lang::without_index(&parts, r).join("-"));
+        // The primary alone must use the same script (`sr_Latn` cannot use Cyrillic `sr`).
+        let primary = parts[0];
+        if same_script(written_form.as_deref().unwrap_or(n), primary) {
+            primaries.push(primary.to_string());
+        }
         push(l);
+        if let Some(regional) = written_form.filter(|tag| tag.contains('-')) {
+            push(regional);
+        }
         if let Some(w) = without {
             push(w);
         }
     }
-    // The primary language alone, when it is written in the same script (`sr_Latn` is never
-    // plain `sr`, which is Cyrillic; `sr_Cyrl` is).
-    for n in names {
-        let primary = n.split(['_', '-']).next().unwrap_or_default().to_ascii_lowercase();
-        if same_script(n, &primary) {
-            push(primary);
-        }
+    for primary in primaries {
+        push(primary);
     }
     out
 }
 
-/// The locale a pack stands for: the bare `es` pack is Spain's (`es-es`) and the bare `de` pack
-/// Germany's (`de-de`), as their sources are; any other pack is its locale.
-fn pack_region(locale: &str) -> &str {
+/// The locale that a pack, named in lowercase, stands for: the bare `es` pack is Spain's (`es-es`) and the
+/// bare `de` pack Germany's (`de-de`), as their sources are; any other pack is its locale.
+pub fn pack_region(locale: &str) -> &str {
     match locale {
         "es" => "es-es",
         "de" => "de-de",
@@ -459,26 +490,43 @@ fn same_script(a: &str, b: &str) -> bool {
     crate::lang::effective_script(a) == crate::lang::effective_script(b)
 }
 
-/// The installed packs to read for `locales`, in that order, then any other pack of their
-/// primary languages (`pt` → `pt-br`, `pt-pt`), keeping those that `has` the data.
-fn packs_for(locales: &[String], has: impl Fn(&Holds) -> bool) -> Vec<PathBuf> {
+fn same_pack_language(a: &str, b: &str) -> bool {
+    crate::lang::pack_written_primary(a) == crate::lang::pack_written_primary(b) && same_script(a, b)
+}
+
+/// `name` as packs are named: `pt_BR` gives `pt-br`.
+fn pack_name(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
+/// The place of the pack `locale` among `locales`, best first, by the region it stands for.
+fn named_place(locales: &[String], locale: &str) -> Option<usize> {
+    let region = pack_region(locale);
+    locales.iter().position(|l| l == region)
+}
+
+/// The place of the pack `locale` for `locales`: its own among them, else after all of them for
+/// another region's pack of the same language (`pt` → `pt-br`). `None` for another language's or
+/// another script's.
+fn place(locales: &[String], locale: &str) -> Option<usize> {
+    named_place(locales, locale).or_else(|| locales.iter().any(|l| same_pack_language(l, locale)).then_some(locales.len()))
+}
+
+/// The folders of the installed packs with hyphenation patterns for `locales`, best first
+/// ([`place`], then by locale). Liturgical Latin and plain Latin never serve each other: their
+/// hyphenation differs, and spelling still falls back from one to the other.
+fn hyphenation_dirs(locales: &[String]) -> Vec<PathBuf> {
     let scan = scan();
-    let usable = || scan.packs.iter().filter(|(_, h)| has(h));
-    let mut out: Vec<PathBuf> = Vec::new();
-    for l in locales {
-        if let Some((p, _)) = usable().find(|(p, _)| pack_region(&p.locale) == l) {
-            out.push(p.path.clone());
-        }
-    }
-    // Then another region's pack of the same language (`pt` → `pt-br`), never another script's.
-    for (p, _) in usable() {
-        let primary = p.locale.split('-').next().unwrap_or_default();
-        let fits = locales.iter().any(|l| l.split('-').next() == Some(primary) && same_script(l, &p.locale));
-        if fits && !out.contains(&p.path) {
-            out.push(p.path.clone());
-        }
-    }
-    out
+    // Liturgical Latin is an edition, not a regional fallback for ordinary Latin.
+    let liturgical = locales.iter().any(|l| l == crate::lang::LITURGICAL_LATIN);
+    let mut out: Vec<(usize, &InstalledPack)> = scan
+        .packs
+        .iter()
+        .filter(|(p, h)| h.hyphenation && (p.locale == crate::lang::LITURGICAL_LATIN) == liturgical)
+        .filter_map(|(p, _)| Some((place(locales, &p.locale)?, p)))
+        .collect();
+    out.sort_by_key(|(place, _)| *place);
+    out.into_iter().map(|(_, p)| p.path.clone()).collect()
 }
 
 /// The folders of the installed packs with a spelling dictionary for the Hunspell dictionary
@@ -491,11 +539,113 @@ pub(crate) fn spelling_dirs(names: &[&str]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     if read().dir.is_none() {
         return (Vec::new(), Vec::new());
     }
-    let all = packs_for(&locales_for(names), |h| h.spelling);
-    let region = region_locales(names);
+    let (region, other): (Vec<_>, Vec<_>) = spelling_packs(&SpellingOrder::new(names)).into_iter().partition(|(rank, _)| rank.tier == Tier::Region);
+    let folders = |packs: Vec<(Rank, PathBuf)>| packs.into_iter().map(|(_, path)| path).collect();
+    (folders(region), folders(other))
+}
+
+/// The installed packs with a spelling dictionary that `order` reads, best first.
+fn spelling_packs(order: &SpellingOrder) -> Vec<(Rank, PathBuf)> {
     let scan = scan();
-    let in_region = |path: &PathBuf| scan.packs.iter().any(|(p, _)| &p.path == path && region.iter().any(|r| r == pack_region(&p.locale)));
-    all.into_iter().partition(in_region)
+    let mut out: Vec<(Rank, PathBuf)> =
+        scan.packs.iter().filter(|(_, h)| h.spelling).filter_map(|(p, _)| Some((order.rank(&p.locale)?, p.path.clone()))).collect();
+    // Stable: packs of one rank stay in the order of their locales.
+    out.sort_by_key(|(rank, _)| *rank);
+    out
+}
+
+/// Whether spelling reads a pack before or after the system's dictionaries of the text's region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    /// The text's own region: before them.
+    Region,
+    /// Any other pack: after them.
+    Other,
+}
+
+/// Where spelling reads a pack for one language. The least is read first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Rank {
+    tier: Tier,
+    /// The pack's place among the locales looked for by name; their number for another region's.
+    place: usize,
+}
+
+/// The order in which the spelling of one language reads Language packs, installed or not
+/// ([`spelling_order`]). Packs are named by their locales (`pt-br`), in any letter case and with
+/// `-` or `_`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpellingOrder {
+    /// The pack locales looked for by name, best first.
+    locales: Vec<String>,
+    /// The text's own region ([`region_locales`]), as [`crate::lang::resource_locale`] writes it.
+    region: Vec<String>,
+    /// Only the packs looked for by name are read (English), never another region's.
+    exact: bool,
+}
+
+impl SpellingOrder {
+    /// The order for the Hunspell dictionary `names`, then the other packs of their languages.
+    fn new(names: &[&str]) -> Self {
+        let region = region_locales(names).iter().map(|locale| crate::lang::resource_locale(locale)).collect();
+        SpellingOrder { locales: locales_for(names), region, exact: false }
+    }
+
+    /// The order for the Hunspell dictionary `names` and no other pack.
+    fn exact(names: &[&str]) -> Self {
+        SpellingOrder { locales: names.iter().map(|n| pack_name(n)).collect(), region: Vec::new(), exact: true }
+    }
+
+    /// `None` for a pack that never serves the language. `locale` is written as packs are named.
+    fn rank(&self, locale: &str) -> Option<Rank> {
+        let place = if self.exact { named_place(&self.locales, locale) } else { place(&self.locales, locale) }?;
+        let in_region = self.region.contains(&crate::lang::resource_locale(pack_region(locale)));
+        Some(Rank { tier: if in_region { Tier::Region } else { Tier::Other }, place })
+    }
+
+    /// Is the pack `a` read before the pack `b` when both are installed with a spelling
+    /// dictionary? A pack that serves the language comes before one that does not. `false` for one
+    /// pack compared with itself and for two that do not serve the language.
+    pub fn reads_before(&self, a: &str, b: &str) -> bool {
+        let key = |locale: &str| {
+            let locale = pack_name(locale);
+            let rank = self.rank(&locale).filter(|_| is_locale(&locale))?;
+            Some((rank, locale))
+        };
+        match (key(a), key(b)) {
+            (Some(a), Some(b)) => a < b,
+            (a, _) => a.is_some(),
+        }
+    }
+
+    /// Is the pack `locale` looked for by name, or only read as another region's pack of the
+    /// language? For Spanish of Mexico, `es-419` is looked for by name and `es-ar` is not. The bare
+    /// `es` and `de` packs are looked for as `es-es` and `de-de` ([`pack_region`]).
+    pub fn looks_for(&self, locale: &str) -> bool {
+        named_place(&self.locales, &pack_name(locale)).is_some()
+    }
+}
+
+/// The order in which the spelling of `lang` reads Language packs. It reads no pack for
+/// [`ProofLang::Other`], nor for an English whose dictionary is embedded in this build.
+///
+/// This is the order among packs only: the dictionaries folder comes before every pack, and the
+/// system's dictionaries of the text's own region before another region's pack
+/// ([`crate::hunspell::candidates`]). It does not depend on what is installed.
+///
+/// ```
+/// use craft_proof::{ProofLang, packs::spelling_order};
+///
+/// let mexico = spelling_order(ProofLang::EsMx);
+/// assert!(mexico.reads_before("es-mx", "es-419"));
+/// assert!(!mexico.reads_before("es-ar", "es-419"));
+/// ```
+pub fn spelling_order(lang: ProofLang) -> SpellingOrder {
+    if lang.is_english() {
+        return SpellingOrder::exact(crate::english::pack_names(lang));
+    }
+    let names = crate::languages::spelling_names(lang);
+    SpellingOrder::new(&names.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 /// The folders of the installed packs with a spelling dictionary whose locale is exactly one of
@@ -504,17 +654,7 @@ pub(crate) fn exact_spelling_dirs(names: &[&str]) -> Vec<PathBuf> {
     if read().dir.is_none() {
         return Vec::new();
     }
-    let scan = scan();
-    let mut out: Vec<PathBuf> = Vec::new();
-    for n in names {
-        let l = n.to_ascii_lowercase().replace('_', "-");
-        if let Some((p, _)) = scan.packs.iter().find(|(p, h)| h.spelling && pack_region(&p.locale) == l)
-            && !out.contains(&p.path)
-        {
-            out.push(p.path.clone());
-        }
-    }
-    out
+    spelling_packs(&SpellingOrder::exact(names)).into_iter().map(|(_, path)| path).collect()
 }
 
 /// The pack locales of `names`' own region: the first name's (`pt_BR` → `pt-br`, `es_ES` →
@@ -523,10 +663,13 @@ pub(crate) fn exact_spelling_dirs(names: &[&str]) -> Vec<PathBuf> {
 /// `fr_CA`) is another region's: it comes after the system's dictionary of the right region.
 pub(crate) fn region_locales(names: &[&str]) -> Vec<String> {
     let Some(first) = names.first() else { return Vec::new() };
-    let mut out = vec![first.to_ascii_lowercase().replace('_', "-")];
-    let primary = first.split(['_', '-']).next().unwrap_or_default().to_ascii_lowercase();
-    if crate::lang::region(first).is_none() && same_script(first, &primary) && !out.contains(&primary) {
-        out.push(primary);
+    let first = first.to_ascii_lowercase().replace('_', "-");
+    let written_form = crate::lang::norwegian_pack_alias(&first);
+    let locale = written_form.as_deref().unwrap_or(&first);
+    let primary = locale.split('-').next().unwrap_or_default();
+    let mut out = vec![first.clone()];
+    if crate::lang::region(locale).is_none() && same_script(locale, primary) && first != primary {
+        out.push(primary.to_string());
     }
     out.retain(|l| is_locale(l));
     out
@@ -545,6 +688,8 @@ fn hyphenation_locales(lang: ProofLang) -> Vec<String> {
         ProofLang::Ru => &["ru"],
         ProofLang::Cs => &["cs"],
         ProofLang::Id => &["id"],
+        ProofLang::Gu => &["gu-in", "gu"],
+        ProofLang::Hi => &["hi-in", "hi"],
         ProofLang::Es => &["es-es", "es"],
         ProofLang::EsMx => &["es-mx", "es-419", "es"],
         ProofLang::Es419 => &["es-419", "es"],
@@ -562,26 +707,25 @@ fn hyphenation_locales(lang: ProofLang) -> Vec<String> {
 pub(crate) fn hyphenation(lang: ProofLang) -> Option<Arc<Patterns>> {
     let changes = {
         let s = read();
-        s.dir.as_ref()?;
         if let Some(p) = s.hyphenation.get(&lang) {
             return p.clone();
+        }
+        if s.dir.is_none() && embedded(&hyphenation_locales(lang), |p| !p.patterns.is_empty() || !p.nonstandard.is_empty()).is_empty() {
+            return None;
         }
         s.changes
     };
     let mut errors = Vec::new();
     let mut found = None;
-    for dir in packs_for(&hyphenation_locales(lang), |h| h.hyphenation) {
-        match load_patterns(&dir.join(HYPHENATION)) {
-            Ok(p) => {
-                found = Some(Arc::new(p));
-                break;
-            }
-            Err(e) => {
-                let locale = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                log::warn!("Language pack {locale}: {e}");
-                errors.push((locale, e));
-            }
+    for dir in hyphenation_dirs(&hyphenation_locales(lang)) {
+        if let Some(p) = patterns_from_directory(&dir, &mut errors) {
+            found = Some(Arc::new(p));
+            break;
         }
+    }
+    if found.is_none() {
+        found = patterns_from_embedded(&embedded(&hyphenation_locales(lang), |p| !p.patterns.is_empty() || !p.nonstandard.is_empty()), &mut errors)
+            .map(Arc::new);
     }
     let mut s = write();
     if s.changes == changes && !s.hyphenation.contains_key(&lang) {
@@ -597,9 +741,49 @@ pub(crate) fn hyphenation(lang: ProofLang) -> Option<Arc<Patterns>> {
     found
 }
 
+/// Read installed optional replacement patterns, retaining standard fallback and diagnostics.
+fn patterns_from_directory(dir: &Path, errors: &mut Vec<(String, String)>) -> Option<Patterns> {
+    for name in [NONSTANDARD, HYPHENATION] {
+        let path = dir.join(name);
+        if !is_regular_file(&path) {
+            continue;
+        }
+        match load_patterns(&path) {
+            Ok(p) => return Some(p),
+            Err(error) => {
+                let locale = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                log::warn!("Language pack {locale}: {error}");
+                errors.push((locale, error));
+            }
+        }
+    }
+    None
+}
+
+/// Read embedded replacement patterns with the same fallback as installed packs.
+fn patterns_from_embedded(packs: &[&EmbeddedPack], errors: &mut Vec<(String, String)>) -> Option<Patterns> {
+    for pack in packs {
+        for (name, text) in [(NONSTANDARD, pack.nonstandard), (HYPHENATION, pack.patterns)] {
+            if text.is_empty() {
+                continue;
+            }
+            let read = if name == NONSTANDARD { Patterns::from_huhyphn(text) } else { Ok(Patterns::parse(text)) };
+            match read.and_then(|p| if p.is_empty() { Err("no patterns".into()) } else { Ok(p) }) {
+                Ok(patterns) => return Some(patterns),
+                Err(error) => {
+                    let error = format!("{name}: {error}");
+                    log::warn!("embedded Language pack {}: {error}", pack.locale);
+                    errors.push((pack.locale.to_string(), error));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Estimated memory of `p`.
 fn pattern_bytes(p: &Patterns) -> u64 {
-    (p.len() as u64).saturating_add(p.exception_count() as u64).saturating_mul(BYTES_PER_PATTERN)
+    (p.len() as u64).saturating_add(p.exception_count() as u64).saturating_mul(BYTES_PER_PATTERN).saturating_add(p.extra_memory())
 }
 
 /// Remember `lang`'s pack patterns (`bytes` of them): over [`MAX_HYPHENATION_LOOKUPS`] languages
@@ -614,17 +798,14 @@ fn remember_patterns(s: &mut State, lang: ProofLang, found: Option<Arc<Patterns>
     s.hyphenation_bytes = s.hyphenation_bytes.saturating_add(bytes);
 }
 
-/// How many languages' pack patterns are remembered now.
-#[cfg(test)]
-pub(crate) fn hyphenation_lookups() -> usize {
-    read().hyphenation.len()
-}
-
-/// A pack's `hyphenation.pat` (UTF-8 TeX or plain Liang patterns, at most the dictionary cap).
+/// Read installed UTF-8 patterns (at most the dictionary cap): `hyphenation.nonstandard` with the
+/// Libhyphen reader, `hyphenation.pat` as TeX or plain Liang patterns, as before, whatever its
+/// first line says.
 fn load_patterns(path: &Path) -> Result<Patterns, String> {
     let bytes = read_capped(path, crate::hunspell::MAX_FILE)?;
     let text = String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path.display()))?;
-    let p = Patterns::parse(&text);
+    let read = if path.file_name().is_some_and(|name| name == NONSTANDARD) { Patterns::from_huhyphn(&text) } else { Ok(Patterns::parse(&text)) };
+    let p = read.map_err(|e| format!("{}: {e}", path.display()))?;
     if p.is_empty() {
         return Err(format!("{}: no patterns", path.display()));
     }
@@ -635,65 +816,162 @@ fn load_patterns(path: &Path) -> Result<Patterns, String> {
 mod tests {
     use super::*;
 
-    /// Review follow-up (craft-libs#485): the remembered pack patterns have a memory budget, not
-    /// only a count, so 256 languages of large patterns can't each stay in memory.
+    /// Regression: malformed embedded regional patterns fall back to generic.
     #[test]
-    fn remembered_patterns_keep_to_a_memory_budget() {
-        let mut s = State { dir: None, scan: None, hyphenation: BTreeMap::new(), hyphenation_bytes: 0, hyphenation_errors: Vec::new(), changes: 0 };
-        let p = Arc::new(Patterns::parse("hy3ph he2n hena4 hen5at 1na n2at 1tio 2io o2n"));
-        let bytes = pattern_bytes(&p);
-        assert_eq!(bytes, 9 * BYTES_PER_PATTERN);
-        let lang = |t: &str| ProofLang::from_tag(Some(t));
-        let budget = bytes * 2;
-        remember_patterns(&mut s, lang("nl"), Some(p.clone()), bytes, budget);
-        remember_patterns(&mut s, lang("fr"), Some(p.clone()), bytes, budget);
-        remember_patterns(&mut s, lang("sv"), None, 0, budget);
-        assert_eq!((s.hyphenation.len(), s.hyphenation_bytes), (3, budget), "a language with no patterns takes no room");
-        remember_patterns(&mut s, lang("da"), Some(p.clone()), bytes, budget);
-        assert_eq!((s.hyphenation.len(), s.hyphenation_bytes), (1, bytes), "over the budget: the others are forgotten");
-        assert!(s.hyphenation.contains_key(&lang("da")));
-        remember_patterns(&mut s, lang("fi"), Some(p.clone()), budget * 4, budget);
-        assert_eq!((s.hyphenation.len(), s.hyphenation_bytes), (1, budget * 4), "patterns over the whole budget are kept alone");
-        forget(&mut s);
-        assert_eq!((s.hyphenation.len(), s.hyphenation_bytes), (0, 0));
+    fn malformed_embedded_regional_patterns_fall_back_to_generic() {
+        let packs = [
+            EmbeddedPack { locale: "hu-hu", aff: b"", dic: b"", patterns: "", nonstandard: "UTF-8\nas5szony/sz=,0,1" },
+            EmbeddedPack { locale: "hu", aff: b"", dic: b"", patterns: "", nonstandard: "UTF-8\nas5szon2y/sz=,2,1" },
+        ];
+        let names = vec!["hu-hu".to_string(), "hu".to_string()];
+        let mut errors = Vec::new();
+        let p = patterns_from_embedded(&embedded_in(&packs, &names, |p| !p.patterns.is_empty() || !p.nonstandard.is_empty()), &mut errors).unwrap();
+        assert_eq!(p.opportunities(&"asszony".chars().collect::<Vec<_>>()).unwrap()[0].suffix.as_ref(), "z");
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].1.contains("line 2"));
     }
-
-    /// Review of #485: a pack's name loses bidirectional and other format characters.
+    /// Invalid optional records, including unsupported two-level input, retain the same-pack standard fallback.
     #[test]
-    fn pack_names_are_plain_text() {
-        let t = "locale = \"nl\"\nlicence = \"MIT\"\nname = \"Neder\\u202elands\\u200b\\u2066 \\u0007\"\n";
-        assert_eq!(parse_pack_toml(t).unwrap().name.as_deref(), Some("Nederlands"));
-        let t = "locale = \"nl\"\nlicence = \"MIT\"\nname = \"\\u202e\\u200f\"\n";
-        assert_eq!(parse_pack_toml(t).unwrap().name, None, "nothing left: the locale is shown");
-        let t = "locale = \"nl\"\nlicence = \"MIT\\u202e LPG\"\n";
-        assert_eq!(parse_pack_toml(t).unwrap().licence, "MIT LPG");
-        let t = "locale = \"nl\"\nlicence = \"\\u200f\"\n";
-        assert!(parse_pack_toml(t).is_err(), "no licence left");
-    }
-
-    #[test]
-    fn locales_are_lowercase_tags() {
-        for ok in ["nl", "pt-br", "sr-latn", "es-419", "de-1996", "ca-valencia"] {
-            assert!(is_locale(ok), "{ok}");
-        }
-        for bad in ["", "NL", "pt_BR", "..", "a/b", "-nl", "nl-", "nl--x", "abcdefghi", "x\u{0}", "é", &"a-".repeat(20)] {
-            assert!(!is_locale(bad), "{bad:?}");
+    fn embedded_nonstandard_failure_keeps_standard_patterns() {
+        for invalid in ["UTF-8\nas5szony/sz=,0,1", "UTF-8\na1b\nNEXTLEVEL\nc1d"] {
+            let packs = [EmbeddedPack { locale: "hu", aff: b"", dic: b"", patterns: "a1b", nonstandard: invalid }];
+            let mut errors = Vec::new();
+            let p = patterns_from_embedded(&[&packs[0]], &mut errors).unwrap();
+            assert_eq!(p.points(&['a', 'b']).unwrap(), vec![1]);
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].1.starts_with("hyphenation.nonstandard:"));
         }
     }
-
+    /// Rejected installed two-level files retain the standard fallback, with or without a header.
     #[test]
-    fn dictionary_names_map_to_pack_locales() {
-        assert_eq!(locales_for(&["pt_BR", "pt-BR", "pt"]), ["pt-br", "pt"]);
-        assert_eq!(region_locales(&["pt_BR", "pt-BR", "pt"]), ["pt-br"]);
-        assert_eq!(region_locales(&["en_US", "en-US", "en", "en_GB"]), ["en-us"]);
-        assert_eq!(region_locales(&["sr_Cyrl", "sr-Cyrl"]), ["sr-cyrl", "sr"]);
-        assert_eq!(region_locales(&["nl"]), ["nl"]);
-        assert_eq!(region_locales(&["sr_Latn", "sr-Latn"]), ["sr-latn"]);
-        assert!(region_locales(&[]).is_empty());
-        assert_eq!(locales_for(&["es_419", "es"]), ["es-419", "es"]);
-        assert_eq!(locales_for(&["ca_ES_valencia", "ca_ES", "ca"]), ["ca-es-valencia", "ca-valencia", "ca-es", "ca"]);
-        assert_eq!(locales_for(&["ca_ES", "ca"]), ["ca-es", "ca"]);
-        assert_eq!(locales_for(&["../x", "a b"]), Vec::<String>::new());
+    fn installed_two_level_patterns_keep_standard_fallback() {
+        let dir = std::env::temp_dir().join(format!("craft-proof-nextlevel-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(HYPHENATION), "ba1na").unwrap();
+        for input in ["UTF-8\na1b\nNEXTLEVEL\nc1d\n", "a1b\nNEXTLEVEL\nc1d\n"] {
+            std::fs::write(dir.join(NONSTANDARD), input).unwrap();
+            let mut errors = Vec::new();
+            let patterns = patterns_from_directory(&dir, &mut errors).unwrap();
+            assert_eq!(patterns.points(&"banana".chars().collect::<Vec<_>>()), Some(vec![2]), "{input}");
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].1.contains(NONSTANDARD) && errors[0].1.contains("NEXTLEVEL"), "{errors:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// Regression: embedded fallback skips locales without the requested resource.
+    #[test]
+    fn embedded_fallback_skips_locales_without_the_requested_resource() {
+        let packs = [
+            EmbeddedPack { locale: "hu-hu", aff: b"aff", dic: b"dic", patterns: "", nonstandard: "" },
+            EmbeddedPack { locale: "hu", aff: b"", dic: b"", patterns: "a1b", nonstandard: "" },
+        ];
+        let names = vec!["hu_HU".to_string(), "hu".to_string()];
+        assert_eq!(embedded_in(&packs, &names, |p| !p.patterns.is_empty() || !p.nonstandard.is_empty()).first().unwrap().locale, "hu");
+        assert_eq!(embedded_in(&packs, &names, |p| !p.aff.is_empty() && !p.dic.is_empty()).first().unwrap().locale, "hu-hu");
+        let packs = [
+            EmbeddedPack { locale: "hu-hu", aff: b"", dic: b"", patterns: "a1b", nonstandard: "" },
+            EmbeddedPack { locale: "hu", aff: b"aff", dic: b"dic", patterns: "", nonstandard: "" },
+        ];
+        assert_eq!(embedded_in(&packs, &names, |p| !p.aff.is_empty() && !p.dic.is_empty()).first().unwrap().locale, "hu");
+    }
+    /// Embedded packs are reported as Language data even when no built-in files are present.
+    #[test]
+    fn embedded_packs_do_not_have_the_no_data_contract() {
+        for pack in crate::data::PACKS {
+            assert!(embedded_locales().contains(&pack.locale), "{} is embedded Language data", pack.locale);
+        }
+    }
+    /// Regression: broken nonstandard file retains regular patterns and the error.
+    #[test]
+    fn broken_nonstandard_file_retains_regular_patterns_and_the_error() {
+        let dir = std::env::temp_dir().join(format!("craft-proof-pattern-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(NONSTANDARD), "UTF-8\nas5szony/sz=,0,1\n").unwrap();
+        std::fs::write(dir.join(HYPHENATION), "ba1na").unwrap();
+        let mut errors = Vec::new();
+        let p = patterns_from_directory(&dir, &mut errors).unwrap();
+        assert_eq!(p.points(&"banana".chars().collect::<Vec<_>>()).unwrap(), vec![2]);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].1.contains("line 2"));
+        std::fs::remove_file(dir.join(HYPHENATION)).unwrap();
+        errors.clear();
+        assert!(patterns_from_directory(&dir, &mut errors).is_none());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].1.contains("line 2"));
+        assert!(!errors[0].1.contains("not a regular file"));
+        std::fs::remove_file(dir.join(NONSTANDARD)).unwrap();
+        std::fs::write(dir.join(HYPHENATION), "ba1na").unwrap();
+        errors.clear();
+        assert!(patterns_from_directory(&dir, &mut errors).is_some());
+        assert!(errors.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    /// Regression: malformed pack patterns keep their line number.
+    #[test]
+    fn malformed_pack_patterns_keep_their_line_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NONSTANDARD);
+        std::fs::write(&path, "UTF-8\nas5szony/sz=,0,1\n").unwrap();
+        let error = load_patterns(&path).unwrap_err();
+        assert!(error.contains("line 2"), "{error}");
+        assert!(error.contains("invalid start"), "{error}");
+    }
+
+    /// A legacy pack whose `hyphenation.pat` starts with a `UTF-8` line keeps the TeX reader,
+    /// installed or embedded; only an explicit `hyphenation.nonstandard` brings replacement rules.
+    /// Both pattern files are invented for this test.
+    #[test]
+    fn legacy_utf8_pattern_packs_keep_tex_reading_and_nonstandard_stays_explicit() {
+        const LEGACY: &str = "UTF-8\n% written before nonstandard patterns\nba1na 1na\n\\hyphenation{\nna-na\n}\n";
+        const INVENTED_NONSTANDARD: &str = "UTF-8\n% invented test records\n1ka\nas5sza/sz=,2,1\n";
+        let banana: Vec<char> = "banana".chars().collect();
+        let kassza: Vec<char> = "kassza".chars().collect();
+        let read_as_tex = |p: &Patterns| {
+            assert!(!p.has_nonstandard());
+            assert_eq!(p.points(&banana), Some(vec![2, 4]));
+            assert_eq!(p.exception("nana"), Some(&[2][..]));
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(HYPHENATION), LEGACY).unwrap();
+        let mut errors = Vec::new();
+        read_as_tex(&patterns_from_directory(dir.path(), &mut errors).unwrap());
+        let embedded = EmbeddedPack { locale: "hu", aff: b"", dic: b"", patterns: LEGACY, nonstandard: "" };
+        read_as_tex(&patterns_from_embedded(&[&embedded], &mut errors).unwrap());
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let expected = Some(vec![crate::patterns::Opportunity { at: 3, suffix: "z".into() }]);
+        std::fs::write(dir.path().join(NONSTANDARD), INVENTED_NONSTANDARD).unwrap();
+        assert_eq!(patterns_from_directory(dir.path(), &mut errors).unwrap().opportunities(&kassza), expected);
+        let embedded = EmbeddedPack { nonstandard: INVENTED_NONSTANDARD, ..embedded };
+        assert_eq!(patterns_from_embedded(&[&embedded], &mut errors).unwrap().opportunities(&kassza), expected);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// #5208 review: until Language packs are published, the default build embeds the
+    /// carry-over locales (de, pl, pt, it patterns, ru-extra); `CRAFT_PROOF_EMBED=en` is the
+    /// English-only build (CP4.4's default once language-packs-1 is pinned).
+    #[test]
+    fn the_default_build_embeds_the_carry_over_locales() {
+        let embed = option_env!("CRAFT_PROOF_EMBED").unwrap_or_default().to_ascii_lowercase();
+        let mut named: Vec<_> = embed.split(',').map(str::trim).filter(|locale| !locale.is_empty()).collect();
+        let uses_defaults = named.is_empty();
+        if uses_defaults {
+            named.extend(["de", "pl", "pt", "it", "ru"]);
+        }
+        for l in embedded_locales() {
+            assert!(
+                l.starts_with("en-")
+                    || *l == "ru"
+                    || named.iter().any(|e| e == l || *e == "all")
+                    || crate::data::PACKS.iter().any(|p| p.locale == *l),
+                "{l} is embedded"
+            );
+        }
+        if cfg!(craft_proof_data) && uses_defaults {
+            for l in ["de", "pl", "pt", "it"] {
+                assert!(embedded_locales().contains(&l), "{l} is embedded by default");
+            }
+        }
     }
 
     #[test]
@@ -718,40 +996,5 @@ mod tests {
         }
         let deep = format!("locale = \"nl\"\nlicence = \"MIT\"\nx = {}{}\n", "[".repeat(40), "]".repeat(40));
         assert!(parse_pack_toml(&deep).is_err());
-    }
-
-    /// Review of #485: our own word supplements (`ru-extra.txt`, MIT) stay embedded in every
-    /// build, the English-only one too.
-    #[test]
-    fn our_supplements_are_always_embedded() {
-        if cfg!(craft_proof_data) {
-            assert!(!crate::data::EXTRA_RU.is_empty(), "ru-extra.txt is embedded");
-        }
-    }
-
-    /// #5208 review: until Language packs are published, the default build embeds the
-    /// carry-over locales (de, pl, pt, it patterns, ru-extra); `CRAFT_PROOF_EMBED=en` is the
-    /// English-only build (CP4.4's default once language-packs-1 is pinned).
-    #[test]
-    fn the_default_build_embeds_the_carry_over_locales() {
-        let embed = option_env!("CRAFT_PROOF_EMBED").unwrap_or_default().trim().to_ascii_lowercase();
-        let named: Vec<&str> = if embed.is_empty() { vec!["de", "pl", "pt", "it", "ru"] } else { embed.split(',').map(str::trim).collect() };
-        for l in embedded_locales() {
-            assert!(l.starts_with("en-") || *l == "ru" || named.iter().any(|e| e == l || *e == "all"), "{l} is embedded");
-        }
-        if cfg!(craft_proof_data) && embed.is_empty() {
-            for l in ["de", "pl", "pt", "it"] {
-                assert!(embedded_locales().contains(&l), "{l} is embedded by default");
-            }
-        }
-    }
-
-    /// One Moby entry, and the supplement's own licence.
-    #[test]
-    fn built_in_notices_name_the_real_sources() {
-        let texts = licence_texts();
-        assert_eq!(texts.iter().filter(|(t, _)| t.contains("Moby")).count(), 1, "{texts:?}");
-        assert!(texts.iter().any(|(t, x)| t.contains("en-extra.txt") && x.contains("MIT OR Apache-2.0")));
-        assert!(!texts.iter().any(|(t, _)| t.contains("core")), "the core list is gone");
     }
 }

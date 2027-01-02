@@ -1,0 +1,30 @@
+[package]
+name = "craft-scopes"
+description = "Video scope math: waveform, parade, histogram and vectorscopes from RGBA8 or NV12 frames, with numeric summaries and trace images"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Trace images computed on the GPU from a texture already there, with fixed trace colors.
+gpu = ["dep:wgpu", "dep:bytemuck"]
+
+[dependencies]
+bytemuck = { workspace = true, optional = true }
+craft-color = { workspace = true }
+serde = { workspace = true }
+wgpu = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+# The GPU parity test (src/gpu_tests.rs) opens a native adapter. The backends are on for this
+# crate's own tests only; crates that turn on `gpu` get the workspace wgpu with `std` and `wgsl`.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+pollster = { workspace = true }
+wgpu = { workspace = true, features = ["dx12", "metal", "vulkan", "gles"] }

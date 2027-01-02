@@ -1,11 +1,35 @@
 use super::types::{
-    BoxLook, Cell, FBlock, FComment, FTable, Flow, FlowOpts, Fmt, FmtChange, Img, Inline, Kind, ListInfo, MAX_DEPTH, MAX_GROUP_DEPTH, Member, Meta,
-    Para, RevMark, Spacing,
+    BoxLook, Cell, Dropped, FBlock, FComment, FTable, Flow, FlowOpts, Fmt, FmtChange, Img, Inline, Kind, ListInfo, MAX_DEPTH, MAX_GROUP_DEPTH,
+    MAX_LINK, MAX_RUN_STRINGS, Member, Meta, Para, RevMark, Spacing, dropped,
 };
 use super::{
     Arc, Block, Blocks, CharProps, Document, InlineObject, NumFormat, OBJ, PAGE_BREAK, ParaProps, Paragraph, StyleKind, Table, TextColor, Underline,
     VMerge, VertAlign,
 };
+use craft_wordmodel::resolve::ResolvedPara;
+
+/// One conversion's retained drawing targets, across roots, members and nested stories.
+#[derive(Default)]
+struct DrawingLinks {
+    bytes: usize,
+}
+
+impl DrawingLinks {
+    fn keep(&mut self, target: Option<&str>) -> Option<String> {
+        let target = target?;
+        if target.len() > MAX_LINK {
+            let _ = super::kept_link(target);
+            return None;
+        }
+        let Some(bytes) = self.bytes.checked_add(target.len()).filter(|&n| n <= MAX_RUN_STRINGS) else {
+            dropped(Dropped::RunStrings);
+            return None;
+        };
+        let target = super::kept_link(target)?;
+        self.bytes = bytes;
+        Some(target.to_string())
+    }
+}
 
 pub(super) fn uses_kind(blocks: &[FBlock], k: Kind, depth: usize) -> bool {
     depth <= MAX_DEPTH
@@ -30,10 +54,10 @@ fn is_code_style(doc: &Document, id: &str) -> bool {
 
 /// Character formatting from a run's character style chain plus direct formatting (the
 /// paragraph style is left out: it is expressed by the paragraph kind).
-fn effective(doc: &Document, cp: &CharProps) -> CharProps {
+fn effective(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps) -> CharProps {
     let mut out = CharProps::default();
     if let Some(cs) = cp.style.as_deref() {
-        for s in doc.styles.chain(cs) {
+        for s in styles.chain(cs) {
             if s.kind == StyleKind::Character {
                 out.overlay(&s.chr);
             }
@@ -45,8 +69,15 @@ fn effective(doc: &Document, cp: &CharProps) -> CharProps {
     out
 }
 
-fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
-    let e = effective(doc, cp);
+/// Whether a run with `props` is hidden: its own statement, or its character style chain's (the
+/// paragraph style is left out, as when the run's own effective formatting is resolved). A run
+/// hidden by its style is hidden text just as one hidden directly is.
+pub fn is_hidden(styles: &craft_wordmodel::styles::StyleSheet, props: &CharProps) -> bool {
+    effective(styles, props).hidden == Some(true)
+}
+
+fn fmt_of(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps, in_code: bool, highlights: bool) -> Fmt {
+    let e = effective(styles, cp);
     let code = !in_code && e.font.as_deref().is_some_and(is_mono);
     Fmt {
         bold: e.bold.unwrap_or(false),
@@ -63,7 +94,10 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
         },
         size: e.size,
         font: if code || in_code { None } else { e.shown_font().map(Arc::from) },
-        background: e.highlight.and_then(|h| h.rgb()).or(e.shading),
+        background: if highlights { e.shading } else { e.highlight.and_then(|h| h.rgb()).or(e.shading) },
+        // A highlight reaches the text formats as `background` above, since none of them has one
+        // of its own; the formats that do ask for it with [`FlowOpts::highlights`].
+        highlight: if highlights { e.highlight } else { None },
         ins: None,
         del: None,
         fmt_change: None,
@@ -75,7 +109,7 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
 /// its custom character style by name (only its direct formatting then its own) and a
 /// monospaced font by its name.
 fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code: bool, opts: FlowOpts) -> Fmt {
-    let mut f = fmt_of(doc, props, in_code);
+    let mut f = fmt_of(&doc.styles, props, in_code, opts.highlights);
     if !opts.chars {
         return f;
     }
@@ -84,12 +118,12 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
     let props_now = match custom {
         Some(_) => {
             direct = CharProps { style: None, ..props.clone() };
-            f = fmt_of(doc, &direct, in_code);
+            f = fmt_of(&doc.styles, &direct, in_code, opts.highlights);
             &direct
         }
         None => props,
     };
-    let e = effective(doc, props_now);
+    let e = effective(&doc.styles, props_now);
     f.extra = extra_of(&e);
     // Kerning on or off where it differs from the document's default.
     let kerns = |k: Option<f32>| k.is_some_and(|k| k.is_finite() && k > 0.0);
@@ -98,7 +132,31 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         f.extra.get_or_insert_with(Default::default).kern = Some(if kern { 1.0 } else { 0.0 });
     }
     if let Some(id) = custom {
-        f.extra.get_or_insert_with(Default::default).style = Some(id.to_string());
+        let x = f.extra.get_or_insert_with(Default::default);
+        x.style = Some(id.to_string());
+        // A direct automatic colour is no colour in the flow, so it is noted: it stands over the
+        // style's colour, which a format with no character stylesheet folds in.
+        if e.color == Some(TextColor::Auto) {
+            x.color = Some(TextColor::Auto);
+        }
+        // The same for the other things the run can switch off that `Fmt` cannot say: direct
+        // baseline, no highlight and no double strike stand over the style's.
+        if e.vert_align == Some(VertAlign::Baseline) {
+            x.vert_align = Some(VertAlign::Baseline);
+        }
+        if e.highlight == Some(craft_wordmodel::props::Highlight::None) {
+            x.highlight = Some(craft_wordmodel::props::Highlight::None);
+        }
+        if e.double_strike == Some(false) {
+            x.double_strike = Some(false);
+        }
+        // Hidden is not one of `Fmt`'s fields: it lives in the run's extra, so the style's
+        // hidden is resolved here, the run's own statement standing over it. A format with no
+        // character stylesheet then writes the run as hidden, and its objects stay out too.
+        let hidden = effective(&doc.styles, props).hidden;
+        if hidden != x.hidden {
+            x.hidden = hidden;
+        }
     }
     // A size stated without a complex-script size leaves the complex size to what is above it
     // (a style's, or this size where none says one): said where it isn't this size, since a
@@ -115,6 +173,62 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         f.font = e.shown_font().map(Arc::from);
     }
     f
+}
+
+/// A run's formatting with the character style the flow leaves in [`Fmt::extra`] folded back
+/// into it: what a format with no character stylesheet writes, as the run's own formatting. The
+/// style is the base and the run's direct formatting stands over it, turning a property off where
+/// it says so. `None` when the run carries no character style of the document. The rest of the
+/// run's extra formatting, hidden included (which [`Fmt`] has no field for), is left as the
+/// run's formatting resolved it.
+pub fn with_char_style(styles: &craft_wordmodel::styles::StyleSheet, f: &Fmt) -> Option<Fmt> {
+    let id = f.extra.as_ref()?.style.as_deref()?;
+    let base = fmt_of(styles, &CharProps { style: Some(id.to_string()), ..Default::default() }, false, false);
+    let extra = f.extra.as_deref();
+    let off = |v: Option<bool>| v == Some(false);
+    let flag = |on: bool, off: bool, from_style: bool| {
+        if on {
+            true
+        } else if off {
+            false
+        } else {
+            from_style
+        }
+    };
+    let underline = extra.and_then(|x| x.underline);
+    let mut out = f.clone();
+    out.bold = flag(f.bold, off(extra.and_then(|x| x.bold)), base.bold);
+    out.italic = flag(f.italic, off(extra.and_then(|x| x.italic)), base.italic);
+    // A direct "no double strike" takes away a strike the style has only as a double strike.
+    let styled = effective(styles, &CharProps { style: Some(id.to_string()), ..Default::default() });
+    let double_off = off(extra.and_then(|x| x.double_strike)) && styled.strike != Some(true);
+    out.strike = flag(f.strike, off(extra.and_then(|x| x.strike)) || double_off, base.strike);
+    out.underline = if underline == Some(Underline::None) { false } else { f.underline || base.underline };
+    // A direct superscript, subscript or baseline stands over the style's.
+    if !f.sup && !f.sub && extra.and_then(|x| x.vert_align) != Some(VertAlign::Baseline) {
+        (out.sup, out.sub) = (base.sup, base.sub);
+    }
+    // The style's monospaced font is code, unless the run has a font of its own.
+    out.code |= base.code && out.font.is_none();
+    if out.link.is_none() {
+        out.link = base.link;
+    }
+    // A direct automatic colour stands over the style's colour too.
+    if out.color.is_none() && extra.is_none_or(|x| x.color != Some(TextColor::Auto)) {
+        out.color = base.color;
+    }
+    if out.size.is_none() {
+        out.size = base.size;
+    }
+    if out.font.is_none() {
+        out.font = base.font;
+    }
+    if out.background.is_none() {
+        // No highlight of its own takes away the style's highlight, not its shading.
+        let no_highlight = extra.is_some_and(|x| x.highlight == Some(craft_wordmodel::props::Highlight::None));
+        out.background = if no_highlight { styled.shading } else { base.background };
+    }
+    Some(out)
 }
 
 /// The formatting in `e` (effective character properties) that only [`Fmt::extra`] holds;
@@ -181,6 +295,18 @@ pub fn tabs_from_indent(doc: &Document) -> bool {
     doc.settings.odf.is_some_and(|o| o.tabs_from_indent)
 }
 
+/// [`Para::extra`] of a paragraph for `opts`: all of [`para_extra`] with [`FlowOpts::paras`]; a
+/// tracked flow (RTF's writer) holds the one thing of it that it needs, widow control off.
+fn flow_para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps, opts: FlowOpts) -> Option<Box<craft_wordmodel::props::ParaProps>> {
+    if opts.paras {
+        para_extra(doc, p)
+    } else if opts.tracked && !doc.styles.resolve_para(p).widow_control {
+        Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }))
+    } else {
+        None
+    }
+}
+
 /// The paragraph formatting only [`Para::extra`] holds that `p` sets itself; `None` when none.
 fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<Box<craft_wordmodel::props::ParaProps>> {
     let tabs = p.tabs.clone().filter(|t| !t.is_empty()).map(|mut tabs| {
@@ -197,9 +323,11 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
     // Its own, else its custom style's: the kind doesn't say (it stops at Heading 6, and is the
     // heading style's where the style is based on one).
     let outline_level = p.outline_level.or_else(|| style.as_ref().and_then(|_| doc.styles.resolve_para(p).outline_level));
+    let shading = doc.styles.resolve_para(p);
     let x = craft_wordmodel::props::ParaProps {
         tabs,
-        shading: doc.styles.resolve_para(p).shading,
+        shading: shading.shading,
+        shading_auto: shading.shading_auto,
         style,
         contextual_spacing: p.contextual_spacing,
         bidi: p.bidi.filter(|b| *b),
@@ -260,8 +388,15 @@ fn props_kind(doc: &Document, props: &ParaProps, blank: bool) -> (Kind, Option<L
         Some(ListInfo {
             ordered: !matches!(lv.format, NumFormat::Bullet | NumFormat::None),
             level: n.level.min(8),
-            start: lv.start,
+            // The num's own start override for this level wins over the level definition's, as in
+            // the model's counters (Word's "Set numbering value").
+            start: doc
+                .numbering
+                .num(n.num)
+                .and_then(|x| x.start_overrides.iter().find(|(l, _)| (*l).min(8) == n.level.min(8)))
+                .map_or(lv.start, |(_, s)| *s),
             list: n.num,
+            num: n.num,
             label: Some(super::types::Label::of_level(lv.format, &lv.text).placed(lv.indent, lv.hanging, lv.align)),
         })
     });
@@ -279,14 +414,35 @@ fn media_ext(key: &str, data: &[u8]) -> String {
     }
 }
 
+/// Whether the note's story holds its mark as a NoteRef object (ODF): the object is the mark
+/// there, so the story's leading text is the note's own body, not a literal mark to strip.
+fn story_holds_a_note_ref(blocks: Option<&Blocks>) -> bool {
+    blocks
+        .is_some_and(|blocks| blocks.iter().any(|b| b.as_para().is_some_and(|p| p.objects.iter().any(|o| matches!(o, InlineObject::NoteRef { .. })))))
+}
+
+/// Whether the note's story starts with its custom mark `custom` as a run of its own in the
+/// note-reference character style (how Word writes it), not just text that begins with the same
+/// characters. Word in other languages names the style's id in that language, so the style's
+/// name counts as well as its id.
+fn story_starts_with_mark_run(doc: &Document, blocks: Option<&Blocks>, custom: &str) -> bool {
+    let Some(p) = blocks.and_then(|b| b.first()).and_then(|b| b.as_para()) else { return false };
+    let Some(run) = p.runs.first() else { return false };
+    let reference_style = run.props.style.as_deref().is_some_and(|id| {
+        matches!(id, "FootnoteReference" | "EndnoteReference")
+            || doc.styles.get(id).is_some_and(|s| ["footnote reference", "endnote reference"].iter().any(|n| s.name.eq_ignore_ascii_case(n)))
+    });
+    reference_style && p.text.get(..run.len) == Some(custom)
+}
+
 /// The flow inlines for a note reference, comment mark or field `o` of `doc`, when `opts` asks
 /// for them; `None` for other objects. `f` is the formatting of the run `o` is in.
-fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Option<Vec<Inline>> {
+fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts, links: &mut DrawingLinks) -> Option<Vec<Inline>> {
     Some(match o {
         InlineObject::NoteRef { kind, id, custom } if opts.notes => {
             // The note's content without its own mark (a note holds no notes).
             let story = doc.parts.get(id).map(|part| &part.blocks);
-            let mut blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, ..opts })).unwrap_or_default();
+            let mut blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, ..opts }, links)).unwrap_or_default();
             // The space after the mark is the mark's (see `to_doc`'s `note`); a tab or more
             // spaces there are the note's own.
             if let Some(FBlock::Para(first)) = blocks.first_mut() {
@@ -297,6 +453,21 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Op
                 {
                     t.remove(0);
                 }
+                // A custom mark is written as literal text at the start of a note's own story (a
+                // DOCX read has no NoteRef object there), so strip that mark here or the writer
+                // would write it again in the body beside the citation label. A story that holds
+                // its mark in a NoteRef object (ODF) keeps its leading text — the object is the
+                // mark there, and the text is the note's own body — and auto-numbered notes have
+                // an empty mark, so neither is touched. Strip only a first run that is exactly
+                // the mark in the note-reference style: a body that starts with the same
+                // characters, even one that is only those characters, stays.
+                if !custom.is_empty()
+                    && !story_holds_a_note_ref(story)
+                    && story_starts_with_mark_run(doc, story, custom)
+                    && matches!(first.inlines.first(), Some(Inline::Text(t, _)) if t.as_str() == custom.as_str())
+                {
+                    first.inlines.remove(0);
+                }
             }
             let endnote = *kind == craft_wordmodel::para::NoteKind::Endnote;
             vec![Inline::Note { endnote, custom: custom.clone(), blocks, fmt: f.clone() }]
@@ -305,7 +476,7 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Op
         // comment that starts the thread), which have no place of their own.
         InlineObject::CommentStart { id } if opts.comments => {
             let Some(c) = doc.comments.get(id) else { return Some(Vec::new()) };
-            let mut out = vec![Inline::Comment { id: *id, comment: Box::new(flow_comment(doc, c, None, opts)) }];
+            let mut out = vec![Inline::Comment { id: *id, comment: Box::new(flow_comment(doc, c, None, opts, links)) }];
             let mut thread = std::collections::BTreeSet::from([*id]);
             let mut k = 0;
             while let Some(Inline::Comment { id: at, .. }) = out.get(k) {
@@ -313,7 +484,7 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Op
                 k += 1;
                 for (rid, r) in doc.comments.iter().filter(|(_, r)| r.parent == Some(at)) {
                     if thread.insert(*rid) {
-                        out.push(Inline::Comment { id: *rid, comment: Box::new(flow_comment(doc, r, Some(*id), opts)) });
+                        out.push(Inline::Comment { id: *rid, comment: Box::new(flow_comment(doc, r, Some(*id), opts, links)) });
                     }
                 }
             }
@@ -328,7 +499,13 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Op
         }
         // A text box's content, without notes, comments or boxes of its own.
         // A drawing shape, text box or group (pictures have their own place below).
-        InlineObject::Shape { .. } | InlineObject::Group { .. } if opts.boxes => vec![drawing_inline(doc, o, opts, 0, (1.0, 1.0))?],
+        InlineObject::Shape { .. } | InlineObject::Group { .. } if opts.boxes => {
+            let mut inline = drawing_inline(doc, o, opts, 0, (1.0, 1.0), links)?;
+            if let Inline::Shape { link, .. } | Inline::Group { link, .. } = &mut inline {
+                *link = links.keep(f.link.as_deref());
+            }
+            vec![inline]
+        }
         InlineObject::FieldStart { instr, .. } if opts.fields => vec![Inline::FieldStart(instr.clone())],
         InlineObject::FieldEnd if opts.fields => vec![Inline::FieldEnd],
         // Where a bookmark ends, so it covers its text (Word's `_GoBack` is the last edit's spot).
@@ -360,7 +537,7 @@ fn frame_freeform(corner: Option<u32>, w: f32, h: f32) -> craft_wordmodel::freef
 /// its size scaled by `scale` (a group's members are in its own coordinates). A shape or text
 /// box keeps its text, but not notes, comments or boxes of its own. `None` for what a flow has
 /// no drawing for: a freeform's paths, a picture whose data is missing.
-fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize, scale: (f32, f32)) -> Option<Inline> {
+fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize, scale: (f32, f32), links: &mut DrawingLinks) -> Option<Inline> {
     use craft_wordmodel::para::ShapeKind;
     let (sx, sy) = scale;
     match o {
@@ -380,7 +557,7 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
             };
             let inner = FlowOpts { notes: false, comments: false, boxes: false, ..opts };
             let part = story.and_then(|id| doc.parts.get(&id));
-            let blocks = part.map(|p| flow_blocks(doc, &p.blocks, 0, inner)).unwrap_or_default();
+            let blocks = part.map(|p| flow_blocks(doc, &p.blocks, 0, inner, links)).unwrap_or_default();
             let look = BoxLook {
                 fill: fill.clone().filter(|_| kind != ShapeKind::Line),
                 line: stroke.filter(|_| stroke_width.is_finite() && *stroke_width > 0.0).map(|c| (c, stroke_width.min(12.0))),
@@ -400,12 +577,13 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
                 }),
             };
             let path = frame.or_else(|| freeform.clone()).filter(|_| kind == ShapeKind::Freeform);
-            Some(Inline::Shape { kind, w: w * sx, h: h * sy, float: kept_float(float), blocks, look, path })
+            Some(Inline::Shape { kind, w: w * sx, h: h * sy, float: kept_float(float), blocks, look, path, link: None })
         }
         InlineObject::Image { media, w, h, alt, float, ole, crop, .. } => {
             let data = doc.media.get(media)?;
             let alt = if o.is_decorative() { "" } else { alt.as_str() };
             Some(Inline::Image(Img {
+                link: None,
                 data: data.clone(),
                 ext: media_ext(media, data),
                 w: w * sx,
@@ -416,7 +594,7 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
                 crop: if opts.paras { *crop } else { [0.0; 4] },
             }))
         }
-        InlineObject::Group { w, h, float, ch_w, ch_h, children, .. } if depth < MAX_GROUP_DEPTH => {
+        InlineObject::Group { w, h, float, ch_w, ch_h, children, .. } if depth <= MAX_GROUP_DEPTH => {
             let ratio = |outer: f32, inner: f32| {
                 let r = outer / inner;
                 if r.is_finite() && r > 0.0 { r } else { 1.0 }
@@ -425,10 +603,15 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
             let members: Vec<Member> = children
                 .iter()
                 .filter_map(|c| {
-                    drawing_inline(doc, &c.obj, opts, depth + 1, inner).map(|inline| Member { x: c.x * inner.0, y: c.y * inner.1, inline })
+                    drawing_inline(doc, &c.obj, opts, depth + 1, inner, links).map(|inline| Member {
+                        link: links.keep(c.link.as_deref()),
+                        x: c.x * inner.0,
+                        y: c.y * inner.1,
+                        inline,
+                    })
                 })
                 .collect();
-            (!members.is_empty()).then(|| Inline::Group { w: w * sx, h: h * sy, float: kept_float(float), members })
+            (!members.is_empty()).then(|| Inline::Group { w: w * sx, h: h * sy, float: kept_float(float), members, link: None })
         }
         _ => None,
     }
@@ -441,9 +624,9 @@ fn kept_float(f: &craft_wordmodel::para::Float) -> Option<Box<craft_wordmodel::p
     (f.wrap != craft_wordmodel::para::Wrap::Inline || turned || f.flip_h || f.flip_v || f.z != 0).then(|| Box::new(f.clone()))
 }
 
-fn flow_comment(doc: &Document, c: &craft_wordmodel::Comment, parent: Option<u32>, opts: FlowOpts) -> FComment {
+fn flow_comment(doc: &Document, c: &craft_wordmodel::Comment, parent: Option<u32>, opts: FlowOpts, links: &mut DrawingLinks) -> FComment {
     let story = doc.parts.get(&c.part).map(|p| &p.blocks);
-    let blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, comments: false, ..opts })).unwrap_or_default();
+    let blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, comments: false, ..opts }, links)).unwrap_or_default();
     FComment { author: c.author.clone(), initials: c.initials.clone(), date: c.date.clone(), resolved: c.resolved, parent, blocks }
 }
 
@@ -463,12 +646,33 @@ fn numbered_by_outline(doc: &Document, p: &Paragraph, li: &ListInfo) -> bool {
 /// numbers instead, in its first six levels.
 fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, opts: FlowOpts) -> Option<ListInfo> {
     let mut li = list?;
+    if !opts.numbering {
+        li.num = 0;
+    }
     if !opts.lists {
         (li.list, li.label) = (0, None);
-    } else if matches!(kind, Kind::Heading(_)) && li.level < 6 && (p.props.numbering.is_none() || numbered_by_outline(doc, p, &li)) {
+    } else if !opts.numbered_headings
+        && matches!(kind, Kind::Heading(_))
+        && li.level < 6
+        && (p.props.numbering.is_none() || numbered_by_outline(doc, p, &li))
+    {
         return None;
     }
+    li.list = list_identity(doc, li.list);
     Some(li)
+}
+
+/// The identity of `num`'s list, the same at every level so its nested items stay in it: the
+/// model counts per abstract list, so nums of one abstract list with no start override are one
+/// continuing sequence and share the first such num's id; a num with a start override is a list
+/// of its own.
+fn list_identity(doc: &Document, num: u32) -> u32 {
+    let restarts = |n: &craft_wordmodel::numbering::Num| !n.start_overrides.is_empty();
+    let Some(n) = doc.numbering.num(num) else { return num };
+    if restarts(n) {
+        return num;
+    }
+    doc.numbering.nums.iter().find(|m| m.abstract_id == n.abstract_id && !restarts(m)).map_or(num, |m| m.id)
 }
 
 /// The spacing and indents a paragraph sets itself (its style's are not included).
@@ -495,12 +699,12 @@ fn shown_text(o: &InlineObject) -> &str {
 }
 
 pub fn flow_paras(doc: &Document, p: &Paragraph) -> Vec<Para> {
-    flow_paras_in(doc, p, FlowOpts::default())
+    flow_paras_in(doc, p, FlowOpts::default(), &mut DrawingLinks::default())
 }
 
 /// [`flow_paras`]; `tracked` keeps tracked changes: deleted text stays, and text carries its
 /// insertion and deletion marks.
-fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
+fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut DrawingLinks) -> Vec<Para> {
     let tracked = opts.tracked;
     let (kind, list) = para_kind(doc, p);
     let list = flow_list(doc, kind, list, p, opts);
@@ -529,10 +733,9 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
         wrap: None,
         index: None,
         group: None,
+        item: p.props.list_item.filter(|_| list.is_none()).map(|l| l.min(8)),
     };
-    if opts.paras {
-        out.extra = para_extra(doc, &p.props);
-    }
+    out.extra = flow_para_extra(doc, &p.props, opts);
     let in_code = kind == Kind::Code;
     let mut k = 0usize;
     let mut control = OpenControl::default();
@@ -546,7 +749,22 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
         let mut f = run_fmt(doc, p.props.style.as_deref(), props, in_code, opts);
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
-            f.fmt_change = props.fmt_change.as_deref().map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_of(doc, &c.old, in_code) }));
+            f.fmt_change = props.fmt_change.as_deref().map(|c| {
+                let mut old = fmt_of(&doc.styles, &c.old, in_code, opts.highlights);
+                if opts.chars {
+                    // Like the run itself: a monospaced font stays a font of its name, not the code flag.
+                    if old.code {
+                        old.code = false;
+                        old.font = effective(&doc.styles, &c.old).shown_font().map(Arc::from);
+                    }
+                    // Hidden is carried in extra for the run itself; the old formatting needs it
+                    // too, or a hidden run changed while hidden reports its old state as visible.
+                    if effective(&doc.styles, &c.old).hidden == Some(true) {
+                        old.extra.get_or_insert_with(Default::default).hidden = Some(true);
+                    }
+                }
+                Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
+            });
         }
         let mut buf = String::new();
         for c in text.chars() {
@@ -579,6 +797,8 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
                         wrap: None,
                         index: None,
                         group: None,
+                        // A list item's further paragraph, each piece of it.
+                        item: out.item,
                     };
                     let prev = std::mem::replace(&mut out, next);
                     if prev.inlines.is_empty() {
@@ -603,7 +823,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
                 continue;
             }
             let from = out.inlines.len();
-            if let Some(items) = obj.and_then(|o| rich_inlines(doc, o, &f, opts)) {
+            if let Some(items) = obj.and_then(|o| rich_inlines(doc, o, &f, opts, links)) {
                 if !buf.is_empty() {
                     out.push_text(&std::mem::take(&mut buf), &f);
                 }
@@ -621,6 +841,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
                     let alt = if o.is_decorative() { "" } else { alt.as_str() };
                     match doc.media.get(media) {
                         Some(data) => out.inlines.push(Inline::Image(Img {
+                            link: links.keep(f.link.as_deref()),
                             data: data.clone(),
                             ext: media_ext(media, data),
                             w: *w,
@@ -681,13 +902,18 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
         out.fmt_change = p.props.fmt_change.as_deref().map(|c| {
             let blank = out.inlines.is_empty();
             let (kind, mut list) = props_kind(doc, &c.old, blank);
+            if let Some(li) = &mut list
+                && !opts.numbering
+            {
+                li.num = 0;
+            }
             if !opts.lists
                 && let Some(li) = &mut list
             {
                 (li.list, li.label) = (0, None);
             }
             // Direction resolved like the current paragraph's: the old properties' own `w:bidi`, else
-            // the style's.
+            // the style's. Widow control is carried the same way, so a rejected change restores it.
             let rtl = doc.styles.resolve_para(&c.old).bidi;
             let old = Para {
                 kind,
@@ -697,6 +923,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
                 page_break: c.old.page_break_before.unwrap_or(false),
                 spacing: direct_spacing(&c.old),
                 borders: c.old.borders,
+                extra: flow_para_extra(doc, &c.old, opts),
                 ..Default::default()
             };
             Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
@@ -791,8 +1018,9 @@ fn graphic_group(
                     line: stroke.filter(|_| stroke_width.is_finite() && *stroke_width > 0.0).map(|c| (c, stroke_width.min(12.0))),
                     ..plain.clone()
                 };
-                let inline = Inline::Shape { kind: *kind, w: rect[2] * sx, h: rect[3] * sy, float: None, blocks: Vec::new(), look, path: None };
-                Some(Member { x: rect[0] * sx, y: rect[1] * sy, inline })
+                let inline =
+                    Inline::Shape { kind: *kind, w: rect[2] * sx, h: rect[3] * sy, float: None, blocks: Vec::new(), look, path: None, link: None };
+                Some(Member { link: None, x: rect[0] * sx, y: rect[1] * sy, inline })
             }
             GraphicItem::Text { rect, text, size, color, bold, align, font, .. } if finite(rect) && !text.trim().is_empty() => {
                 let size = if size.is_finite() { size.clamp(1.0, 400.0) } else { 11.0 };
@@ -812,6 +1040,7 @@ fn graphic_group(
                     ..Para::default()
                 };
                 let inline = Inline::Shape {
+                    link: None,
                     kind: ShapeKind::Rectangle,
                     w: bw,
                     h: bh,
@@ -820,11 +1049,12 @@ fn graphic_group(
                     look: plain.clone(),
                     path: None,
                 };
-                Some(Member { x: rect[0] * sx, y, inline })
+                Some(Member { link: None, x: rect[0] * sx, y, inline })
             }
             GraphicItem::Image { rect, media } if finite(rect) => {
                 let data = doc.media.get(media)?;
                 let img = Img {
+                    link: None,
                     data: data.clone(),
                     ext: media_ext(media, data),
                     w: rect[2] * sx,
@@ -834,7 +1064,7 @@ fn graphic_group(
                     object: None,
                     crop: [0.0; 4],
                 };
-                Some(Member { x: rect[0] * sx, y: rect[1] * sy, inline: Inline::Image(img) })
+                Some(Member { link: None, x: rect[0] * sx, y: rect[1] * sy, inline: Inline::Image(img) })
             }
             _ => None,
         })
@@ -844,9 +1074,9 @@ fn graphic_group(
     }
     // A group is as big as its members together (ODF 1.3 §10.3.15): an invisible rectangle the
     // size of the graphic keeps the room around its drawing.
-    let frame = Inline::Shape { kind: ShapeKind::Rectangle, w, h, float: None, blocks: Vec::new(), look: plain, path: None };
-    let all = std::iter::once(Member { x: 0.0, y: 0.0, inline: frame }).chain(members).collect();
-    Some(Inline::Group { w, h, float: kept_float(float), members: all })
+    let frame = Inline::Shape { kind: ShapeKind::Rectangle, w, h, float: None, blocks: Vec::new(), look: plain, path: None, link: None };
+    let all = std::iter::once(Member { link: None, x: 0.0, y: 0.0, inline: frame }).chain(members).collect();
+    Some(Inline::Group { w, h, float: kept_float(float), members: all, link: None })
 }
 
 /// The mark formatting of `out`, the last piece of `p`, when it holds no text (its height, its
@@ -952,9 +1182,286 @@ fn kept_index(doc: &Document, bl: &Blocks, i: usize) -> Option<(usize, std::sync
     (paras.len() == *n && craft_wordmodel::kept::run_fingerprint(paras.into_iter()) == *run).then(|| (*n, xml.clone()))
 }
 
-fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts) -> Vec<FBlock> {
+/// Where the text of the items before a paragraph starts.
+#[derive(Default)]
+struct ItemText {
+    /// By level, that of its last numbered paragraph, points.
+    levels: [Option<f32>; 9],
+    /// The same of each level whose list a numbered paragraph further out ended, until the next one of the level.
+    ended: [Option<f32>; 9],
+    /// A table came after the last numbered paragraph: a list may have started anew since.
+    past_table: bool,
+    /// The indent of the paragraph moved out of its item last, points, while no numbered paragraph
+    /// came after it. It ended the lists, but the next paragraphs may be moved out like it.
+    moved_out: Option<f32>,
+    /// By level, what [`next_list`] found last, so that many paragraphs in a row look once: with the lists before
+    /// them, and past those.
+    next: [[Option<NextList>; 2]; 9],
+}
+
+/// By level, where the text of a list starts, points: of those that go on, and of those that ended ([`ItemText`]).
+type ListTexts = ([Option<f32>; 9], [Option<f32>; 9]);
+
+/// The list that a paragraph without a number may be the header of.
+#[derive(Clone, Copy)]
+struct NextList {
+    /// The block the search for the list ended at.
+    end: usize,
+    /// Where the text of the level's next numbered paragraph starts, points, when the search came to one.
+    text: Option<f32>,
+    /// The last block before it that is further out than the list it would head: neither it nor one
+    /// before it is in the header.
+    moved_out: Option<usize>,
+    /// The deeper lists before the search.
+    before: ListTexts,
+}
+
+impl ItemText {
+    /// Whether block `i` of `bl`, a paragraph of level `level` at `left`, heads the list that
+    /// follows: that list's text is no further in ([`next_list`]), than the rest of its header either.
+    /// With `past_lists`, every list before it has ended, also for the deeper paragraphs after it.
+    fn heads_next_list(&mut self, doc: &Document, bl: &Blocks, i: usize, (level, left): (u8, f32), past_lists: bool, opts: FlowOpts) -> bool {
+        let mut before = if past_lists { ListTexts::default() } else { (self.levels, self.ended) };
+        for texts in [&mut before.0, &mut before.1] {
+            texts.iter_mut().take(usize::from(level) + 1).for_each(|text| *text = None);
+        }
+        let Some(next) = self.next.get_mut(usize::from(level)).map(|[within, past]| if past_lists { past } else { within }) else { return false };
+        let list = match *next {
+            // Only paragraphs without a number came since, which the search went past.
+            Some(found) if i < found.end && found.before == before => found,
+            _ => *next.insert(next_list(doc, bl, i, level, before, opts)),
+        };
+        list.text.is_some_and(|text| left >= text - 0.5) && list.moved_out.is_none_or(|out| i > out)
+    }
+
+    /// A numbered paragraph of level `level` with its text at `text`, points. It ends the deeper lists.
+    fn numbered(&mut self, level: u8, text: f32) {
+        let own = usize::from(level);
+        for (list, ended) in self.levels.iter_mut().zip(&mut self.ended).skip(own + 1) {
+            *ended = list.take().or(*ended);
+        }
+        if let (Some(list), Some(ended)) = (self.levels.get_mut(own), self.ended.get_mut(own)) {
+            (*list, *ended) = (Some(text), None);
+        }
+        self.past_table = false;
+    }
+
+    /// A new list of level `level` started: the one that ended before it no longer counts.
+    fn starts_anew(&mut self, level: u8) {
+        if let Some(ended) = self.ended.get_mut(usize::from(level)) {
+            *ended = None;
+        }
+    }
+
+    /// Whether an item further out ended the list of level `level`, and no other one came since.
+    fn has_ended(&self, level: u8) -> bool {
+        self.ended.get(usize::from(level)).is_some_and(Option::is_some)
+    }
+
+    /// Whether a paragraph of level `level` at `left` is further out than the list of its level that an item
+    /// further out ended, and no other one came since: it may be the header of a new one.
+    fn is_out_of_ended(&self, level: u8, left: f32) -> bool {
+        self.ended.get(usize::from(level)).copied().flatten().is_some_and(|text| left < text - 0.5)
+    }
+
+    /// Whether a paragraph of level `level` without a number, at `left`, still sits at its item's
+    /// text. Before any numbered paragraph of the level there is no text to be out of.
+    fn holds(&self, level: u8, left: f32) -> bool {
+        self.text(level).is_none_or(|text| left >= text - 0.5)
+    }
+
+    /// Where the text of the last numbered paragraph of level `level` starts, points.
+    fn text(&self, level: u8) -> Option<f32> {
+        self.levels.get(usize::from(level)).copied().flatten()
+    }
+}
+
+/// The level of numbered paragraph `p`, resolved as `rp`, and where its text starts, points.
+fn numbered_text(doc: &Document, p: &Paragraph, rp: &ResolvedPara) -> Option<(u8, f32)> {
+    let n = rp.numbering.filter(|n| n.num != 0)?;
+    // The paragraph's own indent, else its level's, else its style's (as Word places it).
+    let level = doc.numbering.level(n.num, n.level).map(|l| l.indent);
+    // Nonzero character indents override point indents, including an explicit zero.
+    let text = if rp.indent_chars[0] != 0.0 { rp.indent_left } else { p.props.indent_left.or(level).unwrap_or(rp.indent_left) };
+    Some((n.level, text))
+}
+
+/// Whether a paragraph of this kind without a number may be in a list item, as
+/// [`continues_list`](super::continues_list) has it.
+fn continues_item(kind: &Kind) -> bool {
+    matches!(kind, Kind::Normal | Kind::Quote | Kind::Heading(_))
+}
+
+/// Whether block `k` of `bl` is a paragraph with a tracked deleted mark, which is written as one with
+/// the next paragraph.
+fn joins_next(bl: &Blocks, k: usize, opts: FlowOpts) -> bool {
+    opts.tracked && bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.mark.del.is_some())
+}
+
+/// Whether block `k` of `bl` is written as one with the paragraph before it. Of one that `splits` at a
+/// page break into several flow paragraphs, only the first is: the last one stands alone, and what
+/// follows comes after that.
+fn joined_whole(bl: &Blocks, k: usize, opts: FlowOpts, splits: impl FnOnce() -> bool) -> bool {
+    k.checked_sub(1).is_some_and(|before| joins_next(bl, before, opts)) && !splits()
+}
+
+/// Whether a section kept as read ([`Para::wrap`]) opens or closes between block `k` of `bl` and the
+/// one before it: a list written anew ends there. Paragraphs joined at tracked deleted marks are
+/// written as one, with the sections of the first.
+fn at_kept_section(doc: &Document, bl: &Blocks, k: usize, opts: FlowOpts) -> bool {
+    let wrap = |k: usize| doc.kept.of("odt")?.wrap(bl.get(k)?.as_para()?);
+    let Some(before) = k.checked_sub(1).filter(|before| opts.paras && !joins_next(bl, *before, opts)) else { return false };
+    let first = (0..before).rev().take_while(|j| joins_next(bl, *j, opts)).last().unwrap_or(before);
+    wrap(k).is_some_and(|w| !w.0.is_empty()) || wrap(first).is_some_and(|w| w.1 > 0)
+}
+
+/// The list that a paragraph of level `level` at block `i` of `bl` may be the header of: the one with
+/// the level's next numbered paragraph. Other paragraphs of the list's header and its deeper items may
+/// stand between, with headers of their own; body text (a heading [`flow_list`] leaves out of lists
+/// too, and a kind that [`continues_list`](super::continues_list) does, unless it is written as one
+/// with the paragraph before it), a paragraph moved out of a deeper item, a page break inside one, a
+/// table, the end of a section, the start or end of one kept as read, an item further out, one of
+/// another list and a list kept as read, which has its own header in it, end the search. The items
+/// before the paragraph don't count: when it is a header, their lists have ended at every level but
+/// for the deeper ones in `before`: a paragraph out of one of those is body text.
+fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, before: ListTexts, opts: FlowOpts) -> NextList {
+    let (mut list, mut at) = (None, ItemText { levels: before.0, ended: before.1, ..ItemText::default() });
+    // By level, the paragraphs before its first numbered one: their blocks and indents, points.
+    let mut headers: [Vec<(usize, f32)>; 9] = Default::default();
+    // By level, whether an item of a list deeper still came since.
+    let mut nested = [false; 9];
+    // By level, the first paragraph further out than a list that ended, while no new one of the level came.
+    let mut left_at = [None::<usize>; 9];
+    let first_out = |left_at: &[Option<usize>; 9], from: usize| left_at.iter().skip(from).copied().flatten().min();
+    let last_out = |header: &[(usize, f32)], text: f32| header.iter().rfind(|(_, left)| *left < text - 0.5).map(|(k, _)| *k);
+    let mut moved_out = None;
+    let none = |end: usize| NextList { end, text: None, moved_out: None, before };
+    let ends_section = |k: usize| bl.get(k).and_then(|b| b.as_para()).is_some_and(|p| p.section.is_some());
+    for (k, b) in bl.iter().enumerate().skip(i + 1) {
+        let Block::Para(p) = &**b else { return none(k) };
+        if ends_section(k - 1) || at_kept_section(doc, bl, k, opts) || (opts.paras && kept_index(doc, bl, k).is_some()) {
+            return none(k);
+        }
+        let (kind, info) = para_kind(doc, p);
+        let rp = doc.styles.resolve_para(&p.props);
+        let splits = || p.text.contains(PAGE_BREAK) && flow_paras_in(doc, p, opts, &mut DrawingLinks::default()).len() > 1;
+        let Some((l, text)) = numbered_text(doc, p, &rp) else {
+            let item = p.props.list_item.filter(|l| *l >= level && at.holds(*l, rp.indent_left));
+            let Some(l) = item.filter(|_| continues_item(&kind) || joined_whole(bl, k, opts, splits)) else { return none(k) };
+            let is_out = at.is_out_of_ended(l, rp.indent_left);
+            // One at the text of a list that ended is no header of the next one ([`flow_paras_at`]).
+            if at.text(l).is_none()
+                && (is_out || !at.has_ended(l))
+                && let Some(header) = headers.get_mut(usize::from(l))
+            {
+                header.push((k, rp.indent_left));
+            }
+            if is_out && let Some(left_at) = left_at.get_mut(usize::from(l)) {
+                left_at.get_or_insert(k);
+            }
+            // One further out ends the search of a deeper one for its list, so that one is body text.
+            if let Some(out) = first_out(&left_at, usize::from(l) + 1) {
+                return none(out);
+            }
+            continue;
+        };
+        let id = info.map(|li| list_identity(doc, li.list));
+        if l < level || *list.get_or_insert(id) != id || flow_list(doc, kind, info, p, opts).is_none() {
+            return none(k);
+        }
+        // A list's header is compared with that list, which can come after an item deeper still. A
+        // deeper list ends here: its header is compared with this item, but when it had only
+        // items deeper still, there is no text to compare it with.
+        let own = usize::from(l);
+        if let Some(own_list) = left_at.get_mut(own) {
+            *own_list = None;
+        }
+        // No new list came for it, so it is body text.
+        if let Some(out) = first_out(&left_at, own) {
+            return none(out);
+        }
+        for (m, (header, nested)) in headers.iter_mut().zip(&mut nested).enumerate() {
+            if m < own {
+                *nested = true;
+                continue;
+            }
+            let (header, nested) = (std::mem::take(header), std::mem::take(nested));
+            if m == own || !nested {
+                moved_out = moved_out.max(last_out(&header, text));
+            }
+        }
+        if l == level {
+            return NextList { end: k, text: Some(text), moved_out, before };
+        }
+        at.numbered(l, text);
+        // The text after a page break in a deeper item is body text ([`flow_paras_in`]).
+        if splits() {
+            return none(k);
+        }
+    }
+    none(bl.len())
+}
+
+/// The flow paragraphs of `p`, block `i` of `bl`, a list item's further paragraph only while it
+/// still sits at its item's text: one moved out of it (Enter, then Decrease Indent to the margin,
+/// the ruler, the Paragraph dialog…) is body text after the list. Asked of the paragraph itself,
+/// so whichever command moved it, the paragraph is where it shows. Each of several in a row is
+/// compared with the item's text. After a table, after an item further out ended the list of its level,
+/// or after one moved out to another indent or on the other side of a kept section's start or end, one
+/// further out may also be the header of a new list ([`ItemText::heads_next_list`]).
+fn flow_paras_at(doc: &Document, (bl, i, p): (&Blocks, usize, &Paragraph), opts: FlowOpts, at: &mut ItemText, links: &mut DrawingLinks) -> Vec<Para> {
+    let rp = doc.styles.resolve_para(&p.props);
+    let mut paras = flow_paras_in(doc, p, opts, links);
+    if let Some((level, text)) = numbered_text(doc, p, &rp) {
+        if at.moved_out.is_some() {
+            // The lists before the paragraph moved out have ended: this one is in a list after it.
+            *at = ItemText::default();
+        }
+        at.numbered(level, text);
+    } else if let Some(l) = p.props.list_item {
+        // (Its own indent, or its style's.)
+        let left = rp.indent_left;
+        // A title, code or a rule is never in an item: it is body text wherever it is, unless it is
+        // written as one with the paragraph before it.
+        let in_item = paras.iter().any(|q| continues_item(&q.kind)) || joined_whole(bl, i, opts, || paras.len() > 1);
+        let has_ended = at.is_out_of_ended(l, left);
+        if has_ended || !at.holds(l, left) {
+            let past_lists = at.past_table || at.moved_out.is_some_and(|m| (left - m).abs() > 0.5 || at_kept_section(doc, bl, i, opts));
+            if in_item && (past_lists || has_ended) && at.heads_next_list(doc, bl, i, (l, left), past_lists, opts) {
+                if past_lists {
+                    // The lists before the one it heads have ended.
+                    *at = ItemText::default();
+                } else {
+                    // That one is in the item further out. Of deeper levels nothing started anew.
+                    at.starts_anew(l);
+                }
+            } else {
+                for q in &mut paras {
+                    q.item = None;
+                }
+                if p.section.is_none() && in_item {
+                    at.moved_out = Some(left);
+                } else {
+                    // The next paragraph is in a new section, or this one ended the lists as body text.
+                    *at = ItemText::default();
+                }
+            }
+        } else if at.moved_out.is_some() || !in_item {
+            // Back in a list after the one moved out, or body text at the item's text: the items
+            // before it no longer count.
+            *at = ItemText::default();
+        }
+    } else {
+        // Body text: the lists before it have ended, and where their items' text was with them.
+        *at = ItemText::default();
+    }
+    paras
+}
+
+fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, links: &mut DrawingLinks) -> Vec<FBlock> {
     let mut out = Vec::new();
     let mut skip = 0usize;
+    let mut at = ItemText::default();
     for (i, b) in bl.iter().enumerate() {
         if skip > 0 {
             skip -= 1;
@@ -967,9 +1474,9 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts) -> 
             && let Some(ix) = kept_index(doc, bl, i)
         {
             let from = out.len();
-            for b in bl.get(i..i + ix.0).unwrap_or(&[]) {
+            for (k, b) in bl.iter().enumerate().skip(i).take(ix.0) {
                 if let Block::Para(p) = &**b {
-                    out.extend(flow_paras_in(doc, p, tracked).into_iter().map(FBlock::Para));
+                    out.extend(flow_paras_at(doc, (bl, k, p), tracked, &mut at, links).into_iter().map(FBlock::Para));
                 }
             }
             let n = out.len() - from;
@@ -980,12 +1487,16 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts) -> 
             continue;
         }
         match &**b {
-            Block::Para(p) => out.extend(flow_paras_in(doc, p, tracked).into_iter().map(FBlock::Para)),
-            Block::Table(t) if depth < MAX_DEPTH => out.push(FBlock::Table(flow_table(doc, t, depth, tracked))),
+            Block::Para(p) => out.extend(flow_paras_at(doc, (bl, i, p), tracked, &mut at, links).into_iter().map(FBlock::Para)),
+            Block::Table(t) if depth < MAX_DEPTH => {
+                at.past_table = true;
+                out.push(FBlock::Table(flow_table(doc, t, depth, tracked, links)));
+            }
             Block::Table(t) => {
+                at.past_table = true;
                 for r in &t.rows {
                     for c in &r.cells {
-                        out.extend(flow_blocks(doc, &c.blocks, depth, tracked));
+                        out.extend(flow_blocks(doc, &c.blocks, depth, tracked, links));
                     }
                 }
             }
@@ -1080,13 +1591,15 @@ fn styled_cell(t: &Table, style: Option<&craft_wordmodel::styles::TableStyleProp
 
 /// `blocks` with what a table style's character and paragraph formatting changes (see
 /// [`craft_wordmodel::styles::StyleSheet::table_para_patch`]) stated on each paragraph and run.
-fn with_cell_text(doc: &Document, blocks: &Blocks, chr: &CharProps, align: Option<craft_wordmodel::Align>, para: &ParaProps) -> Blocks {
-    if chr.is_empty() && align.is_none() && para.is_empty() {
+fn with_cell_text(doc: &Document, blocks: &Blocks, styled: &StyledCell, margins: bool) -> Blocks {
+    let StyledCell { chr, align, para, .. } = styled;
+    if chr.is_empty() && align.is_none() && para.is_empty() && !margins {
         return blocks.clone();
     }
     blocks
         .iter()
-        .map(|b| match &**b {
+        .enumerate()
+        .map(|(index, b)| match &**b {
             Block::Para(p) => {
                 let mut p = p.clone();
                 let pstyle = p.props.style.clone();
@@ -1105,7 +1618,17 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, chr: &CharProps, align: Optio
                 if !table.is_empty() {
                     let mut props = doc.styles.table_para_patch(&p.props, &table);
                     props.overlay(&p.props);
+                    // Direct only, so no overlay carries it: a list item's further paragraph stays one.
+                    props.list_item = p.props.list_item;
                     p.props = props;
+                }
+                if margins {
+                    let resolved = doc.styles.resolve_para(&p.props);
+                    // Word suppresses automatic spacing at the first and last blocks of each cell.
+                    p.props.space_before = Some(if resolved.before_auto && index == 0 { 0.0 } else { resolved.space_before });
+                    p.props.space_after = Some(if resolved.after_auto && index + 1 == blocks.len() { 0.0 } else { resolved.space_after });
+                    // The style's or the document default's line spacing, as the margins are.
+                    p.props.line_spacing = Some(resolved.line_spacing);
                 }
                 Arc::new(Block::Para(p))
             }
@@ -1114,11 +1637,11 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, chr: &CharProps, align: Optio
         .collect()
 }
 
-fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts) -> FTable {
+fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links: &mut DrawingLinks) -> FTable {
     let mut rows = Vec::new();
     // Formats that keep cell formatting get the table style's and the table's borders cell by cell.
     let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
-    let bake = tracked.paras;
+    let bake = tracked.paras || tracked.cell_paragraph_margins;
     let ncols =
         t.rows.iter().map(|r| r.first_grid() + r.cells.iter().map(|c| c.span()).sum::<usize>() + r.grid_after()).max().unwrap_or(0).max(t.grid.len());
     for (ri, r) in t.rows.iter().enumerate() {
@@ -1144,8 +1667,8 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts) -> FTa
                 }
             }
             let blocks = match &styled {
-                Some(st) => flow_blocks(doc, &with_cell_text(doc, &c.blocks, &st.chr, st.align, &st.para), depth + 1, tracked),
-                None => flow_blocks(doc, &c.blocks, depth + 1, tracked),
+                Some(st) => flow_blocks(doc, &with_cell_text(doc, &c.blocks, st, tracked.cell_paragraph_margins), depth + 1, tracked, links),
+                None => flow_blocks(doc, &c.blocks, depth + 1, tracked, links),
             };
             cells.push(Cell {
                 blocks,
@@ -1163,6 +1686,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts) -> FTa
                 picture: c.props.picture.as_deref().filter(|_| tracked.paras).and_then(|p| {
                     let data = doc.media.get(&p.media)?;
                     let img = Img {
+                        link: None,
                         data: data.clone(),
                         ext: media_ext(&p.media, data),
                         w: p.size[0],
@@ -1206,8 +1730,11 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts) -> FTa
             fixed: t.props.fixed,
             space: [t.props.space_before, t.props.space_after],
             header_rows: t.rows.iter().take_while(|r| r.props.header).count(),
+            rtl: t.props.bidi_visual,
         }
     });
+    // The others still get its direction (RTF's `\taprtl`), when it runs right to left.
+    let extra = extra.or_else(|| t.props.bidi_visual.then(|| super::types::TableExtra { rtl: true, ..Default::default() }));
     // Kept whole for formats that ask for it: its header rows count even without the rest.
     let extra = extra.map(Box::new);
     let kept = (tracked.paras && depth == 0).then(|| doc.kept.of("odt").and_then(|k| k.table(t)).cloned()).flatten();
@@ -1235,13 +1762,13 @@ pub fn from_doc_with(doc: &Document, opts: FlowOpts) -> Flow {
 
 /// `blocks` of `doc` (a header, footer or note) as flow blocks, keeping what `opts` asks for.
 pub fn part_flow(doc: &Document, blocks: &Blocks, opts: FlowOpts) -> Vec<FBlock> {
-    flow_blocks(doc, blocks, 0, opts)
+    flow_blocks(doc, blocks, 0, opts, &mut DrawingLinks::default())
 }
 
 fn flow_of(doc: &Document, tracked: FlowOpts) -> Flow {
     let c = &doc.core;
     Flow {
-        blocks: flow_blocks(doc, &doc.body, 0, tracked),
+        blocks: flow_blocks(doc, &doc.body, 0, tracked, &mut DrawingLinks::default()),
         meta: Meta {
             title: c.title.clone(),
             author: c.creator.clone(),
@@ -1314,5 +1841,135 @@ mod stacking_tests {
         assert_eq!(kept.z, u32::MAX);
         assert_eq!(kept.rot, f.rot);
         assert!(super::kept_float(&Float::default()).is_none());
+    }
+
+    /// Only a first run that is exactly the custom mark, in the note-reference style, is
+    /// stripped. A story that lost its mark run keeps a body that starts with the mark's
+    /// characters, even when its first run is exactly those characters.
+    #[test]
+    fn only_a_mark_run_is_stripped_from_a_custom_mark_note() {
+        use super::{FBlock, FlowOpts, Inline, from_doc_with};
+        use craft_wordmodel::para::{InlineObject, NoteKind};
+        use craft_wordmodel::props::CharProps;
+        use craft_wordmodel::{Block, Part, PartKind};
+        let mark = || CharProps { style: Some("FootnoteReference".into()), ..Default::default() };
+        let first_text = |runs: Vec<(&str, CharProps)>| {
+            let mut d = craft_wordmodel::Document::new();
+            // As a Portuguese Word file has it: the id translated, the name not.
+            std::sync::Arc::make_mut(&mut d.styles).styles.push(craft_wordmodel::styles::Style {
+                id: "Refdenotaderodap".into(),
+                name: "Footnote Reference".into(),
+                kind: craft_wordmodel::styles::StyleKind::Character,
+                chr: CharProps { vert_align: Some(craft_wordmodel::props::VertAlign::Superscript), ..Default::default() },
+                ..Default::default()
+            });
+            let mut story = craft_wordmodel::Paragraph::new();
+            for (text, props) in runs {
+                story.push_text(text, &props);
+            }
+            d.parts.insert(1, Part { kind: PartKind::Footnote, blocks: vec![std::sync::Arc::new(Block::Para(story))], ..Default::default() });
+            let mut body = craft_wordmodel::Paragraph::new();
+            body.push_object(InlineObject::NoteRef { kind: NoteKind::Footnote, id: 1, custom: "a".into() }, &Default::default());
+            d.body = vec![std::sync::Arc::new(Block::Para(body))];
+            let flow = from_doc_with(&d, FlowOpts { notes: true, ..Default::default() });
+            let FBlock::Para(p) = &flow.blocks[0] else { panic!("{:?}", flow.blocks) };
+            let Some(Inline::Note { blocks, .. }) = p.inlines.first() else { panic!("{:?}", p.inlines) };
+            let Some(FBlock::Para(first)) = blocks.first() else { panic!("{blocks:?}") };
+            first.inlines.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect::<String>()
+        };
+        // The mark run, as Word writes it: its own run in the note-reference style.
+        assert_eq!(first_text(vec![("a", mark()), ("and so", CharProps::default())]), "and so");
+        let translated = CharProps { style: Some("Refdenotaderodap".into()), ..Default::default() };
+        assert_eq!(first_text(vec![("a", translated), ("and so", CharProps::default())]), "and so");
+        // The mark run is gone: the body's leading characters are the note's own.
+        assert_eq!(first_text(vec![("and so", CharProps::default())]), "and so");
+        // Even a first body run that is exactly the mark stays: it lacks the reference style.
+        assert_eq!(first_text(vec![("a", CharProps::default()), ("nd so", CharProps { italic: Some(true), ..Default::default() })]), "and so");
+        // A mark run the flow leaves out (here a tracked deletion) is not stripped either: the
+        // body's own leading characters stay.
+        assert_eq!(
+            first_text(vec![
+                ("a", CharProps { style: Some("FootnoteReference".into()), del: Some(1), ..Default::default() }),
+                ("and so", CharProps::default())
+            ]),
+            "and so"
+        );
+    }
+
+    /// An ODF-style note holds its mark in a NoteRef object inside its own story: the story's
+    /// leading text is the note's body and keeps a literal `#` even when the mark is one.
+    #[test]
+    fn a_story_with_a_note_ref_object_keeps_its_leading_text() {
+        use super::{FBlock, FlowOpts, Inline, from_doc_with};
+        use craft_wordmodel::para::{InlineObject, NoteKind};
+        use craft_wordmodel::{Block, Part, PartKind};
+        let mut d = craft_wordmodel::Document::new();
+        let mut story = craft_wordmodel::Paragraph::new();
+        story.push_object(InlineObject::NoteRef { kind: NoteKind::Footnote, id: 1, custom: "#".into() }, &Default::default());
+        story.push_text("#123", &Default::default());
+        d.parts.insert(1, Part { kind: PartKind::Footnote, blocks: vec![std::sync::Arc::new(Block::Para(story))], ..Default::default() });
+        let mut body = craft_wordmodel::Paragraph::new();
+        body.push_object(InlineObject::NoteRef { kind: NoteKind::Footnote, id: 1, custom: "#".into() }, &Default::default());
+        d.body = vec![std::sync::Arc::new(Block::Para(body))];
+        let flow = from_doc_with(&d, FlowOpts { notes: true, ..Default::default() });
+        let FBlock::Para(p) = &flow.blocks[0] else { panic!("{:?}", flow.blocks) };
+        let Some(Inline::Note { blocks: note_blocks, custom, .. }) = p.inlines.first() else { panic!("{:?}", p.inlines) };
+        assert_eq!(custom, "#");
+        let Some(FBlock::Para(first)) = note_blocks.first() else { panic!("{note_blocks:?}") };
+        assert!(matches!(first.inlines.first(), Some(Inline::Text(t, _)) if t == "#123"), "the note body keeps its leading #: {:?}", first.inlines);
+    }
+}
+
+#[cfg(test)]
+mod drawing_link_tests {
+    use super::*;
+
+    #[test]
+    fn vml_hyperlinks_share_one_conversion_budget() {
+        let group = || Inline::Group {
+            w: 12.0,
+            h: 8.0,
+            float: None,
+            link: Some("root".into()),
+            members: vec![Member {
+                x: 0.0,
+                y: 0.0,
+                link: Some("member".into()),
+                inline: Inline::Shape {
+                    kind: craft_wordmodel::para::ShapeKind::Rectangle,
+                    w: 12.0,
+                    h: 8.0,
+                    float: None,
+                    blocks: Vec::new(),
+                    look: BoxLook::default(),
+                    path: None,
+                    link: None,
+                },
+            }],
+        };
+        let flow = Flow {
+            blocks: vec![
+                FBlock::Para(Para { kind: Kind::Normal, inlines: vec![group()], ..Default::default() }),
+                FBlock::Para(Para { kind: Kind::Normal, inlines: vec![group()], ..Default::default() }),
+            ],
+            ..Default::default()
+        };
+        let doc = crate::to_doc(&flow);
+        // Use the real conversion consumer near its existing limit, without a
+        // 64 MiB fixture. Both groups and both paragraphs share this same counter.
+        let mut links = DrawingLinks { bytes: MAX_RUN_STRINGS - 14 };
+        let blocks = flow_blocks(&doc, &doc.body, 0, FlowOpts { boxes: true, paras: true, ..Default::default() }, &mut links);
+        assert_eq!(blocks.len(), 2);
+        let FBlock::Para(first) = &blocks[0] else { panic!() };
+        let FBlock::Para(second) = &blocks[1] else { panic!() };
+        let [Inline::Group { link: first_root, members: first_members, .. }] = first.inlines.as_slice() else { panic!("first group") };
+        let [Inline::Group { link: second_root, members: second_members, .. }] = second.inlines.as_slice() else { panic!("second group") };
+        assert_eq!(first_root.as_deref(), Some("root"));
+        assert_eq!(first_members.len(), 1);
+        assert_eq!(first_members[0].link.as_deref(), Some("member"));
+        assert_eq!(second_members.len(), 1);
+        assert!(second_members[0].link.is_none(), "later member exceeds the conversion's remaining bytes");
+        assert_eq!(second_root.as_deref(), Some("root"), "a fitting root target remains independent of its member");
+        assert_eq!(links.bytes, MAX_RUN_STRINGS);
     }
 }

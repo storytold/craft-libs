@@ -611,3 +611,69 @@ fn golden_helpers_match_the_writer() {
     assert_eq!(xml(&a("x")), format!("<m:oMath>{}</m:oMath>", rx("x")));
     assert!(expand("{C}").contains("m:ctrlPr"));
 }
+
+/// DrawingML runs preserve their colour, size and normal-text styling through the equation reader.
+#[test]
+fn drawingml_runs() {
+    let red = MNode::Run(MRun { color: Some(RED), ..MRun::new("x") });
+    let styled = MNode::Run(MRun { nor: true, sty: Some(MSty::BoldItalic), font: Some("Arial".into()), ..MRun::new("if") });
+    let large = MNode::Run(MRun { size: Some(20.25), color: Some(Rgb(0, 0, 0)), ..MRun::new("y") });
+    let nodes = vec![MNode::Frac { kind: FracKind::Bar, num: vec![red], den: vec![styled] }, large];
+
+    let out = crate::omml::write_omath_drawingml(&nodes, 11.0);
+
+    assert!(!out.contains("w:"), "{out}");
+    assert!(
+        out.contains(
+            r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:latin typeface="Cambria Math"/></a:rPr><m:t xml:space="preserve">x</m:t>"#
+        ),
+        "{out}"
+    );
+    assert!(out.contains(r#"sz="1100" b="1" i="1""#), "{out}");
+    assert!(out.contains(r#"sz="2025""#), "{out}");
+    let mut expected = nodes;
+    crate::math_tree::each_run_mut(&mut expected, &mut |r| {
+        r.size.get_or_insert(11.0);
+    });
+    assert_eq!(crate::omml::read_str(&out).unwrap().nodes, expected);
+}
+
+#[test]
+fn drawingml_run_properties_with_declared_namespaces() {
+    for (math_ns, drawing_ns) in [(super::super::MATH_NS, super::super::A_NS), (super::super::MATH_NS_STRICT, super::super::A_NS_STRICT)] {
+        let out = format!(
+            r#"<math:oMath xmlns:math="{math_ns}" xmlns:drawing="{drawing_ns}">
+            <math:r><math:rPr><math:nor/></math:rPr><drawing:rPr sz="1350" b="false" i="true">
+                <drawing:solidFill><drawing:srgbClr val="0000FF"/></drawing:solidFill>
+                <drawing:latin typeface="Arial"/>
+            </drawing:rPr><math:t>text</math:t></math:r>
+            <math:r><math:rPr><math:sty math:val="b"/></math:rPr><drawing:rPr b="0" i="1">
+                <drawing:latin typeface="Arial"/>
+            </drawing:rPr><math:t>x</math:t></math:r>
+            </math:oMath>"#
+        );
+        let expected = vec![
+            MNode::Run(MRun {
+                nor: true,
+                sty: Some(MSty::Italic),
+                size: Some(13.5),
+                color: Some(BLUE),
+                font: Some("Arial".into()),
+                ..MRun::new("text")
+            }),
+            MNode::Run(MRun { sty: Some(MSty::Bold), ..MRun::new("x") }),
+        ];
+        let drawing = crate::omml::read_str(&out).unwrap();
+        assert_eq!(drawing.nodes, expected);
+        assert_eq!(crate::omml::write_str("", false, &drawing, None), drawing.omml);
+
+        let recolored = crate::omml::write_str("", false, &drawing, Some(RED));
+        assert!(!recolored.contains("a:rPr"), "{recolored}");
+        let recolored = crate::omml::read_str(&recolored).unwrap();
+        assert_eq!(runs(&recolored.nodes).into_iter().map(|r| r.color).collect::<Vec<_>>(), [Some(BLUE), Some(RED)]);
+
+        let word = crate::omml::write_str("", false, &Math { omml: String::new(), ..drawing }, None);
+        assert!(!word.contains("a:rPr"), "{word}");
+        assert_eq!(crate::omml::read_str(&word).unwrap().nodes, expected);
+    }
+}
