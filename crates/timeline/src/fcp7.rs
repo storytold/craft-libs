@@ -1490,18 +1490,6 @@ impl Exp<'_, '_> {
                 );
                 self.close_effect();
             }
-            if c.speed != 1.0 || c.reverse || c.frame_hold.is_some() {
-                if param(c, "time_remap", "speed").is_some_and(|p| p.is_animated()) {
-                    self.report.warn_limited(self.report_limit, "speed ramps (time remapping keyframes) are not exported to FCP7 XML");
-                }
-                self.open_effect("Time Remap", "timeremap", "motion", "motion", "video", true);
-                let sp = if c.frame_hold.is_some() { 0.0 } else { c.speed * 100.0 };
-                self.simple_param("variablespeed", "variablespeed", "0");
-                self.simple_param("speed", "speed", &num(sp));
-                self.simple_param("reverse", "reverse", bool_str(c.reverse));
-                self.simple_param("frameblending", "frameblending", "FALSE");
-                self.close_effect();
-            }
         } else {
             if c.gain_db != 0.0 {
                 self.report.info_limited(self.report_limit, "clip gain was folded into Audio Levels");
@@ -1529,6 +1517,22 @@ impl Exp<'_, '_> {
             if param_modified(self.opts.catalog, c, "channel_volume", "left") || param_modified(self.opts.catalog, c, "channel_volume", "right") {
                 self.report.warn_limited(self.report_limit, "Channel Volume is not supported by FCP7 XML and was not exported");
             }
+        }
+        // Other applications retime a clip's sound only through the audio clip's own Time Remap, so the linked
+        // audio of a slowed, sped-up or reversed picture carries one too (filmcraft#6729). A freeze frame has no sound.
+        let hold = kind == TrackKind::Video && c.frame_hold.is_some();
+        if c.speed != 1.0 || c.reverse || hold {
+            if param(c, "time_remap", "speed").is_some_and(|p| p.is_animated()) {
+                self.report.warn_limited(self.report_limit, "speed ramps (time remapping keyframes) are not exported to FCP7 XML");
+            }
+            let media = if kind == TrackKind::Video { "video" } else { "audio" };
+            self.open_effect("Time Remap", "timeremap", "motion", "motion", media, true);
+            let sp = if hold { 0.0 } else { c.speed * 100.0 };
+            self.simple_param("variablespeed", "variablespeed", "0");
+            self.simple_param("speed", "speed", &num(sp));
+            self.simple_param("reverse", "reverse", bool_str(c.reverse));
+            self.simple_param("frameblending", "frameblending", "FALSE");
+            self.close_effect();
         }
         for e in standard_effects(self.opts.catalog, c) {
             self.generic_effect(e, kind, rate);
