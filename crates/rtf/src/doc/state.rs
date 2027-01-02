@@ -202,6 +202,8 @@ pub(super) struct Output {
     pub(super) defs: Vec<CellDef>,
     pub(super) def_cur: CellDef,
     pub(super) row_header: bool,
+    pub(super) row_geometry: RowGeometry,
+    pub(super) table_geometry: RowGeometry,
     pub(super) row_rtl: bool,
     pub(super) table_rtl: bool,
     pub(super) rule_pending: bool,
@@ -450,5 +452,41 @@ impl SecFmt {
         s.page_num_format = self.pgn_fmt;
         s.title_page = self.title_page;
         s
+    }
+}
+
+/// Row placement in twips. RTF can give a side's unit before or after the value.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RowGeometry {
+    pub(super) left: i32,
+    pub(super) gap: i32,
+    padding: [i32; 4],
+    twips: [bool; 4],
+}
+
+impl RowGeometry {
+    pub(super) fn set_padding(&mut self, word: &str, value: i32) {
+        let side = match word.as_bytes().last() {
+            Some(b't') => 0,
+            Some(b'l') => 1,
+            Some(b'b') => 2,
+            _ => 3,
+        };
+        if word.starts_with("trpaddf") {
+            self.twips[side] = value == 3;
+        } else {
+            self.padding[side] = value;
+        }
+    }
+
+    pub(super) fn margins(self) -> [f32; 4] {
+        // Only horizontal margins fall back to \trgaph.
+        let mut sides = [0, self.gap, 0, self.gap];
+        for ((side, value), twips) in sides.iter_mut().zip(self.padding).zip(self.twips) {
+            if twips {
+                *side = value;
+            }
+        }
+        sides.map(|n| (n as f32 / 20.0).clamp(0.0, 1584.0))
     }
 }
