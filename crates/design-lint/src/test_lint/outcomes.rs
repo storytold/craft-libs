@@ -60,7 +60,7 @@ impl Outcomes {
 }
 
 /// The operands of a chain of the operator that `joins` names, or the whole expression.
-fn operands(expr: &Expr, joins: fn(&BinOp) -> bool) -> Vec<&Expr> {
+pub(super) fn operands(expr: &Expr, joins: fn(&BinOp) -> bool) -> Vec<&Expr> {
     match peel(expr) {
         Expr::Binary(b) if joins(&b.op) => [&b.left, &b.right].into_iter().flat_map(|side| operands(side, joins)).collect(),
         expr => vec![expr],

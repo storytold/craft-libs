@@ -1265,7 +1265,8 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     focus::begin(&ctx, input.root.tab_all_controls || windows::os_of(&ctx) != Os::Mac, input.root.dialog_tab, input.root.dialog_focus);
     ime::begin(&ctx, focus::focused_rec(&ctx).filter(|rec| rec.stop.text).map(|rec| rec.stop.root));
     // Lead-1: an Escape over a captured press cancels the press and reaches no component. Any other Escape the key
-    // stage took ends egui's own drag, as egui's Escape would have before any widget runs.
+    // stage took ends egui's own drag, as egui's Escape would have before any widget runs, and a secondary press that
+    // nothing captured.
     // A drag whose release was seen is only waiting for its drop to be delivered: an Escape no longer cancels it.
     let dragging = drag::cancellable(&ctx);
     let escapes = keys::begin(&ctx, pointer::press_captured(&ctx) || dragging);
@@ -1276,6 +1277,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
         }
     } else if escapes.to_components > 0 {
         raw_input::stop_dragging(&ctx);
+        pointer::end_secondary_press(&ctx);
     }
     memory::apply_shown_writes(&ctx, viewport, restarted);
     wheel::begin(&ctx, input.root.pointer_scoped_field_wheel);

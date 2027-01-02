@@ -3,10 +3,10 @@
 
 use craft_ui::contract::{Entry, SelectMode};
 use craft_ui::dialog::{DialogHost, StackDialog};
-use craft_ui::patterns::presets::HostedPresetManager;
+use craft_ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetRow};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Modifiers, vec2};
+use egui::{Key, Modifiers, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -71,6 +71,66 @@ fn the_hosted_manager_keeps_a_selection_and_gates_its_selection_actions() {
     fixture.idle(2);
     assert!(with(&host, |manager| manager.selected()).is_empty(), "new rows clear the selection");
     assert!(!save_set_enabled(&fixture), "Save Set… is disabled again");
+}
+
+/// The rows of `names()`, those at the indices in `groups` as groups.
+fn rows_with_groups(groups: &[usize]) -> Vec<PresetRow<usize>> {
+    let row = |(at, name)| if groups.contains(&at) { PresetRow::group(at, name, 0) } else { PresetRow::item(at, name, 0) };
+    names().into_iter().enumerate().map(row).collect()
+}
+
+/// Rows under the same names keep the selected presets, except one whose row is now a group.
+#[trial]
+fn a_selected_preset_replaced_by_a_group_of_its_name_is_deselected() {
+    let (mut fixture, host) = rig();
+    click(&mut fixture, "Preset 1", Modifiers::NONE);
+    click(&mut fixture, "Preset 3", Modifiers::COMMAND);
+    click(&mut fixture, "Preset 4", Modifiers::COMMAND);
+    for (groups, selected) in [(vec![], vec![0, 2, 3]), (vec![1], vec![0, 2, 3]), (vec![2], vec![0, 3]), (vec![0, 3], vec![])] {
+        with(&host, |manager| manager.rows(rows_with_groups(&groups)));
+        fixture.idle(2);
+        assert_eq!(with(&host, |manager| manager.selected()), selected, "the rows at {groups:?} are groups");
+        assert_eq!(save_set_enabled(&fixture), !selected.is_empty(), "Save Set… follows the selection with groups at {groups:?}");
+    }
+}
+
+/// A Shift range starts at a preset that is still selected when the one it started at became a group.
+#[trial]
+fn a_shift_range_starts_at_a_selected_preset_after_its_start_became_a_group() {
+    let (mut fixture, host) = rig();
+    let ctx = fixture.ctx().clone();
+    with(&host, |manager| manager.set_json_field(&ctx, "selected", serde_json::json!([0, 2]))).expect("two rows are taken");
+    fixture.idle(2);
+    with(&host, |manager| manager.rows(rows_with_groups(&[0])));
+    fixture.idle(2);
+    click(&mut fixture, "Preset 4", Modifiers::SHIFT);
+    assert_eq!(with(&host, |manager| manager.selected()), [2, 3], "the range runs from Preset 3, not from the group");
+}
+
+/// The keyboard enters the list at a preset that is still selected when the last selected one became a group.
+#[trial]
+fn delete_targets_a_selected_preset_after_the_initial_lead_became_a_group() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    let mut manager = Manager::new("Preset Manager", vec![Entry::new(0, "Contours"), Entry::new(1, "Tools")], 0);
+    manager.names(names());
+    manager.select(SelectMode::Multi);
+    manager.set_json_field(fixture.ctx(), "selected", serde_json::json!([0, 2])).expect("two rows are taken");
+    manager.rows(rows_with_groups(&[2]));
+    host.borrow_mut().open(manager);
+
+    fixture.room(vec2(640.0, 520.0)).settle();
+    for _ in 0..4 {
+        if fixture.focused_role().is_some_and(|role| role.deletes) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    assert!(fixture.focused_role().is_some_and(|role| role.deletes), "the preset list has keyboard focus");
+    fixture.key(Key::Delete, Modifiers::NONE).settle();
+    let deletes: Vec<_> = with(&host, |manager| manager.take().events).into_iter().filter(|event| matches!(event, PresetEvent::Delete(_))).collect();
+    assert_eq!(deletes, [PresetEvent::Delete(0)], "Delete names the selected preset, not the group");
 }
 
 #[trial]

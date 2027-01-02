@@ -47,6 +47,12 @@
 //!    first name. Two names of one set with the same role and tile are both kept and listed in
 //!    [`TextureSet::duplicates`]; none of them is chosen. An identical repeated name is ignored
 //!    as [`IgnoreReason::DuplicateName`].
+//! 6. A name whose role words are its first words, such as `Metal001.png`, is a picture of the
+//!    material `Metal001` when a name in the same folder that ends with a role word, such as
+//!    `Metal001_1K_Color.png`, has all its words as the stem. One image extension at the end of
+//!    that stem, as in `Metal001_1K-JPG_Color.jpg`, is not compared. A name with a tile or a
+//!    normal map's convention is never such a picture. A set in which every name is such a picture
+//!    is left out, and its names are [`IgnoreReason::Preview`].
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -132,7 +138,8 @@ pub enum IgnoreReason {
     NotAnImage,
     /// A `__MACOSX` folder or a leaf starting with `._`, as archivers write them.
     ArchiveMetadata,
-    /// A preview, thumbnail or swatch image.
+    /// A preview, thumbnail or swatch image, or a picture named like the material whose maps are
+    /// beside it, such as `Metal001.png` beside `Metal001_Color.png`.
     Preview,
     /// No role word at the end or the start of the stem.
     UnknownMap,
@@ -226,6 +233,8 @@ pub fn recognize<'a>(names: impl IntoIterator<Item = &'a str>, limits: &NameLimi
     let mut groups: HashMap<(String, String), usize> = HashMap::new();
     let mut sets: Vec<SetBuilder<'a>> = Vec::new();
     let mut ignored = Vec::new();
+    // The folder and the stem words of every name that ends with its role words.
+    let mut materials: HashSet<(String, String)> = HashSet::new();
     for (index, name) in names.into_iter().enumerate() {
         if index >= limits.max_names {
             return Err(NameError::TooManyNames { limit: limits.max_names });
@@ -241,6 +250,14 @@ pub fn recognize<'a>(names: impl IntoIterator<Item = &'a str>, limits: &NameLimi
             Err(reason) => ignored.push(IgnoredName { index, name, reason }),
             Ok(parsed) => {
                 let key = (parsed.folder.replace('\\', "/"), parsed.key.clone());
+                if parsed.leading.is_none() {
+                    if let Some((material, format)) = parsed.key.rsplit_once('_')
+                        && IMAGE_EXTENSIONS.contains(&format)
+                    {
+                        materials.insert((key.0.clone(), material.to_string()));
+                    }
+                    materials.insert(key.clone());
+                }
                 let at = *groups.entry(key).or_insert_with(|| {
                     sets.push(SetBuilder::new(parsed.folder, parsed.stem.clone()));
                     sets.len() - 1
@@ -251,23 +268,42 @@ pub fn recognize<'a>(names: impl IntoIterator<Item = &'a str>, limits: &NameLimi
             }
         }
     }
+    let (pictures, sets): (Vec<_>, Vec<_>) = sets.into_iter().partition(|set| set.only_pictures(&materials));
+    if !pictures.is_empty() {
+        let names = pictures.iter().flat_map(|set| &set.set.maps);
+        ignored.extend(names.map(|map| IgnoredName { index: map.index, name: map.name, reason: IgnoreReason::Preview }));
+        ignored.sort_unstable_by_key(|name| name.index);
+    }
     Ok(Recognition { sets: sets.into_iter().map(SetBuilder::finish).collect(), ignored })
 }
 
-/// A set being built, with a flag per map for a bare `1024` read as a resolution.
+/// A set being built, with a flag per map for a bare `1024` read as a resolution and each map's
+/// [`Parsed::leading`].
 struct SetBuilder<'a> {
     set: TextureSet<'a>,
     bare_1024: Vec<bool>,
+    leading: Vec<Option<String>>,
 }
 
 impl<'a> SetBuilder<'a> {
     fn new(folder: &'a str, stem: String) -> Self {
-        Self { set: TextureSet { folder, stem, maps: Vec::new(), duplicates: Vec::new() }, bare_1024: Vec::new() }
+        Self { set: TextureSet { folder, stem, maps: Vec::new(), duplicates: Vec::new() }, bare_1024: Vec::new(), leading: Vec::new() }
+    }
+
+    /// Whether every name of the set is a picture of one of `materials`, each a folder written
+    /// with `/` and the stem words of a material in it. A name with a tile or a normal convention
+    /// is a map.
+    fn only_pictures(&self, materials: &HashSet<(String, String)>) -> bool {
+        let folder = self.set.folder.replace('\\', "/");
+        self.set.maps.iter().zip(&self.leading).all(|(map, words)| {
+            map.tile.is_none() && map.convention.is_none() && words.as_ref().is_some_and(|words| materials.contains(&(folder.clone(), words.clone())))
+        })
     }
 
     fn push(&mut self, index: usize, name: &'a str, parsed: &Parsed<'a>) {
         self.set.maps.push(MapName { index, name, role: parsed.role, convention: parsed.convention, tile: parsed.tile });
         self.bare_1024.push(parsed.bare_1024);
+        self.leading.push(parsed.leading.clone());
     }
 
     fn finish(mut self) -> TextureSet<'a> {
@@ -310,6 +346,9 @@ struct Parsed<'a> {
     convention: Option<NormalConvention>,
     tile: Option<u16>,
     bare_1024: bool,
+    /// The role words and the stem words joined by `_`, for a name whose role words are its first
+    /// words or all of them.
+    leading: Option<String>,
 }
 
 /// A role word, or a known map that has no [`MapRole`].
@@ -434,6 +473,7 @@ fn classify(name: &str) -> Result<Parsed<'_>, IgnoreReason> {
     let rest = if span.start == 0 { extras.kept.get(span.end..) } else { extras.kept.get(..span.start) }.unwrap_or_default();
     let stem_text = stem_without_extras(stem, &tokens, rest);
     let key = rest.iter().filter_map(|&i| tokens.get(i)).map(|t| t.text.as_str()).collect::<Vec<_>>().join("_");
+    let leading = (span.start == 0).then(|| words.join("_"));
     // The conventions that the role words with one glued on state.
     let glued: Vec<NormalConvention> = words
         .get(span)
@@ -451,7 +491,7 @@ fn classify(name: &str) -> Result<Parsed<'_>, IgnoreReason> {
     if extras.bare_1024 && tile.is_some() {
         return Err(IgnoreReason::SeveralTiles);
     }
-    Ok(Parsed { folder, stem: stem_text, key, role, convention, tile, bare_1024: extras.bare_1024 })
+    Ok(Parsed { folder, stem: stem_text, key, role, convention, tile, bare_1024: extras.bare_1024, leading })
 }
 
 /// The words of `stem` at the token positions `rest` (ascending) as written, each joined to the
@@ -953,6 +993,67 @@ mod tests {
         let tile_1024 = |names: &[&str]| run(names).sets.iter().flat_map(|s| s.maps.iter().map(|m| m.tile)).collect::<Vec<_>>();
         assert_eq!(tile_1024(&["brick_albedo_1024.png"]), [None], "a bare 1024 alone is a resolution");
         assert_eq!(tile_1024(&["brick_albedo_1023.png", "brick_albedo_1024.png"]), [Some(1023), Some(1024)]);
+    }
+
+    /// Each set of `names` with its folder, stem and name positions, and the ignored names.
+    type Summary = (Vec<(String, String, Vec<usize>)>, Vec<(usize, IgnoreReason)>);
+
+    fn summary(names: &[&str]) -> Summary {
+        let found = run(names);
+        let sets = found.sets.iter().map(|s| (s.folder.to_string(), s.stem.clone(), s.maps.iter().map(|m| m.index).collect())).collect();
+        (sets, found.ignored.iter().map(|i| (i.index, i.reason)).collect())
+    }
+
+    #[test]
+    fn a_picture_named_like_the_material_beside_it_is_no_map() {
+        let preview = |index| (index, IgnoreReason::Preview);
+        let set = |folder: &str, stem: &str, maps: &[usize]| (folder.to_string(), stem.to_string(), maps.to_vec());
+        let cases: [(&[&str], Summary); 14] = [
+            (&["Metal001.png", "Metal001_1K_Color.png", "Metal001_1K_Roughness.png"], (vec![set("", "Metal001", &[1, 2])], vec![preview(0)])),
+            // The picture after the maps, in another case, and with the image format in the maps' names.
+            (
+                &["Metal001_1K-JPG_Color.jpg", "Metal001_1K-JPG_Metalness.jpg", "metal001.PNG"],
+                (vec![set("", "Metal001_JPG", &[0, 1])], vec![preview(2)]),
+            ),
+            // Two pictures of one material between other ignored names, listed by position.
+            (
+                &["readme.txt", "Metal001.png", "Metal001_Color.png", "Metal001.png", "Metal001.jpg", "wood.png"],
+                (
+                    vec![set("", "Metal001", &[2])],
+                    vec![(0, IgnoreReason::NotAnImage), preview(1), (3, IgnoreReason::DuplicateName), preview(4), (5, IgnoreReason::UnknownMap)],
+                ),
+            ),
+            // A material named with words, and one with a role word of another map.
+            (
+                &["a/MetalPlates006.png", "a\\MetalPlates006_Color.png", "a/Bump_Ä.png", "a/Bump_Ä_Normal.png"],
+                (vec![set("a", "MetalPlates006", &[1]), set("a", "Bump_Ä", &[3])], vec![preview(0), preview(2)]),
+            ),
+            // Another folder and another number are other materials.
+            (&["a/Metal001.png", "b/Metal001_Color.png"], (vec![set("a", "001", &[0]), set("b", "Metal001", &[1])], vec![])),
+            (&["Metal001.png", "Metal0012_Color.png"], (vec![set("", "001", &[0]), set("", "Metal0012", &[1])], vec![])),
+            // Only an image format may follow the words of the picture.
+            (&["metal_wall.png", "metal_wall_trim_color.png"], (vec![set("", "wall", &[0]), set("", "metal_wall_trim", &[1])], vec![])),
+            // Maps that start with their role words stay maps, also beside a longer name.
+            (
+                &["Normal01.png", "Metal01.png", "BaseColor01.png", "Metal01_Color.png"],
+                (vec![set("", "01", &[0, 1, 2]), set("", "Metal01", &[3])], vec![]),
+            ),
+            (&["Metal001.png"], (vec![set("", "001", &[0])], vec![])),
+            // A tile or a normal convention makes the name a map.
+            (
+                &["Metal_Wall_1001.png", "Metal_Wall_1002.png", "Metal_Wall_Color.png"],
+                (vec![set("", "Wall", &[0, 1]), set("", "Metal_Wall", &[2])], vec![]),
+            ),
+            (&["Normal_Wall_GL.png", "Normal_Wall_Color.png"], (vec![set("", "Wall", &[0]), set("", "Normal_Wall", &[1])], vec![])),
+            // A material whose whole name is a role word, and the same name among other maps.
+            (&["Metal.png", "Metal_1K-JPG_Color.jpg"], (vec![set("", "Metal_JPG", &[1])], vec![preview(0)])),
+            (&["Metal.png", "Normal.png", "Metal_1K-JPG_Color.jpg"], (vec![set("", "", &[0, 1]), set("", "Metal_JPG", &[2])], vec![])),
+            // An ignored name is no map of the material.
+            (&["Metal001.png", "Metal001_Color_1001_1002.png"], (vec![set("", "001", &[0])], vec![(1, IgnoreReason::SeveralTiles)])),
+        ];
+        for (names, expected) in cases {
+            assert_eq!(summary(names), expected, "{names:?}");
+        }
     }
 
     #[test]

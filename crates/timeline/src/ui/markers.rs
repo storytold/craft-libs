@@ -431,10 +431,10 @@ impl<'a> MarkerStrip<'a> {
         {
             report.edits.push(MarkerEdit::Pressed(id));
         }
-        if press.double_pressed() {
+        let part = if end { MARKER_END.at(id.0) } else { MARKER.at(id.0) };
+        if cx.part_double_pressed_as(part, MARKER.at(id.0)) {
             report.edits.push(MarkerEdit::Open(id));
         }
-        let part = if end { MARKER_END.at(id.0) } else { MARKER.at(id.0) };
         match cx.part_activated(part) {
             // An assistive technology's click is a press: it seeks, on the end too, which the keys don't reach.
             Some(craft_ui::runtime::commands::FireSource::Access) => report.edits.push(MarkerEdit::Pressed(id)),

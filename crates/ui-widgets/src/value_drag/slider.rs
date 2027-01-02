@@ -728,9 +728,7 @@ impl Component for Slider<'_> {
         };
         // Multi-clicks keep the legacy track path: reset wins on Down, and a later drag
         // can still begin from the reset value through the existing DragStart handling.
-        let follow_track_on_down = !dead
-            && self.track_press == TrackPress::OnPress
-            && cx.part(TRACK).press.phase.start().is_none_or(|start| start.button != craft_behavior::PointerButton::Primary || start.clicks < 2);
+        let follow_track_on_down = !dead && self.track_press == TrackPress::OnPress && cx.part_presses(TRACK) < 2;
         if follow_track_on_down {
             let press = cx.part(TRACK).press;
             if let Some(start) = press.phase.start().filter(|start| start.button == craft_behavior::PointerButton::Primary) {
@@ -793,7 +791,7 @@ impl Component for Slider<'_> {
                         cx.commit();
                     } else if click
                         && self.track_press.sets_on_click()
-                        && start.clicks < 2
+                        && cx.part_presses(key) < 2
                         && let Some(jump @ Press::Jump(_)) = press_at(&*cx, start.origin)
                         && let Some(next) = travel.value(jump, 0.0, &press, false)
                     {
