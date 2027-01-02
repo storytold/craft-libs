@@ -29,6 +29,9 @@ channel count and out-of-range table or LUT dimensions return `CmsError::Invalid
 Buffers are checked once per call, before any pixel is written.
 
 * `Transform::proof(src, proof, display, intent, bpc, simulate_paper)`: soft-proof chain.
+  `Transform::proof_with_options(src, proof, display, opts)` takes a `ProofOptions`, which can
+  also simulate the black ink (`ProofOptions::new(intent, bpc).with_simulate_black_ink(true)`):
+  the proof device's black then shows as the dark gray it prints, and white stays white.
 * `GamutCheck::new(src, proof, ΔE)`: out-of-gamut test (gamut warning).
   `check.mask_rgba(&rgba, &mut mask)?` fills a whole mask (255 where alpha > 0 and out of gamut) on
   the thread pool and returns the count; it needs an RGB source profile.

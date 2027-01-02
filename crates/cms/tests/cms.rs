@@ -2,7 +2,7 @@
 //! behaviour, intents, BPC, interpolation accuracy, real-world profiles and an independent
 //! oracle (moxcms, dev-dependency only).
 
-use craft_cms::{Builtin, Clut, ColorSpace, Intent, Profile, Transform, TransformOptions};
+use craft_cms::{Builtin, Clut, ColorSpace, Intent, Profile, ProofOptions, Transform, TransformOptions};
 
 fn lab() -> &'static Profile {
     Builtin::LabD50.profile()
@@ -176,6 +176,60 @@ fn white_is_exact_on_every_path() {
         abs.eval(&none, &mut o).unwrap();
         assert!(o[2] < 0.99, "{cmyk:?}: absolute paper {o:?}");
     }
+}
+
+/// The display colour of sRGB `rgb` through the soft proof `t`.
+fn proofed(t: &Transform, rgb: [f32; 3]) -> [f32; 3] {
+    let mut shown = [0.0f32; 3];
+    t.eval(&rgb, &mut shown).unwrap();
+    shown
+}
+
+/// A proof that simulates the black ink shows the press's black as it prints: as the inks that
+/// black separates to show on the display without black point compensation, which is lighter than
+/// the proof shows black otherwise.
+#[test]
+fn a_proof_with_black_ink_shows_the_press_black_without_compensation() {
+    let (press, display) = (Builtin::CoatedFogra39.profile(), Builtin::DisplayP3.profile());
+    let (intent, bpc) = (Intent::RelativeColorimetric, true);
+    let plain = Transform::proof(srgb(), press, display, intent, bpc, false).unwrap();
+    let ink = Transform::proof_with_options(srgb(), press, display, ProofOptions::new(intent, bpc).with_simulate_black_ink(true)).unwrap();
+    let (compensated, lifted) = (proofed(&plain, [0.0; 3]), proofed(&ink, [0.0; 3]));
+    assert!(compensated.iter().zip(lifted).all(|(a, b)| b > *a), "black ink {lifted:?}, without {compensated:?}");
+
+    let exact = |bpc| TransformOptions { intent, bpc, ..Default::default() };
+    let separation = Transform::exact_with_options(srgb(), press, exact(bpc)).unwrap();
+    let print = Transform::exact_with_options(press, display, exact(false)).unwrap();
+    let (mut inks, mut printed) = ([0.0f32; 4], [0.0f32; 3]);
+    separation.eval(&[0.0; 3], &mut inks).unwrap();
+    print.eval(&inks, &mut printed).unwrap();
+    assert!(printed.iter().zip(lifted).all(|(a, b)| (a - b).abs() < 1e-5), "black ink {lifted:?}, the press's black {printed:?}");
+}
+
+/// The black ink alone leaves white as it is: sRGB white comes out as exactly the display's white
+/// on both evaluation paths, as in a proof that simulates nothing.
+#[test]
+fn a_proof_with_black_ink_keeps_white_exact() {
+    let ink = ProofOptions::new(Intent::RelativeColorimetric, true).with_simulate_black_ink(true);
+    let ink = Transform::proof_with_options(srgb(), Builtin::CoatedFogra39.profile(), Builtin::DisplayP3.profile(), ink).unwrap();
+    let mut fast = [0.0f32; 3];
+    ink.eval_fast(&[1.0; 3], &mut fast).unwrap();
+    assert_eq!((proofed(&ink, [1.0; 3]), fast), ([1.0; 3], [1.0; 3]));
+}
+
+/// Simulating the paper colour shows the press's black as it prints too, so a proof that simulates
+/// both is the proof that simulates the paper alone: white comes out in the paper's colour, where
+/// the black ink alone leaves it the display's white.
+#[test]
+fn a_proof_with_paper_colour_is_the_same_with_and_without_black_ink() {
+    let (press, display) = (Builtin::CoatedFogra39.profile(), Builtin::DisplayP3.profile());
+    let (intent, bpc) = (Intent::RelativeColorimetric, true);
+    let paper = Transform::proof(srgb(), press, display, intent, bpc, true).unwrap();
+    let both = ProofOptions::new(intent, bpc).with_simulate_paper(true).with_simulate_black_ink(true);
+    let both = Transform::proof_with_options(srgb(), press, display, both).unwrap();
+    let white = proofed(&both, [1.0; 3]);
+    assert_eq!((white, proofed(&both, [0.0; 3])), (proofed(&paper, [1.0; 3]), proofed(&paper, [0.0; 3])), "white and black");
+    assert!(white.iter().all(|v| *v < 0.99), "the paper's colour {white:?}");
 }
 
 /// Four inks to RGB have a path of their own, taken when the slices hold exactly those channels. A
