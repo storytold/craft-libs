@@ -483,6 +483,8 @@ pub use craft_ssip as ssip;
 pub use craft_stencilcraft_document as stencilcraft_document;
 #[cfg(feature = "stencilcraft-format")]
 pub use craft_stencilcraft_format as stencilcraft_format;
+#[cfg(feature = "steps")]
+pub use craft_steps as steps;
 #[cfg(feature = "stream-codecs")]
 pub use craft_stream_codecs as stream_codecs;
 #[cfg(feature = "suite-account")]

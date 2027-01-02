@@ -2440,6 +2440,7 @@ dependencies = [
  "craft-ssip",
  "craft-stencilcraft-document",
  "craft-stencilcraft-format",
+ "craft-steps",
  "craft-stream-codecs",
  "craft-suite-account",
  "craft-svg",
@@ -5618,6 +5619,10 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "craft-steps"
+version = "0.1.0"
 
 [[package]]
 name = "craft-stream-codecs"

@@ -307,6 +307,7 @@ craft-vhd = { workspace = true, optional = true }
 craft-vmdk = { workspace = true, optional = true }
 craft-qcow2 = { workspace = true, optional = true }
 craft-rfb = { workspace = true, optional = true }
+craft-steps = { workspace = true, optional = true }
 craft-native-crash = { workspace = true, optional = true }
 craft-problem-report = { workspace = true, optional = true }
 
@@ -1108,6 +1109,8 @@ ssip = ["dep:craft-ssip"]
 stencilcraft-document = ["dep:craft-stencilcraft-document"]
 
 stencilcraft-format = ["dep:craft-stencilcraft-format"]
+
+steps = ["dep:craft-steps"]
 
 stream-codecs = ["dep:craft-stream-codecs"]
 

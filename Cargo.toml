@@ -294,6 +294,7 @@ craft-texture = { path = "crates/texture" }
 craft-pbr = { path = "crates/pbr" }
 craft-raster3d = { path = "crates/raster3d" }
 craft-tga = { path = "crates/tga" }
+craft-steps = { path = "crates/steps" }
 craft-timeline = { path = "crates/timeline" }
 craft-tiff = { path = "crates/tiff" }
 craft-metadata = { path = "crates/metadata" }

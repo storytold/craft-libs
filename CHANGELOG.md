@@ -5398,6 +5398,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   results as before.
 - `mac_custom_papers` gives a space for each Unicode line or paragraph separator inside a paper's name.
 
+### craft-steps: step sequencer rows for SoundCraft and LoopCraft
+
+- New crate. `Row` holds steps with velocity, chance and 1 to 4 hits, and has its own length and play direction.
+  `euclid` spreads hits evenly, `Swing` delays every second step by an amount the app sets, and `bake` or
+  `Row::step_hits` give the notes. The same seed always gives the same result.
+
 ### craft-ui-widgets, craft-text: a press elsewhere lets go of letters in a strict number field with no report
 
 - A `NumberField` with `strict_decimal` and `cancel_rejected_submit` reports text that is no number in
