@@ -71,8 +71,11 @@ pub(crate) trait ValueSteps<'a> {
     fn scrub_press(&mut self) -> Option<(PressState, ValueDrag)>;
     /// The number the kept scrub reads off the shown value. 0 without a kept scrub or a shown value.
     fn scrub_start(&self) -> f64;
-    /// Proposes the value the kept scrub makes of `at`, for a scrub that started from `start`.
-    fn scrub_to(&mut self, start: f64, at: f64);
+    /// Whether the shown value is one value, not mixed.
+    fn is_single(&self) -> bool;
+    /// Proposes the value the kept scrub makes of `at`, for a scrub that started from `start`. A `stepped` drag that is
+    /// at its start proposes the very value the gesture began with, and nothing while it proposed nothing else.
+    fn scrub_to(&mut self, start: f64, at: f64, stepped: bool);
     /// The child edits adopted with `Edit::adopt` join the pass's events.
     fn adopt_children(&mut self);
     /// Steps 11 and 15: the events not yet applied are written to the binding.
@@ -194,10 +197,27 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
     }
 
     #[inline(never)]
-    fn scrub_to(&mut self, start: f64, at: f64) {
+    fn is_single(&self) -> bool {
+        self.vals.value().is_some()
+    }
+
+    #[inline(never)]
+    fn scrub_to(&mut self, start: f64, at: f64, stepped: bool) {
         let Some(scrub) = &self.scrub else { return };
-        let write = scrub.part_write.as_ref().filter(|_| super::label::part_pressed(&scrub.parts, self.vals.core)).unwrap_or(&scrub.write);
-        let next = write(start, at);
+        if stepped && at == start {
+            let slot = gesture_key(self.vals.core.id);
+            let Gesture { before, proposal, .. } = self.vals.core.memory.recall::<Gesture<V>>(slot);
+            // A wheel notch during the drag can have moved its start.
+            if let Some(Mixed::Same(before)) = before.filter(|before| before.same().is_some_and(|before| (scrub.read)(before) == start)) {
+                if proposal.is_some() {
+                    self.vals.take_proposal(before);
+                }
+                return;
+            }
+        }
+        // `part_write` belongs to the parts with a drag of their own, not to a handle that steps the field.
+        let part_write = scrub.part_write.as_ref().filter(|_| !stepped && super::label::part_pressed(&scrub.parts, self.vals.core));
+        let next = part_write.unwrap_or(&scrub.write)(start, at);
         self.vals.take_proposal(next);
     }
 

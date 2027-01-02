@@ -20,15 +20,15 @@ use crate::contract::{
 use crate::form::slider_field::parts_name;
 use crate::primitives::{HAlign, PaintShape, TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
-use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
+use crate::runtime::env::{EnvView, Label, LengthUnits, ScrubDrags, UnitKind, Units};
 use crate::runtime::focus::FocusRequest;
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Span, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
 use crate::value_drag::Slider;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
-    Codec, ColumnKey, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Preview, Sense, ValueDrag, WheelPhase, decimals_for_step,
+    CancelReason, Codec, ColumnKey, EditEvent, GestureId, GesturePhase, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods,
+    NavMove, NumberCodec, PartKey, PressPhase, Preview, Sense, ValueDrag, WheelPhase, decimals_for_step,
 };
 use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -44,8 +44,8 @@ pub use rule::{NumberFormat, NumberStepper};
 #[derive(Clone, Default)]
 struct RestoreSliderFocus(bool);
 
+use rule::{KEPT_DECIMALS, Rule, Ruled, in_f32_range, key_scale, round_stored, split_fraction, truncate_toward};
 pub(crate) use rule::{MOST_WHEEL_NOTCHES, grid_tolerance, ladder_steps, round_to, walk_notches};
-use rule::{Rule, Ruled, in_f32_range, key_scale, round_stored, split_fraction, truncate_toward};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The text a focused step put in the draft of a field that applies on commit, with the stored number it stands for.
@@ -53,6 +53,10 @@ pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, Rang
 /// though the field writes fewer decimals than the step has or snaps typed numbers to the step.
 #[derive(Clone, Default)]
 struct SteppedDraft(Option<(String, f64)>);
+
+/// The press on a step arrow that is down carries one edit, which its release commits (`ScrubDrags::Handle`).
+#[derive(Clone, Default)]
+struct ArrowEdit(bool);
 
 /// The step of an arrow press, the wheel and a scrub when the field sets none.
 const DEFAULT_STEP: f64 = 1.0;
@@ -83,6 +87,7 @@ pub enum StepArrows {
     Hidden,
     /// Up and down halves at the start edge. A press steps once as ArrowUp or ArrowDown, one edit step each; a held
     /// press repeats after the hold delay at the hold interval; disabled or read-only arrows take no press.
+    /// Under [`ScrubDrags::Handle`] the whole press is one edit step.
     Leading,
     /// Up and down halves at the end edge, flush with the box after the unit and chevrons. Press, repeat and disabled
     /// behaviour are the same as for [`Leading`](Self::Leading); the end edge mirrors with the reading direction.
@@ -440,6 +445,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop(quantity = "step")]
     step: Option<f64>,
     /// The change per point of scrub, in shown units. An omitted, non-positive or non-finite rate uses the field step.
+    /// Under [`ScrubDrags::Handle`] every field drags by its own step and this rate is not read.
     #[prop(quantity = "step")]
     scrub_step: Option<f64>,
     /// What Up and Down add to the value as it is, in the shown unit; Shift+Up and Shift+Down add ten times that. Both
@@ -610,7 +616,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// is, keeping its decimals (2.5 up by 1 is 3.5), instead of first going to the next multiple of the step. The
     /// range still holds: a step past an end stops there. A custom stepper takes precedence over this flag. The sum is
     /// not rounded to `commit_decimals` or `whole_only`: a whole-only field holding 2.5 steps to 3.5, although typing
-    /// 2.5 commits 3.
+    /// 2.5 commits 3. A drag by a handle ([`ScrubDrags::Handle`]) keeps the decimals too, up to `commit_decimals`: a
+    /// position at 665.5 goes to 666.5.
     #[prop(flag)]
     step_keeps_decimals: bool,
     /// A percent field that reads with a codec of its own (`codec`) still lays its number out against its sign, as one
@@ -822,6 +829,14 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     shift_adds_ten: bool,
     /// Only the side label scrubs ([`label_scrub_only`](Self::label_scrub_only)).
     label_scrub_only: bool,
+    /// The unit is a handle ([`scrub_by_unit`](Self::scrub_by_unit)).
+    unit_scrubs: bool,
+    /// A drag by a handle doubles the value ([`scrub_doubles`](Self::scrub_doubles)).
+    scrub_doubles: bool,
+    /// The app drags number fields by handles ([`ScrubDrags::Handle`]), read from the env in measure and parts.
+    handles: bool,
+    /// The step that runs is part of the edit a held step arrow carries ([`ArrowEdit`]).
+    arrow_edit: bool,
     preset_preview: Preview<NumberPick>,
     /// An arrow, the wheel or an AccessKit step or set proposed this pass's value, not the text: a draft the field
     /// still holds open is no keystroke of this pass, so it reports no live range alert.
@@ -853,6 +868,8 @@ impl<'a> NumberField<'a, Option<f64>> {
     pub const STEP_UP: PartKey = PartKey::new("step_up");
     /// The down half of the step arrows: a press steps the value down once.
     pub const STEP_DOWN: PartKey = PartKey::new("step_down");
+    /// The unit as a handle ([`scrub_by_unit`](Self::scrub_by_unit)).
+    pub const UNIT: PartKey = PartKey::new("unit");
 
     /// A number field named `label`; empty text is `None`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, Option<f64>>) -> Self {
@@ -1000,6 +1017,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             shift_adds_ten: false,
             arrow_step: None,
             label_scrub_only: false,
+            unit_scrubs: false,
+            scrub_doubles: false,
+            handles: false,
+            arrow_edit: false,
             preset_preview: Preview::Unchanged,
             stepped: false,
             wheel_ended: None,
@@ -1155,6 +1176,25 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// Under [`ScrubDrags::Handle`], a drag on the unit drawn in the field (a zoom's `%`) scrubs the value, with or
+    /// without the focus in the field, and a click on it focuses the field. A unit that is part of the number's text
+    /// (the inline look, the status bar's zoom) is a handle while the field is not in edit. Elsewhere the unit belongs to
+    /// the field's body, as without this.
+    #[must_use]
+    pub fn scrub_by_unit(mut self) -> Self {
+        self.unit_scrubs = true;
+        self
+    }
+
+    /// Under [`ScrubDrags::Handle`], a drag doubles the value for each 100 points to the right or upwards and halves it
+    /// the other way, in whole numbers and whatever modifiers are held: a zoom in percent. Elsewhere a scrub is as
+    /// without this.
+    #[must_use]
+    pub fn scrub_doubles(mut self) -> Self {
+        self.scrub_doubles = true;
+        self
+    }
+
     /// Arrow keys step as an options bar's field does: Up and Down add one step to the value as it is and Shift+Up and
     /// Shift+Down ten, without going to a multiple first (53 goes to 63); Alt steps as the plain arrow, so a key never
     /// gives a whole-number field a fraction. Ctrl+Up, Ctrl+Down, Page Up and Page Down change nothing. The range
@@ -1218,6 +1258,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             self.scale = scale.unwrap_or(1.0);
             self.fallback_length_unit = scale.is_none().then_some(lengths.stored);
         }
+        self.handles = env.get::<ScrubDrags>() == ScrubDrags::Handle;
+        self.options.commit_before_press_step = self.handles;
         self.look = NumberLook::of(self.status_zoom, self.field_look, env.get());
         // A percentage reads "100.0%": the number stands against its sign, not in the middle of the room. The inline
         // run starts at the field's start, the plain run ends at its end.
@@ -1854,11 +1896,87 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if let Some(next) = next {
             if drafts {
                 self.put_draft(cx, next);
+            } else if self.arrow_edit {
+                cx.propose(V::of_number(next));
             } else {
                 cx.set(V::of_number(next));
             }
         }
         next.is_some()
+    }
+
+    /// Whether an arrow of `notches` (up positive) still has somewhere to go from `value`: not from a mixed value, and
+    /// not past an end of the range.
+    fn arrow_moves(&self, value: Option<&V>, notches: i32) -> bool {
+        let rule = self.rule();
+        let from = value.map(|_| self.shown_number(value).filter(|number| number.is_finite()).unwrap_or_else(|| rule.blank()));
+        from.is_some_and(|from| if notches > 0 { from < rule.high } else { from > rule.low })
+    }
+
+    /// Begins the edit a press of the arrow of `notches` carries, unless the arrow has nowhere to go.
+    fn begin_arrow(&mut self, cx: &mut Cx<'_, Self>, notches: i32) {
+        let moves = self.arrow_moves(cx.value(), notches);
+        cx.memory::<ArrowEdit>().0 = moves;
+        if moves {
+            if cx.in_wheel_run() {
+                self.note_wheel_end(cx);
+                cx.commit();
+            }
+            cx.begin();
+        }
+    }
+
+    /// A click on the unit's handle puts the focus into the field, as a click on its side label does.
+    fn focus_from_unit(cx: &mut Cx<'_, Self>) {
+        if cx.part_if_declared(NumberField::UNIT).is_some_and(|unit| unit.press.phase.is_click()) {
+            cx.request_focus(FocusRequest::Take);
+        }
+    }
+
+    /// Whether the field shows a change of a tenth of its step, so that Alt has one in a drag by a handle.
+    fn shows_tenth(&self, rule: &Rule) -> bool {
+        let places = self.commit_places().map_or(self.decimals(), |places| places.min(self.decimals()));
+        rule.step / LARGE_STEPS * 10f64.powi(places as i32) >= 1.0 - f64::from(f32::EPSILON)
+    }
+
+    /// The drag of a handle ([`ScrubDrags::Handle`]): the field's own step for each step of travel, or twice the value.
+    fn handle_drag(&self, rule: &Rule) -> ValueDrag {
+        if self.scrub_doubles {
+            return ValueDrag::doubles(rule.bounds());
+        }
+        ValueDrag::steps(rule.step, rule.bounds())
+            .keeps_decimals(self.step_keeps_decimals)
+            .axis(self.scrub_axis)
+            .both_axes(self.scrub_both_axes)
+            .modifiers(if self.shows_tenth(rule) { self.pointer_modifiers } else { self.pointer_modifiers.without_fine() })
+    }
+
+    /// Where the unit is a handle, over the height of `content`: none while the field draws no unit, and none in edit
+    /// for a unit in the number's text, where a press belongs to the text.
+    fn unit_handle(&self, cx: &PartsCx<'_, Self>, placed: &Placed, content: Rect) -> Option<Rect> {
+        if !(self.handles && self.unit_scrubs) {
+            return None;
+        }
+        let across = if self.painted_unit(&cx.env.units(), cx.value()).is_some() {
+            placed.trailing.first()?.x_range()
+        } else {
+            let number = cx.value().filter(|value| !non_finite(Some(*value)) && !self.rests_apart(value, &cx.env));
+            let (_, sign) = self.affixes(&cx.env).filter(|(_, sign)| number.is_some() && !sign.is_empty() && !cx.is_focused())?;
+            let width = |text: &str| cx.layout(&self.value_run(self.edit_look(cx.style), text)).size().x;
+            let (sign, run) = (width(&sign), self.value_width);
+            let text = placed.text;
+            // The run's right end, where its unit is. A run that fills its room is cut at the room's end.
+            let end = if self.options.centred {
+                text.center().x + run / 2.0
+            } else if self.options.end_aligned == cx.flow.is_rtl() {
+                text.left() + run
+            } else {
+                text.right()
+            };
+            let end = end.min(text.right());
+            egui::Rangef::new((end - sign).max(text.left()), end)
+        };
+        Some(Rect::from_x_y_ranges(across, content.y_range()))
     }
 
     /// A field's explicit whole-step mode wins. A host may otherwise opt ordinary fields into grid landing
@@ -2419,8 +2537,16 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         // The halves take a press without the focus: ArrowUp and ArrowDown in the field step the same way.
         let halves = self.steps_at(&placed).and_then(|(strip, at)| strip.halves(at));
+        // Under `ScrubDrags::Handle` the press of a half is one edit, which goes on where the pointer leaves the half.
+        let held = if self.handles { Sense::DRAG } else { Sense::empty() };
         for (key, half) in halves.into_iter().flatten() {
-            cx.part(key, half).sense(Sense::CLICK | Sense::KEEP_FOCUS).pointer_only("ArrowUp and ArrowDown step the value");
+            cx.part(key, half).sense(Sense::CLICK | Sense::KEEP_FOCUS | held).pointer_only("ArrowUp and ArrowDown step the value");
+        }
+        if let Some(at) = self.unit_handle(cx, &placed, cx.content_rect) {
+            cx.part(NumberField::UNIT, at)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS | Sense::KEEP_FOCUS)
+                .priority(HitPriority::new(HitLevel::Handle, 0))
+                .pointer_only("ArrowUp and ArrowDown change the value as a drag of the unit does");
         }
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
@@ -2513,6 +2639,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// Dragging the field body outside edit mode moves by the scrub step per point unless `label_scrub_only` is set.
     /// With `scrub_by_label`, dragging the side label uses the same step.
     /// Dragging the popup slider's chevron moves the value as far as the same drag on the slider.
+    /// Under [`ScrubDrags::Handle`] the label and the unit drag by steps instead ([`handle_drag`](Self::handle_drag)).
     /// A stored NaN or infinity scrubs from 0, as a blank field does.
     fn scrub(&self) -> Option<Scrub<V>> {
         let rule = self.rule();
@@ -2525,6 +2652,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .coarse(LARGE_STEPS)
             .fine(1.0 / LARGE_STEPS)
             .modifiers(self.pointer_modifiers);
+        let drag = if self.handles { self.handle_drag(&rule) } else { drag };
         // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
@@ -2533,6 +2661,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // a whole-number field gives 12, not an 11.5 that the host's 12 would read as an outside change. With
         // `truncate_scrubbed` the fraction past those decimals is dropped instead.
         let decimals = self.scrub_decimals.unwrap_or_else(|| self.decimals().max(decimals_for_step(rule.step)));
+        // A drag in steps has rounded already; here it only loses the noise of a unit conversion.
+        let decimals = if self.handles && self.step_keeps_decimals { decimals.max(KEPT_DECIMALS) } else { decimals };
         let decimals = self.commit_places().map_or(decimals, |places| places.min(decimals));
         let offset_precision = self.offset_precision;
         let scale = self.scale;
@@ -2586,6 +2716,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         if self.scrub {
             scrub = scrub.by_label();
+        }
+        if self.handles && self.unit_scrubs {
+            scrub = scrub.part(NumberField::UNIT, self.handle_drag(&rule));
         }
         if let Some(range) = self.popup_slider.as_ref().filter(|_| self.track > 0.0) {
             let mut shown = range.start() * scale..=range.end() * scale;
@@ -2667,6 +2800,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // A field that commits typed text applies its draft before any step (the text part does it in this pass); a
         // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
         let refused = self.options.commit_before_step && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
+        Self::focus_from_unit(cx);
+        let unread = self.handles && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
         // A press on a half steps in the pass it goes down; while it is held the steps due since the last pass
         // repeat, from the press's own start time and the pass's time, so a rerun pass (no time elapsed) steps none.
         for (key, notches) in [(NumberField::STEP_UP, 1), (NumberField::STEP_DOWN, -1)] {
@@ -2674,10 +2809,35 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let (start, first) = match press.phase {
                 PressPhase::Down { start, .. } => (start, true),
                 PressPhase::Held { start, .. } => (start, false),
+                PressPhase::DragStart { start, .. } | PressPhase::Drag { start, .. } if self.handles => (start, false),
+                PressPhase::Release { .. } | PressPhase::Cancel { .. } if self.handles => {
+                    // A press that was cancelled has cancelled its edit already.
+                    if std::mem::take(&mut cx.memory::<ArrowEdit>().0) {
+                        cx.commit();
+                    }
+                    continue;
+                }
                 _ => continue,
             };
-            if refused || cx.resolved.read_only || !cx.resolved.enabled || crate::contract::edit_target_press_blocked(cx, press) {
+            if self.handles && cx.resolved.read_only && std::mem::take(&mut cx.memory::<ArrowEdit>().0) {
+                cx.cancel(CancelReason::Dismissed);
+            }
+            if refused || unread || cx.resolved.read_only || !cx.resolved.enabled || crate::contract::edit_target_press_blocked(cx, press) {
                 continue;
+            }
+            if self.handles && cx.value().is_none() {
+                continue;
+            }
+            // A field that steps its draft makes no edit before the text commits.
+            self.arrow_edit = self.handles && !(self.applies_on_commit && cx.is_focused());
+            if self.arrow_edit {
+                if first {
+                    self.begin_arrow(cx, notches);
+                }
+                // Nothing began at an end of the range, and Escape or a change by the host ends the edit under the press.
+                if !cx.recall::<ArrowEdit>().0 || !matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
+                    continue;
+                }
             }
             let ctx = cx.response.ctx.clone();
             let hold = HoldRepeat::new(start.time);
@@ -2688,6 +2848,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
+        self.arrow_edit = false;
         self.step_moves(cx, fine_shows);
         self.wheel_move(cx, &rule, fine_shows, refused);
         if let Some(next) = cx.intents().take_set_value().filter(|v| !self.round_trip_f32 || (*v as f32).is_finite()) {
@@ -2790,7 +2951,12 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             None => handle,
         };
         if let Some((strip, at)) = self.steps_at(&placed) {
-            strip.paint_at(ui, at, handle, self.options.role, self.options.scale);
+            if self.handles {
+                let ink = |notches| if self.arrow_moves(cx.value(), notches) { handle } else { cx.style.handle.off.disabled };
+                strip.paint_steps(ui, at, [ink(1), ink(-1)]);
+            } else {
+                strip.paint_at(ui, at, handle, self.options.role, self.options.scale);
+            }
         }
         if let Some((label, at)) = self.leading_at(&placed, false) {
             label.paint_at(ui, at, glyph, self.options.role, self.options.scale);

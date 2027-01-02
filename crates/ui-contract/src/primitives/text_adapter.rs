@@ -1498,11 +1498,12 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // On a part that opts in, the other step sources apply the draft first as well: a press on a step part
     // (`step_parts`) and an AccessKit Increment or Decrement, the Forward or Back move no Left or Right key gave.
     let other_steps = || {
-        input.options.commit_before_step
-            && (input.step_press || {
-                let mut intents = input.intents.clone();
-                std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
-            })
+        (input.options.commit_before_press_step && input.step_press)
+            || (input.options.commit_before_step
+                && (input.step_press || {
+                    let mut intents = input.intents.clone();
+                    std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
+                }))
     };
     // A field that steps its draft itself (`steps_draft`) keeps the draft unapplied under every step source.
     let stepped = shown.focused

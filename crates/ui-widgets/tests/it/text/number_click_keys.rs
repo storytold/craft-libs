@@ -12,7 +12,7 @@ use egui::{CursorIcon, Event, Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-const POLICIES: [ScrubDrags; 3] = [ScrubDrags::FieldAndLabel, ScrubDrags::LabelOnly, ScrubDrags::Off];
+const POLICIES: [ScrubDrags; 4] = [ScrubDrags::FieldAndLabel, ScrubDrags::LabelOnly, ScrubDrags::Handle, ScrubDrags::Off];
 
 /// The component whose stop holds the focus, by its access name.
 fn focused_name(fixture: &Fixture) -> Option<String> {

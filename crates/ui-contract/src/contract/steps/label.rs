@@ -15,7 +15,7 @@ use craft_behavior::{Axis, CancelReason, Cursor, CursorIcon, CursorPriority, Dra
 fn scrub_sources(core: &CxCore<'_>) -> (bool, bool) {
     match core.env.get::<ScrubDrags>() {
         ScrubDrags::FieldAndLabel => (true, true),
-        ScrubDrags::LabelOnly => (true, false),
+        ScrubDrags::LabelOnly | ScrubDrags::Handle => (true, false),
         _ => (false, false),
     }
 }
@@ -354,6 +354,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
         }
         return;
     }
+    let single = v.is_single();
     let Some((scrub, core)) = v.kept_scrub() else { return };
     let (label_on, field_on) = scrub_sources(core);
     let by_label = scrub.by_label && label_on;
@@ -365,8 +366,14 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
     let part_drag = scrub.parts.iter().find_map(|(part, drag)| core.results.get(&(part.key, part.index))?.hovered.then_some(drag));
     let field_hovered = scrub.on_field && field_on && !core.text_takes_pointer && core.response.hovered();
     let label_hovered = label.is_some_and(|(_, hovered)| hovered);
-    if let Some(drag) = part_drag.or((field_hovered || label_hovered).then_some(scrub.drag)) {
-        let icon = if drag.travel_axis() == Axis::Y { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal };
+    // A mixed value has no number for steps to count from, so a stepped drag leaves it alone.
+    let takes = |drag: &ValueDrag| single || !drag.is_stepped();
+    if let Some(drag) = part_drag.or((field_hovered || label_hovered).then_some(scrub.drag)).filter(|drag| takes(drag)) {
+        let icon = match drag.travel_axis() {
+            _ if drag.is_stepped() => CursorIcon::Grab,
+            Axis::Y => CursorIcon::ResizeVertical,
+            _ => CursorIcon::ResizeHorizontal,
+        };
         crate::runtime::cursor::request(&core.ctx, Cursor::System(icon), CursorPriority::Part);
     }
     let press = v.scrub_press();
@@ -378,6 +385,15 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
     if v.gesture_dead() {
         clear_ended_scrub_segments(v.core(), press.phase);
         return;
+    }
+    let stepped = drag.is_stepped();
+    // A stepped drag that a host's change or a mixed value stopped stays stopped until the next press.
+    if stepped && !running && (!single || matches!(press.phase, PressPhase::Drag { .. })) {
+        clear_ended_scrub_segments(v.core(), press.phase);
+        return;
+    }
+    if stepped && press.phase.button_down() {
+        crate::runtime::cursor::request(&v.core().ctx, Cursor::System(CursorIcon::Grabbing), CursorPriority::Drag);
     }
     let core = v.core();
     let start_id = sub(core.id, "scrub_start");
@@ -408,7 +424,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments(segments);
             v.begin();
             if let Some(next) = first {
-                v.scrub_to(start, next);
+                v.scrub_to(start, next, stepped);
             }
         }
         PressPhase::Drag { .. } => {
@@ -418,7 +434,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let start = core.memory.shown::<ScrubStart>(start_id).0;
             let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
             if let Some(next) = drag.value_segmented(start, &press, rtl, segments) {
-                v.scrub_to(start, next);
+                v.scrub_to(start, next, stepped);
             }
         }
         PressPhase::Release { .. } if running => {
@@ -427,7 +443,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
             let start = core.memory.shown::<ScrubStart>(start_id).0;
             let segments = &mut core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")).0;
             if let Some(next) = drag.value_segmented(start, &press, rtl, segments) {
-                v.scrub_to(start, next);
+                v.scrub_to(start, next, stepped);
             }
             v.commit();
         }
