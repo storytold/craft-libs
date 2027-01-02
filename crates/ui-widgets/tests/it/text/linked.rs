@@ -5,13 +5,14 @@
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::buttons::ToggleButtonStyle;
 use craft_ui::contract::{
-    Bind, CaptionColumn, Change, InspectorLabelColumn, LabelScheme, LeastWidth, Props as _, Role, Show as _, ShowContainer as _, Sizing,
+    Bind, CaptionColumn, Change, InspectorLabelColumn, LabelScheme, LeastWidth, Props as _, Role, Show as _, ShowContainer as _, Sizing, Validity,
 };
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
-use craft_ui::runtime::env::with_env;
+use craft_ui::runtime::env::{Message, with_env};
 use craft_ui::style::Adjust;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::NumberField;
 use craft_ui::text::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout};
@@ -343,6 +344,121 @@ fn a_step_of_another_field_is_not_the_edit_of_the_empty_one() {
     let [first, second] = numbers(values.get());
     assert!(second > 80.0, "the other field stepped: {second}");
     assert_eq!(first, 50.0, "the empty field keeps its value");
+}
+
+/// A number set in one field stays when the text of the other changes in the same frame, whichever field comes first. A
+/// deletion gives the other field its own number back, or the one that follows the set number under a link. A number that
+/// is typed on applies, and deleting it later gives back the number from before the typing.
+#[trial]
+fn a_number_set_while_the_other_field_is_typed_stays() {
+    for (linked, is_deleted, other, set, left) in [
+        (false, true, 0, 51.0, same(51.0, 80.0)),
+        (false, true, 1, 81.0, same(50.0, 81.0)),
+        (true, true, 0, 25.0, same(25.0, 40.0)),
+        (true, true, 1, 40.0, same(25.0, 40.0)),
+        (false, false, 0, 51.0, same(51.0, 80.0)),
+        (false, false, 1, 81.0, same(50.0, 81.0)),
+    ] {
+        let case = format!("linked: {linked}, {set} set in field {other}, deleted: {is_deleted}");
+        let values: Values = Rc::new(Cell::new(same(50.0, 80.0)));
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(linked)).range(0.0..=100.0).show(ui);
+            shown.set(current);
+        });
+        fixture.settle();
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        assert_eq!(fields.len(), 2, "{case}");
+        let at = 1 - other;
+        fixture.click(&fields[at]).key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+        assert_eq!(values.get()[at], Mixed::Same(Some(5.0)), "{case}: the typed number applies");
+
+        // Setting a field moves the focus to it. The focus returns in the same frame, so the text stays open.
+        let number = access_request_on(AccessActionKind::SetValue(set), &fields[other]);
+        let back = access_request_on(AccessActionKind::Focus, &fields[at]);
+        let typed = if is_deleted { key_press(Key::Backspace, Modifiers::NONE) } else { egui::Event::Text("2".to_owned()) };
+        fixture.frame(vec![number, back, typed]).settle();
+        if !is_deleted {
+            let mut both = left;
+            both[at] = Mixed::Same(Some(52.0));
+            assert_eq!(values.get(), both, "{case}: both numbers apply");
+            fixture.key(Key::Backspace, Modifiers::NONE).key(Key::Backspace, Modifiers::NONE).settle();
+        }
+        assert_eq!(values.get(), left, "{case}");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(values.get(), left, "{case}, after Escape");
+    }
+}
+
+/// A number set in one field moves the focus there, which commits the number typed in the other. The commit ends the
+/// gesture of the typing, and the set number is an edit of its own after it, whichever field comes first.
+#[trial]
+fn a_number_set_in_the_other_field_follows_the_commit_of_the_typed_one() {
+    let start = same(50.0, 80.0);
+    for (at, set, typed, both) in [(0, 81.0, same(5.0, 80.0), same(5.0, 81.0)), (1, 51.0, same(50.0, 5.0), same(51.0, 5.0))] {
+        let (values, events): (Values, _) = (Rc::new(Cell::new(start)), Rc::new(RefCell::new(Vec::new())));
+        let (shown, seen) = (values.clone(), events.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            let out = LinkedFields::new("Size", Bind::bound(&mut current), Bind::given(false)).range(0.0..=100.0).show(ui);
+            seen.borrow_mut().extend(out.edit.events);
+            shown.set(current);
+        });
+        fixture.settle();
+        let fields = fixture.by_role(Role::SPIN_BUTTON);
+        assert_eq!(fields.len(), 2, "typed in field {at}");
+        fixture.click(&fields[at]).key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+        assert_eq!(values.get(), typed, "the number typed in field {at} applies");
+
+        fixture.frame(vec![access_request_on(AccessActionKind::SetValue(set), &fields[1 - at])]).settle();
+        assert_eq!(values.get(), both, "typed in field {at}: both numbers apply");
+        let events = events.borrow();
+        let Some(EditEvent::Begin { id: begun, .. }) = events.first() else { panic!("typed in field {at}: the typing begins a gesture") };
+        let [.., EditEvent::Commit { id, before, after, .. }, EditEvent::Set { before: set_from, after: set_to, .. }] = events.as_slice() else {
+            panic!("typed in field {at}: a commit and a set end the events: {events:?}")
+        };
+        assert_eq!((id, before, after), (begun, &Mixed::Same(start), &typed), "typed in field {at}: the commit");
+        assert_eq!((set_from, set_to), (&Mixed::Same(typed), &both), "typed in field {at}: the set");
+    }
+}
+
+/// A number that the binding refuses takes no other edit of its frame with it: a number set in the other field applies,
+/// and the other field gets its number back when its text is deleted.
+#[trial]
+fn a_refused_number_leaves_the_other_edit_of_its_frame() {
+    for (is_deleted, left) in [(false, same(40.0, 80.0)), (true, same(50.0, 80.0))] {
+        for refused in [0, 1] {
+            let case = format!("refused in field {refused}, deleted: {is_deleted}");
+            let at = 1 - refused;
+            // The pair in the order of the fields, when the field `at` is the one that starts at 50.
+            let in_order = |parts: Parts| if at == 0 { parts } else { [parts[1], parts[0]] };
+            let values: Values = Rc::new(Cell::new(in_order(same(50.0, 80.0))));
+            let shown = values.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut current = shown.get();
+                let bind = Bind::bound(&mut current).check(|parts: &Parts| {
+                    let is_high = parts.iter().any(|part| matches!(part, Mixed::Same(Some(number)) if *number > 85.0));
+                    if is_high { Validity::Refuse(Message::new("Too high")) } else { Validity::Ok }
+                });
+                LinkedFields::new("Size", bind, Bind::given(false)).range(0.0..=100.0).show(ui);
+                shown.set(current);
+            });
+            fixture.settle();
+            let fields = fixture.by_role(Role::SPIN_BUTTON);
+            assert_eq!(fields.len(), 2, "{case}");
+            let high = access_request_on(AccessActionKind::SetValue(90.0), &fields[refused]);
+            if is_deleted {
+                fixture.click(&fields[at]).key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+                assert_eq!(values.get(), in_order(same(5.0, 80.0)), "{case}: the typed number applies");
+                let back = access_request_on(AccessActionKind::Focus, &fields[at]);
+                fixture.frame(vec![high, back, key_press(Key::Backspace, Modifiers::NONE)]).settle();
+            } else {
+                fixture.frame(vec![high, access_request_on(AccessActionKind::SetValue(40.0), &fields[at])]).settle();
+            }
+            assert_eq!(values.get(), in_order(left), "{case}");
+        }
+    }
 }
 
 /// Fields whose edit target changes drop the value typed for the old target, even when the field has the same value

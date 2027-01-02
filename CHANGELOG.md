@@ -157,6 +157,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the Up and Down keys of a field with `step_from_typed`.
 - While the text of a field of `LinkedFields` is deleted, every field of the group has its value from before the typing.
   Before, `LinkMode::Equal` set every field to the value of the empty one.
+- When two fields of `LinkedFields` report an edit in one pass, both edits apply. Before, the later field set the other
+  one back to its value from before the edit.
+- When the cells of `ConstraintFields` report in one pass, a typed Width, a typed Height and the swap button all apply.
+  Before, only the last one did. A style that is picked in that pass begins with its own sides.
 - Enter in a blank dash or gap field of `StrokeEditor` whose typed number is deleted ends the edit as a cancel. Before,
   it committed the unchanged pattern.
 - In the popover of a `StrokeButton` over a mixed style, deleting a typed number makes the value mixed again, and Enter
