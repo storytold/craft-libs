@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use crate::budget;
 use crate::bytes::Bytes;
-use crate::canvas::{BS_NULL, BS_SOLID, Brush, Canvas, LogFont, PS_NULL, Pen, RawTile, Xform, emfplus_hatch_tile, mul};
+use crate::canvas::{BS_NULL, BS_SOLID, Brush, Canvas, LogFont, PS_NULL, Pen, R2_COPYPEN, RawTile, Xform, emfplus_hatch_tile, mul};
 use crate::canvas::{MAX_CLIP_PATHS, Raw, RawClip, RawClipPath};
 use crate::cliprect::{MAX_AREA_CLIP_WORK, clip_polygon_within, is_rect, ops_bbox, pts_bbox, rect_poly};
 use crate::dib::Rgba;
@@ -1071,6 +1071,8 @@ impl Painter {
         counted::add(&counted::DRAWS);
         let world = cv.world();
         cv.save_dc();
+        // EMF+ drawing has no mix mode: that of the plain records does not change it.
+        cv.set_rop2(R2_COPYPEN);
         cv.modify_world(mul(mul(pre, self.xf), world), 4);
         cv.set_clip(self.clip.poly.clone());
         cv.set_plus_paths(self.clip.paths.clone());

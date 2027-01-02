@@ -152,7 +152,8 @@ pub(crate) fn is_wmf(b: Bytes) -> bool {
 
 /// Reads all records. Returns the drawing state, picture frame, and any complete embedded EMF
 /// reassembled from `META_ESCAPE_ENHANCED_METAFILE`, or an error when no record could be read.
-pub(crate) fn parse(input: Input<'_>) -> Result<ParsedWmf, Error> {
+/// `blends` is [`Canvas::blends`].
+pub(crate) fn parse(input: Input<'_>, blends: bool) -> Result<ParsedWmf, Error> {
     let head = Bytes(input.head);
     let mut input = input.body;
     let placeable = head.u32(0) == Some(PLACEABLE_KEY);
@@ -175,6 +176,7 @@ pub(crate) fn parse(input: Input<'_>) -> Result<ParsedWmf, Error> {
     // Played into a target like Word does: the placeable bounds are the first window, the target (the
     // picture size) the viewport. A plain WMF's target is its first window.
     let mut cv = Canvas::new();
+    cv.blends = blends;
     if let Some((c, size)) = bounds {
         cv.play_into(Some([c[0], c[1], c[2] - c[0], c[3] - c[1]]), size);
         cv.set_clip_surface([0.0, 0.0, size.0, size.1]);

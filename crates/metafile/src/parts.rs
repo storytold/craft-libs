@@ -187,6 +187,12 @@ impl<R: Read + Seek> PartReader<R> {
         self.read(|input| crate::parse_input(input, limits))
     }
 
+    /// [`crate::parse_blended`].
+    pub fn parse_blended(&mut self) -> io::Result<Result<Blended, Error>> {
+        let limits = self.limits;
+        self.read(|input| crate::parse_blended_input(input, limits))
+    }
+
     /// [`crate::unit_facts`].
     pub fn unit_facts(&mut self) -> io::Result<Option<UnitFacts>> {
         self.read(|input| Ok(crate::units::facts(input)))

@@ -4,7 +4,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use super::{cat, e32, emf, erec, f32s, h16, h32, plus_comment, plus_header, prec, wmf, wmfc_chunks, wrec};
 use crate::parts::WINDOW;
-use crate::{CgmError, Kind, PartReader, ends_early, parse, parse_cgm, parse_pict, parse_pict_blended, unit_facts};
+use crate::{CgmError, Kind, PartReader, ends_early, parse, parse_blended, parse_cgm, parse_pict, parse_pict_blended, unit_facts};
 
 /// A source that keeps count of what is read from it, and fails once at `bad` when that is given.
 struct Counted {
@@ -62,6 +62,8 @@ fn emf_file() -> Vec<u8> {
     let line = erec(87, &cat(vec![vec![0; 16], e32(POINTS as i32), vec![1; POINTS * 4]]));
     let mut records = vec![rect(0), erec(70, &vec![9; WINDOW * 4]), line];
     records.extend((0..4000).map(|i| rect(i % 50)));
+    // R2_NOT, for a shape at the end that inverts what is below it.
+    records.extend([erec(20, &h32(6)), rect(0)]);
     emf(&records, [0, 0, 200, 100], [0, 0, 5000, 2500])
 }
 
@@ -110,6 +112,8 @@ fn a_windows_metafile_read_in_parts_is_the_one_read_from_memory() {
     for (kind, file) in [(Kind::Wmf, wmf_file()), (Kind::Emf, emf_file())] {
         let whole = parse(&file).unwrap();
         assert!(whole.items.len() > 4000 && !whole.truncated, "{kind:?}");
+        let inverts = parse_blended(&file).unwrap().blends.iter().flatten().count();
+        assert_eq!(inverts, usize::from(kind == Kind::Emf), "{kind:?}");
         for bytes in cuts(&file) {
             let mut source = Counted::new(bytes);
             let mut reader = PartReader::new(&mut source).unwrap();
@@ -118,6 +122,7 @@ fn a_windows_metafile_read_in_parts_is_the_one_read_from_memory() {
             // Each call starts at the file's beginning, so their order is free.
             assert_eq!(reader.ends_early(kind).unwrap(), ends_early(bytes, kind), "{what}");
             assert_eq!(reader.parse().unwrap(), parse(bytes), "{what}");
+            assert_eq!(reader.parse_blended().unwrap(), parse_blended(bytes), "{what}");
             assert_eq!(reader.unit_facts().unwrap(), unit_facts(bytes), "{what}");
         }
         // One window for the small records, and the large line on its own. The comment is passed over.
@@ -162,6 +167,7 @@ fn the_images_and_blends_of_a_quickdraw_picture_are_read_across_windows() {
     let want = parse_pict_blended(&b).unwrap();
     // The inversion draws the white below it, then itself.
     assert_eq!((want.picture.items.len(), want.blends.last()), (1002, Some(&Some(crate::Blend::Difference))));
+    assert_eq!(parse_blended(&b).as_ref(), Ok(&want), "a QuickDraw picture among the other formats");
     assert_eq!(PartReader::new(Cursor::new(&b)).unwrap().parse_pict_blended().unwrap(), Ok(want));
     assert_eq!(PartReader::new(Cursor::new(&b)).unwrap().parse_pict().unwrap(), parse_pict(&b));
 }

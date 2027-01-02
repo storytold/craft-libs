@@ -1,6 +1,7 @@
 //! Frame and unit facts for consumers that apply their own fallback scale.
 //! The WMF map-mode scan is adapted from VectorCraft’s metafile importer.
 
+use crate::canvas::R2_MODES;
 use crate::parts::{Body, Input};
 use crate::{Kind, MAX_STACK, bytes::Bytes, sniff, wmf::PLACEABLE_KEY};
 
@@ -123,7 +124,7 @@ fn wmf_metric(b: &mut Body<'_>, start: usize) -> bool {
         }
         match function {
             0x0103 if size >= 8 => mode = b.u16(at + 6).unwrap_or(mode), // SETMAPMODE
-            0x0104 if size >= 8 => mix = b.u16(at + 6).unwrap_or(mix),   // SETROP2
+            0x0104 if size >= 8 => mix = b.u16(at + 6).filter(|m| R2_MODES.contains(&u32::from(*m))).unwrap_or(mix), // SETROP2
             0x001E => {
                 // SAVEDC
                 if saved.len() >= MAX_STACK {
@@ -206,6 +207,7 @@ mod tests {
         let metric = [3, 0];
         let logical = [1, 0];
         let nop = [11, 0];
+        let no_mode = [17, 0];
         let restore = (-1i16).to_le_bytes();
         let line = [20, 0, 10, 0];
         let unsupported_rop = 0x0055_0009u32.to_le_bytes();
@@ -215,6 +217,7 @@ mod tests {
             (0x001E, &[]),
             (0x0103, &logical),
             (0x0104, &nop),
+            (0x0104, &no_mode),
             (0x0213, &line),
             (0x0213, &line),
             (0x061D, &unsupported_rop),

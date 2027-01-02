@@ -5,6 +5,8 @@ CGM, and writers for EMF, WMF and QuickDraw pictures (PICT).
 
 - `parse(bytes) -> Picture` plays a file's records on a model of the GDI device context and
   returns what was drawn: paths, pattern fills, bitmaps and text, each with its clip.
+- `parse_blended(bytes) -> Blended` also gives the blend each item needs, for a caller that can blend
+  (see [Mix modes](#mix-modes)). It reads QuickDraw pictures as `parse_pict_blended` does.
 - `size(bytes)` gives the picture's size from the header alone when the header decides it.
 - `sniff(bytes) -> Option<Kind>` and `is_metafile(bytes)` recognise the formats.
 - `Picture::fit` and `Picture::place` fit a picture (with crop fractions) into a rectangle for
@@ -17,7 +19,7 @@ CGM, and writers for EMF, WMF and QuickDraw pictures (PICT).
   `Picture`. `parse_pict_blended(bytes)` also gives the blend each item of a QuickDraw picture
   needs (see [QuickDraw pictures](#quickdraw-pictures)).
 - `PartReader::new(source)` reads a metafile from a source that can seek (`Read + Seek`), such as a
-  file on disk. Its `parse`, `parse_pict`, `parse_pict_blended`, `parse_cgm`, `unit_facts`,
+  file on disk. Its `parse`, `parse_blended`, `parse_pict`, `parse_pict_blended`, `parse_cgm`, `unit_facts`,
   `ends_early` and `sniff` give what the functions of those names give for the same bytes. It holds
   the first 64 KiB of the file and one part of it, which is 64 KiB or the largest record. An EMF
   inside a WMF (at most 16 MiB) and the parameters of a CGM element are put together in memory.
@@ -69,7 +71,7 @@ was not read. The other fields report what the reader left out or drew different
 | `truncated` | The reader returned partial artwork after a limit stopped the parse or discarded an operation from a full path bracket. Truncation in a nested metafile also sets this flag. |
 | `dropped_images` | Images that were not read: bitmaps past a size, item, byte or decode limit or not decodable, EMF+ metafile images that do not parse or are nested too deep, and pattern or texture brushes whose bitmap was not read, a pen's brush included (counted when the brush or pen is created). An image with no pixels, or drawn from a source rectangle that selects none, is not counted. |
 | `ignored_clips` | Clip changes not applied as the file asks: a region of more rectangles than the limit or that cannot be read, and a combination whose outlines could not be merged (too many path operations, no work budget left, or the `clip-ops` feature is off). The clip then stays as it was, except that an EMF+ union becomes the rectangle around both areas. A change that cannot alter the clip is not counted. |
-| `unplayed_raster_ops` | Raster operations that invert what is below, which a picture does not hold, such as `DSTINVERT`, a region inversion, or `PATINVERT` with a brush that is not black (the bits an operation takes from the source and the brush are drawn, and the inverted ones are read over white), and operations that read the brush when none is selected (the bitmap, if the operation reads it, is drawn as a plain copy). In a QuickDraw picture, drawings whose transfer mode is unknown or whose result can differ from QuickDraw's (see [QuickDraw pictures](#quickdraw-pictures)). |
+| `unplayed_raster_ops` | Shapes drawn as a copy under a mix mode that is not played (see [Mix modes](#mix-modes)). Raster operations that invert what is below, which a picture does not hold, such as `DSTINVERT`, a region inversion, or `PATINVERT` with a brush that is not black (the bits an operation takes from the source and the brush are drawn, and the inverted ones are read over white), and operations that read the brush when none is selected (the bitmap, if the operation reads it, is drawn as a plain copy). In a QuickDraw picture, drawings whose transfer mode is unknown or whose result can differ from QuickDraw's (see [QuickDraw pictures](#quickdraw-pictures)). |
 
 An EMF+ metafile image adds its own counts, `skipped_records` included, once, the first time it is
 drawn. A metafile image that the byte limit refuses is counted in `dropped_images`, and its own
@@ -119,6 +121,27 @@ decoder is where the size, pixel and work limits have to be enforced.
 | Text | `EXTTEXTOUTA`, `EXTTEXTOUTW`, `SMALLTEXTOUT`; 8-bit strings are decoded as WMF text is; glyph-index strings are left out. |
 | Clipping | `INTERSECTCLIPRECT`, `EXCLUDECLIPRECT`, `EXTSELECTCLIPRGN` (all five modes), `SELECTCLIPPATH`, `OFFSETCLIPRGN`, `SETMETARGN`. |
 | Not read | `ANGLEARC`, `ARCTO`, `POLYDRAW(16)`, `SETPIXELV`, flood fills, `POLYTEXTOUT`, `WIDENPATH`, `SETLAYOUT`. Unknown types are counted in `skipped_records`. |
+
+### Mix modes
+
+The mix mode of `SETROP2` holds for the shapes, lines and painted regions of WMF and EMF records. Text
+and gradients do not use it.
+
+| Mode | Drawn as |
+|---|---|
+| `R2_COPYPEN` | A copy. |
+| `R2_NOP` | Nothing. |
+| `R2_NOT` | `parse_blended` gives a white item with `Difference`, over white paper: a white item of the same shape below all others. The colors of the pen and the brush are not used; a null pen or brush still draws nothing, and the gaps of a hatch stay gaps. `parse` draws a copy and counts it. |
+| `R2_XORPEN`, `R2_MASKPEN` | The see-through shadow: a shape under `R2_XORPEN` gives its color to the black pixels of a pattern under `R2_MASKPEN`, whose white pixels keep what is below. Under `R2_MASKPEN`, a pen, a solid brush or a hatch is drawn as a copy, which is counted unless the pen or solid brush is black. |
+| The others | A copy, counted. |
+
+Each counted shape adds one to `unplayed_raster_ops`. `parse_blended` also gives a region inversion and
+`DSTINVERT` as white with `Difference`, also a `MASKBLT` that inverts one side of its mask and leaves
+the other alone; `parse` leaves them out and counts them. A hatch with gaps and
+its outline under `R2_NOT` are two items that invert twice where they overlap, which is counted. In a
+metafile image of an EMF+ file, `parse_blended` draws and counts what is inverted as `parse` does.
+EMF+ records are drawn without a mix mode. A `SETROP2` record with a mode outside 1 to 16 leaves the
+mode before it in place and is counted in `skipped_records`.
 
 ### EMF+ (MS-EMFPLUS)
 
@@ -178,9 +201,10 @@ the file with its 512 bytes of application data. Flattening curves, filling non-
 outlining strokes and compositing transparency are the caller's.
 
 The reader reads back what the writers write; the tests round-trip EMF and WMF through `parse` and
-PICT through `parse_pict`. `parse` gives an inverted path of an EMF or a WMF as a white one. `parse`
-and `parse_pict` leave an inverted polygon of a PICT out and count it in `skipped_records`;
-`parse_pict_blended` gives it as white with `Difference`.
+PICT through `parse_pict`. `parse` gives an inverted path of an EMF or a WMF as a white one and counts
+it in `unplayed_raster_ops`. `parse` and `parse_pict` leave an inverted polygon of a PICT out and
+count it in `skipped_records`. `parse_blended` gives all of them as white with `Difference`, and
+`parse_pict_blended` those of a PICT.
 
 ## QuickDraw pictures
 

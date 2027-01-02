@@ -6,7 +6,8 @@
 //! filled and stroked paths with their line styles, pattern fills, RGBA bitmaps and text strings,
 //! each with the clip it was drawn under, in a picture frame with y down. Nothing in the model
 //! belongs to an application: mapping it onto a document (or drawing it) is the caller's.
-//! [`Picture::place`] fits a picture into a rectangle for callers that draw it. [`parse_pict`]
+//! [`Picture::place`] fits a picture into a rectangle for callers that draw it. [`parse_blended`]
+//! gives a picture with the blends that inverted shapes need. [`parse_pict`]
 //! reads QuickDraw pictures ([`parse_pict_blended`] with the blends their transfer modes need) and
 //! [`parse_cgm`] binary Computer Graphics Metafiles into the same model.
 //!
@@ -98,8 +99,8 @@ pub struct Picture {
     pub height: f32,
     pub items: Vec<Item>,
     /// Records of a type the reader does not know (neither drawn nor known to change nothing that
-    /// is kept), and region paints and gradient fills whose data cannot be read or that are past a
-    /// limit (see the README). A caller can tell its user that part of the file was not read. An EMF+
+    /// is kept), region paints and gradient fills whose data cannot be read or that are past a limit
+    /// (see the README), and `SETROP2` records with a mode that does not exist. A caller can tell its user that part of the file was not read. An EMF+
     /// metafile image adds the records skipped inside it once, the first time it is drawn.
     pub skipped_records: u32,
     /// The reader returned partial artwork after reaching a limit, such as the item budget,
@@ -127,7 +128,9 @@ pub struct Picture {
     pub ignored_clips: u32,
     /// Raster operations that need the pixels already drawn, which a picture does not hold: those
     /// that invert some of them, such as `DSTINVERT`, a region inversion, or `PATINVERT` with a brush
-    /// that is not black. The bits an operation takes from the source and the brush are drawn. An
+    /// that is not black ([`parse_blended`] gives the first two as items). So is each shape drawn as
+    /// a copy under a `SETROP2` mix mode that the reader does not play, `R2_NOT` among them unless
+    /// [`parse_blended`] reads the file. The bits an operation takes from the source and the brush are drawn. An
     /// operation that reads the brush when none is selected draws its source as copied and is counted
     /// as well. In a QuickDraw picture, the drawing whose transfer mode the reader does not know, or
     /// whose result can differ from QuickDraw's (see the README).
@@ -288,7 +291,11 @@ pub(crate) struct Frame {
     pub size: Option<(f64, f64)>,
 }
 
-/// Parses a WMF (placeable or plain) or EMF file.
+/// Parses a WMF (placeable or plain) or EMF file for a caller that draws items one over another
+/// without blending. What the file inverts is counted in [`Picture::unplayed_raster_ops`]: a shape
+/// under the mix mode `R2_NOT` is drawn in its own colors, and a region inversion and `DSTINVERT`
+/// are left out. Another raster operation that inverts draws the bits it takes from the source and
+/// the brush.
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
     // Memory is refused only by `Limits::with_room`.
     Limits::default().parse(bytes).unwrap_or(Err(Error::NoRecords))
@@ -296,30 +303,46 @@ pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
 
 /// [`Limits::parse`] for a file in memory or read in parts.
 pub(crate) fn parse_input(input: Input<'_>, limits: Limits) -> io::Result<Result<Picture, Error>> {
-    limits.run(|| play(input, 0, None).map(|played| played.picture))
+    limits.run(|| play(input, 0, None, false).map(|played| played.picture))
+}
+
+/// Parses a WMF, EMF or QuickDraw picture with the blends its items need: what a WMF or an EMF
+/// inverts (shapes under `R2_NOT`, region inversions, and `DSTINVERT`, also through a mask that
+/// leaves the rest alone) is white with [`Blend::Difference`]. In a metafile image of an EMF+ file it is counted as [`parse`] counts it.
+pub fn parse_blended(bytes: &[u8]) -> Result<Blended, Error> {
+    // Memory is refused only by `Limits::with_room`.
+    Limits::default().parse_blended(bytes).unwrap_or(Err(Error::NoRecords))
+}
+
+/// [`Limits::parse_blended`] for a file in memory or read in parts.
+pub(crate) fn parse_blended_input(input: Input<'_>, limits: Limits) -> io::Result<Result<Blended, Error>> {
+    limits.run(|| play(input, 0, None, true).map(|Played { picture, blends, .. }| Blended { picture, blends }))
 }
 
 /// A picture, with what the reader of the file around it also needs to know.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Played {
     pub picture: Picture,
+    /// See [`Blended::blends`]. Empty when the file was played without blends.
+    pub blends: Vec<Option<Blend>>,
     /// See [`canvas::Canvas::unread`].
     pub unread: bool,
 }
 
 /// [`parse`] for a metafile inside the one being parsed: it draws on the same budgets.
 pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Played, Error> {
-    limits::nested(|| play(Input::memory(bytes), depth, None))
+    limits::nested(|| play(Input::memory(bytes), depth, None, false))
 }
 
-/// Plays a file. `size` takes the place of the size an EMF states.
-fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Played, Error> {
+/// Plays a file. `size` takes the place of the size an EMF states. With `blends`, items can need a
+/// [`Blend`] with what is below them.
+fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>, blends: bool) -> Result<Played, Error> {
     if depth > MAX_NESTED_DEPTH {
         return Err(Error::NoRecords);
     }
     let b = Bytes(input.head);
     let (cv, frame) = if emf::is_emf(b) {
-        let (cv, mut frame) = emf::parse(input, depth)?;
+        let (cv, mut frame) = emf::parse(input, depth, blends)?;
         if size.is_some() {
             let rect = frame.map(|f| f.rect).or_else(|| bbox(&cv.items).map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0]));
             frame = rect.map(|rect| Frame { rect, size });
@@ -330,7 +353,7 @@ fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Played,
         // the WMF's own records (its dx rounding shows), so the copy is used only when the outer
         // WMF produces no drawing items of its own, or when the conversion left out a picture that
         // the copy still has and the copy is read to its end.
-        let mut parsed = wmf::parse(input)?;
+        let mut parsed = wmf::parse(input, blends)?;
         let nothing_drawn = parsed.cv.items.is_empty();
         // The size of a placeable WMF is in points, and that of any other is its window in logical
         // units. The EMF fills it, so a caller scales both by the same unit. An EMF that states its
@@ -349,7 +372,7 @@ fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Played,
                     parsed.cv.truncated_inside = true;
                 } else {
                     let size = own_size.filter(|_| !both_in_points);
-                    let read = || play(Input::memory(emf_bytes), depth + 1, size).ok();
+                    let read = || play(Input::memory(emf_bytes), depth + 1, size, blends).ok();
                     if !nothing_drawn {
                         // Nothing of the WMF's drawing is shown, so what it left out is not reported.
                         if let Some(played) = limits::optional(read).filter(|played| read_whole_with_bitmap(played, &parsed.cv)) {
@@ -370,7 +393,7 @@ fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Played,
         }
         (parsed.cv, parsed.frame)
     } else if pict::is_pict(input.head) {
-        return pict::parse_nested(input).map(|picture| Played { picture, unread: false });
+        return pict::play(input, blends).map(|Blended { picture, blends }| Played { picture, blends, unread: false });
     } else {
         return Err(Error::NotMetafile);
     };
@@ -380,9 +403,15 @@ fn play(input: Input<'_>, depth: u8, size: Option<(f64, f64)>) -> Result<Played,
     }
     let (skipped, truncated, unread) = (cv.skipped, cv.full() || cv.truncated_inside, cv.unread);
     let (dropped_images, ignored_clips, unplayed_raster_ops) = (cv.dropped_images, cv.ignored_clips, cv.unplayed_raster_ops);
-    let pic = build(cv.items, frame);
+    let mut kept = Vec::new();
+    let pic = if blends {
+        let (raw, all) = cv.into_blended();
+        build_kept(raw, frame, |i| kept.push(all.get(i).copied().flatten()))
+    } else {
+        build(cv.items, frame)
+    };
     let picture = Picture { skipped_records: skipped, truncated, dropped_images, ignored_clips, unplayed_raster_ops, ..pic };
-    Ok(Played { picture, unread })
+    Ok(Played { picture, blends: kept, unread })
 }
 
 /// Whether the EMF a WMF was converted from has a picture that the WMF is missing. A WMF has no

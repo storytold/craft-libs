@@ -74,7 +74,8 @@ pub(crate) fn is_whole_with_alpha_blend(b: Bytes) -> bool {
 
 /// The picture frame: `rclFrame` (0.01 mm) mapped to device units through `szlDevice` and
 /// `szlMillimeters`, sized in points. Without a usable frame, the device bounds stand in (1 unit = 1 point).
-pub(crate) fn parse(input: Input<'_>, depth: u8) -> Result<(Canvas, Option<Frame>), Error> {
+/// `blends` is [`Canvas::blends`].
+pub(crate) fn parse(input: Input<'_>, depth: u8, blends: bool) -> Result<(Canvas, Option<Frame>), Error> {
     let head = Bytes(input.head);
     let mut input = input.body;
     if !is_emf(head) {
@@ -85,6 +86,7 @@ pub(crate) fn parse(input: Input<'_>, depth: u8) -> Result<(Canvas, Option<Frame
     let [l, t, r, b] = bounds;
     let frame = frame_from_header(head).or_else(|| (r > l && b > t).then_some(Frame { rect: [l, t, r - l, b - t], size: None }));
     let mut cv = Canvas::new();
+    cv.blends = blends;
     if r > l && b > t {
         cv.set_clip_surface([l, t, r, b]);
     }

@@ -62,10 +62,15 @@ impl Limits {
         Self { room: Some(room), ..self }
     }
 
-    /// Parses a WMF, EMF, or QuickDraw picture within these limits. For QuickDraw blends, use
-    /// [`Limits::parse_pict_blended`].
+    /// Parses a WMF, EMF, or QuickDraw picture within these limits. For the blends its items need,
+    /// use [`Limits::parse_blended`].
     pub fn parse(self, bytes: &[u8]) -> io::Result<Result<Picture, Error>> {
         crate::parse_input(Input::memory(bytes), self)
+    }
+
+    /// [`crate::parse_blended`] within these limits.
+    pub fn parse_blended(self, bytes: &[u8]) -> io::Result<Result<Blended, Error>> {
+        crate::parse_blended_input(Input::memory(bytes), self)
     }
 
     /// [`crate::parse_pict`] within these limits.

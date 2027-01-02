@@ -10,7 +10,7 @@ use crate::dib::Rgba;
 use crate::geom::{Op, P, lead_cubic};
 use crate::plusclip::STEPS_PER_POINT;
 use crate::text::{ETO_CLIPPED, ETO_OPAQUE, Font, TA_UPDATECP, Text, align};
-use crate::{Cap, Join, LineStyle, MAX_BYTES, MAX_ITEMS, MAX_OBJECTS, MAX_PATH_OPS, MAX_STACK, budget, clip, frame, limits, rop};
+use crate::{Blend, Cap, Join, LineStyle, MAX_BYTES, MAX_ITEMS, MAX_OBJECTS, MAX_PATH_OPS, MAX_STACK, budget, clip, frame, limits, rop};
 
 pub(crate) const MM_TEXT: u32 = 1;
 const MM_ISOTROPIC: u32 = 7;
@@ -29,13 +29,16 @@ const BS_PATTERN: u32 = 3;
 const BS_DIBPATTERN: u32 = 5;
 const BS_DIBPATTERNPT: u32 = 6;
 const WINDING: u32 = 2;
+/// The mix modes that SETROP2 takes.
+pub(crate) const R2_MODES: std::ops::RangeInclusive<u32> = 1..=16;
 /// SETROP2 mix modes. R2_NOP leaves the destination alone: outlines and fills draw nothing.
-/// R2_XORPEN and R2_MASKPEN draw the classic see-through shadow (XOR a colour, AND a pattern, XOR
-/// the colour again); the others draw as R2_COPYPEN.
+/// R2_NOT inverts what is below. R2_XORPEN and R2_MASKPEN draw the classic see-through shadow (XOR a
+/// colour, AND a pattern, XOR the colour again); the others draw as R2_COPYPEN and are counted.
+const R2_NOT: u32 = 6;
 const R2_XORPEN: u32 = 7;
 const R2_MASKPEN: u32 = 9;
 const R2_NOP: u32 = 11;
-const R2_COPYPEN: u32 = 13;
+pub(crate) const R2_COPYPEN: u32 = 13;
 /// SETBKMODE OPAQUE: text cells and hatch gaps are filled with the background colour.
 const OPAQUE: u32 = 2;
 /// Truth tables of raster operations that fill (see `rop.rs`).
@@ -153,7 +156,7 @@ impl Brush {
         if img.w == 0 || img.h == 0 || img.w > MAX_TILE_SIDE || img.h > MAX_TILE_SIDE || img.px.len() != img.w * img.h * 4 {
             return None;
         }
-        let pattern = Arc::new(Pattern { w: img.w, h: img.h, px: img.px, mono, plain: OnceLock::new() });
+        let pattern = Arc::new(Pattern { w: img.w, h: img.h, px: img.px, mono, plain: OnceLock::new(), inverting: OnceLock::new() });
         Some(Brush { style: BS_DIBPATTERNPT, color: [0, 0, 0, 255], hatch: 0, pattern: Some(pattern) })
     }
 }
@@ -181,6 +184,9 @@ pub(crate) struct Pattern {
     pub mono: bool,
     /// The tile as drawn when nothing recolours it, shared by every fill with this brush.
     pub plain: OnceLock<Arc<RawTile>>,
+    /// The tile in white with the same alpha, for shapes that invert what is below them. None when
+    /// every pixel is opaque.
+    pub inverting: OnceLock<Option<Arc<RawTile>>>,
 }
 
 /// Largest pattern tile side kept (GDI brushes are typically 8×8).
@@ -391,6 +397,7 @@ fn ratio(num: f64, den: f64) -> f64 {
 
 /// Output of drawing, in device units. Path points are already mapped; `lib.rs` normalises them.
 /// `region` is the clip the item was drawn under.
+#[derive(Clone)]
 pub(crate) enum Raw {
     Path {
         ops: Vec<Op>,
@@ -470,6 +477,13 @@ struct Saved {
 
 pub(crate) struct Canvas {
     pub items: Vec<Raw>,
+    /// Can the caller blend items? Without it, what the file inverts is counted in
+    /// [`Canvas::unplayed_raster_ops`]: a shape under R2_NOT is drawn as a copy, and a region or a
+    /// rectangle to invert is left out.
+    pub blends: bool,
+    /// The items that invert what is below them, by their place in `items` and in that order, each
+    /// with the white copy of it that goes below all items.
+    paper: Vec<(usize, Raw)>,
     pub map: Mapping,
     /// True once SETWINDOWEXT was seen, so a plain WMF has a frame to use.
     pub window_set: bool,
@@ -543,6 +557,8 @@ impl Canvas {
     pub fn new() -> Self {
         Canvas {
             items: Vec::new(),
+            blends: false,
+            paper: Vec::new(),
             map: Mapping::identity(),
             window_set: false,
             viewport_set: false,
@@ -619,8 +635,9 @@ impl Canvas {
     /// room.
     fn ask_room_for(&mut self, bytes: usize) -> bool {
         let items = limits::bytes_of::<Raw>(self.items.capacity());
+        let paper = limits::bytes_of::<(usize, Raw)>(self.paper.capacity());
         let path = limits::bytes_of::<Op>(self.path.capacity());
-        let held = self.used.saturating_add(self.held).saturating_add(items).saturating_add(path);
+        let held = [self.held, items, paper, path].into_iter().fold(self.used, usize::saturating_add);
         let fits = limits::may_hold(held.saturating_add(bytes));
         self.full |= !fits;
         fits
@@ -734,8 +751,7 @@ impl Canvas {
         let cost = match &raw {
             // What is held, capacity and all.
             Raw::Path { ops, line, .. } => ops.capacity().saturating_mul(std::mem::size_of::<Op>()).saturating_add(line.dash.capacity() * 4),
-            // A tile that something else holds as well was charged when it was made (a brush's by
-            // the brush); one made for this item alone counts here.
+            // Shared tiles were charged when they were made. One made for this item alone counts here.
             Raw::Pattern { ops, tile, .. } => {
                 let own = if Arc::strong_count(tile) == 1 { tile.px.capacity() } else { 0 };
                 ops.capacity().saturating_mul(std::mem::size_of::<Op>()).saturating_add(64).saturating_add(own)
@@ -746,7 +762,7 @@ impl Canvas {
             }
         }
         .saturating_add(region_cost);
-        if self.items.len() >= limits::count(MAX_ITEMS) || self.over_budget(cost) {
+        if self.items.len().saturating_add(self.paper.len()) >= limits::count(MAX_ITEMS) || self.over_budget(cost) {
             self.full = true;
         } else {
             self.used += cost;
@@ -804,10 +820,17 @@ impl Canvas {
         self.even_odd = mode != WINDING;
     }
 
-    /// SETROP2. R2_NOP draws nothing; R2_XORPEN and R2_MASKPEN are read as the see-through shadow
-    /// idiom (see [`Canvas::fill_paint`]); the other mix modes draw as copy.
+    /// SETROP2. R2_NOP draws nothing; R2_NOT inverts what is below (see [`Canvas::blends`]);
+    /// R2_XORPEN and R2_MASKPEN are read as the see-through shadow idiom (see
+    /// [`Canvas::fill_paint`]); the other mix modes draw as copy, and each shape drawn so is counted
+    /// in [`Canvas::unplayed_raster_ops`]. A mode that does not exist leaves the current one in place
+    /// and is counted in [`Canvas::skipped`].
     pub fn set_rop2(&mut self, mode: u32) {
-        self.rop2 = mode;
+        if R2_MODES.contains(&mode) {
+            self.rop2 = mode;
+        } else {
+            self.skip();
+        }
     }
 
     pub fn set_text_color(&mut self, c: u32) {
@@ -1476,12 +1499,14 @@ impl Canvas {
             BS_SOLID => Some(Paint::Solid(self.brush.color)),
             BS_HATCHED => {
                 let bg = self.text.bk_opaque.then_some(self.text.bk_color);
-                let px = hatch_tile(self.brush.hatch, self.brush.color, bg)?;
-                self.work(8 * 8).then(|| self.share_tile(RawTile::new(8, 8, px, cell))).flatten().map(Paint::Tile)
+                self.hatch_paint(self.brush.color, bg)
             }
             BS_PATTERN | BS_DIBPATTERN | BS_DIBPATTERNPT => {
                 let p = self.brush.pattern.clone()?;
                 if !p.mono && rop2 != R2_MASKPEN {
+                    if p.plain.get().is_none() && !self.charge(p.px.len()) {
+                        return None;
+                    }
                     return Some(Paint::Tile(p.plain.get_or_init(|| Arc::new(RawTile::new(p.w, p.h, p.px.clone(), cell))).clone()));
                 }
                 if !self.work(p.w * p.h) {
@@ -1508,6 +1533,13 @@ impl Canvas {
             }
             _ => None,
         }
+    }
+
+    /// The brush's hatch in `fg`, its gaps in `bg` or transparent. None for an unknown hatch.
+    fn hatch_paint(&mut self, fg: [u8; 4], bg: Option<[u8; 4]>) -> Option<Paint> {
+        let px = hatch_tile(self.brush.hatch, fg, bg)?;
+        let cell = self.pattern_px;
+        self.work(8 * 8).then(|| self.share_tile(RawTile::new(8, 8, px, cell))).flatten().map(Paint::Tile)
     }
 
     /// Pushes device ops filled with `fill` and stroked with `stroke`: a tile fill and its outline
@@ -1537,6 +1569,119 @@ impl Canvas {
             None if stroke.is_some() => self.push(Raw::Path { ops, fill: None, stroke, line, even_odd, region }),
             None => {}
         }
+    }
+
+    /// Draws a shape in device ops under the mix mode, filled with the brush (`fill`) and outlined
+    /// with the pen (`stroke`).
+    fn paint_shape(&mut self, ops: Vec<Op>, even_odd: bool, fill: bool, stroke: bool) {
+        if self.mix_skips(fill) || ops.len() < 2 {
+            return;
+        }
+        let stroke = if stroke { self.stroke_pen() } else { None };
+        if self.rop2 == R2_NOT && self.blends {
+            let fill = if fill { self.inverting_paint() } else { None };
+            let stroke = stroke.map(|(_, width)| ([255; 4], width));
+            // A hatch with gaps and its outline are two items, which invert twice where they overlap.
+            if self.push_inverted(|cv| cv.push_painted(ops, even_odd, fill, stroke)) > 1 {
+                self.unplayed_rop();
+            }
+            return;
+        }
+        let fill = if fill { self.fill_paint() } else { None };
+        let copied = match self.rop2 {
+            R2_XORPEN | R2_NOP | R2_COPYPEN => false,
+            // Black gives black whatever is below it, and the tile of a pattern brush is played.
+            R2_MASKPEN => {
+                let other = |c: [u8; 4]| c[..3] != [0; 3];
+                let filled = match &fill {
+                    Some(Paint::Solid(c)) => other(*c),
+                    Some(Paint::Tile(_)) => self.brush.style == BS_HATCHED,
+                    None => false,
+                };
+                filled || stroke.is_some_and(|(c, _)| other(c))
+            }
+            _ => true,
+        };
+        let before = self.items.len();
+        self.push_painted(ops, even_odd, fill, stroke);
+        if copied && self.items.len() > before {
+            self.unplayed_rop();
+        }
+    }
+
+    /// The white paint that inverts where the current brush draws: the gaps of a hatch and the
+    /// transparent pixels of a pattern stay as they are.
+    fn inverting_paint(&mut self) -> Option<Paint> {
+        if self.hidden() {
+            return None;
+        }
+        let white = [255; 4];
+        match self.brush.style {
+            BS_SOLID => Some(Paint::Solid(white)),
+            BS_HATCHED if self.text.bk_opaque => hatch_tile(self.brush.hatch, white, None).map(|_| Paint::Solid(white)),
+            BS_HATCHED => self.hatch_paint(white, None),
+            BS_PATTERN | BS_DIBPATTERN | BS_DIBPATTERNPT => {
+                let (p, cell) = (self.brush.pattern.clone()?, self.pattern_px);
+                let tile = if let Some(tile) = p.inverting.get() {
+                    tile
+                } else {
+                    // The two colors of a monochrome brush are opaque.
+                    let gaps = !p.mono && p.px.as_chunks::<4>().0.iter().any(|c| c[3] != 255);
+                    if gaps && !self.charge(p.px.len()) {
+                        return None;
+                    }
+                    p.inverting.get_or_init(|| {
+                        gaps.then(|| {
+                            let mut px = p.px.clone();
+                            for c in px.as_chunks_mut::<4>().0 {
+                                c[..3].fill(255);
+                            }
+                            Arc::new(RawTile::new(p.w, p.h, px, cell))
+                        })
+                    })
+                };
+                Some(tile.clone().map_or(Paint::Solid(white), Paint::Tile))
+            }
+            _ => None,
+        }
+    }
+
+    /// Keeps the white items that `draw` pushes as ones that invert what is below them, each with a
+    /// copy of it that goes below all items. When they do not all fit, none is kept and the parse
+    /// stops. Gives the number of items that `draw` pushed and that are kept.
+    fn push_inverted(&mut self, draw: impl FnOnce(&mut Self)) -> usize {
+        if self.hidden() {
+            return 0;
+        }
+        let (from, used) = (self.items.len(), self.used);
+        draw(self);
+        let added = self.items.len() - from;
+        if added == 0 {
+            return 0;
+        }
+        // A copy holds no more than the item does.
+        let fits = self.items.len().saturating_add(self.paper.len()).saturating_add(added) <= limits::count(MAX_ITEMS)
+            && self.charge(self.used - used)
+            && self.ask_room_for(limits::growth(&self.paper, added));
+        if !fits {
+            self.full = true;
+            self.items.truncate(from);
+            return 0;
+        }
+        self.paper.extend(self.items.iter().enumerate().skip(from).map(|(i, raw)| (i, raw.clone())));
+        added
+    }
+
+    /// The items with the white copies below them, and how each mixes with those before it.
+    pub fn into_blended(self) -> (Vec<Raw>, Vec<Option<Blend>>) {
+        let below = self.paper.len();
+        let mut blends = vec![None; below + self.items.len()];
+        for (i, _) in &self.paper {
+            if let Some(blend) = blends.get_mut(below + i) {
+                *blend = Some(Blend::Difference);
+            }
+        }
+        (self.paper.into_iter().map(|(_, raw)| raw).chain(self.items).collect(), blends)
     }
 
     /// Whether the mix mode suppresses drawing: R2_NOP draws nothing, and R2_XORPEN shapes only
@@ -1622,12 +1767,7 @@ impl Canvas {
             return self.push_path_ops(dev);
         }
         lead_cubic(&mut dev);
-        if self.mix_skips(fill) || dev.len() < 2 {
-            return;
-        }
-        let fill = if fill { self.fill_paint() } else { None };
-        let stroke = if stroke { self.stroke_pen() } else { None };
-        self.push_shape(dev, fill, stroke);
+        self.paint_shape(dev, self.even_odd, fill, stroke);
     }
 
     pub fn move_to(&mut self, p: P) {
@@ -1715,15 +1855,12 @@ impl Canvas {
         if fill && stroke {
             ops = close_figures(ops);
         }
-        if !self.mix_skips(fill) && ops.len() >= 2 {
-            let fill = if fill { self.fill_paint() } else { None };
-            let stroke = if stroke { self.stroke_pen() } else { None };
-            self.push_shape(ops, fill, stroke);
-        }
+        self.paint_shape(ops, self.even_odd, fill, stroke);
         self.ask_room();
     }
 
-    /// Fills a logical rectangle `[l, t, r, b]` with the current brush (PATBLT, PATCOPY blits).
+    /// Fills a logical rectangle `[l, t, r, b]` with the current brush (PATBLT, PATCOPY blits). The
+    /// raster operation of such a record says how it combines, so R2_NOT does not invert it.
     pub fn fill_brush_rect(&mut self, [l, t, r, b]: [f64; 4]) {
         if self.mix_skips(true) {
             return;
@@ -1765,11 +1902,29 @@ impl Canvas {
         }
     }
 
-    /// INVERTRGN: what the region inverts is counted as DSTINVERT over it would be.
+    /// INVERTRGN: inverts the region, or counts it as DSTINVERT over it is counted when the caller
+    /// cannot blend.
     pub fn invert_region(&mut self, rects: &[[f64; 4]]) {
-        if !self.region_to_paint(rects).is_empty() {
+        let rects = self.region_to_paint(rects);
+        if rects.is_empty() {
+            return;
+        }
+        if self.blends {
+            self.invert_rects(&rects);
+        } else {
             self.unplayed_rop();
         }
+    }
+
+    /// Inverts what is below logical rectangles that run the same way round, once where they overlap.
+    fn invert_rects(&mut self, rects: &[[f64; 4]]) {
+        let ops = self.rects_ops(rects);
+        self.push_inverted(|cv| cv.push_filled(ops, false, Some(Paint::Solid([255; 4]))));
+    }
+
+    /// Logical rectangles as one shape in device ops.
+    fn rects_ops(&self, rects: &[[f64; 4]]) -> Vec<Op> {
+        rects.iter().flat_map(|[l, t, r, b]| crate::geom::rect(*l, *t, *r, *b)).map(|o| self.map_op(o)).collect()
     }
 
     /// The rectangles of a region that have an area, their sides in order. None of them when nothing
@@ -1789,13 +1944,12 @@ impl Canvas {
             return;
         }
         let selected = brush.map(|b| std::mem::replace(&mut self.brush, b));
-        let fill = if self.mix_skips(true) { None } else { self.fill_paint() };
+        if !self.mix_skips(true) && self.brush.style != BS_NULL {
+            let ops = self.rects_ops(rects);
+            self.paint_shape(ops, false, true, false);
+        }
         if let Some(brush) = selected {
             self.brush = brush;
-        }
-        if fill.is_some() {
-            let ops = rects.iter().flat_map(|[l, t, r, b]| crate::geom::rect(*l, *t, *r, *b)).map(|o| self.map_op(o)).collect();
-            self.push_filled(ops, false, fill);
         }
     }
 
@@ -1829,6 +1983,7 @@ impl Canvas {
             BLACKNESS => self.fill_rect_with(rect, [0, 0, 0, 255]),
             WHITENESS => self.fill_rect_with(rect, [255, 255, 255, 255]),
             rop::NOP => {}
+            rop::DSTINVERT if self.blends => self.invert_rects(&[rect]),
             table if !rop::uses_source(table) => self.fill_pattern_rop(rect, table),
             _ => {}
         }
@@ -1999,18 +2154,23 @@ impl Canvas {
     /// Draws a bitmap in the logical parallelogram `at` (see [`Canvas::bitmap_at`]) combined with
     /// the brush by `rops`. The brush is read at the center of each source pixel. An operation that
     /// needs a brush when none is selected copies the source, or draws nothing when it takes no
-    /// source; it is counted in `unplayed_raster_ops`, as is one that inverts what is below.
+    /// source; it is counted in `unplayed_raster_ops` if selected by a pixel. For a caller that
+    /// blends, DSTINVERT through a mask that leaves the rest alone is given as an inversion.
+    /// Other destination inversions are counted as unplayed.
     pub fn bitmap_rops(&mut self, at: [P; 4], mut img: Rgba, rops: &Rops) {
         if self.hidden() {
             return;
         }
         let mut tables = [rops.back, rops.fore];
+        let uses_brush = tables.map(rop::uses_pattern);
+        let paint = if uses_brush.contains(&true) { self.paint_with(R2_COPYPEN) } else { Some(Paint::Solid([255; 4])) };
+        let missing_brush = paint.is_none();
         let mut unplayed = false;
-        let paint = if tables.iter().any(|t| rop::uses_pattern(*t)) { self.paint_with(R2_COPYPEN) } else { Some(Paint::Solid([255; 4])) };
         let paint = paint.unwrap_or_else(|| {
-            unplayed = true;
-            for t in tables.iter_mut().filter(|t| rop::uses_pattern(**t)) {
-                *t = if rop::uses_source(*t) { rop::SRCCOPY } else { rop::NOP };
+            for (t, uses_brush) in tables.iter_mut().zip(uses_brush) {
+                if uses_brush {
+                    *t = if rop::uses_source(*t) { rop::SRCCOPY } else { rop::NOP };
+                }
             }
             Paint::Solid([255; 4])
         });
@@ -2020,17 +2180,33 @@ impl Canvas {
         let [a, ux, uy, _] = at.map(|p| self.map.device(p));
         let (w, h) = (img.w as f64, img.h as f64);
         let mut drawn = false;
+        let inverts = self.blends && tables.contains(&rop::DSTINVERT) && tables.iter().all(|t| matches!(*t, rop::NOP | rop::DSTINVERT));
         for (i, px) in img.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (u, v) = (((i % img.w) as f64 + 0.5) / w, ((i / img.w) as f64 + 0.5) / h);
             let set = rops.mask.as_ref().is_none_or(|m| m.set(u, v));
+            let side = usize::from(set);
+            unplayed |= missing_brush && uses_brush[side];
+            if inverts {
+                let inverted = tables[side] == rop::DSTINVERT;
+                *px = if inverted { [255; 4] } else { [0; 4] };
+                drawn |= inverted;
+                continue;
+            }
             let below = (a.0 + (ux.0 - a.0) * u + (uy.0 - a.0) * v, a.1 + (ux.1 - a.1) * u + (uy.1 - a.1) * v);
-            let m = rop::pixel(tables[usize::from(set)], paint.at(below), *px);
+            let m = rop::pixel(tables[side], paint.at(below), *px);
             *px = m.rgba;
             unplayed |= m.inverts;
             drawn |= m.rgba[3] > 0;
         }
         let before = self.items.len();
-        if drawn {
+        if drawn && inverts {
+            let dropped = self.dropped_images;
+            self.push_inverted(|cv| cv.bitmap_at(at, img));
+            // The bitmap fitted and its copy did not.
+            if self.full && self.dropped_images == dropped {
+                self.drop_image();
+            }
+        } else if drawn {
             self.bitmap_at(at, img);
         }
         if unplayed && (!drawn || self.items.len() > before) {
