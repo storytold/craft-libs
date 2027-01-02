@@ -57,6 +57,9 @@ pub(crate) struct JpegMeta {
     pub adobe_transform: Option<u8>,
     /// (width, height, components) from the first SOFn.
     pub frame: Option<(u32, u32, u8)>,
+    /// Whether any DHT in the stream (including one between scans) defines a one-bit Huffman
+    /// code. `zune-jpeg` 0.5 misdecodes an 8-bit baseline or extended-sequential frame with one.
+    pub one_bit_huffman: bool,
     /// [`crate::JpegInfo::held_coefficients`] of the first SOFn and the first scan, or of the frame
     /// `zune-jpeg` finds when that holds more.
     pub held_coefficients: u64,
@@ -135,30 +138,34 @@ pub(crate) fn info(b: &[u8]) -> Option<crate::JpegInfo> {
     Some(crate::JpegInfo { width, height, layout, whole_coefficients: uses_craft_jpeg(craft_jpeg::frame(b), &m), held_coefficients })
 }
 
-/// Bytes of the coefficients `zune-jpeg` holds beside its output for a frame it can't turn into
+/// Bytes of the coefficients the backend holds beside its output for a frame it can't turn into
 /// rows as it reads (see [`crate::JpegInfo::held_coefficients`]), from the frame's header
 /// segment `seg` and the number of components in its first scan: per component, a 64-value
-/// block of `i16`s for each of its H × V blocks in every MCU (A.2), the MCUs covering the frame
-/// at the largest sampling factors. Empty for any other frame.
-fn component_coefficients(marker: u8, seg: &[u8], scan_components: Option<u8>) -> Vec<u64> {
+/// block for each of its H × V blocks in every MCU (A.2), the MCUs covering the frame at the
+/// largest sampling factors. `zune-jpeg`'s blocks are `i16`s; a one-bit sequential frame of
+/// 1, 3 or 4 components is routed whole to `craft-jpeg`, whose blocks are `i32`s (`craft_held`),
+/// and it holds every block of the frame however its scans are split. Empty for any other frame.
+fn component_coefficients(marker: u8, seg: &[u8], scan_components: Option<u8>, craft_held: bool) -> Vec<u64> {
     let &[8, h0, h1, w0, w1, n, ref comps @ ..] = seg else { return Vec::new() };
     // Progressive scans refine every block in turn; a sequential first scan without every
     // component leaves its rows unfinished until the scans that bring the others.
-    let held = match marker {
-        0xC2 => true,
-        0xC0 | 0xC1 => scan_components.is_some_and(|s| s < n),
-        _ => false,
-    };
+    let held = craft_held
+        || match marker {
+            0xC2 => true,
+            0xC0 | 0xC1 => scan_components.is_some_and(|s| s < n),
+            _ => false,
+        };
     if !held {
         return Vec::new();
     }
+    let coeff = if craft_held { 4 } else { 2 };
     let (h, w) = (u64::from(u16::from_be_bytes([h0, h1])), u64::from(u16::from_be_bytes([w0, w1])));
     let factors: Vec<(u64, u64)> =
         comps.as_chunks::<3>().0.iter().take(usize::from(n)).map(|&[_, f, _]| (u64::from(f >> 4), u64::from(f & 15))).collect();
     let hmax = factors.iter().map(|f| f.0).max().unwrap_or(1).max(1);
     let vmax = factors.iter().map(|f| f.1).max().unwrap_or(1).max(1);
     let mcus = w.div_ceil(8 * hmax) * h.div_ceil(8 * vmax);
-    factors.iter().map(|&(fh, fv)| mcus * fh * fv * 64 * 2).collect()
+    factors.iter().map(|&(fh, fv)| mcus * fh * fv * 64 * coeff).collect()
 }
 
 /// Bytes of DCT coefficients to budget for before decoding hostile `b`: the larger of
@@ -292,7 +299,7 @@ fn frame_coefficients(b: &[u8]) -> Vec<u64> {
         let seg = &b[seg];
         match marker {
             0xC0..=0xC2 => frame = Some((marker, seg)),
-            0xDA => return frame.map_or_else(Vec::new, |(sof, header)| component_coefficients(sof, header, seg.first().copied())),
+            0xDA => return frame.map_or_else(Vec::new, |(sof, header)| component_coefficients(sof, header, seg.first().copied(), false)),
             _ => {}
         }
     }
@@ -334,8 +341,10 @@ static SHORT_APP0_OVERREAD: std::sync::LazyLock<usize> = std::sync::LazyLock::ne
     usize::from(zune_jpeg::JpegDecoder::new(ZCursor::new(&file[..])).decode_headers().is_err())
 });
 
-/// Walk the marker segments up to SOS and collect metadata. Bytes between segments that belong to
-/// none are passed over, as `zune-jpeg` does. Nothing for bytes that don't start a JPEG.
+/// Walk the marker segments to collect metadata. A one-bit DHT may appear between scans, so its
+/// detection also walks later scans when the frame can take the craft-jpeg route because of it.
+/// Bytes between segments that belong to none are passed over, as `zune-jpeg` does. Nothing for
+/// bytes that don't start a JPEG.
 pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
     let mut m = JpegMeta::default();
     if !b.starts_with(&[0xFF, 0xD8]) {
@@ -431,7 +440,11 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
         }
         i += 2 + len;
     }
-    let held: u64 = sof.map_or(0, |(marker, seg)| component_coefficients(marker, seg, scan_components).iter().sum());
+    if sof.is_some_and(|(marker, seg)| matches!(marker, 0xC0 | 0xC1) && seg.first() == Some(&8)) {
+        m.one_bit_huffman = has_one_bit_huffman(b);
+    }
+    let craft_one_bit = m.one_bit_huffman && matches!(m.frame, Some((_, _, 1 | 3 | 4)));
+    let held: u64 = sof.map_or(0, |(marker, seg)| component_coefficients(marker, seg, scan_components, craft_one_bit).iter().sum());
     // `zune-jpeg` can find another frame: it reads a length after a restart marker, too.
     m.held_coefficients = held.max(frame_coefficients(b).iter().sum());
     m.dpi = photoshop_resolution(&photoshop)
@@ -449,6 +462,60 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
         }
     }
     m
+}
+
+/// Whether any table in a DHT segment defines a one-bit Huffman code.
+fn dht_has_one_bit(seg: &[u8]) -> bool {
+    let mut at = 0;
+    while let Some(rest) = seg.get(at..) {
+        let Some(counts) = rest.get(1..17) else { break };
+        if counts[0] != 0 {
+            return true;
+        }
+        let symbols = counts.iter().map(|&c| usize::from(c)).sum::<usize>();
+        at += 17 + symbols;
+    }
+    false
+}
+
+/// Whether any DHT in the stream defines a one-bit Huffman code, including a table between scans.
+fn has_one_bit_huffman(b: &[u8]) -> bool {
+    let mut i = 2; // past SOI
+    loop {
+        let Some(&byte) = b.get(i) else { return false };
+        if byte != 0xFF {
+            let Some(p) = b.get(i..).and_then(find_ff) else { return false };
+            i += p;
+            continue;
+        }
+        let Some(&code) = b.get(i + 1) else { return false };
+        match code {
+            0xD9 => return false,
+            0xFF => i += 1,
+            0x00 | 0x01 | 0xD0..=0xD8 => i += 2,
+            _ => {
+                let Some(len) = b.get(i + 2..i + 4).and_then(|s| <[u8; 2]>::try_from(s).ok()).map(u16::from_be_bytes) else {
+                    return false;
+                };
+                let end = i.saturating_add(2 + usize::from(len));
+                if code == 0xC4 && b.get(i + 4..end.min(b.len())).is_some_and(dht_has_one_bit) {
+                    return true;
+                }
+                i = end;
+                if code == 0xDA {
+                    loop {
+                        let Some(p) = b.get(i..).and_then(find_ff) else { return false };
+                        i += p;
+                        match b.get(i + 1) {
+                            Some(0x00 | 0xD0..=0xD7) => i += 2,
+                            Some(0xFF) => i += 1,
+                            _ => break,
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// How a JPEG's data ends, seen from its marker structure.
@@ -663,10 +730,12 @@ fn later_component_sampled_larger(seg: &[u8]) -> bool {
 /// Whether `craft-jpeg` (rather than `zune-jpeg`) decodes the file: arithmetic coding
 /// (SOF9–SOF11), lossless (SOF3), or a DCT frame whose precision isn't 8 bits (#4934, #5003).
 /// This includes 12-bit progressive Huffman (SOF2), which `craft-jpeg` supports. So do the 8-bit
-/// sequential frames of [`sampled_larger_than_first`], which zune-jpeg 0.5.15 decodes with wrong colours (#12588).
+/// sequential frames of [`sampled_larger_than_first`], which zune-jpeg 0.5.15 decodes with wrong colours (#12588),
+/// and 8-bit baseline and extended-sequential frames with a one-bit Huffman code, which zune-jpeg 0.5
+/// decodes with the bottom as black/green (photocraft#11342).
 /// `frame` is the file's [`craft_jpeg::frame`].
 fn uses_craft_jpeg(frame: Option<craft_jpeg::FrameKind>, meta: &JpegMeta) -> bool {
-    not_sequential_8_bit(frame) || frame.is_some_and(|f| sampled_larger_than_first(f, meta))
+    not_sequential_8_bit(frame) || frame.is_some_and(|f| one_bit_huffman(f, meta) || sampled_larger_than_first(f, meta))
 }
 
 /// Whether the frame is arithmetic-coded, lossless or a DCT frame whose precision isn't 8 bits: the frames
@@ -677,6 +746,13 @@ fn not_sequential_8_bit(frame: Option<craft_jpeg::FrameKind>) -> bool {
         Some(f) if matches!(f.marker, 0xC0..=0xC2) => f.precision != 8,
         _ => false,
     }
+}
+
+/// An 8-bit sequential Huffman frame of 1, 3 or 4 components with a one-bit code, the shape of the
+/// optimized flat export that zune-jpeg 0.5 decodes wrongly. Other sequential frames and component
+/// counts, which craft-jpeg cannot decode, keep the normal decoder's route.
+fn one_bit_huffman(f: craft_jpeg::FrameKind, meta: &JpegMeta) -> bool {
+    meta.one_bit_huffman && matches!(f.marker, 0xC0 | 0xC1) && f.precision == 8 && matches!(meta.frame, Some((_, _, 1 | 3 | 4)))
 }
 
 /// An 8-bit Huffman sequential frame (SOF0, SOF1) of 3 or 4 components in which a component after
@@ -753,8 +829,10 @@ fn decode_whole(bytes: &[u8], limits: &Limits, meta: JpegMeta, end: DataEnd, sca
     if scan_bytes == 0 {
         return Err(err("the file has no scan data"));
     }
-    // Files routed here only for #12588 are 8-bit Huffman, which zune-jpeg checked whole.
-    let huffman_8 = craft_jpeg::frame(bytes).is_some_and(|f| sampled_larger_than_first(f, &meta));
+    // Files routed here only for #12588 or a one-bit Huffman code are 8-bit Huffman, whose
+    // complete scans zune-jpeg checked whole; every block costs at least a one-bit DC code and
+    // a one-bit EOB, well above this budget.
+    let huffman_8 = craft_jpeg::frame(bytes).is_some_and(|f| one_bit_huffman(f, &meta) || sampled_larger_than_first(f, &meta));
     if let Some((w, h, _)) = meta.frame
         // Otherwise only truncated scans: arithmetic coding (SOF9–SOF11) can spend well under
         // a bit on a flat block, so a complete scan may be shorter than this bound.
@@ -914,7 +992,8 @@ impl<'a> JpegBands<'a> {
             4 => ChannelLayout::Cmyk,
             _ => return Ok(None),
         };
-        // The frames routed for #12588 stay here: the bands decode with craft-jpeg, not zune-jpeg.
+        // The frames routed for #12588 and one-bit Huffman frames stay here: the bands decode
+        // with craft-jpeg, not zune-jpeg.
         if not_sequential_8_bit(craft_jpeg::frame(bytes)) || meta.exif.as_deref().is_some_and(|e| (2..=8).contains(&crate::exif_orientation(e))) {
             return Ok(None);
         }
@@ -2458,6 +2537,125 @@ mod tests {
         assert!(!routes(&[0xFF, 0xD8, 0xFF, 0xC2, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
         assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC2, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0]));
         assert!(routes(&[0xFF, 0xD8, 0xFF, 0xC3, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+        let mut dht = vec![0x10, 1];
+        dht.extend([0u8; 15]);
+        dht.push(0x00);
+        for sof in [0xC0, 0xC1] {
+            assert!(routes(&gray_block(sof, 8, Some(&dht), &[0x7F])));
+        }
+        // Eight and twelve-bit progressive frames already use craft-jpeg, so need no extra scan.
+        assert!(!scan_metadata(&twelve_bit_huffman_block()).one_bit_huffman);
+    }
+
+    #[test]
+    fn one_bit_code_in_a_later_dht_table_is_detected() {
+        let mut dht = vec![0x00, 0, 1];
+        dht.extend([0u8; 14]);
+        dht.push(0x00);
+        dht.extend([0x10, 1]);
+        dht.extend([0u8; 15]);
+        dht.push(0x00);
+        let bytes = gray_block(0xC0, 8, Some(&dht), &[0]);
+        assert!(scan_metadata(&bytes).one_bit_huffman);
+    }
+
+    #[test]
+    fn one_bit_code_after_stuffed_padding_is_detected() {
+        let mut dht = vec![0x10, 1];
+        dht.extend([0u8; 15]);
+        dht.push(0x00);
+        let mut bytes = gray_block(0xC0, 8, Some(&dht), &[0x7F]);
+        let at = bytes.windows(2).position(|w| w == [0xFF, 0xC4]).expect("the DHT marker");
+        bytes.splice(at..at, [0xFF, 0x00]);
+        assert!(scan_metadata(&bytes).one_bit_huffman);
+        assert!(routes(&bytes));
+    }
+
+    #[test]
+    fn two_component_one_bit_frames_keep_the_zune_route_and_coefficient_count() {
+        let mut dht = vec![0x10, 1];
+        dht.extend([0u8; 15]);
+        dht.push(0);
+        let frame = |scan: &[u8]| {
+            let mut b = vec![0xFF, 0xD8];
+            segment(&mut b, 0xC0, &[8, 0, 8, 0, 8, 2, 1, 0x11, 0, 2, 0x11, 0]);
+            segment(&mut b, 0xC4, &dht);
+            segment(&mut b, 0xDA, scan);
+            b.extend([0x3F, 0xFF, 0xD9]);
+            b
+        };
+        for (scan, held) in [(&[2u8, 1, 0, 2, 0, 0, 63, 0][..], 0), (&[1, 1, 0, 0, 63, 0][..], 2 * 64 * 2)] {
+            let bytes = frame(scan);
+            let meta = scan_metadata(&bytes);
+            assert!(meta.one_bit_huffman, "the one-bit table is still detected");
+            assert!(!uses_craft_jpeg(craft_jpeg::frame(&bytes), &meta), "craft-jpeg cannot decode two components, so zune-jpeg keeps the route");
+            assert_eq!(meta.held_coefficients, held, "zune-jpeg's coefficient storage is counted");
+        }
+    }
+
+    #[test]
+    fn one_bit_code_between_scans_is_detected() {
+        let mut dht = vec![0x10, 1];
+        dht.extend([0u8; 15]);
+        dht.push(0x00);
+        let mut bytes = gray_block(0xC0, 8, None, &[0]);
+        bytes.truncate(bytes.len() - 2);
+        segment(&mut bytes, 0xC4, &dht);
+        bytes.extend([0xFF, 0xD9]);
+        let meta = scan_metadata(&bytes);
+        assert!(meta.one_bit_huffman);
+        assert!(uses_craft_jpeg(craft_jpeg::frame(&bytes), &meta));
+    }
+
+    /// A one-bit sequential frame still bands (band decoding is craft-jpeg's), and `info` counts
+    /// the 32-bit coefficients its whole decode holds: 13×13 MCUs × 3 components × 64 × 4 bytes
+    /// at 4:4:4 in 100×100. A plain sequential frame keeps the zero row-by-row count.
+    #[test]
+    fn one_bit_frames_band_and_report_craft_coefficients() {
+        let img = Image::from_raw(100, 100, ChannelLayout::Rgb, SampleType::U8, vec![128; 100 * 100 * 3]).unwrap();
+        let opts = EncodeOptions { jpeg_chroma_subsampling: false, jpeg_format: JpegFormat::Optimized, ..Default::default() };
+        let full = crate::encode(&img, Format::Jpeg, &opts).unwrap();
+        assert!(scan_metadata(&full).one_bit_huffman);
+        let frame_info = info(&full).expect("one-bit frame info");
+        assert!(frame_info.whole_coefficients);
+        assert_eq!(frame_info.held_coefficients, 13 * 13 * 3 * 64 * 4, "craft-jpeg holds i32 coefficients for the whole frame");
+        // A single-scan one-bit file (the optimized encoder writes several scans, which never band) bands
+        // with the same pixels as its whole decode: one gray block, a one-bit DC code for category 0 and a
+        // one-bit EOB, so every sample is 128.
+        let mut dht = vec![0x00, 1];
+        dht.extend([0u8; 15]);
+        dht.push(0x00);
+        dht.extend([0x10, 1]);
+        dht.extend([0u8; 15]);
+        dht.push(0x00);
+        let single = gray_block(0xC0, 8, Some(&dht), &[0x3F]);
+        assert!(scan_metadata(&single).one_bit_huffman);
+        assert_eq!(info(&single).expect("single-scan frame info").held_coefficients, 64 * 4, "one craft-held block");
+        let mut bands = JpegBands::open(&single, &Limits::default()).unwrap().expect("one-bit file keeps its bands");
+        let mut got = Vec::new();
+        bands
+            .decode(|_, rows: &Image| -> Result<(), CodecError> {
+                got.extend_from_slice(rows.data());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(got, vec![128u8; 64], "bands read the one-bit block whole decode reads");
+        let plain = crate::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_chroma_subsampling: false, ..Default::default() }).unwrap();
+        assert!(!scan_metadata(&plain).one_bit_huffman);
+        assert_eq!(info(&plain).expect("plain frame info").held_coefficients, 0, "row-by-row frames hold no coefficients");
+    }
+
+    #[test]
+    fn complete_one_bit_baseline_with_an_oversized_frame_is_refused() {
+        let img = Image::from_raw(100, 100, ChannelLayout::Rgb, SampleType::U8, vec![128; 100 * 100 * 3]).unwrap();
+        let opts = EncodeOptions { jpeg_chroma_subsampling: false, jpeg_format: JpegFormat::Optimized, ..Default::default() };
+        let full = crate::encode(&img, Format::Jpeg, &opts).unwrap();
+        assert!(scan_metadata(&full).one_bit_huffman);
+        let sof = full.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        let mut huge = full;
+        huge[sof + 5..sof + 9].copy_from_slice(&[0x4E, 0x20, 0x4E, 0x20]);
+        let e = crate::decode(&huge).unwrap_err();
+        assert!(e.to_string().contains("too short"), "{e}");
     }
 
     /// A frame header with one component per (H, V) sampling factor pair.
@@ -2794,7 +2992,12 @@ mod tests {
                 .unwrap();
                 assert!(opt.len() < base.len(), "{w}x{h} ns={expected_ns} sub={subsampled}: opt {} >= base {}", opt.len(), base.len());
 
-                assert_eq!(info(&opt).unwrap().held_coefficients, 0);
+                // An optimized encoder writes at least one 1-bit Huffman code, so these frames are
+                // craft-jpeg's whole-frame decode and carry its 32-bit coefficient budget.
+                assert!(scan_metadata(&opt).one_bit_huffman, "{w}x{h} ns={expected_ns}: expected a 1-bit code");
+                let opt_info = info(&opt).unwrap();
+                assert!(opt_info.whole_coefficients, "{w}x{h} ns={expected_ns}: expected craft-jpeg decode");
+                assert!(opt_info.held_coefficients > 0, "{w}x{h} ns={expected_ns}: expected craft-held coefficients");
                 let sos_pos = opt.windows(2).position(|p| p == [0xFF, 0xDA]).unwrap();
                 assert_eq!(opt[sos_pos + 4], expected_ns, "interleaved scan Ns");
                 assert_eq!(opt.windows(2).filter(|p| *p == [0xFF, 0xDA]).count(), 1, "single SOS marker");

@@ -572,8 +572,14 @@ fn jpeg_format_options_round_trip() {
         assert!(sof(&base, 0xC0) && !sof(&base, 0xC2));
         assert!(sof(&prog, 0xC2), "progressive frame");
         assert!(opt.len() < base.len(), "subsampled {subsampled}: fitted tables are smaller: {} vs {}", opt.len(), base.len());
-        assert_eq!(decode(&opt).unwrap().data(), decode(&base).unwrap().data(), "subsampled {subsampled}: identical quantized coefficients");
-        assert_eq!(jpeg_info(&opt).unwrap().held_coefficients, 0, "subsampled {subsampled}: single interleaved scan");
+        // An optimized encoder writes a 1-bit Huffman code, so Optimized decodes via craft-jpeg
+        // while Baseline stays on zune-jpeg; compare the reconstructed pixels with one decoder.
+        let craft_base = craft_jpeg::decode(&base, &craft_jpeg::Limits::default(), None).unwrap().samples;
+        let craft_opt = craft_jpeg::decode(&opt, &craft_jpeg::Limits::default(), None).unwrap().samples;
+        assert_eq!(craft_opt, craft_base, "subsampled {subsampled}: identical quantized coefficients");
+        let opt_info = jpeg_info(&opt).unwrap();
+        assert!(opt_info.whole_coefficients, "subsampled {subsampled}: one-bit frame decodes whole");
+        assert!(opt_info.held_coefficients > 0, "subsampled {subsampled}: craft-held coefficient budget");
     }
     // Gray is 4:4:4 too, so Baseline Optimized shrinks it.
     let gray = synth(64, 48, ChannelLayout::Gray, SampleType::U8, 3, 0.5);
