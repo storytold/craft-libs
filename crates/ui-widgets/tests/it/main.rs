@@ -70,6 +70,7 @@ pub(crate) mod tabs;
 pub(crate) mod text;
 pub(crate) mod text_tab_look;
 pub(crate) mod tile_grid;
+pub(crate) mod toggle_align;
 pub(crate) mod toggle_enabled;
 pub(crate) mod unadjusted;
 pub(crate) mod value_drag;
