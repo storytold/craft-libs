@@ -142,11 +142,12 @@ pub fn from_tiff(tiff: &Tiff) -> Metadata {
         (ifd0, t::DATE_TIME, t::OFFSET_TIME, t::SUBSEC_TIME),
     ];
     for (ifd, dt_tag, off_tag, sub_tag) in candidates {
-        if let Some(mut dt) = text(ifd, dt_tag).and_then(|s| DateTime::parse_exif(&s)) {
+        // Some cameras/apps store an ISO timestamp here, including the offset and fractional seconds.
+        if let Some(mut dt) = text(ifd, dt_tag).and_then(|s| DateTime::parse_exif(&s).or_else(|| DateTime::parse_iso(&s).filter(DateTime::is_full))) {
             if let Some(s) = text(exif, sub_tag) {
                 dt = dt.with_subsec(&s);
             }
-            dt.offset_minutes = text(exif, off_tag).and_then(|s| DateTime::parse_offset(&s));
+            dt.offset_minutes = text(exif, off_tag).and_then(|s| DateTime::parse_offset(&s)).or(dt.offset_minutes);
             m.capture_time = Some(dt);
             break;
         }
@@ -356,6 +357,33 @@ pub(crate) mod tests {
 
         let original = capture_time_tiff(Some("2026:01:04 12:00:00"), Some("2026:01:02 10:00:00"), Some("2026:01:03 11:00:00"), None);
         assert_eq!(read_exif(&original).capture_time.map(|date| date.to_iso()), Some("2026-01-04T12:00:00".into()));
+    }
+
+    #[test]
+    fn iso_exif_capture_time_keeps_field_priority_and_offset() {
+        let cases = [
+            (Some("2024-09-30T00:00:00Z"), Some("2024:10:18 08:39:23"), "2024:10:19 08:39:23", "2024-09-30T00:00:00+00:00"),
+            (Some("2024:09:30 00:00:00"), Some("2024-10-18T08:39:23Z"), "2024:10:19 08:39:23", "2024-09-30T00:00:00"),
+            (Some("2024-09-31T00:00:00Z"), Some("2024-10-18T08:39:23.125-04:00"), "2024:10:19 08:39:23", "2024-10-18T08:39:23.125-04:00"),
+            (Some("2024-09"), Some("2024-10-18T08:39:23:99Z"), "2024-10-19T08:39:23Z", "2024-10-19T08:39:23+00:00"),
+        ];
+        for (original, digitized, modified, expected) in cases {
+            let bytes = capture_time_tiff(original, digitized, Some(modified), None);
+            assert_eq!(read_exif(&bytes).capture_time.map(|date| date.to_iso()).as_deref(), Some(expected));
+            assert_eq!(crate::extract(&bytes).capture_time.map(|date| date.to_iso()).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn iso_exif_capture_time_keeps_valid_separate_offset_and_subseconds() {
+        let mut exif = IfdBuilder::new();
+        exif.set(t::DATE_TIME_ORIGINAL, Value::Ascii("2024-09-30T00:00:00.125Z".into()));
+        exif.set(t::OFFSET_TIME_ORIGINAL, Value::Ascii("+01:00".into()));
+        exif.set(t::SUBSEC_TIME_ORIGINAL, Value::Ascii("75".into()));
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set_child(t::EXIF_IFD, exif);
+        let bytes = TiffWriter::new(ByteOrder::Little, false).write(&[ifd0]).unwrap();
+        assert_eq!(read_exif(&bytes).capture_time.map(|date| date.to_iso()).as_deref(), Some("2024-09-30T00:00:00.750+01:00"));
     }
 
     #[test]
