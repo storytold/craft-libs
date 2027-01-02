@@ -59,6 +59,7 @@ pub(crate) mod posterize_field_input;
 pub(crate) mod posterize_levels_text;
 pub(crate) mod raw_develop;
 pub(crate) mod raw_develop_coalesce;
+pub(crate) mod raw_develop_edited_mark;
 pub(crate) mod raw_develop_grid;
 pub(crate) mod raw_develop_ratings;
 pub(crate) mod raw_develop_reset;

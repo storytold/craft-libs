@@ -15,7 +15,7 @@ use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::memory::Remember as _;
-use craft_ui::tile_grid::{BadgeKind, BadgeSlot, CaptionPlace, ColumnRule, GridEvent, Tile, TileBadge, TileFlag, TileGrid, TileMark};
+use craft_ui::tile_grid::{BadgeKind, BadgeSlot, CaptionPlace, ColumnRule, GridEvent, Tile, TileBadge, TileFlag, TileGrid};
 use egui::{Rect, Response, Ui, load::SizedTexture, pos2};
 
 use craft_ui::runtime::memory::{SaveKey, run_value, set_run_value};
@@ -142,9 +142,10 @@ impl DisplayOrder<usize> for Order<'_> {
 
 impl ItemSource<usize> for Order<'_> {}
 
-/// The tile of `item`: its name (read by a screen reader also when the caption is hidden), its picture, the edited dot, and with `show_marks` its stars and colour label (named in its
-/// tooltip and accessible name, not by colour alone). A rejected photo shows the reject flag under a veil; one marked
-/// for deletion is dimmed with a trash badge over it.
+/// The tile of `item`: its name (read by a screen reader also when the caption is hidden), its picture, the edited
+/// badge in the bottom end corner, and with `show_marks` its stars and colour label (named in its tooltip and
+/// accessible name, not by colour alone). A rejected photo shows the reject flag under a veil; one marked for deletion
+/// is dimmed with a trash badge over it.
 pub(crate) fn tile_of(item: &RawFilmItem, words: &RawDevelopWords, show_marks: bool) -> Tile<'static> {
     let mut tile = Tile::new(item.name.clone());
     if let Some(picture) = item.picture {
@@ -155,7 +156,8 @@ pub(crate) fn tile_of(item: &RawFilmItem, words: &RawDevelopWords, show_marks: b
         });
     }
     if item.edited {
-        tile = tile.mark(TileMark::new(IconId::new("circle_filled"), words.edited.clone()));
+        let edited = TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new("circle_filled")), Tone::Neutral, Some(words.edited.clone()));
+        tile = tile.badge(edited.keyed("edited"));
     }
     if show_marks {
         if item.rating > 0 {
@@ -186,7 +188,7 @@ pub struct RawFilmstripOutput {
 }
 
 /// The tiles of the raws at the start edge (or under the preview, horizontal), shown for more than one raw: the
-/// edited dot, the stars, the colour label, the reject and delete marks and the current frame. A click on a tile
+/// edited badge, the stars, the colour label, the reject and delete marks and the current frame. A click on a tile
 /// writes its index to `current`; a right-click opens the menu of the workspace's commands (Copy Edit Settings, Copy
 /// Selected Edit Settings, Paste Edit Settings, Sync Settings, Save Image with [`save_rows`](Self::save_rows), Set
 /// Rating, Set Label, Set as Reject, Mark for Deletion, Filmstrip Orientation, Show Filenames, Show Ratings & Color
