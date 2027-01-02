@@ -147,6 +147,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         record.chrome = Some(chrome);
         record.captions = captions.clone();
         record.resizable = Some(open.resizable);
+        record.movable = Some(spec.movable);
         record.min_size = min_size;
         record.max_size = open.limits.1;
         record.moved_by_app = open.moved_by_app;

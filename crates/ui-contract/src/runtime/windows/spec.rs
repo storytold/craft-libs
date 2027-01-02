@@ -155,6 +155,16 @@ pub struct WindowSpec {
     pub over_full_screen: bool,
     /// Whether the window is transparent where its content draws nothing, as around a popup's rounded frame.
     pub transparent: bool,
+    /// Whether the user can move the window. A window fixed in place (an options window, say) sets this false: on
+    /// macOS the sync at the end of its pass then clears AppKit's `movable` flag (`craft_window::mac::set_movable`),
+    /// whatever its move bands say, so the system moves it from nowhere. The macOS enforcement covers a window whose
+    /// frame the app draws (a full-size content view, inset or integrated chrome): `set_movable` deliberately leaves
+    /// a window with the system's own title bar (native chrome) alone, so there AppKit still moves the window from
+    /// its title bar and this flag is recorded but not enforced — enforcing it there means tracking the decided
+    /// frame, system title bar included, without changing what the move bands say. Windows, X11 and Wayland accept
+    /// the flag but do not enforce it yet: refusing the move there needs a storytold/winit fork patch. True until a
+    /// spec says otherwise, which changes nothing.
+    pub movable: bool,
     /// Whether a window at the palette level names its opener as its owner: a tool window without a taskbar entry on
     /// Windows, and a document window, with a taskbar entry or without, on Windows and, from the main window, on X11. Its
     /// builder starts naming the opener the first time the window qualifies, when it opens or in a later pass, and names
@@ -218,6 +228,7 @@ impl WindowSpec {
             hands_on_cancel: false,
             over_full_screen: false,
             transparent: false,
+            movable: true,
             owned: false,
         }
     }
@@ -310,6 +321,13 @@ impl WindowSpec {
     #[must_use]
     pub fn transparent(mut self, transparent: bool) -> Self {
         self.transparent = transparent;
+        self
+    }
+
+    /// Sets whether the user can move the window ([`movable`](Self::movable)); a window fixed in place sets it false.
+    #[must_use]
+    pub fn movable(mut self, movable: bool) -> Self {
+        self.movable = movable;
         self
     }
 

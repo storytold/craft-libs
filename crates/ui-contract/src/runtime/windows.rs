@@ -941,6 +941,8 @@ pub(crate) struct Record {
     touch_before: Option<Option<egui::TouchId>>,
     /// Whether the user can resize the window; unknown for a window not opened by `show_viewport`.
     resizable: Option<bool>,
+    /// Whether the user can move the window (`WindowSpec::movable`); unknown for a window not opened by `show_viewport`.
+    movable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
     awaiting_first_paint: bool,
     passes_pointer: bool,
@@ -1389,6 +1391,12 @@ pub(crate) fn cancel_to(ctx: &Context) -> Option<ViewportId> {
 /// Whether the app runs the move of `viewport`'s window (`Overlay::moved_by_app`).
 pub(crate) fn app_moves(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_by_app)
+}
+
+/// Whether the user can move `viewport`'s window (`WindowSpec::movable`); true for a window no mount opened.
+#[cfg(feature = "testing")]
+pub(crate) fn user_movable(ctx: &Context, viewport: ViewportId) -> bool {
+    PerViewport::<Record>::with_existing(ctx, viewport, |record| record.movable != Some(false)).unwrap_or(true)
 }
 
 /// Keeps `icon`, the app's icon as the root's theme shows it (`EnvView::app_icon`), as the icon of the app's windows:
@@ -3051,7 +3059,8 @@ fn follow_desktop_place(ctx: &Context) {
 /// whose viewport has focus, so an unfocused viewport is left as it is. AppKit is only called when the flag changes.
 /// Only a macOS window with a full-size content view has a flag to set; elsewhere this does nothing. A window whose
 /// move the app runs (`Overlay::moved_by_app`) keeps AppKit's own flag: AppKit moves it for the move's hand-off and
-/// resizes it from its edges only while it is movable.
+/// resizes it from its edges only while it is movable. A window its spec fixes in place ([`WindowSpec::movable`]) is
+/// not movable whatever its move bands say.
 fn sync_movable(ctx: &Context) {
     if !viewports::current(ctx).focus_reported {
         return;
@@ -3059,6 +3068,7 @@ fn sync_movable(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let movable = viewports::movable(ctx) && !lies_over_desktop(ctx, viewport);
     PerViewport::<Record>::with(ctx, viewport, |record| {
+        let movable = movable && record.movable != Some(false);
         if !record.moved_by_app && record.movable_applied != Some(movable) {
             craft_window::mac::set_movable(movable, &mut record.movable_applied);
         }

@@ -69,6 +69,12 @@ pub fn moved_by_app(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
     crate::runtime::windows::app_moves(ctx, viewport)
 }
 
+/// Whether the user can move `viewport`'s window, as its spec tells (`WindowSpec::movable`): false for a window fixed
+/// in place, true for any other, one no mount opened included.
+pub fn user_movable(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    crate::runtime::windows::user_movable(ctx, viewport)
+}
+
 /// Starts the drag of the window container `source` (what the title row of a dock window does), with the pointer
 /// released by the caller's events as in a real drag.
 pub fn begin_window_drag(ctx: &egui::Context, source: egui::Id) {
