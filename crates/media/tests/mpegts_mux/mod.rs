@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod ps;
+
 use std::collections::HashMap;
 
 use craft_media::mpegts::mux::{Codec, Frame, Muxer, PACKET_SIZE};

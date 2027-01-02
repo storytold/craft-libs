@@ -16,7 +16,8 @@
 //!   structure. That index is the seeking table.
 //! - Units are read back on demand by re-reading the file from the unit's first packet, so the
 //!   index costs a few dozen bytes per access unit.
-//! - [`mux`] writes one program as a transport stream to any `io::Write`, frame by frame.
+//! - [`mux`] writes one program as a transport stream to any `io::Write`, frame by frame, and
+//!   [`mux::ps`] writes a program stream (MPEG-2 PS, DVD-Video style VOB).
 //!
 //! The module does no decoding. No dependencies beyond `std`, no `unsafe`, builds for
 //! `wasm32-unknown-unknown`.

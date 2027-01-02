@@ -16,6 +16,8 @@ mod mpegts_mux;
 mod mpegts_mux_fuzz;
 #[cfg(feature = "mpegts")]
 mod mpegts_mux_readback;
+#[cfg(feature = "mpegts")]
+mod mpegts_ps_mux;
 #[cfg(feature = "avi")]
 mod oracle_avi;
 #[cfg(feature = "avi")]
@@ -28,6 +30,8 @@ mod oracle_demux;
 mod oracle_matroska;
 #[cfg(feature = "mpegts")]
 mod oracle_mpegts;
+#[cfg(feature = "mpegts")]
+mod oracle_mpegts_ps_mux;
 #[cfg(feature = "isobmff")]
 mod oracle_mux;
 #[cfg(feature = "mxf")]
