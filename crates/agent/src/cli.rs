@@ -1,4 +1,5 @@
-//! Connections through an installed command-line agent: Claude Code, Codex or OpenCode.
+//! Connections through an installed command-line agent: Claude Code, Codex, OpenCode or
+//! Antigravity.
 //!
 //! The person signs in to those programs with their own plan; the app never sees that login. A
 //! turn runs the program once, non-interactively, with the app's tools attached over MCP
@@ -23,9 +24,9 @@ use crate::{CliKind, Image, Status, Usage};
 /// The longest line of a program's event stream that is read; a longer one is passed over whole.
 pub const MAX_LINE: usize = 8 * 1024 * 1024;
 /// The most lines of the event stream read ahead of the turn: the reader waits beyond that.
-const QUEUED_LINES: usize = 64;
+pub(crate) const QUEUED_LINES: usize = 64;
 /// The most of a program's standard error kept for the failure line; the rest is read and dropped.
-const MAX_STDERR: usize = 64 * 1024;
+pub(crate) const MAX_STDERR: usize = 64 * 1024;
 /// The most of a probe's output (`auth status`, `models`, `run --help`) kept.
 const MAX_PROBE: usize = 1024 * 1024;
 /// The most error text a turn keeps from the event stream.
@@ -92,7 +93,14 @@ fn request(turn: &Turn<'_>) -> String {
 /// End the program and what it started: a batch launcher runs the program as a process of its own,
 /// and a program may run helpers. On Windows its process tree is ended; elsewhere its process
 /// group, which it got of its own when it started ([`own_group`]), so nothing else is in it.
-fn stop(child: &mut Child) {
+pub(crate) fn stop(child: &mut Child) {
+    let _ = stop_and_wait(child);
+}
+
+/// [`stop`], returning the direct child's exit status from `wait()`. When the direct child has
+/// already exited as an unreaped zombie on Unix, signaling its process group still terminates
+/// remaining descendants while `wait()` preserves the child's original exit status.
+pub(crate) fn stop_and_wait(child: &mut Child) -> Option<std::process::ExitStatus> {
     #[cfg(windows)]
     {
         let taskkill = std::env::var_os("SystemRoot")
@@ -117,7 +125,7 @@ fn stop(child: &mut Child) {
             .status();
     }
     let _ = child.kill();
-    let _ = child.wait();
+    child.wait().ok()
 }
 
 /// Start the program in a process group of its own on Unix, so [`stop`] ends what it started and
@@ -132,7 +140,7 @@ fn own_group(cmd: &mut Command) -> &mut Command {
 }
 
 /// Read `reader` to its end, keeping its first `max` bytes as text; whether more was dropped.
-fn read_capped(mut reader: impl Read, max: usize) -> (String, bool) {
+pub(crate) fn read_capped(mut reader: impl Read, max: usize) -> (String, bool) {
     let mut kept = Vec::new();
     let _ = reader.by_ref().take(max as u64).read_to_end(&mut kept);
     let dropped = std::io::copy(&mut reader, &mut std::io::sink()).unwrap_or(0) > 0;
@@ -164,6 +172,7 @@ pub fn status(kind: CliKind) -> Status {
         }),
         CliKind::Codex => output(&path, &["login", "status"]).map(|o| !o.to_ascii_lowercase().contains("not logged in")),
         CliKind::OpenCode => output(&path, &["auth", "list"]).map(|o| o.lines().any(|l| l.contains("stored") || l.contains("environment"))),
+        CliKind::Antigravity => asked(&path, &["login", "--status"]).map(|(ok, _, _)| ok),
     };
     match signed_in {
         Some(false) => Status::SignedOut(path),
@@ -171,19 +180,139 @@ pub fn status(kind: CliKind) -> Status {
     }
 }
 
-/// The models the program offers, when it can list them (OpenCode); `None` keeps the preset's.
+/// The models the program offers, when it can list them (OpenCode, Antigravity); `None` keeps the
+/// preset's.
 pub fn models(kind: CliKind) -> Option<Vec<String>> {
-    if kind != CliKind::OpenCode {
+    match kind {
+        CliKind::OpenCode => {
+            let path = locate(kind)?;
+            let (ok, out, cut) = asked(&path, &["models"])?;
+            if !ok || cut {
+                // A list cut short or a failed run is no list: the preset stays.
+                return None;
+            }
+            let ids: Vec<String> = out.lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(' ')).map(str::to_string).collect();
+            if ids.is_empty() { None } else { Some(ids) }
+        }
+        CliKind::Antigravity => {
+            let pairs = model_labels(kind)?;
+            let ids: Vec<String> = pairs.into_iter().map(|(id, _)| id).collect();
+            if ids.is_empty() { None } else { Some(ids) }
+        }
+        CliKind::ClaudeCode | CliKind::Codex => None,
+    }
+}
+
+/// The `(base_model_id, human_label)` pairs `kind` offers when the program reports display names.
+pub fn model_labels(kind: CliKind) -> Option<Vec<(String, String)>> {
+    if kind != CliKind::Antigravity {
         return None;
     }
     let path = locate(kind)?;
     let (ok, out, cut) = asked(&path, &["models"])?;
     if !ok || cut {
-        // A list cut short or a failed run is no list: the preset stays.
         return None;
     }
-    let ids: Vec<String> = out.lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(' ')).map(str::to_string).collect();
-    if ids.is_empty() { None } else { Some(ids) }
+    let pairs = parse_antigravity_models(&out);
+    if pairs.is_empty() { None } else { Some(pairs) }
+}
+
+/// Split an Antigravity model slug into `(base_model, optional_effort)` when it carries a
+/// thinking-level suffix (`-low`, `-medium`, `-high`, `-xhigh`).
+pub fn split_antigravity_model(id: &str) -> (&str, Option<&str>) {
+    let trimmed = id.trim();
+    for suffix in ["-xhigh", "-high", "-medium", "-low"] {
+        if let Some(base) = trimmed.strip_suffix(suffix)
+            && !base.is_empty()
+        {
+            return (base, Some(&suffix[1..]));
+        }
+    }
+    (trimmed, None)
+}
+
+/// Strip a trailing thinking-level parenthetical (` (Low)`, ` (Medium)`, ` (High)`, ` (XHigh)`,
+/// ` (Extra)`) from an Antigravity model display label.
+fn strip_effort_label(label: &str) -> &str {
+    let trimmed = label.trim();
+    for suffix in [" (XHigh)", " (High)", " (Medium)", " (Low)", " (Extra)"] {
+        if let Some(base) = trimmed.strip_suffix(suffix)
+            && !base.trim().is_empty()
+        {
+            return base.trim();
+        }
+    }
+    trimmed
+}
+
+/// Human-readable display name for a model id of `kind`.
+pub fn model_display_name(kind: CliKind, id: &str) -> String {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if kind != CliKind::Antigravity {
+        return trimmed.to_string();
+    }
+    let (base, _) = split_antigravity_model(trimmed);
+    match base {
+        "gemini-4-neon" => "Gemini Neon".into(),
+        "gemini-4-carbon" => "Gemini Carbon".into(),
+        "gemini-helium" => "Gemini Helium".into(),
+        "gemini-4-hydrogen" => "Gemini Hydrogen".into(),
+        "gemini-4-argon" => "Gemini Argon".into(),
+        "gemini-pro-orchestrator-neon" => "Orchestrator (Neon)".into(),
+        "gemini-pro-orchestrator" => "Orchestrator (Carbon)".into(),
+        "claude-opus-5-5" => "Claude Opus 5.5".into(),
+        "claude-sonnet-5-5" => "Claude Sonnet 5.5".into(),
+        other => {
+            // Readable fallback for any future model slug: title-case hyphenated words and join
+            // adjacent numeric segments with `.` (e.g. `claude-haiku-5-5` -> `Claude Haiku 5.5`).
+            let parts: Vec<&str> = other.split('-').filter(|p| !p.is_empty()).collect();
+            let mut out = String::new();
+            let mut prev_digits = false;
+            for part in parts {
+                let digits = part.bytes().all(|b| b.is_ascii_digit());
+                if !out.is_empty() {
+                    out.push(if digits && prev_digits { '.' } else { ' ' });
+                }
+                if digits {
+                    out.push_str(part);
+                } else {
+                    let mut chars = part.chars();
+                    if let Some(first) = chars.next() {
+                        for c in first.to_uppercase() {
+                            out.push(c);
+                        }
+                        out.push_str(chars.as_str());
+                    }
+                }
+                prev_digits = digits;
+            }
+            out
+        }
+    }
+}
+
+/// Parse `agy models` output (`<slug>\t<Label>` lines, ignoring any spinner lines on stderr),
+/// collapsing thinking-level variants into unique `(base_slug, clean_label)` pairs in order.
+fn parse_antigravity_models(out: &str) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for line in out.lines() {
+        let Some((slug, label)) = line.split_once('\t') else { continue };
+        let slug = slug.trim();
+        let label = label.trim();
+        let valid = !slug.is_empty() && !label.is_empty() && slug.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+        if !valid {
+            continue;
+        }
+        let (base, _) = split_antigravity_model(slug);
+        let clean_label = strip_effort_label(label);
+        if !pairs.iter().any(|(id, _)| id == base) {
+            pairs.push((base.to_string(), clean_label.to_string()));
+        }
+    }
+    pairs
 }
 
 /// Run `program args`, giving up after 20 seconds; its standard output and error, or `None`.
@@ -205,14 +334,14 @@ fn asked(program: &Path, args: &[&str]) -> Option<(bool, String, bool)> {
 type Start = dyn Fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
 
 /// The [`Start`] every run uses outside the tests.
-fn start_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+pub(crate) fn start_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     std::thread::Builder::new().name("craft-agent-pipe".into()).spawn(work).map(drop)
 }
 
 /// Start a thread that does `work` on one of a program's pipes, before the program itself: when no
 /// thread can start, nothing has been run. The pipe goes through [`hand_over`]; when the sender is
 /// dropped without one, the thread ends.
-fn waiting_for<P: Send + 'static>(start: &Start, work: impl FnOnce(P) + Send + 'static) -> std::io::Result<Sender<P>> {
+pub(crate) fn waiting_for<P: Send + 'static>(start: &Start, work: impl FnOnce(P) + Send + 'static) -> std::io::Result<Sender<P>> {
     let (give, given) = channel::<P>();
     start(Box::new(move || {
         if let Ok(pipe) = given.recv() {
@@ -223,7 +352,7 @@ fn waiting_for<P: Send + 'static>(start: &Start, work: impl FnOnce(P) + Send + '
 }
 
 /// Give `pipe` to the thread [`waiting_for`] it, or end that thread when there is none.
-fn hand_over<P>(give: Sender<P>, pipe: Option<P>) {
+pub(crate) fn hand_over<P>(give: Sender<P>, pipe: Option<P>) {
     if let Some(pipe) = pipe {
         let _ = give.send(pipe);
     }
@@ -453,6 +582,9 @@ pub fn command(turn: &Turn<'_>, files: &[PathBuf], mcp_config: &Path, standalone
             for f in files {
                 cmd.arg("--file").arg(f);
             }
+        }
+        CliKind::Antigravity => {
+            cmd.args(["acp", "--process-per-session"]);
         }
     }
     cmd
@@ -704,6 +836,7 @@ impl Parser {
                 "error" => out.push(Parsed::Error(s("/message"))),
                 _ => {}
             },
+            CliKind::Antigravity => {}
         }
         out
     }
@@ -711,7 +844,7 @@ impl Parser {
 
 /// Send each line of `reader` (at most `max` bytes, as text) to `tx` until the end, a read error or
 /// a dropped receiver. A longer line is passed over whole; the next one is read as usual.
-fn read_lines(mut reader: impl std::io::BufRead, max: usize, tx: &std::sync::mpsc::SyncSender<String>) {
+pub(crate) fn read_lines(mut reader: impl std::io::BufRead, max: usize, tx: &std::sync::mpsc::SyncSender<String>) {
     loop {
         match craft_jsonrpc::read_line(&mut reader, max) {
             Ok(Some(bytes)) => {
@@ -785,6 +918,14 @@ impl Pipes {
 /// thread can start to feed or read the program, the outcome has the error and the program is not
 /// started.
 pub fn run(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBool>) -> Outcome {
+    run_with_status(turn, on_text, &mut |_| {}, cancel)
+}
+
+/// [`run`], also reporting live activity phrases (such as `"Thinking…"`) while waiting on the model.
+pub fn run_with_status(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), on_status: &mut dyn FnMut(&str), cancel: &Arc<AtomicBool>) -> Outcome {
+    if turn.kind == CliKind::Antigravity {
+        return crate::acp::run(turn, on_text, on_status, cancel);
+    }
     run_on(turn, on_text, cancel, &start_thread)
 }
 
@@ -918,7 +1059,7 @@ fn run_on(turn: &Turn<'_>, on_text: &mut dyn FnMut(&str), cancel: &Arc<AtomicBoo
 }
 
 /// Add one error the program reported to the turn's, keeping at most [`MAX_ERRORS`] bytes of them.
-fn note_error(failed: &mut String, error: &str) {
+pub(crate) fn note_error(failed: &mut String, error: &str) {
     const MORE: &str = "; …";
     if failed.ends_with(MORE) {
         return;
@@ -938,7 +1079,7 @@ fn note_error(failed: &mut String, error: &str) {
 /// 400 characters. A report that starts with an `Error:` line and goes on over more lines (Codex's
 /// "Error: … / Caused by: / …") is kept whole from that line on, its causes after a colon; otherwise
 /// the last line that isn't empty.
-fn failure(stderr: &str) -> String {
+pub(crate) fn failure(stderr: &str) -> String {
     let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let start = lines.iter().rposition(|l| l.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("error:")));
     let text = match start {
@@ -1954,5 +2095,68 @@ $w = [N.W]::GetConsoleWindow()
         assert_eq!(second.error, None);
         assert!(again.contains("ALPHA"), "{again:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_models_parse_into_unique_base_ids_and_clean_labels() {
+        let raw = "\
+Fetching models...
+gemini-helium-low\tGemini Helium (Low)
+gemini-helium-medium\tGemini Helium (Medium)
+gemini-helium-high\tGemini Helium (High)
+gemini-pro-orchestrator-neon\tOrchestrator (Neon)
+bad slug with spaces\tIgnored
+\tMissing slug
+claude-opus-5-5-xhigh\tClaude Opus 5.5 (XHigh)
+";
+        assert_eq!(
+            parse_antigravity_models(raw),
+            vec![
+                ("gemini-helium".to_string(), "Gemini Helium".to_string()),
+                ("gemini-pro-orchestrator-neon".to_string(), "Orchestrator (Neon)".to_string()),
+                ("claude-opus-5-5".to_string(), "Claude Opus 5.5".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn split_antigravity_model_separates_known_effort_suffixes() {
+        assert_eq!(split_antigravity_model("gemini-helium-xhigh"), ("gemini-helium", Some("xhigh")));
+        assert_eq!(split_antigravity_model("gemini-4-carbon-high"), ("gemini-4-carbon", Some("high")));
+        assert_eq!(split_antigravity_model("gemini-4-carbon-medium"), ("gemini-4-carbon", Some("medium")));
+        assert_eq!(split_antigravity_model("gemini-4-carbon-low"), ("gemini-4-carbon", Some("low")));
+        assert_eq!(split_antigravity_model("gemini-pro-orchestrator-neon"), ("gemini-pro-orchestrator-neon", None));
+        assert_eq!(split_antigravity_model("-high"), ("-high", None));
+    }
+
+    #[test]
+    fn model_display_name_formats_known_and_fallback_antigravity_models() {
+        assert_eq!(model_display_name(CliKind::Antigravity, "gemini-4-neon-high"), "Gemini Neon");
+        assert_eq!(model_display_name(CliKind::Antigravity, "gemini-pro-orchestrator"), "Orchestrator (Carbon)");
+        assert_eq!(model_display_name(CliKind::Antigravity, "claude-haiku-5-5-medium"), "Claude Haiku 5.5");
+        assert_eq!(model_display_name(CliKind::Antigravity, ""), "");
+        assert_eq!(model_display_name(CliKind::ClaudeCode, "sonnet"), "sonnet");
+    }
+
+    #[test]
+    fn antigravity_command_uses_acp_process_per_session_without_telemetry_flag() {
+        let dir = std::env::temp_dir();
+        let turn = Turn {
+            kind: CliKind::Antigravity,
+            program: Path::new("agy"),
+            model: "gemini-helium-high",
+            session: None,
+            prompt: "hi",
+            system: "rules",
+            app: "figcraft",
+            app_name: "FigCraft",
+            mcp_url: "http://127.0.0.1:1/mcp",
+            mcp_token: "secret",
+            workdir: &dir,
+            images: &[],
+        };
+        let args: Vec<String> = command(&turn, &[], Path::new(""), false).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["acp", "--process-per-session"]);
+        assert!(!args.iter().any(|a| a.contains("telemetry")));
     }
 }

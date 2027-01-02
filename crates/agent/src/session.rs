@@ -19,6 +19,8 @@ use crate::{CliKind, Connection, Image, Usage};
 pub enum ChatEvent {
     /// Streamed answer text.
     Text(String),
+    /// Short live activity label while the agent is thinking or preparing tools (empty clears it).
+    Status(String),
     /// A tool call started.
     ToolStart { id: String, name: String, args: Value },
     /// A tool call finished (`text` is a short summary for the card).
@@ -290,7 +292,8 @@ impl Agent {
             images,
         };
         let mut on_text = |t: &str| out(ChatEvent::Text(t.to_string()));
-        let outcome = crate::cli::run(&turn, &mut on_text, cancel);
+        let mut on_status = |s: &str| out(ChatEvent::Status(s.to_string()));
+        let outcome = crate::cli::run_with_status(&turn, &mut on_text, &mut on_status, cancel);
         self.took(kind, read_only, outcome, out)
     }
 

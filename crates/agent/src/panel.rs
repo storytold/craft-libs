@@ -587,6 +587,7 @@ impl AgentPanelState {
                     self.entries.push(Entry::Assistant(t));
                 }
             }
+            ChatEvent::Status(_) => {}
             ChatEvent::ToolStart { name, args, .. } => {
                 self.drop_empty_answer();
                 let title = self.context.tool_title(&name, &args);
