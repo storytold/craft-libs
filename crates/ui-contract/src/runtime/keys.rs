@@ -622,8 +622,8 @@ pub(crate) struct Stage {
     canvas_space_down: bool,
     /// The modifiers of the last Escape of the pass that became a `Cancel`.
     escape_mods: Option<Mods>,
-    /// The Escapes that windows opened from this one handed on (`intents::hand_on_cancel`), by their modifiers: the next
-    /// pass's `Cancel`s.
+    /// The Escapes that windows opened from this one handed on (`intents::hand_on_cancel`) and the ones a focused control
+    /// of this window let go of (`intents::release_on_escape`), by their modifiers: the next pass's `Cancel`s.
     handed_cancels: Vec<Mods>,
     /// How many lent keys session members have taken (`lend`), counted over the viewport's life.
     lent_taken: u64,

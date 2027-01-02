@@ -785,6 +785,10 @@ pub(crate) fn hand_on_cancel(ctx: &Context) {
 /// text field, the app's own widget and a canvas keep their own Escape rules. As for the hand-on, a popup or a modal
 /// open in the running window keeps the Escapes it leaves: its focus stays where it is (an alert that ignores Escape
 /// keeps its button focused), and the pass whose Escape closes a menu leaves the focus the menu gives back.
+///
+/// The control had no use for that Escape, so the press is the window's: it is the window's `Cancel` in the next pass,
+/// which is requested, as an Escape with nothing focused is. An app that leaves its own keys alone while a control has
+/// the keyboard thus closes its window or ends its command with the one press, as it does for its own widgets.
 pub(crate) fn release_on_escape(ctx: &Context) {
     if crate::runtime::measure::active(ctx) || crate::runtime::overlay::popup_or_modal_open(ctx) {
         return;
@@ -796,8 +800,16 @@ pub(crate) fn release_on_escape(ctx: &Context) {
     let control = !rec.stop.text && !rec.stop.host && rec.stop.keys.owner != OwnerClass::Text && !focus::is_canvas_member(ctx, &rec);
     let facts = EscapeFacts::new().in_row_child(focus::in_row_child(ctx)).control_focused(control);
     if escape_step(facts, CancelRule::Ignore) == EscapeStep::ReleaseFocus {
-        current(ctx, |stage| take_from(stage, Some(rec.stop.id), &Intent::Cancel));
+        let mut released = 0;
+        current(ctx, |stage| {
+            while take_from(stage, Some(rec.stop.id), &Intent::Cancel) {
+                released += 1;
+            }
+            let mods = stage.escape_mods.unwrap_or(Mods::NONE);
+            stage.handed_cancels.extend(std::iter::repeat_n(mods, released));
+        });
         focus::surrender_stop(ctx, rec.stop.key());
+        crate::runtime::egui::repaint::request(ctx);
     }
 }
 
