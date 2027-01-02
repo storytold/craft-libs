@@ -5,6 +5,7 @@ use crate::contract::{ColumnLead, Component, Resolved, Show, ValueOf};
 use crate::primitives::{LeastLayout, TextEnv, TextLayout, TextRun};
 use crate::runtime::commands::{self, CommandRef, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
+use crate::runtime::frame::{self, PerViewport, Stamped};
 use crate::runtime::layout_memory;
 use crate::style::{ComponentStyle as _, Ink, UiTokens};
 use craft_behavior::Proposal;
@@ -403,10 +404,12 @@ impl<C: Component> MeasureCx<'_, C> {
         if !follows {
             return measure();
         }
+
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
         (scope, self.scope.key, self.ink, self.enabled_size, self.resolved.sizing.as_ref().map(std::mem::discriminant)).hash(&mut hasher);
-        // What it measures inside itself takes the order of its axis (`under`).
+
+        // Child measurements inherit the component axis
         (self.proposal == Proposal::Min, self.resolved.ltr_axis).hash(&mut hasher);
         if let Some(own) = self.resolved.adjust {
             own.hash(&mut hasher);
@@ -414,12 +417,17 @@ impl<C: Component> MeasureCx<'_, C> {
         let key = std::hash::Hasher::finish(&hasher);
         let ctx = self.ui.ctx();
         let fonts = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());
-        let pass = ctx.cumulative_pass_nr();
-        if let Some(size) = crate::runtime::egui::memory::with::<KeptMeasures, _>(ctx, |kept| kept.get(self.id, key, &fonts, pass)) {
+        let facts = frame::facts(ctx);
+        let pass = facts.pass_nr;
+        let cached = KeptMeasures::with(ctx, facts, |kept| kept.get(self.id, key, &fonts, pass));
+        if let Some(size) = cached {
             return size;
         }
+
+        // A child can ask for another kept size during measurement
         let size = measure();
-        crate::runtime::egui::memory::with::<KeptMeasures, _>(ctx, |kept| kept.keep(self.id, KeptMeasure { key, fonts, size, used: pass }));
+        KeptMeasures::with(ctx, facts, |kept| kept.keep(self.id, KeptMeasure { key, fonts, size, used: pass }));
+
         size
     }
 
@@ -448,29 +456,45 @@ struct KeptMeasure {
 
 /// The sizes `MeasureCx::kept` keeps, by component: the last two keys of each, the newer first.
 #[derive(Default)]
-struct KeptMeasures {
+pub(crate) struct KeptMeasures {
     by_id: egui::IdMap<[Option<KeptMeasure>; 2]>,
-    /// The pass of the last prune.
-    pass: u64,
+    /// Lower bound on the last use of every size in this viewport.
+    oldest: u64,
 }
 
 impl KeptMeasures {
+    fn with<R>(ctx: &egui::Context, facts: frame::PassFacts, read: impl FnOnce(&mut Self) -> R) -> R {
+        PerViewport::<Stamped<KeptMeasures>>::with_pass(ctx, facts.viewport, facts.pass_nr, |kept, _| kept.expire(facts.pass_nr), read)
+    }
+
+    fn expire(&mut self, pass: u64) {
+        if pass.saturating_sub(self.oldest) >= KEPT_UNUSED_PASSES {
+            self.prune(pass);
+        }
+    }
+
     /// The size kept for `id` under `key` with `fonts`, marked read in `pass`.
     fn get(&mut self, id: Id, key: u64, fonts: &egui::epaint::text::FontCacheRevision, pass: u64) -> Option<Vec2> {
-        if self.pass != pass {
-            self.pass = pass;
-            self.by_id.retain(|_, slots| {
-                for slot in slots.iter_mut() {
-                    if slot.as_ref().is_some_and(|kept| pass.saturating_sub(kept.used) >= KEPT_UNUSED_PASSES) {
-                        *slot = None;
-                    }
-                }
-                slots.iter().any(Option::is_some)
-            });
-        }
         let kept = self.by_id.get_mut(&id)?.iter_mut().flatten().find(|kept| kept.key == key && kept.fonts == *fonts)?;
         kept.used = pass;
         Some(kept.size)
+    }
+
+    /// Skip scanning the whole cache again until at least one surviving size could expire.
+    fn prune(&mut self, pass: u64) {
+        let mut oldest = pass;
+        self.by_id.retain(|_, slots| {
+            for slot in slots.iter_mut() {
+                let Some(kept) = slot else { continue };
+                if pass.saturating_sub(kept.used) >= KEPT_UNUSED_PASSES {
+                    *slot = None;
+                } else {
+                    oldest = oldest.min(kept.used);
+                }
+            }
+            slots.iter().any(Option::is_some)
+        });
+        self.oldest = oldest;
     }
 
     /// Keeps `kept` as `id`'s newest size; the older of its two goes.

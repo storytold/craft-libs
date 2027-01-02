@@ -9,7 +9,10 @@ use sha2::{Digest, Sha256};
 
 #[test]
 fn samsung_sensor_buffers() {
-    let Some(dir) = std::env::var_os("CRAFT_RAW_SRW_DIR") else { return };
+    let Some(dir) = std::env::var_os("CRAFT_RAW_SRW_DIR") else {
+        eprintln!("SKIPPED: set CRAFT_RAW_SRW_DIR to the folder of the <id>.srw files");
+        return;
+    };
     for (id, w, h, bits, expected) in [
         (1204, 3688, 2780, 14, "35788e589a45036d733a6df4790b087bab6fee6e9d40285995c9a828a7e65b5c"),
         (1831, 5632, 3720, 12, "3b750eef6acdeada844e42785479b89022dc1b5862de05eb0a1488f6cf626174"),

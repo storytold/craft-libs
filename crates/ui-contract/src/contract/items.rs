@@ -6,7 +6,7 @@ use super::collection::{CollectionEvent, ColumnLayout, LeadSource, ShownRow};
 use super::{Collection, ItemFn};
 use crate::runtime::egui::areas;
 use crate::runtime::memory::Resting;
-use craft_behavior::{Axis, GestureId, Insets, ItemSource, ScrollPos, TypeAhead};
+use craft_behavior::{Axis, CellAt, GestureId, Insets, ItemSource, ScrollPos, TypeAhead};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -112,6 +112,8 @@ mod keys;
 mod lead;
 mod measure;
 mod members;
+#[doc(hidden)]
+pub use members::count_item_press;
 pub use members::{item_node, item_node_in};
 mod output;
 mod press;
@@ -177,6 +179,9 @@ struct Lead<K> {
     at: usize,
     /// A sheet's lead cell column.
     column: usize,
+    /// Where the active cell of a sheet's selection was when the lead last went with it; `None` while the sheet does not
+    /// show its row.
+    active: Option<CellAt<K>>,
     /// The `CollectionProps.rows_stamp` of the pass that last set the lead.
     stamp: Option<u64>,
     /// The lead `CollectionEvent::Rested` was reported for: one report per lead change.
@@ -185,7 +190,7 @@ struct Lead<K> {
 
 impl<K> Default for Lead<K> {
     fn default() -> Self {
-        Lead { key: None, at: 0, column: 0, stamp: None, rested: None }
+        Lead { key: None, at: 0, column: 0, active: None, stamp: None, rested: None }
     }
 }
 
@@ -255,8 +260,8 @@ impl Resting for LeftEnd {
 impl<K> Resting for Lead<K> {
     fn at_rest(&self) -> bool {
         // Every field is named, here and below, so a new one has to say when it is at rest.
-        let Lead { key, at, column, stamp, rested } = self;
-        key.is_none() && *at == 0 && *column == 0 && stamp.is_none() && rested.is_none()
+        let Lead { key, at, column, active, stamp, rested } = self;
+        key.is_none() && *at == 0 && *column == 0 && active.is_none() && stamp.is_none() && rested.is_none()
     }
 }
 
@@ -406,10 +411,20 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The axis the rows overflow along.
     overflow: Axis,
     selection: C::Selection,
+    /// The selection as step 4 read it, which the rows were measured with.
     selection_at_read: C::Selection,
+    /// The selection that the component's own keys wrote to the bind after the read. `None` while they wrote none.
+    own_selection: Option<C::Selection>,
+    /// Whether the collection selects cells, as step 4 read it. One that selects rows can hold them in a selection of
+    /// cells too.
+    sheet: bool,
     events: Vec<CollectionEvent<C::Key, C::ItemEvent>>,
     /// The click count of the press behind this pass's pointer activation, 0 when no pointer activated.
     activation_clicks: u8,
+    /// The row a primary press went down on this pass, and the press.
+    row_press: Option<(C::Key, craft_behavior::PressStart)>,
+    /// The press whose release picked a row this pass.
+    row_pick: Option<craft_behavior::PressStart>,
     /// The row the activation key activated this pass, which reads it as `RowState::activated_by_key`.
     keyed_activation: Option<C::Key>,
     visible: Range<usize>,
@@ -426,6 +441,10 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     lead_room: f32,
     /// The ends of the scroll bar's thumb zoom the rows, so the bar always shows (`CollectionProps::bar_zooms`).
     bar_zooms: bool,
+    /// The scroll bar has a gutter of its own, which cuts the rows (`CollectionProps::docked_bar`).
+    docked_bar: bool,
+    /// The columns have widths of their own, as a sheet's do, and do not share the view's width (`take_extent`).
+    own_columns: bool,
     /// Lane included in the measured height before the parent assigns a width.
     measured_bar: f32,
     /// Height reserved below the rows when table columns overflow.
@@ -467,16 +486,16 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     xf: Option<areas::LayerMap>,
     header: Header,
     drags: Drags<C::Key>,
-    /// The row a key move brought to the lead in a collection without its own scroll: the page's scroll owner shows it.
+    /// What a key move brought to the lead in a collection without its own scroll: the page's scroll owner shows it.
     /// With it, when that was asked.
-    page_reveal: Option<(usize, crate::runtime::moment::Moment)>,
+    page_reveal: Option<(Spot, crate::runtime::moment::Moment)>,
     /// When what this pass's input asks of the rows was asked (`input_moment`).
     input_at: crate::runtime::moment::Moment,
     /// What this pass scrolls into view, placed before the rows are built (`place_reveal`).
     revealing: Option<Revealing>,
-    /// The row brought into the collection's own view this pass, and when that was asked: once placed, its visible piece
+    /// What was brought into the collection's own view this pass, and when that was asked: once placed, its visible piece
     /// goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
-    reveal_around: Option<(usize, crate::runtime::moment::Moment)>,
+    reveal_around: Option<(Spot, crate::runtime::moment::Moment)>,
     /// The row the collection's own press is held on this pass, and where on it.
     pressed: Option<(usize, crate::contract::collection::RowPressed)>,
     /// The rows above and below the edge-press band declared this pass.
@@ -489,10 +508,33 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
 /// What a pass scrolls into the collection's own view (`ItemsHooks::place_reveal`).
 #[derive(Clone, Copy, Debug)]
 enum Revealing {
-    /// The row at this index.
-    Row(usize),
+    /// A row, a column or a cell.
+    Spot(Spot),
     /// A span of the body below the rows (`Collection::show_tail_body`) that a control in it asked to show.
     Tail(TailSpan),
+}
+
+/// What a reveal brings into view: the row at one position, the column of a sheet at another, or with both the cell
+/// where they meet. The way that has no position does not scroll.
+#[derive(Clone, Copy, Debug)]
+struct Spot {
+    row: Option<usize>,
+    column: Option<usize>,
+}
+
+impl Spot {
+    const fn row(at: usize) -> Self {
+        Spot { row: Some(at), column: None }
+    }
+
+    const fn cell(at: usize, column: usize) -> Self {
+        Spot { row: Some(at), column: Some(column) }
+    }
+
+    /// This spot, with the row or the column of `other` where it has none.
+    fn or(self, other: Self) -> Self {
+        Spot { row: self.row.or(other.row), column: self.column.or(other.column) }
+    }
 }
 
 /// A span of the body below the rows, its top and bottom down from the body's top, and when a control in the body asked
@@ -504,11 +546,15 @@ struct TailSpan {
     asked: crate::runtime::moment::Moment,
 }
 
-/// The primary-ness, click count, position in the layout's coordinates and scroll offset of a press on a row.
+/// The primary-ness, click counts, position in the layout's coordinates and scroll offset of a press on a row.
 #[derive(Clone, Copy)]
 struct RowPress {
     primary: bool,
+    /// The press's place in the run of clicks, whatever the earlier ones went down on.
     clicks: u32,
+    /// How many presses in a row went down on this row, this one included: 2 for the second press of a double click on
+    /// it, 1 after a click on something else.
+    on_row: u32,
     origin: Pos2,
     offset: ScrollPos,
     /// The press in the rows' layer space, where the items report their labels.
@@ -547,8 +593,12 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             overflow: Axis::Y,
             selection: C::Selection::default(),
             selection_at_read: C::Selection::default(),
+            own_selection: None,
+            sheet: false,
             events: Vec::new(),
             activation_clicks: 0,
+            row_press: None,
+            row_pick: None,
             keyed_activation: None,
             visible: 0..0,
             shown: Vec::new(),
@@ -559,6 +609,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             offset_x_at_read: 0.0,
             lead_room: 0.0,
             bar_zooms: false,
+            docked_bar: false,
+            own_columns: false,
             measured_bar: 0.0,
             horizontal_bar: 0.0,
             scroll_look: None,

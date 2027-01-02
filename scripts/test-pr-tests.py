@@ -68,6 +68,14 @@ STOPPED = (
 UNFINISHED = "Not finished in 50 minutes: 3,904 of 19,541 tests passed, none failed; the full CI tests it"
 BUILDING = "\x1b[1m\x1b[92m   Compiling\x1b[0m craft-geom v0.1.0\n"
 BUILD_UNFINISHED = "Not finished in 50 minutes: the build of the tests takes longer; the full CI tests it"
+# A report of nextest with one test, and the commands with which a program in place of cargo writes $REPORT when
+# early-tests.py started it.
+SKIPPING = ('<testsuites><testsuite><testcase name="faces::all" classname="craft-a::it">'
+            "<system-err>SKIPPED: craft-fonts faces unavailable</system-err></testcase></testsuite></testsuites>")
+WRITE_REPORT = """for word; do case "$word" in craft-early-tests:*) settings=${word#*:} ;; esac; done
+[[ -z "$settings" ]] || printf "%s" "$REPORT" > "${settings%nextest.toml}junit.xml"
+"""
+MISSED = "1 test misses the craft-fonts faces, which this job provides (CRAFT_FONTS_DIR): craft-a::it faces::all"
 
 
 def load():
@@ -283,6 +291,35 @@ class Results(unittest.TestCase):
             self.assertEqual(pr.result("", status, 50, 1),
                              (False, f"The test run stopped with exit status {status} and no result"))
 
+    def test_the_tests_that_ended_early_are_counted_and_an_error_about_them_fails(self):
+        done = "     Summary [   1.000s] 5 tests run: 5 passed, 0 skipped\n"
+        head = "Tests that passed but said that they skip something:"
+        early = f"::group::{head} 2 of 5\n  craft-a::it a: SKIPPED: Summary\n  craft-a::it b: SKIPPED: x\n::endgroup::\n"
+        self.assertEqual(pr.result(done + early, 0, 50, 1), (True, "5 passed in 1 crate; 2 tests skipped something"))
+        self.assertEqual(pr.result(done + f"{head} none of 5\n", 0, 50, 1), (True, "5 passed in 1 crate"))
+        self.assertEqual(pr.result(FAILED + early, 100, 50, 1),
+                         (False, "2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; 2 tests skipped something"))
+        self.assertEqual(pr.result(STOPPED + early, 124, 50, 3), (True, f"{UNFINISHED}; 2 tests skipped something"))
+        error = f"::error::{MISSED}\n"
+        self.assertEqual(pr.result(done + early + error, 1, 50, 1, left=2),
+                         (False, f"The test run failed: {MISSED}; the full CI tests 2 more"[:137] + "..."))
+        self.assertEqual(pr.result(done.replace("5 p", "4 p") + error, 1, 50, 1), (False, f"The test run failed: {MISSED}"))
+        # The limit, too, passes no run with such a test.
+        passed, text = pr.result(STOPPED + early + error, 124, 50, 3)
+        self.assertEqual((passed, text), (False, f"The test run failed: {MISSED}; not finished in 50 minutes"[:137] + "..."))
+
+    def test_what_a_failed_test_prints_is_not_taken_for_the_list_or_its_error(self):
+        """nextest shows it when the test ends and again after the summary, and indents each line by four spaces. It does not
+        indent what follows another character that can end a line."""
+        head = "Tests that passed but said that they skip something:"
+        printed = f"    {head} 7 of 9\n    ::error::{MISSED}\n    a\r{head} 7 of 9\n    a\u2028::error::{MISSED}\n"
+        for early, words in (("", ""), (f"{head} none of 5\n", ""),
+                             (f"::group::{head} 1 of 5\n  craft-a::it a: SKIPPED: x\n::endgroup::\n", "; 1 test skipped something")):
+            with self.subTest(early):
+                self.assertEqual(pr.result(printed + FAILED + printed + early, 100, 50, 1),
+                                 (False, f"2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate{words}"))
+                self.assertEqual(pr.result(printed + STOPPED + printed + early, 124, 50, 3), (True, f"{UNFINISHED}{words}"))
+
     def test_a_run_that_only_the_limit_ended_has_not_failed(self):
         self.assertEqual(pr.result(STOPPED, 124, 50, 3), (True, UNFINISHED))
         note = "head alone: it conflicts with the base"
@@ -406,16 +443,31 @@ class Checkout(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "could not be fetched"):
             pr.checkout(self.clone, self.head, "missing", wait=waits.append)
         self.assertEqual(waits, [10, 20])
-        with self.assertRaisesRegex(SystemExit, "expected a commit SHA"):
-            pr.checkout(self.clone, "--upload-pack=x", "main")
+
+    def test_a_value_that_git_could_take_for_an_option_is_refused(self):
+        file = self.clone.parent / "written"
+        for call in (lambda: pr.changed_files(self.clone, f"--output={file}"), lambda: pr.changed_files(self.clone, "main"),
+                     lambda: pr.checkout(self.clone, "--upload-pack=x", "main"),
+                     lambda: pr.checkout(self.clone, self.head, "main", "--stdin")):
+            with self.assertRaisesRegex(SystemExit, "expected a commit SHA"):
+                call()
+        self.assertFalse(file.exists())
+        for branch in ("main:refs/heads/main", "*", "main^", "main next", ""):
+            with self.subTest(branch), self.assertRaisesRegex(SystemExit, "unexpected branch name"):
+                pr.checkout(self.clone, self.head, branch)
+        # Every other name is one that a pull request can have as its base.
+        self.git("branch", "release/1.2+hotfix#3")
+        self.assertEqual(quiet(pr.checkout, self.clone, self.head, "release/1.2+hotfix#3")[0][0], self.git("rev-parse", "main"))
 
     def test_the_commands_write_the_outputs_the_workflow_reads(self):
-        file = self.clone.parent / "output"
+        file, temporary = self.clone.parent / "output", self.clone.parent / "temporary"
+        temporary.mkdir()
 
-        def run(*arguments):
+        def run(*arguments, folder=temporary):
             file.write_text("")
             done = subprocess.run([sys.executable, "-I", str(SCRIPT), *arguments], cwd=self.clone, stdout=subprocess.PIPE,
-                                  encoding="utf-8", env=os.environ | {"GITHUB_OUTPUT": str(file)})
+                                  stderr=subprocess.STDOUT, encoding="utf-8",
+                                  env=os.environ | {"GITHUB_OUTPUT": str(file), "RUNNER_TEMP": str(folder)})
             return done.returncode, file.read_text(encoding="utf-8"), done.stdout
 
         base = self.git("rev-parse", "main")
@@ -425,10 +477,20 @@ class Checkout(unittest.TestCase):
         self.assertEqual(run("lint-packages", f"--compare={base}"), (0, "", "-p craft-a\n"))
         # craft-a is in no list of another system.
         self.assertEqual(run("lint-systems", f"--compare={base}"), (0, "", ""))
-        log = self.clone.parent / "log"
-        log.write_text(FAILED, encoding="utf-8")
-        self.assertEqual(run("result", f"--log={log}", "--status=100", "--minutes=50", "--crates=1", "--left=1", "--note=")[:2],
-                         (1, "text=2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; the full CI tests 1 more\n"))
+        # With Windows line ends, and a carriage return in what a test printed.
+        printed = "    a\rTests that passed but said that they skip something: 7 of 9\n"
+        for folder in (temporary, self.clone, self.clone.parent):
+            (folder / "log").write_bytes((FAILED + printed).replace("\n", "\r\n").encode())
+        ended = "--status=100", "--minutes=50", "--crates=1", "--left=1", "--note="
+        text = "text=2 failed: turns::a_turn, turns::stops; 1 passed in 1 crate; the full CI tests 1 more\n"
+        self.assertEqual(run("result", f"--log={temporary / 'log'}", *ended)[:2], (1, text))
+        # Without $RUNNER_TEMP the log is in the current folder.
+        self.assertEqual(run("result", "--log=log", *ended, folder="")[:2], (1, text))
+        for log, folder in ((temporary / "../log", temporary), ("log", temporary), (temporary / "log", "")):
+            with self.subTest(log=log, folder=folder):
+                status, written, printed = run("result", f"--log={log}", *ended, folder=folder)
+                self.assertEqual((status, written), (1, ""))
+                self.assertIn("--log takes a file in $RUNNER_TEMP", printed)
 
 
 class Steps(unittest.TestCase):
@@ -444,14 +506,15 @@ class Steps(unittest.TestCase):
         file.write_text(f'#!/usr/bin/env bash\necho "{name} $*" >> "$CALLS"\n{body}\n', encoding="utf-8", newline="\n")
         file.chmod(0o755)
 
-    def run_step(self, source, **env):
-        """(exit status, the calls of the programs, the outputs) of a step's commands."""
+    def run_step(self, source, cwd=None, **env):
+        """(exit status, the calls of the programs, the outputs) of a step's commands, in `cwd` or a folder without files of the
+        repository."""
         calls, outputs = self.folder / "calls", self.folder / "outputs"
         calls.write_text("")
         outputs.write_text("")
         env = {"CALLS": calls.as_posix(), "GITHUB_OUTPUT": outputs.as_posix(), "RUNNER_TEMP": self.folder.as_posix(),
                "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "7", "HEAD_SHA": HEAD} | env
-        done = subprocess.run([BASH, "-euo", "pipefail", "-c", source], cwd=self.folder, stdin=subprocess.DEVNULL,
+        done = subprocess.run([BASH, "-euo", "pipefail", "-c", source], cwd=cwd or self.folder, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
                               env=os.environ | {"PATH": f"{self.programs}{os.pathsep}{os.environ['PATH']}"} | env)
         return done.returncode, calls.read_text(encoding="utf-8").splitlines(), outputs.read_text(encoding="utf-8")
@@ -493,9 +556,16 @@ class Steps(unittest.TestCase):
         self.assertEqual(self.run_step(source, PR="12/../3", ANSWER=f"open {HEAD} main"), (1, [], ""))
 
     def run_tests(self, cargo, minutes="50", **env):
-        """`run_step` of the Test step, with the commands `cargo` as cargo."""
-        shutil.copy(SCRIPT, self.folder / "pr-tests.py")
-        self.program("python3", f'"{Path(sys.executable).as_posix()}" "$@"')
+        """`run_step` of the Test step, with the commands `cargo` as cargo. The step that merges the head copies the scripts that
+        it runs to RUNNER_TEMP."""
+        self.program("python3", "")
+        merge = block(WORKFLOW, "      - name: Merge the head with the selected base\n", "run")
+        self.assertEqual(self.run_step(merge, cwd=ROOT, BRANCH="main", BASE="")[0], 0)
+        python = f'"{Path(sys.executable).as_posix()}" "$@"'
+        if os.name == "nt":
+            # A Python program does not start these programs there, since they have no file extension. The shell does.
+            python = f'if [[ "$2" == */early-tests.py ]]; then shift 2; "$@"; else {python}; fi'
+        self.program("python3", python)
         self.program("cargo", cargo)
         env = {"MINUTES": minutes, "PACKAGES": "craft-a craft-b", "CRATES": "2", "LEFT": "0", "NOTE": ""} | env
         return self.run_step(block(WORKFLOW, "      - name: Test\n", "run"), **env)
@@ -503,36 +573,50 @@ class Steps(unittest.TestCase):
     def test_the_tests_run_for_the_selected_crates_and_give_the_text(self):
         # In place of `timeout`: it only runs the command after its options and the seconds.
         self.program("timeout", 'while [[ "$1" == -* ]]; do shift; done; shift; "$@"')
-        cargo = 'if [[ "$*" == *--no-run* ]]; then exit "$BUILT"; fi; printf "%s\\n" "$LOG" >&2; exit "$STATUS"'
+        cargo = f'if [[ "$*" == *--no-run* ]]; then exit "$BUILT"; fi\nprintf "%s\\n" "$LOG" >&2\n{WRITE_REPORT}exit "$STATUS"'
         nextest = ("cargo nextest run -p craft-a -p craft-b --tests --all-features --locked --profile ci "
                    "--config .config/cargo-dev.toml --config .config/cargo-ci.toml")
         build, run = f"{nextest} --no-run", f"{nextest} --no-fail-fast --no-tests=warn"
         code, calls, outputs = self.run_tests(cargo, LOG=FAILED, BUILT="0", STATUS="100")
         self.assertEqual((code, outputs), (1, "text=2 failed: turns::a_turn, turns::stops; 1 passed in 2 crates\n"))
-        self.assertEqual((calls[1], calls[3]), (build, run))
+        # early-tests.py starts the tests. It adds its settings for nextest to their command.
+        self.assertTrue(calls[2].startswith(f"python3 -I {self.folder.as_posix()}/early-tests.py timeout --foreground "), calls[2])
+        calls = [re.sub(r" --tool-config-file craft-early-tests:\S+", "", call) for call in calls]
+        self.assertEqual((calls[1], calls[4]), (build, run))
         # The build is stopped with all it started, the tests through nextest alone, and both by the same time.
         limits = [re.fullmatch(rf"timeout (.*--kill-after=60) (\d+) {re.escape(command)}", call)
-                  for command, call in ((build, calls[0]), (run, calls[2]))]
+                  for command, call in ((build, calls[0]), (run, calls[3]))]
         self.assertEqual([limit[1] for limit in limits], ["--kill-after=60", "--foreground --kill-after=60"])
         first, second = (int(limit[2]) for limit in limits)
         self.assertTrue(1 < second <= first <= 50 * 60, (first, second))
         passed = "     Summary [   0.450s] 3 tests run: 3 passed, 38 skipped"
-        code, _, outputs = self.run_tests(cargo, LOG=passed, BUILT="0", STATUS="0")
+        code, _, outputs = self.run_tests(cargo, LOG=passed, BUILT="0", STATUS="0", REPORT="<testsuites/>")
         self.assertEqual((code, outputs), (0, "text=3 passed in 2 crates\n"))
         # Without a build no test runs. `timeout` would take 0 seconds as no limit.
         code, calls, outputs = self.run_tests(cargo, minutes="0", LOG=passed, BUILT="101", STATUS="0")
         self.assertEqual((code, calls[:2], len(calls)), (1, [f"timeout --kill-after=60 1 {build}", build], 3))
         self.assertEqual(outputs, "text=The test run stopped with exit status 101 and no result\n")
 
+    @unittest.skipIf(os.name == "nt", "early-tests.py starts these programs, which have no file extension")
+    def test_a_test_that_misses_what_the_job_provides_fails_the_run(self):
+        self.program("timeout", 'while [[ "$1" == -* ]]; do shift; done; shift; "$@"')
+        cargo = f'if [[ "$*" == *--no-run* ]]; then exit 0; fi\nprintf "%s\\n" "$LOG" >&2\n{WRITE_REPORT}'
+        given = {"LOG": "     Summary [   0.450s] 3 tests run: 3 passed, 38 skipped", "REPORT": SKIPPING, "GITHUB_ACTIONS": "true"}
+        code, _, outputs = self.run_tests(cargo, CRAFT_FONTS_DIR="", **given)
+        self.assertEqual((code, outputs), (0, "text=3 passed in 2 crates; 1 test skipped something\n"))
+        code, _, outputs = self.run_tests(cargo, CRAFT_FONTS_DIR="/given", **given)
+        self.assertEqual((code, outputs), (1, f"text=The test run failed: {MISSED}\n"))
+
     # The real `timeout` ends at a SIGALRM to itself, which the program in place of cargo sends when it is ready.
     @unittest.skipUnless(sys.platform == "linux", "needs GNU timeout and process groups")
     def test_the_tests_stop_at_the_limit_and_their_last_lines_count(self):
-        cargo = """if [[ "$*" == *--no-run* ]]; then exit 0; fi
+        cargo = f"""if [[ "$*" == *--no-run* ]]; then exit 0; fi
+{WRITE_REPORT}
 trap 'printf "%s" "$LOG" >&2; exit 100' TERM
 kill -ALRM "$PPID"
 while :; do :; done"""
-        code, _, outputs = self.run_tests(cargo, LOG=STOPPED)
-        self.assertEqual((code, outputs), (0, f"text={UNFINISHED}\n"))
+        code, _, outputs = self.run_tests(cargo, LOG=STOPPED, REPORT=SKIPPING, CRAFT_FONTS_DIR="")
+        self.assertEqual((code, outputs), (0, f"text={UNFINISHED}; 1 test skipped something\n"))
 
     @unittest.skipUnless(sys.platform == "linux", "needs GNU timeout and process groups")
     def test_a_build_stops_at_the_limit_with_the_programs_it_started(self):

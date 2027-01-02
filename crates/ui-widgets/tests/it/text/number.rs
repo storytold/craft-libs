@@ -2241,6 +2241,85 @@ fn a_typed_value_past_the_range_commits_the_end_and_reports_it_once() {
     assert_eq!(alerts.borrow().len(), 3, "a value in range, keys, the wheel and a scrub report nothing: {:?}", alerts.borrow());
 }
 
+/// A field where a typed fraction is an invalid entry (photocraft#26903) cuts it toward zero and reports it as one,
+/// not as a number past the range; a number past the range is clamped and reported as before, fraction or not.
+#[trial]
+fn a_field_with_invalid_fractions_cuts_a_fraction_and_reports_an_invalid_entry() {
+    use craft_behavior::{NumberCodec, Reader};
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::RangeAlert;
+    use std::rc::Rc;
+
+    type Seen = Rc<RefCell<Vec<RangeAlert>>>;
+    type Ran = (Vec<RangeAlert>, Vec<RangeAlert>, Option<f64>);
+    let run_with = |typed: &str, range: RangeInclusive<f64>, lengths: Option<LengthUnits>, own_codec: bool| -> Ran {
+        let value = Rc::new(Cell::new(Some(*range.start())));
+        let (ranges, invalids): (Seen, Seen) = Default::default();
+        let (held, range_seen, invalid_seen) = (value.clone(), ranges.clone(), invalids.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            // The trial reads its own dot-separator reader, so "50.6" is a number wherever it runs.
+            let field = NumberField::new("Amount", Bind::bound(&mut now)).id_salt("amount");
+            let field = if let Some(lengths) = lengths { field.lengths(lengths) } else { field };
+            let field = if own_codec { field.codec(NumberCodec::new(Reader::new(), 0)) } else { field };
+            let out = field.range(range.clone()).invalid_fractions().show(ui);
+            held.set(now);
+            range_seen.borrow_mut().extend(out.out_of_range.clone());
+            invalid_seen.borrow_mut().extend(out.invalid_entry.clone());
+            // Where the focus goes to commit the field.
+            NumberField::new("Other", Bind::bound(&mut Some(1.0))).id_salt("other").show(ui);
+        });
+        fixture.settle();
+        let amount = fixture.by_label("Amount").expect("the field");
+        let other = fixture.by_label("Other").expect("the other field");
+        fixture.click(&amount).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(typed);
+        fixture.click(&other).settle();
+        (ranges.borrow().clone(), invalids.borrow().clone(), value.get())
+    };
+    let run_in = |typed: &str, range: RangeInclusive<f64>, lengths: Option<LengthUnits>| run_with(typed, range, lengths, true);
+    let run = |typed: &str| run_in(typed, -100.0..=100.0, None);
+
+    for (typed, cut) in [("50.6", 50.0), ("-2.5", -2.0)] {
+        let (ranges, invalids, kept) = run(typed);
+        assert_eq!(kept, Some(cut), "{typed} is cut toward zero");
+        assert!(ranges.is_empty(), "{typed} is no number past the range");
+        assert_eq!(invalids.len(), 1, "{typed} is one invalid entry");
+        assert_eq!((invalids[0].kept, invalids[0].whole), (cut, true), "the entry names the kept value and whole numbers");
+        assert_ne!(invalids[0].typed, invalids[0].kept, "and the fraction typed");
+    }
+    let (ranges, invalids, kept) = run("150.5");
+    assert_eq!(kept, Some(100.0), "a number past the range takes the nearest end");
+    assert_eq!((ranges.len(), invalids.len()), (1, 0), "with the range report alone");
+    // Also in a range that holds no whole number, where cutting first would land on the other end.
+    let (ranges, invalids, kept) = run_in("1.9", 1.2..=1.8, None);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(1.8), 1, 0), "a fraction past the range takes the end it passed");
+    let (ranges, invalids, kept) = run_in("0.45", 0.2..=0.4, None);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(0.4), 1, 0), "also where rounding it would pass the other end");
+    let (ranges, invalids, kept) = run("60");
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(60.0), 0, 0), "a whole number in range commits silently");
+    // The field's own codec reads a bare number as the shown unit, whatever unit its lengths name for bare numbers:
+    // nothing was converted, so the fraction is an invalid entry here too.
+    let bare_elsewhere = LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0).bare_in(UnitKind::Millimetres);
+    let (ranges, invalids, kept) = run_in("12.5", 1.0..=100.0, Some(bare_elsewhere));
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(12.0), 0, 1), "a fraction the field's own codec read unconverted is cut and reported");
+    // So does the length reader where the unit named for bare numbers is no length: it reads them as shown. A bare
+    // unit it does convert rounds quietly: 2 mm at 72 pixels to the inch is 5.7 px. (The field starts at 1, so the
+    // typed number must differ from it to be an edit.)
+    let no_length = LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, 72.0).bare_in(UnitKind::Percent);
+    let (ranges, invalids, kept) = run_with("12.5", 1.0..=100.0, Some(no_length), false);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(12.0), 0, 1), "a fraction the length reader read unconverted is cut and reported");
+    let (ranges, invalids, kept) = run_with("2", 1.0..=100.0, Some(bare_elsewhere), false);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(6.0), 0, 0), "a converted bare number rounds with no report");
+    // An expression's whole result is no fraction for the rounding error its arithmetic leaves.
+    let (ranges, invalids, kept) = run("0.29*100");
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(29.0), 0, 0), "0.29*100 is 29, with no report");
+    // A fraction typed after a number so large that its rounding error is as large is still a fraction.
+    let (ranges, invalids, kept) = run_in("281474976710656.5", -1e15..=1e15, None);
+    assert_eq!((kept, ranges.len(), invalids.len()), (Some(281_474_976_710_656.0), 0, 1), "a half typed after 2^48 is cut and reported");
+}
+
 /// A whole-number field that promises to keep its value (photocraft#12501's Opacity): a typed fraction is not
 /// committed - the field keeps the value it held and the range alert answers the typing, as an out-of-range
 /// number's does. The same field without the promise rounds the fraction to the nearest whole and says nothing,
@@ -2843,6 +2922,48 @@ fn arrow_keys_step_from_a_typed_sum() {
     rig.key(Key::ArrowUp, Modifiers::NONE);
     assert_eq!(rig.value(), Some(3.0), "an invalid draft cannot be stepped");
     assert!(rig.frames.texts().iter().any(|text| text.text == "abc"), "the invalid draft stays visible");
+}
+
+/// A whole-number field with a slider waits to decide a draft until the next value step.
+#[trial]
+fn whole_rejection_fields_commit_the_draft_before_value_steps() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::rc::Rc;
+
+    for by_key in [true, false] {
+        for (draft, expected, alert) in [("25", 26.0, None), ("25.5", 51.0, Some(25.5)), ("abc", 50.0, None)] {
+            let value = Rc::new(Cell::new(Some(50.0)));
+            let alerts = Rc::new(RefCell::new(Vec::new()));
+            let (held, reported) = (value.clone(), alerts.clone());
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = held.get();
+                let out = NumberField::new("Whole", Bind::bound(&mut now))
+                    .range(0.0..=100.0)
+                    .step(1.0)
+                    .popup_slider(0.0..=100.0)
+                    .whole_only(true)
+                    .reject_fractional_typing(true)
+                    .show(ui);
+                held.set(now);
+                reported.borrow_mut().extend(out.out_of_range);
+            });
+            fixture.host(region_host("en-US")).settle();
+            let field = fixture.by_label("Whole").expect("the whole-number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(draft).settle();
+            assert_eq!(value.get(), Some(50.0), "the draft waits before a step");
+            if by_key {
+                fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            } else {
+                fixture.frame(vec![moved(field.rect.center())]);
+                fixture.frame(vec![wheel_lines(1.0)]);
+                fixture.advance(GESTURE_GAP * 2.0).idle(3);
+            }
+            assert_eq!(value.get(), Some(expected), "draft {draft}, arrow {by_key}");
+            assert_eq!(alerts.borrow().iter().map(|a| a.typed).collect::<Vec<_>>(), alert.into_iter().collect::<Vec<_>>());
+        }
+    }
 }
 
 /// A field that keeps typed numbers until it commits (`commit_typed`) applies the typed draft before a wheel notch,
@@ -6514,6 +6635,117 @@ fn numeric_only_named_fields_filter_letters_and_leave_default_name_typing_availa
             fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("metrics").key(Key::Enter, Modifiers::NONE).settle();
             assert_eq!(*value.borrow(), NamedOr::Named(Metrics), "the default field still accepts named presets");
         }
+    }
+}
+
+fn rejected_whole_number_typing(mixed: bool) {
+    use craft_behavior::Mixed;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    {
+        let values = Rc::new(Cell::new(if mixed { [20.0, 80.0] } else { [50.5, 50.5] }));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let alerts = Rc::new(RefCell::new(Vec::new()));
+        let (shown_values, seen, reported) = (values.clone(), events.clone(), alerts.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let before = shown_values.get();
+            let value = if before[0] == before[1] { Mixed::Same(Some(before[0])) } else { Mixed::Mixed };
+            let out = NumberField::new("Whole", Bind::given(value)).round_trip_f32(true).whole_only(true).reject_fractional_typing(true).show(ui);
+            for event in &out.edit.events {
+                if let Some(value) = event.landed().copied().flatten() {
+                    shown_values.set([value, value]);
+                }
+            }
+            seen.borrow_mut().extend(out.edit.events);
+            reported.borrow_mut().extend(out.out_of_range);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Whole").expect("the whole-number field");
+        fixture.click(&field).settle();
+        // Retyping the same spelling opens a real typing run; focus/Enter alone need not parse anything.
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("50.5").settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(values.get(), if mixed { [51.0, 51.0] } else { [50.5, 50.5] }, "mixed input rounds the actual draft, never its placeholder");
+        if mixed {
+            assert!(events.borrow().iter().filter_map(|event| event.value()).all(|value| *value == Some(51.0)));
+        } else {
+            assert!(events.borrow().iter().all(|event| event.value().is_none()), "rejection sends no value edit: {:?}", events.borrow());
+        }
+        let alerts = alerts.borrow();
+        assert_eq!(alerts.len(), 1, "the fractional commit reports once, mixed={mixed}");
+        assert_eq!(alerts[0].typed, 50.5);
+    }
+}
+
+#[trial]
+fn rejected_whole_number_typing_does_not_commit_a_mixed_placeholder() {
+    rejected_whole_number_typing(true);
+}
+
+#[trial]
+fn rejected_whole_number_typing_reports_unchanged_fractions() {
+    rejected_whole_number_typing(false);
+}
+
+#[trial]
+fn rejected_whole_number_typing_checks_fractions_smaller_than_f32_precision() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(RefCell::new(Some(25.0)));
+    let alerts = Rc::new(RefCell::new(Vec::new()));
+    let (shown, reported) = (value.clone(), alerts.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Whole", Bind::bound(&mut *shown.borrow_mut()))
+            .round_trip_f32(true)
+            .whole_only(true)
+            .reject_fractional_typing(true)
+            .show(ui);
+        reported.borrow_mut().extend(out.out_of_range);
+    });
+    fixture.host(region_host("en-US")).settle();
+    let field = fixture.by_label("Whole").expect("the whole-number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("50.0000001").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(25.0));
+    let alerts = alerts.borrow();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].typed, 50.0000001);
+}
+
+#[trial]
+fn a_custom_codec_keeps_the_unchanged_f32_spelling() {
+    use craft_behavior::NumberCodec;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let cases = [(0.5, "0.5", "0.6", false, None), (50.0, "50", "51", true, None), (0.5, "0.5", "0.6", true, Some(0.5))];
+    for (start, spelling, different, reject_fractional, expected_alert) in cases {
+        let codec = NumberCodec::default().parse_with(|text| text.strip_prefix("raw:")?.parse().ok());
+        let mut value = Some(start);
+        let alerts = Rc::new(RefCell::new(Vec::new()));
+        let reported = Rc::clone(&alerts);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = NumberField::new("Exact", Bind::bound(&mut value))
+                .look(FieldLook::Inline)
+                .codec(codec.clone())
+                .round_trip_f32(true)
+                .whole_only(reject_fractional)
+                .reject_fractional_typing(reject_fractional)
+                .show(ui);
+            reported.borrow_mut().extend(out.out_of_range);
+        });
+        fixture.host(region_host("en-US")).settle();
+        let field = fixture.by_label("Exact").expect("the f32 field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(spelling).settle();
+        assert!(fixture.focused_stop().is_some());
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(fixture.focused_stop().is_none(), "retyping {spelling} finishes without a custom parse");
+        let attempts: Vec<_> = alerts.borrow().iter().map(|alert| alert.typed).collect();
+        assert_eq!(attempts, expected_alert.into_iter().collect::<Vec<_>>(), "alerts for {spelling}, rejecting={reject_fractional}");
+        let field = fixture.by_label("Exact").expect("the committed f32 field");
+        fixture.advance(1.0).click(&field).key(Key::A, Modifiers::COMMAND).type_text(different).key(Key::Enter, Modifiers::NONE).settle();
+        assert!(fixture.focused_stop().is_some(), "different plain text is rejected by the custom parser");
     }
 }
 

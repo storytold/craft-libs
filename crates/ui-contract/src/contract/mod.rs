@@ -92,6 +92,7 @@ pub use container::{
 pub use container_style::ContainerStyle;
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
+pub(crate) use cx::KeptMeasures;
 pub use cx::{
     Accessible, Activation, BodyCx, Cx, CxCore, DragEnd, Edit, Focus, ItemCx, ItemOpener, MeasureCx, PartBuilder, PartsCx, Pointer, Styled, WordSetCx,
 };
@@ -104,6 +105,8 @@ pub use footer_slot::FooterSlot;
 pub use group::{GroupHandle, GroupKind, GroupState};
 pub use held::Held;
 pub use hosted::{Hosted, HostedKey, Hosting, HostingBody};
+#[doc(hidden)]
+pub use items::count_item_press;
 pub use items::{item_node, item_node_in};
 pub use items::{lead_position, lead_slack};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
@@ -118,7 +121,7 @@ pub use label::colon_of;
 pub use label::{
     AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLabelRole, FieldLayout, FormControls, FormLabelColumn,
     GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LabelStyle,
-    LinkLabelInk, LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
+    LinkLabelInk, LinkLabelLook, LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
 };
 pub use lazy::Lazy;
 #[doc(hidden)]
@@ -800,13 +803,21 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// The grid a model of cells selects in (17.7). The item step passes the grid it knows, the source's rows and the
     /// layout's columns with the rows the layout hides left out; a sheet adds its merged cells, hidden columns and
-    /// locked cells from its model.
+    /// locked cells from its model. No cell of a disabled item or of a section header is selectable, whatever the
+    /// collection adds.
     fn cell_space<'s>(&'s self, space: CellSpace<'s, Self::Key>) -> CellSpace<'s, Self::Key> {
         space
     }
 
-    /// A one-shot request to scroll an item into view.
+    /// A one-shot request to scroll an item into view. The lead moves to it, except while the selection has an active
+    /// cell, where the lead stays.
     fn reveal(&self) -> Option<&Self::Key> {
+        None
+    }
+
+    /// A one-shot request to scroll the column at this position of the layout into view, beside the frozen columns.
+    /// With [`reveal`](Self::reveal) it names a cell.
+    fn reveal_column(&self) -> Option<usize> {
         None
     }
 

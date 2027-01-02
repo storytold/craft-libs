@@ -8,7 +8,10 @@ use common::*;
 #[ignore]
 fn adhoc_compare() {
     let Some(ff) = ffmpeg_dav1d() else { return };
-    let Some(path) = std::env::var_os("AV1_IVF") else { return };
+    let Some(path) = std::env::var_os("AV1_IVF") else {
+        eprintln!("SKIPPED: set AV1_IVF to the file to compare");
+        return;
+    };
     let path = std::path::PathBuf::from(path);
     let pics = decode_all(&path).unwrap();
     let pix = pix_fmt_for(&pics[0]).to_string();

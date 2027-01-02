@@ -8,6 +8,7 @@ use craft_ui::runtime::env::with_env;
 use craft_ui::style::Adjust;
 use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip, TabStyle};
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Frames, trial};
 use egui::{Key, Modifiers, Pos2, Rect, Ui};
@@ -768,6 +769,91 @@ fn a_double_click_on_the_empty_strip_asks_for_a_new_document() {
     assert!(!seen.contains(&DocumentTabsEvent::EmptyDoubleClick), "{seen:?}");
 }
 
+/// A component with one part that fills it and takes drags but no clicks.
+#[derive(craft_ui::contract::Component)]
+#[component(unregistered)]
+struct DragOnlyCover {
+    #[common]
+    common: craft_ui::contract::Common,
+}
+
+impl craft_ui::contract::Component for DragOnlyCover {
+    const ROLE: Role = Role::GROUP;
+    type Style = craft_ui_test_kit::contract::PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &craft_ui::style::StyleCx<'_>, _: DragOnlyCoverStyleKey) -> Self::Style {
+        Self::Style::default()
+    }
+
+    fn sense(&self) -> craft_behavior::Sense {
+        craft_behavior::Sense::empty()
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        cx.part(craft_behavior::PartKey::new("handle"), rect).sense(craft_behavior::Sense::DRAG).exact_hit().pointer_only("a test drag handle");
+    }
+
+    fn finish(self, cx: craft_ui::contract::Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+/// A part that only drags and lies over the strip's empty room leaves the strip the click of a press on it. Such a press
+/// and one in the room beside the part are no double click of the room and ask for no new document.
+#[trial]
+fn a_drag_only_part_cannot_start_a_double_click_in_the_empty_strip() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let events = Rc::clone(&seen);
+    let edge = Rc::new(Cell::new(Pos2::ZERO));
+    let cover_edge = Rc::clone(&edge);
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [DocumentTab::new(0_usize, "One")];
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        let at = out.response.rect.center();
+        cover_edge.set(at);
+        let cover = Rect::from_min_size(at - egui::vec2(0.0, 10.0), egui::vec2(60.0, 20.0));
+        DragOnlyCover { common: craft_ui::contract::Common::new() }.show_at(ui, cover);
+        events.borrow_mut().extend(out.events);
+    });
+    fixture.room(egui::vec2(640.0, 120.0)).settle();
+    let at = edge.get();
+    let (covered, beside) = (at + egui::Vec2::X, at - egui::Vec2::X);
+    let tab = fixture.by_label("One").expect("the tab is visible").rect;
+    assert!(beside.x > tab.right(), "the handle overlaps empty room");
+    fixture.click_at(covered).click_at(beside).settle();
+    assert!(!seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the press on the handle does not start a double click");
+    fixture.advance(1.0).idle(1).click_at(beside).click_at(beside).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the space beside the handle takes a double click");
+}
+
+/// The second press of a double click on the last document tab's close button goes down in the empty room that the
+/// closed tab leaves. It is no double click of that room and asks for no new document.
+#[trial]
+fn a_double_click_on_the_last_tabs_close_button_asks_for_no_new_document() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut names = vec!["One", "Two"];
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs: Vec<_> = names.iter().map(|name| DocumentTab::new(*name, *name)).collect();
+        let out = DocumentTabs::new("Documents", &tabs).selected("One").show(ui);
+        names.retain(|name| !out.events.contains(&DocumentTabsEvent::CloseRequested(*name)));
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(egui::Vec2::new(640.0, 120.0)).settle();
+    let close = fixture.by_label("Close Two").expect("the last tab's close button").center();
+    fixture.click_at(close).click_at(close).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::CloseRequested("Two")), "the first click closes the tab: {:?}", seen.borrow());
+    assert!(!seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the second press is no double click: {:?}", seen.borrow());
+    fixture.advance(1.0).idle(1);
+    fixture.click_at(close).click_at(close).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::EmptyDoubleClick), "the closed tab leaves empty room there: {:?}", seen.borrow());
+}
+
 #[trial]
 fn document_tabs_classify_an_empty_context_release_before_a_later_move() {
     use craft_ui::tabs::{DocumentTab, DocumentTabs};
@@ -922,7 +1008,8 @@ fn a_spaced_mark_sits_one_space_after_the_title() {
     assert!((clean_tab.width() - plain_tab.width()).abs() < 0.5, "and no trailing space: {clean_tab:?} against {plain_tab:?}");
 }
 
-/// A middle click on a document tab asks to close it, unless the tab cannot close; it does not show the tab.
+/// A middle click on a document tab asks to close it, unless the tab cannot close; it does not show the tab. One on the
+/// tab's close button asks once, as one on the name does.
 #[trial]
 fn a_middle_click_closes_a_closable_document_tab() {
     use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
@@ -942,6 +1029,11 @@ fn a_middle_click_closes_a_closable_document_tab() {
     middle_click(&mut fixture, "Two");
     assert_eq!(*seen.borrow(), [DocumentTabsEvent::CloseRequested(1)], "the middle-clicked tab closes and is not shown");
     seen.borrow_mut().clear();
+    for (name, document) in [("Close Two", 1), ("Close One", 0)] {
+        middle_click(&mut fixture, name);
+        assert_eq!(*seen.borrow(), [DocumentTabsEvent::CloseRequested(document)], "a middle click on the button {name}");
+        seen.borrow_mut().clear();
+    }
     middle_click(&mut fixture, "Combine");
     assert!(!seen.borrow().iter().any(|event| matches!(event, DocumentTabsEvent::CloseRequested(_))), "{:?}", seen.borrow());
 }
@@ -3235,7 +3327,9 @@ fn an_overflowing_fitting_strip_shows_the_shown_tab_whole() {
     }
 }
 
-/// A disabled tab that peeks out takes no click, as a disabled tab in the strip takes none; an enabled one is picked.
+/// A disabled tab that peeks out takes no click, as a disabled tab in the strip takes none; an enabled one is picked. A
+/// tab that is disabled while a secondary press is down on it asks for no menu, and neither does one in a strip that is
+/// disabled before the press comes up on the tab.
 #[trial]
 fn a_disabled_tab_that_peeks_out_takes_no_click() {
     use craft_behavior::{DisplayOrder, ItemSource};
@@ -3262,14 +3356,16 @@ fn a_disabled_tab_that_peeks_out_takes_no_click() {
     let enabled = Rc::new(Cell::new(false));
     let picked = Rc::new(Cell::new(None));
     let source = Source { titles: (0..12).map(view_title).collect(), enabled: enabled.clone() };
-    let seen = picked.clone();
+    let (menus, strip_on) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
+    let (seen, asked, on) = (picked.clone(), menus.clone(), strip_on.clone());
     let mut fixture = Fixture::new(move |ui| {
         ui.set_max_width(700.0);
-        let strip = TabStrip::new("Documents").kind(TabKind::Document).shown(0);
+        let strip = TabStrip::new("Documents").kind(TabKind::Document).shown(0).enabled(on.get());
         let out = strip.show_items(ui, &source, &mut |key, _| Tab::new(view_title(*key)));
         if out.picked.is_some() {
             seen.set(out.picked);
         }
+        asked.set(asked.get() + usize::from(out.menu.is_some()));
     });
     fixture.root_value(DocumentTabLook::Fitting);
     fixture.room(egui::vec2(900.0, 100.0)).settle();
@@ -3288,6 +3384,31 @@ fn a_disabled_tab_that_peeks_out_takes_no_click() {
     let at = peek(&fixture);
     fixture.click(&at).settle();
     assert!(picked.get().is_some_and(|key: usize| key > 0), "the enabled tab is picked: {:?}", picked.get());
+
+    let at = peek(&fixture).center();
+    for (stays, requests) in [(true, 1), (false, 0)] {
+        enabled.set(true);
+        fixture.advance(1.0).frame(vec![moved(at)]).settle();
+        menus.set(0);
+        fixture.frame(vec![secondary(at, true)]);
+        enabled.set(stays);
+        fixture.frame(vec![]);
+        fixture.frame(vec![secondary(at, false)]).settle();
+        assert_eq!(menus.get(), requests, "the tab stays enabled: {stays}");
+    }
+
+    enabled.set(true);
+    fixture.settle();
+    let start = peek(&fixture).rect.left_center();
+    let (beside, inside) = (start - egui::vec2(1.0, 0.0), start + egui::vec2(1.0, 0.0));
+    for (stays, requests) in [(true, 1), (false, 0)] {
+        fixture.advance(1.0).frame(vec![moved(beside)]).settle();
+        menus.set(0);
+        fixture.frame(vec![secondary(beside, true)]);
+        strip_on.set(stays);
+        fixture.frame(vec![secondary(inside, false)]).settle();
+        assert_eq!(menus.get(), requests, "the strip stays enabled: {stays}");
+    }
 }
 
 /// A tab dragged onto the tab that peeks out drops before it, as on any tab of the row; it is not torn off.
@@ -3455,6 +3576,172 @@ fn a_secondary_release_over_the_tab_that_peeks_out_is_not_in_the_empty_room() {
     fixture.frame(vec![secondary(at, false)]);
     fixture.settle();
     assert!(seen.borrow().is_empty(), "a release over the tab that peeks out opens no empty-strip menu: {:?}", seen.borrow());
+}
+
+/// A secondary click on the tab that peeks out asks for its menu at the pointer and picks nothing. Where another tab has
+/// taken its place by the release, the request names that one and is no click on it.
+#[trial]
+fn a_secondary_click_on_the_tab_that_peeks_out_asks_for_its_menu() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let menus = Rc::new(RefCell::new(Vec::new()));
+    let picked = Rc::new(Cell::new(false));
+    let swapped = Rc::new(Cell::new(None::<usize>));
+    let width = Rc::new(Cell::new(900.0));
+    let (seen, picks, swap, wide) = (menus.clone(), picked.clone(), swapped.clone(), width.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(wide.get());
+        let mut tabs: Vec<_> = (0..12_usize).map(|at| DocumentTab::new(at, view_title(at))).collect();
+        if let Some(at) = swap.get() {
+            tabs.swap(at, at + 1);
+        }
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        for event in out.events {
+            match event {
+                DocumentTabsEvent::ContextMenu(request) => seen.borrow_mut().push((request.key, request.click, request.pointer)),
+                DocumentTabsEvent::Picked(_) => picks.set(true),
+                _ => {}
+            }
+        }
+    });
+    fixture.root_value(DocumentTabLook::Fitting);
+    fixture.room(egui::vec2(1100.0, 300.0)).settle();
+    let strip = fitted(&fixture, 12, &[]);
+    let hidden = strip.tabs.iter().map(|(at, _)| *at).max().expect("some tabs show") + 1;
+    let at = peek_node(&fixture, hidden).center();
+    fixture.frame(vec![moved(at)]).frame(vec![secondary(at, true)]);
+    assert!(menus.borrow().is_empty(), "the press alone asks for no menu");
+    fixture.frame(vec![secondary(at, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, true, Some(at))], "the click asks once for the menu of the tab that peeks out");
+
+    let end = peek_node(&fixture, hidden).right_center();
+    let (inside, past) = (end - egui::vec2(1.5, 0.0), end + egui::vec2(1.5, 0.0));
+    fixture.advance(1.0).frame(vec![moved(inside)]).frame(vec![secondary(inside, true)]);
+    fixture.frame(vec![secondary(past, false)]).settle();
+    assert_eq!(menus.take(), [], "a release past the tab that peeks out asks for no menu of it");
+
+    let start = peek_node(&fixture, hidden).left_center();
+    let (before, inside) = (start - egui::vec2(1.0, 0.0), start + egui::vec2(1.0, 0.0));
+    fixture.advance(1.0).frame(vec![moved(before)]).frame(vec![secondary(before, true)]);
+    fixture.frame(vec![secondary(inside, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, false, Some(inside))], "a press beside the tab that is released on it asks for its menu");
+    let far = start - egui::vec2(40.0, 0.0);
+    fixture.advance(1.0).frame(vec![moved(far)]).frame(vec![secondary(far, true)]);
+    fixture.frame(vec![moved(inside), secondary(inside, false)]).settle();
+    assert_eq!(menus.take(), [], "a release farther away than a click may move asks for none");
+    fixture.advance(1.0).frame(vec![moved(at)]).frame(vec![secondary(at, true), secondary(at, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, true, Some(at))], "a click within one frame asks once");
+    fixture.advance(1.0).frame(vec![moved(at)]).frame(vec![secondary(at, true)]);
+    fixture.key(Key::Escape, Modifiers::NONE).frame(vec![secondary(at, false)]).settle();
+    assert_eq!(menus.take(), [], "Escape ends the press, so its release asks for no menu");
+    // Nothing takes a secondary press on the overflow button beside the tab: Escape ends that press, too.
+    let (edge, beside) = (end - egui::vec2(1.0, 0.0), end + egui::vec2(1.0, 0.0));
+    for (escape, asked) in [(false, vec![(hidden, false, Some(edge))]), (true, vec![])] {
+        fixture.advance(1.0).frame(vec![moved(beside)]).frame(vec![secondary(beside, true)]);
+        if escape {
+            fixture.key(Key::Escape, Modifiers::NONE);
+        }
+        fixture.frame(vec![secondary(edge, false)]).settle();
+        assert_eq!(menus.take(), asked, "a press on the overflow button, ended by Escape: {escape}");
+    }
+    // So it does in the frame that the next press goes down in, whose own release asks for the menu.
+    fixture.advance(1.0).frame(vec![moved(beside)]).frame(vec![secondary(beside, true)]);
+    fixture.frame(vec![key_press(Key::Escape, Modifiers::NONE), secondary(edge, false), secondary(beside, true)]);
+    assert_eq!(menus.take(), [], "the release of the press that Escape ended");
+    fixture.frame(vec![secondary(edge, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, false, Some(edge))], "the release of the next press");
+    // In a strip 2 px narrower that button is where the tab was clicked before: a press there is none on the tab.
+    fixture.advance(1.0).frame(vec![moved(edge)]).frame(vec![secondary(edge, true)]).frame(vec![secondary(edge, false)]);
+    width.set(898.0);
+    fixture.advance(1.0).settle();
+    assert_eq!(menus.take(), [(hidden, true, Some(edge))], "a click at the end of the tab");
+    let inner = peek_node(&fixture, hidden).right_center() - egui::vec2(1.0, 0.0);
+    fixture.frame(vec![secondary(edge, true)]).frame(vec![secondary(inner, false)]).settle();
+    assert_eq!(menus.take(), [(hidden, false, Some(inner))], "a press beside the tab, where it was clicked before");
+    width.set(900.0);
+    fixture.advance(1.0).frame(vec![moved(at)]);
+
+    fixture.frame(vec![secondary(at, true)]);
+    swapped.set(Some(hidden));
+    fixture.frame(vec![]);
+    fixture.frame(vec![secondary(at, false)]).settle();
+    assert_eq!(menus.take(), [(hidden + 1, false, Some(at))], "the tab under the release is another than the one pressed");
+    assert!(!picked.get(), "a secondary click shows no tab");
+
+    // While the primary button is down on the tab, too, only a secondary press on the tab itself is a click on it.
+    swapped.set(None);
+    fixture.settle();
+    for (from, click) in [(before, false), (inside, true)] {
+        fixture.advance(1.0).frame(vec![moved(inside)]).frame(vec![press(inside)]);
+        fixture.frame(vec![moved(from), secondary(from, true)]);
+        fixture.frame(vec![moved(inside), release(inside), secondary(inside, false)]).settle();
+        assert_eq!(menus.take(), [(hidden, click, Some(inside))], "the secondary press went down on the tab: {click}");
+    }
+
+    // The tab under the secondary press counts, not the one that peeked out where the primary button went down.
+    for (at_release, under, click) in [(None, hidden, false), (Some(hidden), hidden + 1, true)] {
+        swapped.set(None);
+        fixture.advance(1.0).settle();
+        fixture.frame(vec![moved(inside)]).frame(vec![press(inside)]);
+        swapped.set(Some(hidden));
+        fixture.frame(vec![]).frame(vec![secondary(inside, true)]);
+        swapped.set(at_release);
+        fixture.frame(vec![]).frame(vec![release(inside), secondary(inside, false)]).settle();
+        assert_eq!(menus.take(), [(under, click, Some(inside))], "the tab under the release is the one under the secondary press: {click}");
+    }
+}
+
+/// A secondary press on the tab that peeks out whose release the window never got is no click on the tab: the host ends the
+/// press when it finds the button up. That holds also for a press that came in one frame with the release before it, whose
+/// own release the tab hears of a pass after the host added it.
+#[trial]
+fn a_lost_secondary_release_is_no_click_on_the_tab_that_peeks_out() {
+    use craft_host::target::ShellInfo;
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    use craft_ui::testing::windows::{FakeSystem, HeldButtons};
+    use std::sync::Arc;
+    for (lost, again, expected) in [(false, false, vec![true]), (true, false, vec![false]), (true, true, vec![true, false])] {
+        let system = Arc::new(FakeSystem::new());
+        let mut frames = Frames::uninstalled();
+        craft_ui::install(&frames.ctx, InstallSpec::new(ShellInfo::default(), system.clone())).unwrap();
+        // The whole strip is inside the window, so a press at its end lands on it.
+        frames.screen(egui::vec2(1100.0, 600.0));
+        let (strip, hovered) = (Cell::new(Rect::NOTHING), Cell::new(None));
+        let clicks = RefCell::new(Vec::new());
+        let mut show = |ui: &mut Ui| {
+            ui.set_max_width(900.0);
+            let tabs: Vec<_> = (0..12_usize).map(|at| DocumentTab::new(at, view_title(at))).collect();
+            let out =
+                with_env(ui, |env| _ = env.values.set(DocumentTabLook::Fitting), |ui| DocumentTabs::new("Documents", &tabs).selected(0).show(ui));
+            strip.set(out.response.rect);
+            hovered.set(out.hovered);
+            clicks.borrow_mut().extend(
+                out.events.iter().filter_map(|event| if let DocumentTabsEvent::ContextMenu(request) = event { Some(request.click) } else { None }),
+            );
+        };
+        frames.idle(3, &mut show);
+        // The tab that peeks out is the last one before the overflow button: the first tab found from the strip's end.
+        let mut at = strip.get().right_center();
+        while hovered.get().is_none() {
+            at.x -= 4.0;
+            assert!(at.x > strip.get().left(), "some tab is under the pointer");
+            frames.frame(vec![moved(at)], &mut show);
+        }
+        system.set_buttons_held(Some(HeldButtons::SECONDARY));
+        frames.frame(vec![secondary(at, true)], &mut show);
+        if again {
+            frames.frame(vec![secondary(at, false), secondary(at, true)], &mut show);
+        }
+        let events = if lost {
+            system.set_buttons_held(Some(HeldButtons::NONE));
+            vec![]
+        } else {
+            vec![secondary(at, false)]
+        };
+        frames.frame(events, &mut show);
+        frames.idle(2, &mut show);
+        assert_eq!(*clicks.borrow(), expected, "lost: {lost}, a second press: {again}");
+    }
 }
 
 /// A click on the tab that peeks out picks the tab the press went down on: where another tab has taken its place by the

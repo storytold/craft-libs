@@ -10,7 +10,7 @@ mod press;
 #[doc(hidden)]
 pub mod registration;
 
-pub(crate) use nav::{enter_row, leave_row, roving_move, row_has_stops};
+pub(crate) use nav::{enter_row, field_left_by, leave_row, roving_move, row_has_stops};
 pub(crate) use press::{held_draft, note_holds_drafts};
 pub(crate) use registration::{Group, Stop};
 
@@ -1235,20 +1235,29 @@ pub(crate) fn nest_scope(ctx: &Context, id: Id, parent: Id) {
 /// The opener of the scope `id` registered in the running pass, by a run or a replay alike: taken once, when the scope
 /// first appears (and again each time its layer appears anew, `entering`), as the stop `noted` or else the stop of the
 /// focused widget `focused`; then kept from the pass before, with what focus entering it noted there (`note_entry`). It
-/// is never taken again from the focus of a later pass, which may be a stop inside the scope itself.
+/// is never taken again from the focus of a later pass, which may be a stop inside the scope itself. A layer that
+/// appears anew while the pass before still showed it (a dialog that replaces an open one under the same id) keeps the
+/// opener of the one it replaces, unless the focus stands outside them: a stop inside is gone once the layer closes.
 fn opener(state: &State, id: Id, noted: Option<StopKey>, focused: Option<Id>, entering: bool) -> Option<StopKey> {
-    match state.last_scopes.get(&id).filter(|_| !entering) {
-        Some(last) => last.opener,
-        None => noted.or_else(|| focused.map(|root| state.focused.get(&root).copied().unwrap_or((root, None)))),
+    let last = state.last_scopes.get(&id);
+    if let Some(last) = last.filter(|_| !entering) {
+        return last.opener;
+    }
+    let at = noted.or_else(|| focused.map(|root| state.focused.get(&root).copied().unwrap_or((root, None))));
+    let inside = |at: StopKey| state.last_stops.iter().any(|rec| rec.stop.key() == at && state.within(rec.scope, id));
+    match last.filter(|last| !last.closing) {
+        Some(replaced) if at.is_none_or(inside) => replaced.opener,
+        _ => at,
     }
 }
 
 /// The layer `id` ended its shown life in the running pass after its body ran (a dialog host removed the dialog it
 /// showed): its scope plays its exit from now on, so the end hook of this pass moves the focus inside it to its opener,
-/// or nowhere, as for a scope that went away. A scope this pass did not show is left as it is. `viewport` is the window
-/// the layer showed in.
+/// or nowhere, as for a scope that went away. A scope this pass did not show does not play one. `viewport` is the window
+/// the layer showed in, where the next pass that shows the scope is its first one again and takes its initial focus.
 pub(crate) fn end_scope(ctx: &Context, viewport: ViewportId, id: Id) {
     with_viewport(ctx, viewport, |state| {
+        state.seen.remove(&id);
         if let Some(scope) = state.scopes.get_mut(&id) {
             scope.closing = true;
         }
@@ -1991,6 +2000,15 @@ pub(crate) fn request_pending_in(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| state.pending.is_some())
 }
 
+/// Whether a `request` made outside a pass in `viewport` waits to move focus to another component at the next pass's
+/// begin hook. A request for the component that already has the focus moves nothing, so the presses read before it keep
+/// the focus they are routed by. A part or a document key may name another stop, so they count as a move.
+pub(crate) fn request_moves_in(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| {
+        state.pending.as_ref().is_some_and(|(target, _, _)| !matches!(target, FocusTarget::Id(id) if state.focus_now == Some(*id)))
+    })
+}
+
 /// Whether the focused owner in `viewport` takes text editing keys, including a document editor.
 pub(crate) fn typing(ctx: &Context, viewport: ViewportId) -> bool {
     with_viewport(ctx, viewport, |state| state.record.host_text || state.record.keys.is_some_and(|keys| keys.owner == OwnerClass::Text))
@@ -2404,24 +2422,40 @@ pub(crate) fn escape_leaves_dialog_fields(ctx: &Context) -> bool {
     escaping_dialog(ctx, false).is_some_and(|policy| policy.escape_leaves_fields)
 }
 
-/// The policy of the dialog on top whose Escape closes it and which holds the focused stop, when `modal` only a modal
-/// one ([`escape_closes_dialog`]).
-fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
+/// Whether an Escape that the focused stop leaves closes the layer around it: its innermost layer-like scope is a
+/// popover, a flyout or a menu on top that Escape closes, or the dialog that [`escape_closes_dialog`] finds. A
+/// collection there keeps its selection and leaves the Escape to the layer, so one Escape closes it.
+/// `CancelRule::ClearThenClose` lets the collection clear its selection first and leaves the layer to close on the next unclaimed Escape.
+pub(crate) fn escape_closes_layer(ctx: &Context) -> bool {
+    let closes_popup = |(id, policy): (Id, FocusPolicy)| {
+        matches!(policy.kind, craft_behavior::ScopeKind::Popup | craft_behavior::ScopeKind::Menu)
+            && policy.cancel == craft_behavior::CancelRule::Close
+            && crate::runtime::overlay::escape_reaches(ctx, id)
+    };
+    escape_closes_dialog(ctx) || innermost_layer_scope(ctx).is_some_and(closes_popup)
+}
+
+/// The innermost layer-like scope around the focused stop (groups and panes skipped), with its policy.
+fn innermost_layer_scope(ctx: &Context) -> Option<(Id, FocusPolicy)> {
     let rec = focused_rec(ctx)?;
-    let (id, policy) = with(ctx, |state| {
+    with(ctx, |state| {
         let mut at = rec.scope;
         while let Some(id) = at {
             let scope = state.scopes.get(&id).or_else(|| state.last_scopes.get(&id))?;
             match scope.policy.kind {
                 craft_behavior::ScopeKind::Group | craft_behavior::ScopeKind::Pane => at = scope.parent,
-                craft_behavior::ScopeKind::Dialog => {
-                    return (scope.policy.cancel == craft_behavior::CancelRule::Close).then_some((id, scope.policy));
-                }
-                _ => return None,
+                _ => return Some((id, scope.policy)),
             }
         }
         None
-    })?;
+    })
+}
+
+/// The policy of the dialog on top whose Escape closes it and which holds the focused stop, when `modal` only a modal
+/// one ([`escape_closes_dialog`]).
+fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
+    let (id, policy) = innermost_layer_scope(ctx)
+        .filter(|(_, policy)| policy.kind == craft_behavior::ScopeKind::Dialog && policy.cancel == craft_behavior::CancelRule::Close)?;
     // A modeless dialog that holds its rows until OK (`FocusPolicy::holds_edits`) counts as a modal one: its typing is
     // the dialog's draft, not the app's edit.
     let on_top = crate::runtime::overlay::escape_reaches(ctx, id)

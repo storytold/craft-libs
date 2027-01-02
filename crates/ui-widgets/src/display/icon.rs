@@ -1,4 +1,4 @@
-//! `Icon`: an icon of the catalog or a value glyph at the icon side of the control size.
+//! `Icon`: an icon of the catalog or a value glyph at the icon side of the control size, or at a message's large side.
 
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Role, Styled as _};
 use crate::primitives::IconSpec;
@@ -10,6 +10,17 @@ use egui::{Response, Vec2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+
+/// How large an icon is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum IconExtent {
+    /// The icon side of the control size: an icon in a row of controls.
+    #[default]
+    Control,
+    /// The large icon beside a message's sentences, such as a message box's warning (`size.dialog.message_icon`).
+    Message,
+}
 
 /// The style of an icon.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -36,13 +47,17 @@ pub struct Icon<'a> {
     #[style_key]
     #[prop]
     tone: Option<Tone>,
+    /// The icon's side.
+    #[style_key]
+    #[prop]
+    extent: IconExtent,
     spec: IconSpec<'a>,
 }
 
 impl<'a> Icon<'a> {
-    /// An icon of `spec`, at the icon side of the control size.
+    /// An icon of `spec`, at the icon side of the control size unless `extent` says otherwise.
     pub fn new(spec: IconSpec<'a>) -> Self {
-        Icon { common: Common::new(), ink: spec.ink, tone: None, spec }
+        Icon { common: Common::new(), ink: spec.ink, tone: None, extent: IconExtent::Control, spec }
     }
 }
 
@@ -59,7 +74,11 @@ impl Component for Icon<'_> {
     fn style(cx: &StyleCx<'_>, key: IconStyleKey) -> IconStyle {
         let color = key.tone.map_or_else(|| cx.ink(key.ink), |tone| cx.tone(tone));
         let off = States::new(color, color, color, cx.color(cx.tokens.color.text.disabled));
-        IconStyle { metrics: Metrics::new(), icon: IconLook::new(cx.control().icon, Stateful::new(color).off(off)) }
+        let side = match key.extent {
+            IconExtent::Control => cx.control().icon,
+            IconExtent::Message => cx.tokens.size.dialog.message_icon,
+        };
+        IconStyle { metrics: Metrics::new(), icon: IconLook::new(side, Stateful::new(color).off(off)) }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {

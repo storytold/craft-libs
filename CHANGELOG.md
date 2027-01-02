@@ -12,11 +12,475 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the roots. Linux, macOS, FreeBSD and Windows are supported; other Unix platforms refuse every open as unsupported.
 - Not in this version: rename, delete, folder creation and listing.
 
+### craft-pdf: `optional-content` reads and edits layers
+
+- The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`
+  reads one's name, default state, lock and print and export states; `set_properties`, `set_properties_all` and
+  `add_layer` change them in the object layer. A batch opens each list once, so thousands of layers change in one
+  call. What a call loads, keeps and copies is limited by size, so a small file made of huge objects is refused, and a
+  failed edit leaves the document as it was. An object that cannot be read counts toward the same limit and reads as
+  null. Before, an app that edited layers wrote this itself.
+- The module docs list what it reads the same way the renderer does (the default configuration's lists and the View
+  usage state) and what differs; a test draws each case and compares. The two are separate code, not one
+  implementation.
+
+### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
+
+- A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
+  held, the Done button reads "Remember" (new word `saveForWeb.remember`). Picking it reports the current settings and
+  keeps the dialog open; it writes no file. Hosts that do not opt in see no change: Done keeps its label and Alt + Done
+  closes the dialog as before.
+- `HostedSaveForWeb::take_remembered` hands the reported settings to the host once, and `SaveForWebOutput::remembered`
+  carries them for a host that shows `SaveForWebDialog` itself. Both are a `SaveForWebResult` with no path, so the host
+  stores them as it does Done's result.
+- After Remember, Reset returns to the remembered settings instead of the opening ones, and is enabled only while the
+  settings differ from them.
+- New `FormDialog::edited_with` lets the body's owner decide whether the values count as edited, in place of the
+  comparison with the opening values. Without it nothing changes.
+- The automation field `remember` (`true`) does what the button does; a dialog without `remember_button` refuses it as an
+  unknown field.
+
+### craft-theme, craft-ui-widgets, craft-ui-panels: a large warning icon beside an alert's message
+
+- `Alert::icon` shows a catalog icon beside the message. `Alert::icon_size(IconExtent::Message)`, and the same on
+  `Prompt`, draws it large. `Icon::extent` takes the same value.
+- The side is the new token `size.dialog.message_icon`: 36 points in the comfortable size set and 32 in compact. A size
+  set file without it loads with 36.
+- `DialogSizes` has the new public field `message_icon`, so code that builds or destructures it field by field must
+  name it. No consumer that could be searched uses `DialogSizes`.
+
+### craft-font-catalog: text is shaped with harfrust 0.16, and no function takes or returns its types
+
+- `ShapingFace` is a font face at one setting of its axes. `ShapingFace::new` makes it from a `FaceData`, and its
+  `shape_run` shapes a run. It shares the font's bytes and keeps the face's latest shaping plans, so an app needs no
+  plan cache of its own.
+- VectorCraft is the only Craft app that was found to use the changed items: it calls `shape_run` with a `RunInput` in
+  `crates/text/src/shape.rs`. No app was found to use `ShapePlanCache`, `FaceData::harfrust` or `ShapeRunError`.
+- An app that shapes runs changes these calls:
+  - `shape_run(&shaper, &input, map, plan)` is now `face.shape_run(&input, map)`.
+  - `FaceData::harfrust` and `ShapePlanCache` are removed. `ShapingFace` replaces both, and
+    `ShapingFace::kept_plans` gives the number of plans.
+  - `RunInput` takes a `RunDirection`, a `RunLanguage` and `RunFeature`s. The end of a feature's range is left out, and
+    a feature applies to every grapheme cluster whose first character starts in its range, or to single characters in
+    a run with `character_clusters`. Of two settings of one feature the later wins, also when it covers the whole run.
+    A language tag that is empty or has other characters than ASCII letters, digits, `-` and `_` is an error when it
+    is parsed.
+  - `ShapeRunError` is an enum. `SourceOffset` is the error it had before. `Limit` is new: a run that needs more steps
+    than the shaper allows is an error, where the incomplete glyphs were returned before.
+  - `ShapingFace::new` gives `None` for an axis setting that is not a finite number.
+- `is_hidden` is true for U+180F, the fourth Mongolian variation selector, which the shaper now hides as it does the
+  other three. Text with it stays in a font that has no glyph for it.
+- `ShaperRules::in_face` composes Hebrew letters and points into presentation forms in more fonts, as the shaper now
+  does: where no GPOS table names the Hebrew script, and where a kerx table takes the place of GPOS.
+- Some complex text is shaped differently, for example Indic conjuncts, Khmer, Arabic stretched letters and vertical
+  kerning. The harfrust release notes for 0.14 to 0.16.2 list the corrections.
+
+### craft-ui-canvas: the task bar's More menu refuses a wrapped dock row in a debug build
+
+- `TaskBar::more_rows` panics in a debug build on a dock row (`PanelRow::Item`) under `PanelRow::Keyed`,
+  `PanelRow::Tinted` or `PanelRow::Hidden` too. Before, only a bare one or one in a submenu was found, and picking a
+  wrapped one did nothing. Give the menu a command row instead.
+
+### craft-ui-patterns: the preset manager deselects a preset that becomes a group
+
+- `HostedPresetManager::rows` deselects a preset whose row is now a group of the same name, and takes it out of the
+  presses of Rename…, Delete and the item actions that the app has not taken yet. An event not yet taken that names the
+  preset, such as a Delete of its row menu, is dropped. Before, Delete could report the index of the group. The other
+  selected presets stay selected, and a Shift range starts at one of them.
+
+### craft-zip: `verify` refuses an entry with bytes after the end of its DEFLATE stream
+
+- `SeekableArchive::verify` and `verify_into` refuse an archive when the DEFLATE stream of an entry ends before the
+  compressed size that the entry declares. The bytes between the two passed without notice before. Reading the entry
+  still ignores them.
+- craft-zip needs flate2 1.1.10 or later. With it, `verify` and every read refuse a DEFLATE stream that is cut off before
+  its last block, also when all the declared bytes are there.
+- `Archive`, `SeekableArchive` and `lenient::read_entry` read an empty entry that is marked as deflated and has no
+  compressed data at all. They refused it as a damaged stream before, and `verify` accepted it.
+
+### craft-font-info: a name in a language without a region gets the Windows ID of the main region
+
+- `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
+  numeric ID of `ja-JP`, `de-DE` or `zh-CN`. A tag that leaves out or adds a script, such as `sr-RS` or `zh-Hant-TW`,
+  takes the ID of the published tag. Before, these names had a language tag alone, and a program on Windows that looks a
+  name up by the ID of a language in a region showed the English name.
+- A name tagged `zh-Hant` has the ID of `zh-TW`, and a name tagged `sr` that of `sr-Cyrl-RS`. Before, they had the IDs
+  0x7c04 and 0x7c1a, which Windows takes for Hong Kong and for Serbian in Latin script. A program that asks for the name
+  for Hong Kong no longer finds one tagged `zh-Hant`, so tag a name `zh-HK` for it.
+- `no`, `ckb`, `qu` and `tl` take the IDs that are published for `nb`, for `ku` in Arabic script, for `quz` and for
+  `fil`. `authored_names::published_language` gives that other language subtag.
+- A name keeps its language tag, or the ID of its own tag, when another name of the same field has the ID of the main
+  region, as `fr` does beside `fr-FR`. `en` keeps its tag, because the default names are in US English. `ku` keeps its
+  tag, because it is in Latin script without a region and the one ID of Kurdish is for Arabic script.
+- `authored_names::record_language_ids` gives the numeric ID under which each name of a list is stored.
+  `windows_language_id` still gives the ID of a tag itself. It is `None` for `ja`, whose ID 0x0011 names no region.
+- `authored_names::record_language` gives the published tag of the ID that a name with a given tag is stored under:
+  `es-ES` for `es`, and `zh-TW` for `zh-Hant`.
+- `az-Cyrl-AZ`, `uz-Cyrl-UZ` and `mn-Mong-CN` have the numeric IDs 0x082c, 0x0843 and 0x0850, in both directions.
+
+### craft-font-catalog: localized family names include more Windows languages
+
+- A name under a Windows ID that skrifa has no tag for, such as 0x0455 for `my-MM`, has its language in
+  `FaceInfo::localized_families`, so the font picker can show it.
+- `no` and `nb` are one language there, so a legacy name tagged `no` is left out beside a typographic one tagged `nb-NO`.
+  The same goes for `ckb` and `ku` in Arabic script, `qu` and `quz`, and `tl` and `fil`.
+
+### craft-font-manager: the font picker finds family names under another code of the interface language
+
+- The font picker takes `no` and `nb` as one language when it looks for the name of a family, and likewise `ckb` and
+  `ku`, `qu` and `quz`, and `tl` and `fil`. An interface in `ckb` shows the name under the Windows ID of Central Kurdish.
+- Of several names in one script, none of them under the interface's own tag, the picker shows the one of the interface's
+  region, also when only one of the two tags names the script, such as `zh-SG` for an interface in `zh-Hans-SG`. An
+  interface without a region shows the name of the language's main region, such as `es-ES` before `es-MX` for `es`.
+
+### craft-design-lint: `test-lint` compares the files of vendored copies with their recorded hashes
+
+- New rule `vendor/stale-hash`: a file of a copy in `vendor` whose SHA-256 is not the `sha256` that the copy's
+  `SOURCE.json` records. A repository with such a copy records the hash of its file when it changes the file.
+- The rule also reports a `.rs` file of such a copy that has no entry in `SOURCE.json`. A repository that adds a source
+  to a copy adds its entry, with `null` as the hash of the package.
+- Git keeps the line endings of the files in `vendor` as committed on every system.
+
+### craft-ui: one Escape closes the layer over a list that selects several rows
+
+- Escape in a list, a table or a tile grid that selects several items closes the popover, flyout, menu or modal dialog
+  around it, and the selection stays. A modeless dialog that holds its edits until OK (`Dialog::holds_edits`, as a
+  hosted form does) closes the same way. Before, that Escape only emptied the selection and left the layer open. In other
+  modeless dialogs, in a layer with `CancelRule::ClearThenClose`, and where no layer is open, Escape still empties the
+  selection.
+
+### craft-ui: Escape in a rename field gives the list the focus back
+
+- Where Escape leaves a text field (`RootEnv::escape_leaves_fields`), Escape in the rename field of a list, a table or a
+  tile grid now gives the focus back to the collection. Before, nothing had the focus after it, so F2 and the arrow keys
+  did not reach the collection until the next click.
+
+### craft-ui: a middle click on a tab's close button closes the tab
+
+- A middle click on the close button of a tab reports `CollectionEvent::MiddleClick`, as one on the rest of the tab does.
+  Before, it did nothing.
+
+### craft-ui: a task bar goes back to its side once that side has room
+
+- A `TaskBar` takes its side by the anchor of each pass. A bar that hung above an anchor with no room below it, such as an
+  artboard that reaches the bottom of the canvas, hangs under the next selection when there is room. Before, it stayed
+  above every later selection that had room above it, until the bar closed. `Place::following_anchor` sets the same for
+  other layers.
+
+### craft-ui: Enter and Escape reach a dialog while nothing has the focus
+
+- While a modal dialog covers a canvas and nothing in the window has the focus, Enter and Escape go to the dialog: Enter
+  presses its default button where `Dialog::close_on_enter` is set, and Escape closes it. The canvas's tool, its session
+  control and the inline containers that close on Escape (`CancelRule::Close`) get neither key. Before, they took the
+  key first: an eyedropper on a canvas took the Escape, and the dialog over it stayed open. A canvas inside the dialog
+  still gets both keys.
+
+### craft-color-ui: a Color Picker that opens again at once starts anew
+
+- A Color Picker whose dialog or popover opens again right after it closed has the focus in its hex field, and its
+  compare swatch holds the color of this opening. The same happens when a Color Picker dialog replaces one of the same
+  key. Before, the picker kept the state of the last opening, which could leave the hex field without focus and make
+  "Restore current color" give back the earlier color.
+
+### craft-ui: a dialog that replaces an open one opens anew
+
+- A dialog that replaces an open one of its type in a `DialogHost` counts as opened anew, also in a window of its own. Its
+  lists start on the row they open on, its body starts at the top, and it takes its first focus. Before, it kept the state
+  of the dialog that was replaced.
+- When the new dialog closes, the focus goes back to the control that opened the first one. Before, nothing had the focus.
+
+### craft-ui: a dialog in a window of its own opens anew each time
+
+- A dialog in a window of its own that closed itself, as one does when its OK is pressed, shows again when a `DialogHost`
+  opens it again. Before, the host listed it as open and no window showed.
+- Its body starts at the top each time it opens. Before, it opened where it was scrolled to when it closed.
+
+### craft-ui: a layer that fades out keeps its scroll position
+
+- The body of a popover or a dialog stays where it is scrolled to while the layer fades out. Before, it went to the top
+  during the fade.
+
+### craft-cms: light tints stay light with the Perceptual and Saturation intents in the built-in ink spaces
+
+- This is about the models of `press_generic` and `measured`: the SWOP-like one, FOGRA51 and FOGRA52. With the Perceptual
+  and Saturation intents, a light tint or a light gray prints about as light as its source, and a ramp to white has no step
+  back in lightness. Before, such colors could print as a middle gray. A light color with more chroma than the press has
+  at that lightness still prints darker.
+- A strong blue or violet that the press cannot print keeps looking blue or violet with every intent. Before, it turned
+  purple. The correction fades out for light tints and for dark colors, and ends at 30% black ink. Printable
+  colors, grays and other hues keep their inks with the two colorimetric intents, and `gamut_error` still measures the
+  nearest CIELAB match.
+- The ICC profiles in `builtin` come from another model and do not change. An app that stored inks or tables computed
+  with `GenericCmyk::from_lab`, `from_srgb` or `separate` has to compute them again to get the new inks.
+
+### craft-behavior, craft-table, craft-ui-contract: keys scroll a sheet sideways to the active cell
+
+- A key that moves the active cell of a `CellGrid`, or of another collection that selects cells, scrolls the sheet
+  sideways as well as up and down until the cell shows beside the frozen columns. Before, the sheet stayed where it was
+  sideways, and the active cell left the view at the last visible column. A screen reader is on the cell then.
+- A click on a cell that the view cuts off scrolls the sheet until the cell shows whole. In a merged cell that is larger
+  than the view, the clicked part shows whole. What is around the sheet stays where it is.
+- Columns beside a docked scroll bar (`CollectionProps::docked_bar`) scroll sideways until the last one is clear of the
+  bar's gutter. Before, the end of the last column stayed under the gutter.
+- Shift+Cmd/Ctrl+arrow in a `CellGrid`, and End followed by Shift+arrow, scroll to the end of the range that moves.
+  Before, they did not scroll. `CellSelection::head_lines` is new and names the row and the column of that end.
+- `Collection::reveal_column` is new and asks once for a column to scroll into view. `Collection::reveal` leaves the lead
+  on the active cell of a collection that selects cells. Before, it moved the lead to the row it names.
+- `ItemLayout::column_extent` and `ItemLayout::frozen_columns` are new, and `SheetLayout` and `SpanLayout` have them. An
+  app that gives a collection its own layout with columns has to implement them for the collection to scroll sideways.
+- An arrow in a collection that selects cells goes past the cells of a disabled item and of a section header. Before, it
+  selected them. `CellSpace::is_selectable` is new and says whether a click or a move may land on a cell.
+- `CellSelection::toggle` makes the range that holds the cell the current one. Before, another range could be current: the
+  stored selection was refused when it was loaded, and the next Shift+arrow or Tab dropped the other ranges. A merged
+  cell goes as a whole at a click on any part of it. `toggle` changes nothing at a cell that `select` refuses.
+- A cell that Cmd/Ctrl+click took out stays out until a range is drawn over it, and Tab and Enter go past it. Before, it
+  was selected again as soon as another range was added or the current one changed.
+- `CellSelection::extend_current` takes the active cell and the anchor into the new range. Before, they could stay outside
+  it, and the stored selection was refused when it was loaded.
+- `CellSelection::select` and `CellSelection::advance` return true when anything in the selection changed. Before, `select`
+  returned false when it ended a run of Tabs alone, and `advance` when only the current range changed.
+- `CellSpace::landing`, the cell that a click makes active, `CellSpace::is_whole_rows`, `CellSpace::is_whole_columns`,
+  `CellRange::top_left` and `PlacedSelection::removed_cell` are new.
+- A press on any part of a merged cell leaves the lead of a collection that selects cells at the first cell of it, or at
+  the first part that shows when that cell is hidden. An arrow leaves such a merged cell. Before, it went nowhere along a
+  hidden row or column. `CellSpace::shown_part` is new and gives that part.
+- A range of a `CellGrid` that is dragged by its border stays in the sheet as a whole, and `GridEdit::MoveCells` names a
+  place where all of it fits. Before, the place could be past the last row or column.
+- A press or a drag on the headers of a `CellGrid` without cells starts no selection.
+
+### craft-image-codecs, craft-pdf: a JPEG 2000 image opens when its components have different numbers of levels
+
+- A JPEG 2000 image whose components have different numbers of decomposition levels is decoded, such as one whose opacity
+  has fewer levels than its colors. Before, `decode` returned an error for some of these files, and a PDF page was drawn
+  without the image.
+- `decode` converts a raw codestream with brightness and smaller color difference components to RGB. Before, it gave the
+  three components as red, green and blue.
+- When the system refuses to reserve the memory for a JPEG 2000 image, `decode` returns `CodecError::LimitExceeded`, and a
+  PDF page is drawn without the image. Before, the decoder ended the process. This is checked before the decoder runs, so
+  the decoder can still fail when the memory is taken in between, or when the system grants more than it has.
+- An app has to do nothing for these changes.
+
+### craft-draw: artboard Size preset groups and the stored preset
+
+- `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
+  `ArtboardProperties` draws a separator line before it.
+- `ArtboardBar::preset` and `ArtboardProperties::preset` take the target's stored preset name. When two presets share
+  a size, Size shows the stored one; it showed the first preset of that size.
+- `ArtboardBarOutput::preset` reports the index of the preset picked from Size, as `ArtboardPropertiesOutput::preset`
+  does, so the app can store its name on the board. Both report a committed pick only (a click, Enter, Tab, or
+  the end of a wheel run over the closed field):
+  `ArtboardPropertiesOutput::preset` also reported a preset the keys or the wheel previewed, which Escape may still
+  cancel. The previewed size still arrives in `size` and `rect`.
+- While a Size pick runs, Size shows the previewed entry (a preset, or Custom) as long as the shown size is the one the
+  pick began at or the previewed preset's. An app that resizes on the preview no longer ends a Tab or wheel pick of the
+  second preset of a size before it is reported, and an app that resizes only on a commit no longer has a pick of a
+  preset of another size (or Custom) cancelled under it. A preview made before the app changed the target's stored
+  preset is dropped, so a pick begun on one board does not name another.
+- Escape on a previewed preset now reaches `ArtboardBarOutput::size` and `ArtboardPropertiesOutput::rect` as a
+  `Cancel`, and the `before` of every event of the pick is the size (the rect) the pick began at, so an app that
+  applied the preview gets its old size back. A commit of Custom, which has no size, ends the pick with a `Cancel`
+  (`Unchanged`); it reported no event before.
+
+### craft-ui-widgets: a panel menu row can have its own label and its own shortcut text
+
+- New `PanelRow::LabelledShortcut(label, command, keys)`: a command row under the caller's label that shows the caller's
+  shortcut text in place of the command's chord. Before, a row could have one of the two. Existing rows are unchanged.
+
+### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
+
+- `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics. Before, the panic reached
+  the caller.
+- A PDF page is drawn without such an image or mask, as it is without one that cannot be decoded. Before, rendering the
+  page returned an error.
+- Where a panic aborts, as on wasm32, it still ends the program.
+
+### craft-pdf: an embedded CMap uses the one that its stream dictionary gives
+
+- A CMap embedded in a PDF can name or hold another CMap in the `/UseCMap` entry of its stream dictionary. Text whose
+  codes only that CMap has is drawn and extracted. Before, such codes drew no character or a wrong one. An app that reads
+  PDFs through craft-pdf has to do nothing for it.
+- Two character codes that share a glyph of a substitute font are each drawn with their own width. Before, the second
+  one had the width of the first.
+
+### craft-testkit: suites for every command, writer and scene of an app
+
+- New feature `contract` with the module `craft_testkit::contract`. An app lists its commands, its ways to write a file
+  and its scenes once (`App`, `WritesFiles`, `Paints`), and three suites take their rows from those lists, so a feature
+  that is added later is checked without a new test.
+- `commands::check` covers undo steps, undo, redo, failed commands, and parameters of the wrong type, out of their range or
+  with a fraction for a whole number. `writers::check` covers all files of a write and those around its destination, also
+  when the write is canceled, and with each failure that the app can cause. It prints a `SKIPPED:` line for each destination
+  in a locked folder that it cannot check, because the user of the tests can write there all the same. `painting::check`
+  compares the paint of each scene with its reported bounds, and a picture drawn in parts with the whole one.
+- `Known` lists the faults that an app has today. A suite fails on a new fault, and on a listed one that no longer fails.
+
+### craft-behavior, craft-table, craft-ui-contract: the active cell stays in a table that loses rows or columns
+
+- `CellSpace::place` gives `None` for a column past the last one, as it does for a row that left the order. The rules of
+  `CellSelection` that take a cell (`select`, `extend_to`, `add`, `toggle`) refuse such a cell, and those that take a
+  range (`select_range`, `add_range`, `extend_current`) cut it at the last column. Before, they selected cells outside
+  the table, and a table that reads `row[column]` had nothing there.
+- The rules run a stored selection of a table that lost columns from the last column: the active cell and the anchor go
+  to it, or to the first cell of a merged cell there, and the ranges end at it. A merged cell that reaches past the table
+  ends at the last row and column.
+- `CellSelection::fit`, `CellSelection::active_at`, `CellSelection::fitted_active` and `CellSpace::nearest` are new.
+  `fit` moves a selection by position into a table that lost rows or columns. `active_at` is the active cell by position,
+  in the last column when its own is past it. `fitted_active` is the cell that is selected in place of an active cell
+  whose column left, which `toggle` takes out. `nearest` is the cell in the last row or column for a position past it, or
+  the first cell of a merged cell there.
+- `CellGrid` fits the selection of its `GridState` to the model in each pass. An open cell that leaves the sheet closes,
+  and its text is not reported. An arrow moves the reference of a formula on from the last row or column when its own
+  left, and the text of the formula stays as it is until then. A fill, a move or a resize by dragging is canceled with
+  `CancelReason::HostChanged` when the sheet loses its cells or its line. A sheet without rows or columns keeps its
+  selection in the state, shows none and reports no edit of a cell. Cmd/Ctrl+Home goes to the first row or column where
+  all of them are frozen. A merged cell that reaches past the sheet is painted up to the last row and column.
+- In a collection that selects cells, the lead goes with an active cell that the host or the sheet's own keys move. Page
+  Down after Tab stays in the column of the active cell, and a screen reader reads that cell. Before, both used the
+  column of the last arrow key or press. A screen reader is on the row of that cell while its column is scrolled out of
+  the view, and on the collection while its row is hidden.
+- Such a collection shows a selected cell of a column that left in the last column, where the next key starts. The
+  host's selection stays as it is until then.
+- An arrow in such a collection selects again, from the lead's cell, after the row of the active cell left. Before, it
+  moved the lead and selected nothing.
+
+### craft-audio-dsp: a raised voice no longer folds back, and the voice pitch effect holds its level around 0
+
+- `voice_pitch` takes out the partials that a higher pitch moves past the Nyquist frequency. Before, they folded back
+  into the band: at 48 kHz and +24 semitones, a partial at 11.5 kHz came out at 2 kHz with nearly its full level.
+- A sustained tone keeps its level when a shift starts and when it goes back to 0. Before, two copies of the tone could
+  cancel for some milliseconds.
+- The period of a tone with a strong upper partial is read right. Before, such a tone could come out up to 37 cents off.
+- With Keep Formants on, the formants follow the pitch while a shift comes in. Before, they moved by the whole shift at
+  once, up to 10 ms ahead of the pitch.
+
+### craft-draw: a new anchor is a corner when Alt is held with Space at the release
+
+- With the Pen, Alt during the drag that pulls the handles out of a new anchor makes the anchor a corner. Space during
+  that drag moves the anchor with its handles. Before, a button let go with both keys held left the anchor smooth. It is
+  now a corner, with its handles where Space moved them. Alt let go before the button leaves the anchor smooth.
+- A drag of Add Anchor Point (`BezierTool::AddAnchor`) does the same.
+
+### craft-ui-contract: pinches, rotations and pastes follow the rules of the wheel and of text
+
+- A window that a dialog in another window blocks takes no pinch, no rotation, no pasted image and no paste by a middle
+  click. Before, it dropped presses, keys, the wheel and pasted text alone.
+- A canvas that a dialog keeps open (`Sampler::keep_view_open`, `Sampler::pass_canvas_gesture`) is open in its own window
+  alone. Before, a press or a wheel turn in another window that the dialog blocks got through at the place the canvas has
+  in its own, and an eyedropper's pick there got no press.
+- Alt let go after a pinch or a rotation is no press of Alt alone any more, as it is none after a wheel turn.
+- A pinch right after a switch back to a window goes to what is under the pointer, as a wheel turn does. Before, it found
+  no pointer until the mouse moved. The same goes for a wheel turn and a pinch over a canvas that a dialog in another
+  window keeps open.
+- An image pasted while the window of a popover or a dialog above a palette has the focus reaches the window that opened
+  it, as pasted text does.
+
+### craft-pathops: the outlines of many strokes that lie over each other are united in less time
+
+- `stroke_region` unites the contours of an outline a few at a time also when the outline has slivers that are wound the
+  other way than the rest, as it has where a line turns tightly. Before, one such sliver made it sweep every contour at
+  once. Slivers no wider than 0.02 point can now count as covered where they lie over another part of the outline. Before,
+  each left a gap of its own width there.
+- Small contours that lie next to each other share a sweep. Before, each had a sweep of its own first.
+- A sweep finds the place of a height on a curve in fewer steps, and looks for each such place once. Coordinates of
+  results can change by rounding.
+- The outline of a hatch of 393 lines (2,093 contours with 25,491 segments) is united in 0.29 s instead of 0.81 s, and
+  that of a denser hatch of 776 lines (1,895 contours with 19,590 segments) in 0.25 s instead of 1.12 s.
+
+### craft-ui-contract: fonts with an empty glyph record or a backward weight axis are drawn
+
+- A font can give its space, or another glyph without an outline, a record that holds more bytes than its header and its
+  instructions, such as padding. Text in such a font is laid out and drawn. Before, drawing that glyph panicked, and the
+  pass that showed the text stopped there. The change is in `vendor/skrifa`, which an app takes with its own `skrifa`
+  entry in `[patch.crates-io]`.
+- The automatic hinter of `vendor/skrifa` takes a font whose `maxp` table counts no glyphs. Before, it panicked when the
+  font had substitutions.
+- `fonts::set_weight`, and with it the fonts that the system provides, leaves a face at its default weight when its weight
+  axis has a minimum above its maximum. Before, it panicked.
+
+### craft-ui: an app can underline its links only under the pointer
+
+- `LinkLook::Hovered` underlines a `Link` that stands alone only while the pointer is over it or it shows the focus
+  ring. A link in a sentence or on the inverse surface keeps its line, and so does every enabled link at high contrast.
+- `LinkLabelLook::Hovered` does the same for the links that label a control and open its options: a `Link` with the new
+  `as_label`, and a field's label shown as a link (`SideLabel::link`), which takes no keyboard focus.
+- A hidden line keeps its room, so nothing moves when it appears. Apps that set neither value look as before.
+
+### craft-platform: a single document opened from Finder reaches the app
+
+- On macOS the `apple-events` listener now accepts a single file sent directly as well as a list of files.
+  The listener is built on `craft-appkit`'s handlers, not on `fmv-macos-events`; its public API is unchanged.
+- The listener no longer registers for GetURL, so it no longer discards links. An app with its own URL schemes
+  registers its own GetURL handler; before, the listener took those links from it.
+- A bookmark in an open request opens only at the path Foundation resolves it to, and only when that is an existing
+  file. A bookmark Foundation cannot resolve is refused, and the path it recorded is no longer used in its place.
+  The bookmark's recorded spelling of a file name is not kept; Foundation's path is used.
+- A bookmark also opens only when the file Foundation resolved it to matches the identity recorded in the bookmark.
+  Bookmarks that explicitly record `NSURLFileResourceIdentifierKey` are verified against that identifier; standard
+  Finder, Dock, and LaunchServices bookmarks omit that key and are verified by matching volume UUID, creation date,
+  and refusing stale path fallbacks. A bookmark recording no verifiable identity is refused.
+- An open request naming more than 4096 items is refused whole, with an error (`-50`) in its Apple event reply. Other
+  refusals are silent and send no reply error.
+- A second listener in one process hears nothing and reports no error; the first keeps its events.
+- Dropping the listener removes the process's open-documents and quit handlers even if another handler has since set
+  them. macOS offers no way to check which handler is set, so hold the listener until the event loop returns.
+
 ### craft-behavior: new panels go behind the tab that a saved layout selects
 
 - `Workspace::reconcile` adds the panels that only the default layout has, such as the new panels of an app update. They
   came to the front of their tab group, and the tab that the user had selected went behind them. That tab now stays
   selected. A new panel that cannot close still shows, and a tab group that is new as a whole shows the default's tab.
+
+### craft-ui: floating dock windows and flyouts keep the least height of their panels
+
+- The least height of a floating window in a `DockArea` holds the tab strip and the least height (`PanelSpec::limits`) of
+  each open group, and the strip of each minimized one. It used to be the first panel's least height alone, so a window
+  made as low as it goes cut off the foot of its panel or scrolled its groups. A window saved lower than that opens at
+  its least height, moved up where its foot would be off the screen. The least height is never more than the float
+  area, or the work area of an OS window's monitor, unless that is lower than the title row.
+- The most height of such a window counts the strips and every open group too. It used to be the first panel's alone, so
+  a panel with a most height did not show all of it.
+- A flyout of a collapsed column is never shorter than its tab strip over the least height of the panel it shows, as far
+  as the room it opens in allows. It could be made as low as the dock's least group height.
+- A floating window whose title row names its one panel (`DockConfig::titled_headers`) counts no tab strip in its
+  height, as it shows none. One that fits low content has no empty band at its foot, and one whose group is minimized is
+  its title row alone.
+- Dragging the top or bottom edge of a floating window whose groups are all minimized no longer changes the steps of its
+  column. It set a toolbar with more steps to one.
+- At an interface zoom, a floating OS window reopens inside the work area of its monitor. Its saved size and place were
+  compared with the monitors without the zoom, so it could open past the end of the work area or be moved without need.
+- `column_height_limits` and `placement::place_with_monitor` are new. The second one is `place` with the monitor the
+  window lands on.
+
+### craft-ui: windows stay within the monitor they are on, also at an interface zoom
+
+- A floating OS window of a `DockArea` that its content sizes (`PanelSpec::float_fits_content`, or a toolbar with steps)
+  is never taller than the work area of its monitor. It was as tall as its content, so its foot could be off the screen.
+- A minimized group that the host draws (`DockPanels::group_view`) is as tall as the tab strip of any other minimized
+  group. A tool rail shows its grip alone there, and a double click on the grip, or Enter or Space on it, opens it.
+  Before, a floating toolbar kept its height while it was minimized, and a docked one showed the top of its view.
+  `GroupGripOutput::key_pressed` is new.
+- At an interface zoom other than 100 percent, `DocumentWindow::wrap_in` sizes a document window to the work area of its
+  own monitor, `DocumentWindow::cascaded` steps on the monitor of the window it follows, and the recorded placement of a
+  window names the monitor that shows most of it. They scaled the window's points without the zoom. On macOS the
+  monitors are compared in points, so displays of different scales are told apart. `placement::monitor_of_points` is new
+  for that.
+- `DocumentWindow::wrap_in` also moves the window the least that puts all of it in the work area. It kept the center, so
+  a window near an edge could grow past that edge.
+- `WindowFacts::zoom` is new: the interface zoom that the rects are points at. The `scale` that
+  `DocumentWindow::cascade_in` takes is now named `pixels_per_point`. An app that calls it at an interface zoom has to
+  pass the window's scale times that zoom.
+
+### craft-design-lint: `contract/monitor-zoom` finds a monitor lookup that leaves out the interface zoom
+
+- A function that calls `craft_behavior::placement::monitor_of` or `monitor_of_points` has to name the interface zoom or
+  `pixels_per_point`.
+
+### craft-text: signs such as ≥ have a mirror image in right-to-left text
+
+- `bidi::mirror` gives `≤` for `≥`, as it gives `≥` for `≤`. Before, it returned `None` for the second character of
+  21 pairs, such as `≥`, `∽` and `⊣`.
+- craft-libs' own `clippy.toml` disallows `unicode_bidi_mirroring::get_mirrored`, which does not find these 21
+  characters. An app can add the same entry.
 
 ### craft-ui: typing stays in the field that opened a list in its own window
 
@@ -29,6 +493,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A letter pressed while a list's window has the focus runs no command.
 - Tab on a button whose list is open moves to the panel's next control and closes the list, as in a docked panel.
 - One Enter in a `ComboBox` closes the list after the arrow keys put an option in the field. Before, it took two.
+
+### craft-ui: a text field inside a dropdown's list keeps its keys
+
+- Home and End move the caret and Enter commits the text in a field in a row, in the field that renames a row, a tile or
+  the title of a group of tiles, in a field in the body below the rows, and in a field of a popover opened from inside
+  the dropdown. Before, Home and End moved the list to its first or last row, and Enter in a field that renames nothing
+  picked the row that the list led to.
+- Up, Down, Page Up and Page Down in a field in a row take the focus out of the field, which commits a typed name, and
+  move the list, as in a list outside a dropdown. Before, the list moved and the field stayed open.
+
+### craft-ui: an Enter that a text field takes presses no default button
+
+- In a dialog, Enter on a name that a list or grid refused pressed the dialog's default button too, and so did Shift+Enter
+  in a rename. `text::rename_field`, with which lists, tables, grids, the free-form bin and the pages of a canvas rename,
+  now takes every Enter.
+- The field that renames a card of the free-form bin selects the name when it opens, so typing replaces it.
+- Enter held down in a field of several lines, or in one that submits, pressed the default button when a slow frame got
+  two repeats of the key. The field now takes both.
+
+### craft-ui: an arrow key after typing in one frame loses no text
+
+- Up, Down, Page Up and Page Down take the focus out of a text field in a row of a list, table, grid or menu. Up and Down
+  also take it out of a text field that stands on its own in a menu. When one slow frame got typed text and then such a
+  key, the field lost the text. It now takes the text before the focus moves.
+- The keys that follow such a key in the same frame go to the list or the menu, and text that an input method composes
+  after it stays out of the field. Before, the field got both.
 
 ### craft-table: Escape in a sheet closes the dialog around it
 
@@ -444,6 +934,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - When two fonts draw a letter and its first accent as one glyph and each lacks another mark after it, the fallback font
   gives the mark that it has. Before, that mark stayed an empty box.
+
+### craft-design-lint: `test-lint` finds tests that end early and print nothing, and reads the tests in `proptest!`
+
+- `test/silent-skip` reports a test that returns for what the computer has or lacks, such as a program, a file, a variable
+  or the rights of root, and prints no line about it. The run then says only that the test passed. Print a line with the
+  word "skipped" first, as `craft_testkit::skip::skip(..)` does. A repository that moves to this version gets these
+  findings for its own tests: add the line to each, or count them with
+  `craft-design-lint test-lint --write-baseline design/test-lint.toml`.
+- `test/lost-error` and `test/either-outcome` also read the functions and the closures in `proptest!`.
+- A marker above a function in `proptest!` covers that function for every rule for tests. Before, it did so only in a file
+  that draws random values.
+
+### craft-testkit, craft-media-testkit: `hostile::full_run` names a test that waits for the nightly run
+
+- `hostile::full_run("a table of 1,000,000 cells")` is true when `CRAFT_HOSTILE_DIVISOR` is 1 or not set. Otherwise it
+  prints a `SKIPPED:` line with that text and returns `false`. It is for a test, or a part of one, whose input cannot be
+  smaller.
 
 ### craft-design-lint: `test-lint` finds paths of the build computer, and assertions that hide an error or accept every outcome
 
@@ -3471,6 +3978,20 @@ Each is off, or as before, unless the app sets it.
 - The `system` feature depends on `notify`, and on macOS on `craft-appkit`, whose new `fonts` module has
   `available_font_files` and `observe_font_changes`. `craft-font-os-windows` has `watch_font_changes`.
 
+### craft-imaging, craft-ui-widgets: Photo Filter in the Properties panel writes "Filter:", "Color:" and "Density:"
+
+- In the Properties context `PhotoFilterEditor` names its radios, its preset select and its Density field "Filter:",
+  "Color:" and "Density:", the preset select reaches the row's end, "%" stands after the Density field and not inside
+  it, and the swatch is named "Photo Filter Color", which titles its colour picker. In a dialog the editor is unchanged.
+- A preset pick's edit is still labelled "Filter" and a Density edit "Density" in both contexts.
+- New words `adjust.photoFilterFilter`, `adjust.photoFilterColor`, `adjust.photoFilterDensity`,
+  `adjust.photoFilterSwatch` and `adjust.percentSign`. The shared `adjust.filter`, `adjust.color` and `adjust.density`
+  are unchanged.
+- New option `SliderField::unit_beside` (and `AdjustField::unit_beside`): the stacked layout writes the unit after the
+  number field, at the end of the caption line, and the field draws none but still reports the unit with its value to
+  assistive technology. Beside a blank or mixed field the unit is not written. A unit the caption line has no room for
+  stays on one line, cut with an ellipsis and shown whole in a tooltip. The inline layout ignores it.
+
 ### craft-font-info: the numeric Windows IDs of languages convert to tags and back
 
 - `authored_names::windows_language` gives the language tag of a numeric Windows ID in a naming table, and
@@ -4522,6 +5043,13 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - When `HostedPropertiesDialog` refuses one field of a list, the fields before it go back: a row that had no value is
   empty again, a mixed row is mixed, and a disabled row has its old value. Those rows kept the refused list's values.
 
+### craft-zip: check a whole archive before using any of it
+
+- New `SeekableArchive::verify`. It refuses an archive when any entry is damaged, cannot be checked, or has a local header
+  that disagrees with the central directory, also when the caller would not read that entry. A streamed entry whose data
+  descriptor is missing, damaged or ambiguous refuses the archive too. It keeps nothing it unpacks, has its own size
+  limit, reports progress and can be stopped. Reads are unchanged.
+
 ### craft-imaging: a refused `ui.dialog.set` list leaves the full-window workspaces as they were
 
 - When Adaptive Wide Angle, Content-Aware Fill, Filter Gallery, Liquify, Select and Mask or Vanishing Point refuses one
@@ -4930,6 +5458,12 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `paths::keeps_own_entries` says whether a folder has its own entries. A `TokenStore` gets the folder's id, a dot and
   the account handle for them. A portable folder that is a link to the platform's suite folder is that folder.
 - An account list or a session file that grows past its size limit while it is read is refused.
+
+### craft-imaging: RAW Develop's filmstrip takes a raw that finished loading later
+
+- `RawDevelopWorkspace::push_item` adds a tile while the workspace is open, so an app can show the first of several raws
+  without waiting for the others. If there was no filmstrip, the shown raw becomes the first tile and is selected alone.
+  The raw shown and the undo steps stay, and the new count is announced.
 
 ### craft-draw: the Curvature Pen's Alt works on finished paths
 
@@ -5632,8 +6166,44 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - With `DockConfig::tab_context_menu`, a right click on the front tab of a group in a row under the canvas opens the
   short tab menu, as in a dock column, without Collapse to Icons. Before, it opened the group's panel menu, which the
   panel menu button still opens. Groups beside or above the canvas are unchanged.
-- `dock_states` disables Minimize for a tab group of the split tree, which has no minimized state. It was enabled there,
+- `dock_states` disables Minimize for a tab group of the split tree that has no minimized state. It was enabled there,
   and the action was refused.
+
+### craft-ui-panels, craft-ui-patterns, craft-ui-contract: a double click on a panel tab minimizes its group
+
+- `DockConfig::tab_double_click_minimizes` (off by default): a double click on a panel's tab minimizes its group to its
+  tab row and a second one restores it, in dock columns, their flyouts and floating windows, as a double click on the
+  strip's empty room does. With many tabs the strip has no empty room left, so the tab is the only place to
+  double-click. A double click on a tab behind the front one in a minimized group restores the group and shows that tab.
+  Both clicks must land on the same tab with no other press between them, of any button and in any of the app's windows:
+  a click on a tab that slid under the pointer after a close only shows it. So does the first click on a tab of a
+  workspace that replaced another. A double click with Shift, Cmd/Ctrl or Alt does not minimize. A double press that
+  turns into a drag also drags the tab, as on the empty room.
+- `PanelSpec::tab_double_click_minimizes(false)` keeps a panel's tab out of it. Documents' tabs, the titles in a
+  titled header (`DockConfig::titled_headers`) and Enter on a tab never minimize, so keys keep the paths they had, such
+  as the group menu's Minimize row (`DockConfig::group_order_items`). `DockGroup::tab_double_click_minimizes` and
+  `PanelTitle::tab_double_click_minimizes` carry the same choice for a host that shows `DockGroup` itself.
+- craft-ui-contract: `Fixture::latched` sets the modifiers the app latches for every following press, as
+  `Frames::latched` does. `CollectionResponse::pressed` gives the row a primary press went down on and the press,
+  `CollectionResponse::picked_by` the plain press whose release as a click picked its row, and
+  `runtime::pointer::taken_press` the press's modifiers and its number among the presses of any button the app's windows
+  took, so a component can tell whether two presses came one right after the other.
+
+### craft-behavior, craft-ui-panels, craft-ui-patterns: a row under the canvas minimizes to its tab strip
+
+- `Action::SetMinimized` takes a tab group in a row under the canvas that has another row below it. The row shows only
+  its tab strip, the canvas takes the height it gives up and the other rows keep theirs. The layout keeps the split
+  sizes of the open row, so it opens again at the height it had. The lowest row and every other group of the split tree
+  still refuse it. The Minimize command and menu row, and a double click on the tab strip (or on a tab, with
+  `DockConfig::tab_double_click_minimizes`), do the same, and do nothing where the action is refused.
+- `Node::Tabs` has the state as `minimized`, which a saved layout holds only while it is set.
+  `Layout::minimized` says whether a panel's group is minimized, `Layout::minimizes` whether it can be.
+- A minimized row moved to another row position stays minimized; moved or split to where it is no row, it opens. A
+  group moved from a column or floating window into the split tree lands open.
+- `Permissions::locked` makes no canvas: `Permissions::is_protected` of its result answers as before the lock. So a
+  panel that takes no tabs is not taken for a canvas while the workspace is locked.
+- `tree::drag_sizes` names no split that the drag leaves as it was, so a size held at a limit on screen stays as stored.
+- `tree::frames`, `drag_sizes`, `drag_range` and `frees` need `P: Clone`.
 
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
@@ -6563,6 +7133,18 @@ default, and without them everything is drawn as before.
 - `craft_window::restore::place_framed` places a window whose frame is drawn around the saved size. `app::run` uses it
   on macOS when it restores a saved window, so one with a native title bar that is fitted to a display is no taller
   than the work area, its title bar included. A window laid across displays keeps its size as before.
+
+### craft-ui-patterns: Save for Web's automatic color count and a greyed dither amount
+
+- `SaveForWebOptions` gains `auto_colors` (serde `autoColors`, default off) and `automatic_colors()`: with the
+  Restrictive table the color count can be automatic, and the Colors field then reads Auto instead of a number.
+  Picking Restrictive turns it on (also while Restrictive is held), a typed count turns it off once it is committed,
+  and a cleared field with Restrictive turns it back on. Picking another table turns it off again. A preset matches
+  the settings by what they show: the count is left out while it is automatic. Hosts that read it keep only the
+  table's colors the image uses.
+- Automation's `colorTable` and `colors` writes follow the form: Restrictive makes the count automatic and a count
+  turns that off. 4-Up's half and quarter panes always carry a count.
+- The dither Amount slider of GIF and PNG-8 greys with No Dither and keeps its value.
 
 ### craft-ui-patterns, craft-automation: the preferences search lists every match in a results panel
 

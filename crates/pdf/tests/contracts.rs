@@ -176,3 +176,43 @@ fn a_soft_mask_drawing_the_form_it_masks_draws_it_whole() {
     let blue = r.bytes().as_chunks::<4>().0.iter().filter(|p| p[2] > 200 && p[0] < 50).count();
     assert!(blue > r.bytes().len() / 4 / 2, "the white mask shows the blue cover");
 }
+
+/// A JPEG 2000 image whose components have different numbers of decomposition levels is drawn. One that
+/// cannot be decoded is left out and reported, and what the page draws after it is there.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_page_is_drawn_without_a_jpeg_2000_image_that_cannot_be_decoded() {
+    // Two components have one decomposition level and the third has none.
+    let header = concat!(
+        "ff4f",
+        // SIZ: 64x64 samples in one tile, three 8-bit components.
+        "ff51002f000000000040000000400000000000000000000000400000004000000000000000000003070101070101070101",
+        // COD: one decomposition level. COC: none for component 2.
+        "ff52000c00000001000104040001",
+        "ff53000902000004040001",
+        // QCD: four subbands without quantization.
+        "ff5c00074040484850",
+        // SOT with a length of zero, for a tile part that goes on to the end of the data.
+        "ff90000a0000000000000001",
+    );
+    let content = "q 20 0 0 20 0 0 cm /Im Do Q 0 0 1 rg 20 0 20 20 re f";
+    // SOD and the five packets, the same with five more bytes, and an unknown marker before them.
+    for (tile_part, failed) in [("ff930000000000", false), ("ff9300000000000000000000", false), ("ff7fff930000000000", true)] {
+        let data = format!("{header}{tile_part}>");
+        let bytes = assemble(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>".into(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            format!(
+                "<< /Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /JPXDecode] /Length {} >>\nstream\n{data}\nendstream",
+                data.len()
+            ),
+        ]);
+        let (r, _) = render_with_coverage_budget(bytes, None);
+        let pixel = |x: usize| r.bytes().as_chunks::<4>().0[10 * 40 + x];
+        assert_eq!(r.diagnostics.image_decode_failed, failed, "{tile_part}");
+        assert_eq!(pixel(10), if failed { [255; 4] } else { [128, 128, 128, 255] }, "{tile_part}");
+        assert_eq!(pixel(30), [0, 0, 255, 255], "{tile_part}");
+    }
+}

@@ -318,7 +318,8 @@ mod tests {
         std::os::unix::fs::symlink(&private, &owner).unwrap();
         // Creating a link on Windows needs Developer Mode or an elevated process.
         #[cfg(windows)]
-        if std::os::windows::fs::symlink_file(&private, &owner).is_err() {
+        if let Err(e) = std::os::windows::fs::symlink_file(&private, &owner) {
+            eprintln!("SKIPPED: this account cannot make a link to a file: {e}");
             return;
         }
         assert!(holders(&c).unwrap().is_empty());

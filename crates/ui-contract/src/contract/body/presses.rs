@@ -1,13 +1,13 @@
 //! What a container's hooks read of this pass's presses: on its surface, on its parts and the move band's double click.
 
 use super::BodyHooks;
-use super::window::MOVE_BAND;
-use crate::contract::Container;
+use super::window::{MOVE_BAND, moved_window};
 use crate::contract::cx::{BodyCx, Cx, CxCore};
+use crate::contract::{Container, ContainerProps};
 use crate::runtime::egui::areas;
 use crate::runtime::memory::sub;
 use crate::runtime::pointer;
-use craft_behavior::{Cursor, CursorPriority, PartRef, PointerButton, PressState};
+use craft_behavior::{Cursor, CursorPriority, PartRef, PointerButton, PressPhase, PressState};
 use egui::{Pos2, Ui};
 
 /// Whether the second press of a double click went down on the container's move band in this pass.
@@ -26,8 +26,10 @@ struct SurfacePress {
 impl BodyCx<'_> {
     /// Whether the second press of a double click went down on the container's move band in this pass. The body step
     /// only reports it; the container decides what it means (a title bar maximizes the window, a floating frame
-    /// minimizes it). A band double click that the container never reads does nothing. A measuring run sees none: the
-    /// record it would read is last pass's, and a container that latches it would report the click twice.
+    /// minimizes it). The second press goes down in the band's empty room and the first one there too, or in the empty
+    /// room of another band that moves the same window: a click on a control over a band is not the first of them. A
+    /// band double click that the container never reads does nothing. A measuring run sees none: the record it would
+    /// read is last pass's, and a container that latches it would report the click twice.
     pub fn band_double_pressed(&self) -> bool {
         !self.memory.is_peek() && self.memory.recall::<BandDouble>(sub(self.id, "band_double")).0
     }
@@ -66,9 +68,10 @@ impl BodyCx<'_> {
         !self.memory.is_peek() && pointer::primary_press_in(ctx, ui.layer_id(), self.rect).is_some()
     }
 
-    /// Whether the press of [`surface_pressed`](Self::surface_pressed) is the second press of a double click: no child
-    /// or part takes it and its click count is two or more. One own-surface signal for every container (an empty
-    /// workspace opens a file on it). A measuring run sees none, for the reason
+    /// Whether the press of [`surface_pressed`](Self::surface_pressed) is the second press of a double click on the
+    /// surface: no child or part takes either press, and no control that takes none (disabled, loading) lies on top
+    /// where they go down. A click on a control that leaves the surface bare is not the first of them. One own-surface
+    /// signal for every container (an empty workspace opens a file on it). A measuring run sees none, for the reason
     /// [`band_double_pressed`](Self::band_double_pressed) gives.
     pub fn surface_double_pressed(&self) -> bool {
         !self.memory.is_peek() && self.memory.recall::<SurfacePress>(sub(self.id, "surface_press")).double
@@ -105,7 +108,7 @@ impl BodyHooks<'_> {
     /// (`BodyCx::surface_pressed`): no shape of last pass under the press takes it, nor a component's text widget
     /// egui gives it to (a focused field's), nor an app's own egui widget (a raw text field or canvas in the body), and
     /// the press lies in the container's rect on its layer; and whether that press is the second of a double click
-    /// (`BodyCx::surface_double_pressed`), read from the same press's click count; and whether this pass's primary
+    /// (`BodyCx::surface_double_pressed`), whose first press went down there too; and whether this pass's primary
     /// release ends a press that went down there (`BodyCx::surface_clicked`). The press origin waits in the press slot
     /// until the release; Escape and a blur clear it, and so does any pass with no button held.
     pub(super) fn surface_press(&self, sensed: bool, core: &mut CxCore<'_>) {
@@ -140,29 +143,33 @@ impl BodyHooks<'_> {
                 pointer::hold_surface_press(&ctx);
             }
         }
+        let double = surface.is_some_and(|press| pointer::second_press_on(&ctx, state_id, press));
         let shown = core.memory.shown::<SurfacePress>(state_id);
         shown.pressed = surface.is_some();
-        shown.double = surface.is_some_and(|press| press.clicks >= 2);
+        shown.double = double;
         shown.clicked = clicked;
     }
 
     /// Records for the container's header hooks whether the second press of a double click went down on the move
     /// band in this pass (`BodyCx::band_double_pressed`). The band senses drags only, so a press on a control over it
-    /// (a button, which takes clicks) still starts its press: the double click is the band's only where no other root
-    /// takes the click and no control that takes no press (disabled, loading) lies on top. A shape that only hovers (a
-    /// title, a label with a tooltip) leaves it the band's.
-    pub(super) fn band_double(&self, core: &mut CxCore<'_>) {
+    /// (a button, which takes clicks) still starts its press: a press of the double click, the first or the second, is
+    /// the band's only where no other root takes the click and no control that takes no press (disabled, loading) lies
+    /// on top (`pointer::double_pressed_on`). A shape that only hovers (a title, a label with a tooltip) leaves it the
+    /// band's.
+    pub(super) fn band_double(&self, props: &ContainerProps, core: &mut CxCore<'_>) {
         let Some(band) = core.results.get(&(MOVE_BAND, None)) else { return };
         let ctx = core.ctx.clone();
-        let double = band.press.double_pressed() && {
-            let pass = pointer::pass_pointer(&ctx);
-            // When the first release and second press share a frame, the press machine reports Down a pass
-            // later. Its own origin still identifies the press even when the current frame has only a release.
-            band.press.phase.start().is_some_and(|press| {
-                let under = pointer::under_at(&ctx, press.origin, pass.press_targets);
-                under.press.click.is_none_or(|(_, root)| root == core.id)
-                    && under.hover_top.is_none_or(|(winner, _)| !pointer::idle_control(&ctx, winner.owner))
-            })
+        // When the first release and second press share a frame, the press machine reports Down a pass
+        // later. Its own origin still identifies the press even when the current frame has only a release.
+        let own = |origin: Pos2| {
+            let under = pointer::under_at(&ctx, origin, pointer::pass_pointer(&ctx).press_targets);
+            under.press.click.is_none_or(|(_, root)| root == core.id)
+        };
+        let double = matches!(band.press.phase, PressPhase::Down { start, .. } if own(pointer::press_viewport_origin(&ctx, start))) && {
+            // The bands that move an OS window are one target, the window: a title bar's own, the room a tab strip in the
+            // bar leaves empty (`windows::follow_band`) and the strips a modal shows over the drag areas it covers.
+            let target = moved_window(props, &ctx, core.id, &core.env).map_or(core.id, |viewport| viewport.0);
+            pointer::double_pressed_on(&ctx, target, &band.press)
         };
         // Where the band is the window's caption to the system (Windows), the system takes both presses and the window
         // procedure reports the double click; its hit test already left the controls over the band to the app.

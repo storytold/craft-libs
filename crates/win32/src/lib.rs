@@ -363,6 +363,7 @@ mod tests {
     #[test]
     fn a_monitor_tells_its_dpi() {
         if !system_library("shcore.dll").is_some_and(|path| path.is_file()) {
+            eprintln!("SKIPPED: this Windows has no shcore.dll");
             return;
         }
         assert!(monitor_dpi(&w::HWND::GetDesktopWindow()).is_some_and(|dpi| dpi > 0));

@@ -153,6 +153,14 @@ Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors. The format imp
 clean-room work based on their public specifications; dependency licences and X.Org's `rgb.txt`
 attribution are listed in ATTRIBUTION.md.
 
+crates/pdf/src/optional_content (craft-pdf, feature optional-content) is moved from PdfCraft's layer crate,
+crates/layers, at storytold/pdfcraft#10761 revision 92d4bced589dd94f27b3a12652650a613d4d4c4d, with its tests.
+https://github.com/storytold/pdfcraft
+write.rs, outputs.rs and owners.rs adapt code from KenM76/pdfcer: layer_props.rs and layer_oc.rs at
+revision a459e4157742e7430b93830c54433fba91b609c1, and layer_chain.rs at revision c804416ca5e69938aa2c6975c92bdb57b385dc96.
+https://github.com/KenM76/pdfcer
+Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+
 crates/prproj (craft-prproj) is moved from FilmCraft's proposed Premiere importer,
 crates/interchange/src/premiere*.rs and docs/premiere-import.md, at storytold/filmcraft#4504
 revision cee7eba878b6ede8c4571e3f38a384d82972f5f1 (building on storytold/filmcraft#2312), with its tests and commit
@@ -426,10 +434,10 @@ vendor/kurbo/SOURCE.json for provenance and the local patches.
 skrifa
 
 skrifa 0.44.0 (https://crates.io/crates/skrifa/0.44.0, https://github.com/googlefonts/fontations),
-MIT OR Apache-2.0, is stored in vendor/skrifa with its upstream license files and a local patch, to
-src/outline/autohint/metrics/blues.rs. Its LICENSE-MIT reads "Copyright (c) 2019 Fontations
-Developers". See vendor/skrifa/README.craft.md and vendor/skrifa/SOURCE.json for provenance and the
-local patch.
+MIT OR Apache-2.0, is stored in vendor/skrifa with its upstream license files and local patches, to
+src/outline/autohint/metrics/blues.rs, src/outline/autohint/shape.rs and src/outline/glyf/mod.rs. Its
+LICENSE-MIT reads "Copyright (c) 2019 Fontations Developers". See vendor/skrifa/README.craft.md and
+vendor/skrifa/SOURCE.json for provenance and the local patches.
 
 skrifa 0.47.0 (https://crates.io/crates/skrifa/0.47.0), under the same licenses and copyright, is
 stored in vendor/craft-skrifa under the name craft-skrifa, with its upstream license files and local

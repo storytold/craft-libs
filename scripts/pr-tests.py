@@ -11,7 +11,8 @@
                                                                  `timeout` stopped after so many minutes
 
 The workflow runs the copy of this file from its own commit on `main`, not the pull request's. `checkout`, `select` and
-`result` write their values to $GITHUB_OUTPUT.
+`result` write their values to $GITHUB_OUTPUT. SHA is a full commit SHA. FILE is in $RUNNER_TEMP, or in the current folder
+where that is not set.
 
 The crates to test are those that own a changed file and those whose Cargo.toml names it in `[package.metadata.craft]
 reads`. A package that builds the tests of another crate owns that crate's files too. The crates that depend on them are
@@ -89,7 +90,6 @@ GENERATED = "crates/ci-root/Cargo.toml"
 # GitHub's limit for the description of a commit status.
 DESCRIPTION = 140
 NAME = re.compile(r"[A-Za-z0-9_-]+")
-SHA = re.compile(r"[0-9a-f]{40}")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # `3908/19541 tests run` has the number of all tests too, when some did not start.
 SUMMARY = re.compile(r"\s*Summary \[\s*[0-9.]+s\] (?P<ran>\d+)(?:/(?P<all>\d+))? tests? run: (?P<passed>\d+) passed\b")
@@ -103,6 +103,10 @@ CANCELED = re.compile(r"\s*Cancelling due to signal\b")
 STOPPED = {"SIGTERM", "SIGKILL"}
 STARTED = re.compile(r"\s*Starting \d+ tests?\b")
 ERROR = re.compile(r"error(?:\[E\d+\])?: .+")
+# What scripts/early-tests.py prints after a run: the number of tests that said that they skip something, and an error, such
+# as the one for tests that miss what the job provides.
+EARLY = re.compile(r"(?:::group::)?Tests that passed but said that they skip something: (?P<count>\d+) of \d+")
+EARLY_ERROR = re.compile(r"::error::(?P<text>.+)")
 
 
 def clean(text, limit=DESCRIPTION):
@@ -118,6 +122,13 @@ def output(**values):
     if path := os.environ.get("GITHUB_OUTPUT"):
         with open(path, "a", encoding="utf-8", newline="\n") as file:
             file.write(lines)
+
+
+def commit(value):
+    """`value`, which has to be a full commit SHA. git would take a value such as `--output=FILE` for an option."""
+    if not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise SystemExit(f"::error::expected a commit SHA, got {clean(value)}")
+    return value
 
 
 def git(root, *arguments):
@@ -144,9 +155,10 @@ def fetch(root, head, branch, wait=time.sleep):
 def checkout(root, head, branch, base="", wait=time.sleep):
     """Checks out `head` merged with `base`, or with the tip of `branch`. A head that conflicts is checked out alone.
     Returns the base commit, the commit to compare with, and a note for the status text."""
-    for sha in filter(None, (head, base)):
-        if not SHA.fullmatch(sha):
-            raise SystemExit(f"::error::expected a commit SHA, got {clean(sha)}")
+    head, base = commit(head), commit(base) if base else None
+    # The characters that git does not allow in a name, such as the `:` and `*` of a refspec.
+    if not re.fullmatch(r"[^\x00-\x20\x7f:?*\[\\^~]+", branch):
+        raise SystemExit(f"::error::unexpected branch name {clean(branch)}")
     fetch(root, head, branch, wait)
     base = base or git(root, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}")
     merge = subprocess.run(["git", "-C", str(root), "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, head],
@@ -167,7 +179,7 @@ def checkout(root, head, branch, base="", wait=time.sleep):
 
 def changed_files(root, compare):
     """The files that differ from `compare`, without GENERATED. A moved file is listed at both places."""
-    paths = git(root, "diff", "--name-only", "--no-renames", "-z", compare, "HEAD").split("\0")
+    paths = git(root, "diff", "--name-only", "--no-renames", "-z", commit(compare), "HEAD").split("\0")
     return [path for path in paths if path and path != GENERATED]
 
 
@@ -242,6 +254,14 @@ def lint_systems(changed, members, limit=LIMIT):
             for target, rows in OTHER_SYSTEMS.items() for command, names in rows for name in names.split() if name in owned]
 
 
+def early_tests(lines):
+    """(the words for the number of tests that skipped something, the error) that scripts/early-tests.py printed in `lines`.
+    nextest indents what a failed test printed, so a test has no such lines."""
+    count = next((int(match["count"]) for line in lines if (match := EARLY.fullmatch(line))), 0)
+    error = next((match["text"] for line in lines if (match := EARLY_ERROR.fullmatch(line))), "")
+    return f"; {count:,} test{'s' * (count != 1)} skipped something" if count else "", error
+
+
 def unfinished(lines, minutes):
     """`result` for a build or a test run that `timeout` stopped after `minutes`. It passes when nothing failed before.
     A test that the signal of `timeout` ended has not failed; one that a signal ended before that has."""
@@ -267,18 +287,23 @@ def unfinished(lines, minutes):
         return False, f"{len(failed):,} failed: {', '.join(failed)}; not {time}: {passed}"
     if int(counts["passed"]) + len(stopped) != int(counts["ran"]):
         return False, f"The test run failed; its log says why; not {time}: {passed}"
-    return True, f"Not {time}: {passed}, none failed; the full CI tests it"
+    early, error = early_tests(lines)
+    if error:
+        return False, f"The test run failed: {error}; not {time}: {passed}"
+    return True, f"Not {time}: {passed}, none failed; the full CI tests it{early}"
 
 
 def result(log, status, minutes, crates, left=0, note=""):
     """(whether the run passed, the text for the status) from nextest's output and the exit status. `timeout` stops a run
     after `minutes`."""
-    lines = [ANSI.sub("", line) for line in log.splitlines()]
+    # Not splitlines(): it also splits at a character that a test prints, such as U+2028, and nextest indents only real lines.
+    lines = [ANSI.sub("", line) for line in re.split(r"\r?\n", log)]
     summaries = [(at, match) for at, line in enumerate(lines) if (match := SUMMARY.match(line))]
-    passed, failed = "", []
+    passed, failed, error = "", [], ""
     if summaries:
         at, match = summaries[-1]
-        passed = f"{int(match['passed']):,} passed in {crates} {'crate' if crates == 1 else 'crates'}"
+        early, error = early_tests(lines)
+        passed = f"{int(match['passed']):,} passed in {crates} {'crate' if crates == 1 else 'crates'}{early}"
         ended = [match for line in lines[at:] if (match := ENDED.match(line))]
         failed = [match["test"] for match in ended if match["how"] not in NOT_FAILED]
     good = status == 0 and passed != "" and not failed
@@ -290,7 +315,7 @@ def result(log, status, minutes, crates, left=0, note=""):
         text = passed
     elif failed:
         text = f"{len(failed):,} failed: {', '.join(failed)}; {passed}"
-    elif error := next((line for line in lines if ERROR.match(line)), None):
+    elif error := error or next((line for line in lines if ERROR.match(line)), None):
         text = f"The test run failed: {error}"
     else:
         text = f"The test run stopped with exit status {status} and no result"
@@ -330,8 +355,12 @@ def main():
         for command in lint_systems(changed_files(root, arguments.compare), workspace(root)):
             print(command)
     else:
-        passed, text = result(arguments.log.read_text(encoding="utf-8", errors="replace"), arguments.status,
-                              arguments.minutes, arguments.crates, arguments.left, arguments.note)
+        file = arguments.log.resolve()
+        if not file.is_relative_to(Path(os.environ.get("RUNNER_TEMP") or root).resolve()):
+            raise SystemExit("::error::--log takes a file in $RUNNER_TEMP, or in the current folder where that is not set")
+        # Not read_text(): it turns a carriage return that a test prints into a new line.
+        log = file.read_bytes().decode("utf-8", errors="replace")
+        passed, text = result(log, arguments.status, arguments.minutes, arguments.crates, arguments.left, arguments.note)
         output(text=text)
         return 0 if passed else 1
     return 0

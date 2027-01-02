@@ -244,49 +244,69 @@ fn an_os_resize_with_a_native_release_adds_no_release() {
     assert_eq!(releases.get(), 1, "the pass carries the platform's release alone");
 }
 
+/// What turns the view under the pointer: a wheel, a pinch, a rotation, and a touchpad's pinch as it comes on Windows
+/// and Linux, a part of a wheel line with Ctrl held.
+fn turns() -> [Event; 4] {
+    let touchpad = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, 0.4),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE },
+        source: egui::MouseWheelSource::Wheel,
+    };
+    [wheel(-30.0), Event::Zoom(1.2), Event::Rotate(0.2), touchpad]
+}
+
+/// Whether `event` is one of the [`turns`], as the window gets it.
+fn is_turn(event: &Event) -> bool {
+    matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_))
+}
+
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so the
-/// first wheel turn found no pointer and scrolled nothing. The pass that receives the wheel gets a move to the system
-/// pointer, mapped into the window, before it; a rerun pass of that frame gets neither again, and the next wheel, with
-/// the pointer known, gets no move.
+/// first wheel turn found no pointer and scrolled nothing. The pass that receives the wheel, a pinch or a rotation gets a
+/// move to the system pointer, mapped into the window, before it; a rerun pass of that frame gets neither again, and the
+/// next turn, with the pointer known, gets no move.
 #[trial]
 fn a_wheel_after_the_window_regains_focus_lands_under_the_system_pointer() {
-    let system = Arc::new(FakeSystem::new());
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
-    let window_at = Pos2::new(100.0, 50.0);
-    windows.root_info(ViewportInfo { inner_rect: Some(Rect::from_min_size(window_at, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() });
-    // Each pass: the pointer moves its input carries, and whether it carries the wheel.
-    let passes: RefCell<Vec<(Vec<Pos2>, bool)>> = RefCell::default();
-    let frame = |events: Vec<Event>, rerun: bool| {
-        passes.borrow_mut().clear();
-        let first = Cell::new(rerun);
-        windows.frame(events, vec![], |ui| {
-            if first.take() {
-                craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
-            }
-            let seen = ui.ctx().input(|input| {
-                let moves: Vec<Pos2> =
-                    input.events.iter().filter_map(|event| if let Event::PointerMoved(at) = event { Some(*at) } else { None }).collect();
-                (moves, input.events.iter().any(|event| matches!(event, Event::MouseWheel { .. })))
+    for turn in turns() {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+        let window_at = Pos2::new(100.0, 50.0);
+        windows.root_info(ViewportInfo { inner_rect: Some(Rect::from_min_size(window_at, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() });
+        // Each pass: the pointer moves its input carries, and whether it carries the turn.
+        let passes: RefCell<Vec<(Vec<Pos2>, bool)>> = RefCell::default();
+        let frame = |events: Vec<Event>, rerun: bool| {
+            passes.borrow_mut().clear();
+            let first = Cell::new(rerun);
+            windows.frame(events, vec![], |ui| {
+                if first.take() {
+                    craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
+                }
+                let seen = ui.ctx().input(|input| {
+                    let moves: Vec<Pos2> =
+                        input.events.iter().filter_map(|event| if let Event::PointerMoved(at) = event { Some(*at) } else { None }).collect();
+                    (moves, input.events.iter().any(is_turn))
+                });
+                passes.borrow_mut().push(seen);
             });
-            passes.borrow_mut().push(seen);
-        });
-    };
-    for _ in 0..2 {
-        frame(vec![], false);
-    }
-    let under = Pos2::new(200.0, 200.0);
-    let desktop = window_at + under.to_vec2();
-    system.set_pointer(Some([desktop.x, desktop.y]));
+        };
+        for _ in 0..2 {
+            frame(vec![], false);
+        }
+        let under = Pos2::new(200.0, 200.0);
+        let desktop = window_at + under.to_vec2();
+        system.set_pointer(Some([desktop.x, desktop.y]));
 
-    frame(vec![wheel(-30.0)], true);
-    {
-        let passes = passes.borrow();
-        assert_eq!(passes.len(), 2, "the wheel's frame reruns");
-        assert_eq!(passes[0], (vec![under], true), "the wheel's pass moves the pointer to the system pointer first");
-        assert_eq!(passes[1], (Vec::new(), false), "the rerun pass carries neither the move nor the wheel again");
+        frame(vec![turn.clone()], true);
+        {
+            let passes = passes.borrow();
+            assert_eq!(passes.len(), 2, "{turn:?}: its frame reruns");
+            assert_eq!(passes[0], (vec![under], true), "{turn:?}: its pass moves the pointer to the system pointer first");
+            assert_eq!(passes[1], (Vec::new(), false), "{turn:?}: the rerun pass carries neither the move nor the turn again");
+        }
+        frame(vec![turn.clone()], false);
+        assert_eq!(passes.borrow()[0], (Vec::new(), true), "{turn:?}: with the pointer known, the next one gets no move");
     }
-    frame(vec![wheel(-30.0)], false);
-    assert_eq!(passes.borrow()[0], (Vec::new(), true), "with the pointer known, the next wheel gets no move");
 }
 
 /// Production saved the minimized window's size and later restored the window at egui's 64 pt floor: Windows reports
@@ -980,26 +1000,31 @@ fn a_placed_window_without_a_position_takes_a_new_size_once_open() {
 
 /// A window the platform reports no scale for takes the scale of the monitor under its corner, found from its rects at
 /// zoom 1. At zoom 2 a window at (600, 100) points is at (1200, 200) at zoom 1, on the first of two monitors at scale 1,
-/// and is recorded there at scale 1, not on the scale-2 monitor that starts at 1920 pixels.
+/// and is recorded there at scale 1, not on the scale-2 monitor right of it. That monitor starts at pixel 1920. On macOS,
+/// where the desktop is laid out in points, it starts at point 1920, which is pixel 3840 at its scale.
 #[trial]
 fn a_window_without_its_own_scale_is_recorded_on_the_monitor_under_it_at_any_interface_zoom() {
     use craft_behavior::{Monitor, MonitorKey};
-    let system = Arc::new(FakeSystem::new());
-    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
-    let second = Monitor::new(MonitorKey::new("second", [2880, 1800]), [1920, 0], [2880, 1800], 2.0);
-    system.set_monitors(vec![first.clone(), second]);
-    let store = Arc::new(Mutex::new(Store::in_memory()));
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system).placement(store.clone()));
-    windows.root_env(RootEnv::default().scale(Scale::new(2.0)));
-    let at = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
-    windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), ..ViewportInfo::default() });
-    (0..3).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
-    let stored = main_entry(&store).expect("the recorded placement");
-    assert_eq!(
-        (stored.scale, stored.position_px, stored.monitor),
-        (first.scale, Some([1200, 200]), Some(first.key)),
-        "recorded on the monitor under the corner at zoom 1"
-    );
+    let mac = ShellInfo::default().os(Os::Mac).runtime(Runtime::Native).caps(Caps::native(Os::Mac));
+    for (shell, seam) in [(linux_on(Backend::X11), 1920), (mac, 3840)] {
+        let os = shell.os;
+        let system = Arc::new(FakeSystem::new());
+        let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+        let second = Monitor::new(MonitorKey::new("second", [2880, 1800]), [seam, 0], [2880, 1800], 2.0);
+        system.set_monitors(vec![first.clone(), second]);
+        let store = Arc::new(Mutex::new(Store::in_memory()));
+        let windows = Windows::with(InstallSpec::new(shell, system).placement(store.clone()));
+        windows.root_env(RootEnv::default().scale(Scale::new(2.0)));
+        let at = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
+        windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), ..ViewportInfo::default() });
+        (0..3).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+        let stored = main_entry(&store).expect("the recorded placement");
+        assert_eq!(
+            (stored.scale, stored.position_px, stored.monitor),
+            (first.scale, Some([1200, 200]), Some(first.key)),
+            "{os:?}: recorded on the monitor under the corner at zoom 1"
+        );
+    }
 }
 
 /// photocraft#20682: the placement store's file write syncs the file to the disk, which held the UI thread 10-400 ms
@@ -3919,35 +3944,181 @@ fn a_scroll_region_in_a_tool_window_takes_the_wheel() {
     assert!(taken.get().is_some(), "the region in the tool window takes the wheel");
 }
 
-/// A window that a modal in another window blocks takes no wheel, as it takes no press or key: what is under the
-/// pointer there does not scroll.
+/// Shows the window `child()` of `ui` with a modal layer in it, whose body `body` runs for.
+fn modal_in_a_child_window(ui: &egui::Ui, mut body: impl FnMut(&mut craft_ui::contract::BodyCx<'_>)) {
+    ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+        Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, cx| body(cx));
+    });
+}
+
+/// A window that a modal in another window blocks takes no wheel, pinch or rotation, as it takes no press or key: what is
+/// under the pointer there does not scroll, zoom or turn. A wheel turn or a pinch that goes on once the modal has closed
+/// is marked as one that began under it.
 #[trial]
 fn a_window_an_app_modal_in_another_window_blocks_takes_no_wheel() {
     use craft_behavior::WheelTaker;
-    use craft_ui::testing::wheel::{register, take};
-    for open in [false, true] {
+    use craft_ui::testing::wheel::{register, take_share};
+    for (turn, under_modal) in turns().into_iter().flat_map(|turn| [false, true].map(|under_modal| (turn.clone(), under_modal))) {
         let windows = Windows::new();
         let view = egui::Id::unique("view");
-        let taken = Cell::new(None);
+        let (open, taken) = (Cell::new(under_modal), RefCell::new(Vec::new()));
         let frame = |events: Vec<Event>| {
             windows.frame(events, vec![], |ui| {
-                register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).scrolls(true));
-                if let Some(scroll) = take(ui.ctx(), view) {
-                    taken.set(Some(scroll));
-                }
-                if open {
-                    ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
-                        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
-                        Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, _| {});
-                    });
+                register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).zoom(true));
+                taken.borrow_mut().extend(take_share(ui.ctx(), view));
+                if open.get() {
+                    modal_in_a_child_window(ui, |_| {});
                 }
             })
         };
-        for _ in 0..4 {
-            frame(vec![moved(Pos2::new(200.0, 200.0))]);
+        after_frames(4, || frame(vec![moved(Pos2::new(200.0, 200.0))]));
+        frame(vec![turn.clone()]);
+        let shares = taken.take();
+        assert_eq!(shares.len(), usize::from(!under_modal), "{turn:?}, modal open {under_modal}: the view's shares {shares:?}");
+        open.set(false);
+        after_frames(3, || frame(vec![]));
+        frame(vec![turn.clone()]);
+        let marks: Vec<bool> = taken.take().iter().map(|share| share.modal).collect();
+        assert_eq!(marks, [under_modal && turn != Event::Rotate(0.2)], "{turn:?}, modal open before {under_modal}: the mark of the next one");
+    }
+}
+
+/// How often the app's Paste ran since the last call.
+fn pastes_run(windows: &Windows) -> usize {
+    use craft_ui::runtime::commands::{CommandSet as _, EditCommands};
+    let fired = craft_ui::runtime::frame::take_output(&windows.ctx).fired;
+    fired.iter().filter(|fired| fired.command.id == EditCommands::Paste.id()).count()
+}
+
+/// A window that a modal in another window blocks takes no paste, whichever way it comes: a middle click pastes the
+/// primary selection into the field under it, which needs no focus for that, and an image comes as an event of its own.
+#[trial]
+fn a_window_an_app_modal_in_another_window_blocks_takes_no_paste() {
+    let image = Event::PasteImage(Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED)));
+    for open in [false, true] {
+        let windows = Windows::new();
+        let (text, field, read) = (RefCell::new(String::new()), Cell::new(Rect::ZERO), Cell::new(0));
+        let frame = |events: Vec<Event>| {
+            windows.frame(events, vec![], |ui| {
+                field.set(ui.text_edit_singleline(&mut *text.borrow_mut()).rect);
+                read.set(read.get() + ui.input(|input| input.events.iter().filter(|event| **event == image).count()));
+                if open {
+                    modal_in_a_child_window(ui, |_| {});
+                }
+            })
+        };
+        after_frames(4, || frame(vec![moved(field.get().center())]));
+        frame(vec![image.clone()]);
+        // An image reaches the window as the app's Paste, or as the event its own code reads.
+        assert_eq!(pastes_run(&windows) + read.get(), usize::from(!open), "modal open {open}: the images the window gets");
+        frame(vec![Event::MiddleClickPaste { pos: field.get().center(), text: "selection".to_owned() }]);
+        assert_eq!(*text.borrow(), if open { "" } else { "selection" }, "modal open {open}: the field's text");
+    }
+}
+
+/// A canvas that a dialog in a window of its own keeps open takes the wheel, pinches, rotations and the press the dialog
+/// names over it. The dialog blocks them beside the canvas, and in another window at the very place the canvas has in its
+/// own, where an armed window pick gets the press.
+#[trial]
+fn a_canvas_a_dialog_in_its_own_window_keeps_open_is_open_in_no_other_window() {
+    use craft_behavior::WheelTaker;
+    use craft_ui::contract::{CanvasGesture, Sampler as _};
+    use craft_ui::runtime::sampler::{arm_window_pick, take_window_pick};
+    use craft_ui::testing::wheel::{register, take_share};
+    let (main, tool) = (ViewportId::ROOT, ViewportId::from_hash_of("tool"));
+    let (over, beside) = (Pos2::new(100.0, 100.0), Pos2::new(350.0, 350.0));
+    let windows = Windows::new();
+    let (canvas, picks) = (RefCell::new(Seen::default()), Cell::new(false));
+    // The windows that took a turn or a press, in order.
+    let (turned, pressed) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let takes = |ui: &egui::Ui| {
+        let window = ui.ctx().viewport_id();
+        let view = egui::Id::unique(("view", window));
+        register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))).vertical(true).zoom(true));
+        turned.borrow_mut().extend(take_share(ui.ctx(), view).map(|_| window));
+        pressed.borrow_mut().extend(ui.input(|input| input.pointer.any_pressed()).then_some(window));
+    };
+    let frame = |window: ViewportId, events: Vec<Event>| {
+        let (root, child) = if window == main { (events, vec![]) } else { (vec![], events) };
+        windows.send(window, child);
+        windows.frame(root, vec![], |ui| {
+            takes(ui);
+            Probe::new(&canvas).size(Vec2::splat(300.0)).sense(Sense::DRAG).show(ui);
+            ui.ctx().show_viewport_immediate(tool, ViewportBuilder::default(), |ui, _| takes(ui));
+            modal_in_a_child_window(ui, |cx| {
+                if let Some(canvas) = canvas.borrow().id {
+                    cx.pass_canvas_gesture(canvas, CanvasGesture::PRIMARY);
+                }
+                if picks.get() {
+                    arm_window_pick(ui.ctx());
+                }
+            });
+        })
+    };
+    after_frames(4, || frame(main, vec![]));
+    for (window, at, open) in [(main, over, true), (main, beside, false), (tool, over, false)] {
+        let expected = if open { vec![window] } else { vec![] };
+        frame(window, vec![moved(at)]);
+        for turn in turns() {
+            frame(window, vec![turn.clone()]);
+            assert_eq!(turned.take(), expected, "{turn:?} at {at:?} in {window:?}");
         }
-        frame(vec![wheel(-30.0)]);
-        assert_eq!(taken.get().is_some(), !open, "modal open {open}: the view's share {:?}", taken.get());
+        frame(window, vec![press(at)]);
+        frame(window, vec![release(at)]);
+        assert_eq!(pressed.take(), expected, "the press at {at:?} in {window:?}");
+    }
+    picks.set(true);
+    after_frames(2, || frame(main, vec![]));
+    frame(tool, vec![press(over), release(over)]);
+    assert_eq!(take_window_pick(&windows.ctx), Some((tool, over)), "the pick gets the press in the other window");
+    assert_eq!(pressed.take(), [], "no window gets the press that is a pick");
+}
+
+/// After a switch back to the window whose canvas a dialog in a window of its own keeps open, a turn over the canvas
+/// reaches it before the mouse moves, also when a move comes after it in the same input: the system pointer says where
+/// it is. The dialog blocks the turn with the system pointer beside the canvas or over the dialog's own window in front
+/// of it, and one that comes after the pointer left.
+#[trial]
+fn a_wheel_after_the_window_regains_focus_reaches_the_canvas_a_dialog_keeps_open() {
+    use craft_ui::contract::Sampler as _;
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+    let window_at = Pos2::new(100.0, 50.0);
+    let info = |min: Pos2, size: Vec2, focused: bool| {
+        let rect = Some(Rect::from_min_size(min, size));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+    };
+    windows.root_info(info(window_at, Vec2::new(800.0, 600.0), false));
+    windows.child_info(info(window_at + Vec2::splat(200.0), Vec2::splat(80.0), true));
+    let (canvas, turned) = (RefCell::new(Seen::default()), Cell::new(0));
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| {
+            turned.set(turned.get() + ui.input(|input| input.events.iter().filter(|event| is_turn(event)).count()));
+            Probe::new(&canvas).size(Vec2::splat(300.0)).sense(Sense::DRAG).show(ui);
+            modal_in_a_child_window(ui, |cx| {
+                if let Some(canvas) = canvas.borrow().id {
+                    cx.keep_view_open(canvas);
+                }
+            });
+        })
+    };
+    after_frames(4, || frame(vec![]));
+    for turn in turns() {
+        let reached = |system_at: Pos2, events: Vec<Event>| {
+            let desktop = window_at + system_at.to_vec2();
+            system.set_pointer(Some([desktop.x, desktop.y]));
+            // egui knows no pointer in the window, as after the switch back.
+            frame(vec![Event::PointerGone]);
+            frame(events);
+            turned.take()
+        };
+        let (over, beside, behind) = (Pos2::new(100.0, 100.0), Pos2::new(350.0, 350.0), Pos2::new(240.0, 240.0));
+        assert_eq!(reached(over, vec![turn.clone()]), 1, "{turn:?} over the canvas");
+        assert_eq!(reached(over, vec![turn.clone(), Event::PointerMoved(over)]), 1, "{turn:?} before a move over the canvas");
+        assert_eq!(reached(over, vec![Event::PointerGone, turn.clone()]), 0, "{turn:?} after the pointer left");
+        assert_eq!(reached(beside, vec![turn.clone()]), 0, "{turn:?} beside the canvas");
+        assert_eq!(reached(behind, vec![turn.clone()]), 0, "{turn:?} over the dialog's window in front of the canvas");
     }
 }
 
@@ -8743,6 +8914,39 @@ fn placing_a_minimized_window_below_its_minimum_restores_it_at_the_placed_size()
     assert!(lowered.x <= PLACED.width() && lowered.y <= PLACED.height(), "the minimum fits the placed size: {lowered:?}");
 }
 
+/// A window placed in the pass in which the interface zoom changes keeps its frame: the frame takes the same pixels, which
+/// are fewer points at a larger zoom, so the outer rect is the placed one in points at the new zoom.
+#[trial]
+fn a_window_placed_as_the_interface_zoom_changes_keeps_its_frame() {
+    const TITLE: f32 = 30.0;
+    let inner = Rect::from_min_size(Pos2::new(100.0, 130.0), Vec2::new(400.0, 300.0));
+    let placed = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(360.0, 240.0));
+    for zoom in [1.0, 2.0, 0.5] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())));
+        windows.root_info(ViewportInfo {
+            inner_rect: Some(inner),
+            outer_rect: Some(Rect::from_min_max(inner.min - Vec2::new(0.0, TITLE), inner.max)),
+            native_pixels_per_point: Some(1.0),
+            ..ViewportInfo::default()
+        });
+        windows.frame(vec![], vec![], |_| {});
+        windows.frame(vec![], vec![], |_| {});
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let zooms = Cell::new(None);
+        let out = windows.frame(vec![], vec![], |ui| {
+            let host = WindowHost::of(ui.ctx());
+            zooms.set(host.facts(ViewportId::ROOT).map(|facts| (facts.zoom, ui.ctx().zoom_factor())));
+            assert!(host.set_outer(ViewportId::ROOT, placed), "the commands went out");
+        });
+        assert_eq!(zooms.get(), Some((1.0, zoom)), "the window was measured at the zoom before");
+        let size = out.commands.iter().rev().find_map(|(id, command)| match command {
+            ViewportCommand::InnerSize(size) if *id == ViewportId::ROOT => Some(*size),
+            _ => None,
+        });
+        assert_eq!(size, Some(placed.size() - Vec2::new(0.0, TITLE / zoom)), "zoom {zoom}: the title bar keeps its pixels");
+    }
+}
+
 /// On a desktop of two monitors at different scales, a window whose corner lies on the second reports the second as
 /// its monitor, and, with no scale of its own from the platform, takes that monitor's scale: one rule finds both.
 #[trial]
@@ -8994,6 +9198,67 @@ fn a_window_with_its_own_scale_reports_the_monitor_under_it_on_a_mixed_scale_des
     assert_eq!(found.as_deref(), Some("second"), "Windows at scale 1.25 and zoom 0.9: a window at the seam is on the monitor it starts");
 }
 
+/// A placement names the monitor that shows most of the window. At an interface zoom the desktop pixels of the window are
+/// its points times the zoom and the scale. On macOS, where points are the desktop's, the monitors are compared in points,
+/// whatever scale the window reports. The facts of the window tell the zoom. The geometry kept for a graceful restart
+/// names the same monitor.
+#[trial]
+fn a_placement_names_the_monitor_showing_most_of_the_window_at_an_interface_zoom() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let side_by_side = || {
+        vec![
+            Monitor::new(MonitorKey::new("first", [1000, 1000]), [0, 0], [1000, 1000], 1.0),
+            Monitor::new(MonitorKey::new("second", [1000, 1000]), [1000, 0], [1000, 1000], 1.0),
+        ]
+    };
+    // In points, 1600 wide at scale 1, and 800 wide at scale 2 right of it.
+    let mixed = vec![
+        Monitor::new(MonitorKey::new("first", [1600, 1000]), [0, 0], [1600, 1000], 1.0),
+        Monitor::new(MonitorKey::new("second", [1600, 1200]), [3200, 0], [1600, 1200], 2.0),
+    ];
+    // In points, 0 to 1000 and 1200 to 2200, with a gap between them.
+    let apart = vec![
+        Monitor::new(MonitorKey::new("first", [2000, 1000]), [0, 0], [2000, 1000], 2.0),
+        Monitor::new(MonitorKey::new("second", [1000, 1000]), [1200, 0], [1000, 1000], 1.0),
+    ];
+    let cases = [
+        // Pixels 1200 to 1600.
+        (Os::Windows, side_by_side(), 2.0, 600.0, 200.0, "second"),
+        // Pixels 800 to 950.
+        (Os::Windows, side_by_side(), 0.5, 1600.0, 300.0, "first"),
+        // Points 1500 to 1900, of which 300 are right of the seam at 1600.
+        (Os::Mac, mixed, 1.0, 1500.0, 400.0, "second"),
+        // Points 1180 to 1190, in the gap and nearest to the second one.
+        (Os::Mac, apart, 1.0, 1180.0, 10.0, "second"),
+    ];
+    for (os, monitors, zoom, left, width, expected) in cases {
+        let case = format!("{os:?} at zoom {zoom}, from {left}");
+        let system = Arc::new(FakeSystem::new());
+        system.set_monitors(monitors);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), system));
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let placed = Rect::from_min_size(Pos2::new(left, 50.0), Vec2::new(width, 200.0));
+        windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..reported_root(placed, false, false) });
+        for _ in 0..3 {
+            windows.frame(vec![], vec![], |_| {});
+        }
+        let host = WindowHost::of(&windows.ctx);
+        assert_eq!(host.facts(ViewportId::ROOT).map(|facts| facts.zoom), Some(zoom), "{case}: the facts tell the zoom");
+        let named = host.placement(ViewportId::ROOT, None).and_then(|placement| placement.monitor).map(|key| key.name);
+        assert_eq!(named.as_deref(), Some(expected), "{case}: the host's placement");
+
+        windows.frame(vec![], vec![], |_| {
+            assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+        });
+        windows.root_info(reported_root(placed, false, true));
+        windows.frame(vec![], vec![], |_| {});
+        windows.ctx.on_exit();
+        let kept = host.standard_for_graceful_restart().and_then(|standard| standard.placement).and_then(|placement| placement.monitor);
+        assert_eq!(kept.map(|key| key.name).as_deref(), Some(expected), "{case}: the geometry from before full screen");
+    }
+}
+
 /// The monitor of the main window asked in its own pass while the interface zoom changes from 1 to 2. The window's
 /// corner at pixel 1100 on the first of two scale-1 monitors is listed at 1100 points in the input measured before the
 /// pass applies the new zoom, and at 550 points after.
@@ -9013,7 +9278,10 @@ fn the_main_windows_monitor_across_a_zoom_change_stays_the_monitor_under_it() {
     let seen = std::cell::RefCell::new(Vec::new());
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
-            let found = WindowHost::of(ui.ctx()).monitor_of(egui::ViewportId::ROOT).map(|monitor| monitor.key.name);
+            let host = WindowHost::of(ui.ctx());
+            let found = host.monitor_of(egui::ViewportId::ROOT).map(|monitor| monitor.key.name);
+            let named = host.placement(egui::ViewportId::ROOT, None).and_then(|placement| placement.monitor).map(|key| key.name);
+            assert!(named.is_none() || named == found, "the placement names the monitor under the window: {named:?}, {found:?}");
             seen.borrow_mut().push((ui.ctx().zoom_factor(), found));
         })
     };
@@ -16520,6 +16788,40 @@ fn a_middle_click_paste_in_a_menu_above_a_palette_reaches_its_owner() {
             [(owner_at, "primary selection".to_owned())],
             "the paste reaches the owner once at the row's center with focus {focused}"
         );
+    }
+}
+
+/// Text and an image pasted while the window of a popover above a palette has the focus run the app's Paste, as they do
+/// in the window of the popover's owner. Without the focus the popover's window hands on neither.
+#[trial]
+fn a_paste_in_a_popover_above_a_palette_reaches_its_owner() {
+    let image = Event::PasteImage(Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED)));
+    for paste in [Event::Paste("text".to_owned()), image] {
+        let windows = on_x11();
+        let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(main), ..ViewportInfo::default() });
+        let frame = |events: Vec<Event>| {
+            let place = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0)));
+            windows.child_info(ViewportInfo { focused: Some(false), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
+            windows.frame(events, vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::popover())));
+                Modal { common: Common::new(), props }.id_salt("popover").show(ui, |_, _| {});
+            })
+        };
+        let Some((popover, _)) = MenuUnderPalette::lifted(&after_frames(4, || frame(vec![]))) else {
+            panic!("the popover shows in a window above the palette")
+        };
+        frame(vec![paste.clone()]);
+        assert_eq!(pastes_run(&windows), 1, "CONTROL: {paste:?} in the owner's own window runs Paste");
+        for focused in [false, true] {
+            if focused {
+                windows.focus(popover);
+            }
+            windows.send(popover, vec![paste.clone()]);
+            after_frames(2, || frame(vec![]));
+            assert_eq!(pastes_run(&windows), usize::from(focused), "{paste:?} in the popover's window with the focus {focused}");
+        }
     }
 }
 

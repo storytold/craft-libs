@@ -45,7 +45,8 @@ mod words;
 
 pub use bar::{SliceBar, SliceBarOutput};
 pub use dialogs::{
-    DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceCellAlign, SliceCellVAlign, SliceKind, SliceOptions, SliceOptionsDialog,
+    DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceCellAlign, SliceCellVAlign, SliceDimensions, SliceKind, SliceOptions,
+    SliceOptionsDialog,
 };
 pub use overlay::{SliceOverlay, SliceOverlayOutput, SliceOverlayStyle};
 pub use tool::SliceTool;
@@ -114,16 +115,23 @@ pub struct SliceRules {
     pub modifiers: bool,
     /// Shift-click in Select adds or removes a slice from the selection.
     pub multi_select: bool,
+    /// Shift's square has the drag's shorter side (from the centre, the shorter half extent) instead of the longer one.
+    pub square_shorter: bool,
+    /// Space held moves the Normal-style slice being drawn, and letting it go resumes sizing.
+    pub space_moves: bool,
     /// Shift held during a move of a user slice keeps it horizontal or vertical (the axis the pointer travelled
     /// further along), and Alt held at the press makes the move a copy ([`SliceEvent::Move`]'s `copy`).
     pub move_modifiers: bool,
 }
 
 impl SliceRules {
-    /// Photoshop's: no drawing modifiers, one selected slice, Shift and Alt on a move.
-    pub const PHOTOSHOP: SliceRules = SliceRules { modifiers: false, multi_select: false, move_modifiers: true };
-    /// Illustrator's: Shift square, Alt from the centre, Shift-click multi-select.
-    pub const ILLUSTRATOR: SliceRules = SliceRules { modifiers: true, multi_select: true, move_modifiers: false };
+    /// Photoshop's: Shift square of the shorter dragged side, Alt from the centre and Space moves the slice being
+    /// drawn; one selected slice, Shift and Alt on a move.
+    pub const PHOTOSHOP: SliceRules =
+        SliceRules { modifiers: true, multi_select: false, square_shorter: true, space_moves: true, move_modifiers: true };
+    /// Illustrator's: Shift square of the longer dragged side, Alt from the centre, Shift-click multi-select.
+    pub const ILLUSTRATOR: SliceRules =
+        SliceRules { modifiers: true, multi_select: true, square_shorter: false, space_moves: false, move_modifiers: false };
 }
 
 impl Default for SliceRules {
@@ -133,7 +141,7 @@ impl Default for SliceRules {
 }
 
 /// A command the Slice tools, [`SliceBar`] and the keyboard ask the app for. The app owns the slices and the dialogs,
-/// gates the commands with [`SliceCommand::enabled`] (the [`stacking`](SliceCommand::stacking) ones also with
+/// gates the commands with [`SliceCommand::enabled_in`] (the [`stacking`](SliceCommand::stacking) ones also with
 /// [`SliceCommand::enabled_in_stack`]) as command state, and runs them when they fire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft_ui::contract::CommandSet)]
 #[command(prefix = "sliceCommand")]
@@ -168,12 +176,60 @@ pub enum SliceCommand {
     SendToBack,
 }
 
+/// What decides whether a [`SliceCommand`] is available ([`SliceCommand::enabled_in`]): nothing selected, unlocked
+/// and no guides by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SliceCommandContext {
+    /// The origin of the selected slice.
+    pub selected: Option<SliceOrigin>,
+    /// View › Lock Slices is on: every command is off.
+    pub locked: bool,
+    /// The open document has at least one guide; false with no document.
+    pub has_guides: bool,
+}
+
+impl SliceCommandContext {
+    /// The context of a document with `selected` the origin of its selected slice, unlocked and with no guides.
+    pub fn new(selected: Option<SliceOrigin>) -> Self {
+        SliceCommandContext { selected, ..SliceCommandContext::default() }
+    }
+
+    /// Sets whether View › Lock Slices is on.
+    #[must_use]
+    pub const fn locked(mut self, on: bool) -> Self {
+        self.locked = on;
+        self
+    }
+
+    /// Sets whether the open document has guides.
+    #[must_use]
+    pub const fn has_guides(mut self, on: bool) -> Self {
+        self.has_guides = on;
+        self
+    }
+}
+
 impl SliceCommand {
+    /// Whether the command is available in `context`. Slices From Guides needs a document with guides: with none
+    /// there is nothing to slice by, so its button is greyed instead of failing on the click. For the
+    /// [`stacking`](Self::stacking) commands this is only the coarse check that a user slice is selected: the app also
+    /// gates them with [`enabled_in_stack`](Self::enabled_in_stack), which knows where the selection sits.
+    pub fn enabled_in(self, context: &SliceCommandContext) -> bool {
+        self.gate(context.selected, context.locked, context.has_guides)
+    }
+
     /// Whether the command is available: with `selected` the origin of the selected slice, `locked` for View › Lock
     /// Slices (every command is off) and `has_document` for an open document (Slices From Guides needs one). For the
     /// [`stacking`](Self::stacking) commands this is only the coarse check that a user slice is selected: the app also
     /// gates them with [`enabled_in_stack`](Self::enabled_in_stack), which knows where the selection sits.
+    #[deprecated(note = "use `SliceCommand::enabled_in`, which also asks whether the document has guides")]
     pub fn enabled(self, selected: Option<SliceOrigin>, locked: bool, has_document: bool) -> bool {
+        self.gate(selected, locked, has_document)
+    }
+
+    /// The gate of both: `from_guides` is what Slices From Guides needs besides the lock being off.
+    fn gate(self, selected: Option<SliceOrigin>, locked: bool, from_guides: bool) -> bool {
         if locked {
             return false;
         }
@@ -181,7 +237,7 @@ impl SliceCommand {
             SliceCommand::Promote => matches!(selected, Some(SliceOrigin::Auto | SliceOrigin::Layer)),
             SliceCommand::Divide | SliceCommand::Options => selected.is_some(),
             SliceCommand::Delete => selected.is_some_and(SliceOrigin::stored),
-            SliceCommand::FromGuides => has_document,
+            SliceCommand::FromGuides => from_guides,
             // Only where the selection sits in the stack tells more: `enabled_in_stack`.
             SliceCommand::BringToFront | SliceCommand::BringForward | SliceCommand::SendBackward | SliceCommand::SendToBack => {
                 matches!(selected, Some(SliceOrigin::User))
@@ -198,7 +254,7 @@ impl SliceCommand {
     /// the stacking order to the top, each `true` when it is selected, and `locked` for View › Lock Slices. Bring to
     /// front and Bring forward need a selected slice with an unselected one above it, Send backward and Send to back
     /// one with an unselected one below it; with no user slice selected (an auto or layer slice, or nothing) all four
-    /// are off. `false` for every other command, which [`enabled`](Self::enabled) gates.
+    /// are off. `false` for every other command, which [`enabled_in`](Self::enabled_in) gates.
     pub fn enabled_in_stack(self, stack: &[bool], locked: bool) -> bool {
         if locked {
             return false;
@@ -482,5 +538,7 @@ pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
     snap_both(by.y, x_at, y_at, x_holds).to_vec2()
 }
 
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod modifier_tests;
 #[cfg(test)]
 pub(crate) mod snapped_handle_tests;

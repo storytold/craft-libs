@@ -131,20 +131,17 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let overflow = comp.items().overflow;
         self.capped = comp.items().max_rows.is_some();
         self.scrolls = scrolls_rows(comp.items(), env);
-        self.bar_zooms = comp.items().docked_bar && comp.items().bar_zooms;
+        self.docked_bar = comp.items().docked_bar;
+        self.bar_zooms = self.docked_bar && comp.items().bar_zooms;
         self.own_wheel = crate::contract::Component::sense(comp).intersects(Sense::WHEELS);
         // A collection in the body of a view (a canvas's node graph) leaves the wheel to the view, which pans or zooms
         // what the collection shows.
         self.in_view = shares_view(comp.items(), env);
         self.overflow = overflow;
-        self.selection = match comp.selection() {
-            Some(bind) => match bind.get() {
-                Some(Mixed::Same(held)) => held,
-                _ => C::Selection::default(),
-            },
-            None => stage.recall_session::<Held<C::Selection>>(sub(id, "selection")).0,
-        };
+        self.selection = bound_selection(comp).unwrap_or_else(|| stage.recall_session::<Held<C::Selection>>(sub(id, "selection")).0);
         self.selection_at_read = self.selection.clone();
+        self.own_selection = None;
+        self.sheet = Self::selects_cells(comp);
         self.renaming = stage.recall_session::<Renaming<C::Key>>(sub(id, "rename"));
         // The pass walks the collection's view of the source. The view keeps the row whose rename runs, or is asked
         // for, whether or not it matches, so the row is named in place.
@@ -350,7 +347,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let looks = self.scroll_look();
         if self.horizontal_bar > 0.0 {
             let look = bar_look(&looks, true);
-            let (lane, span) = horizontal_scroll(view, self.horizontal_bar, self.content.x, self.offset_x);
+            let (lane, span) = horizontal_scroll(view, self.horizontal_bar, self.extent_x(view), self.offset_x);
             pcx.scroll_with(SCROLL_X, lane, Axis::X, span, look.min_thumb);
         }
         self.offset = self.in_range(self.offset, view.height());
@@ -382,7 +379,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             scrolls: self.scrolls && !self.in_view,
             notch: self.notch,
             overflow: self.overflow,
-            content: self.content,
+            width: self.extent_x(rows),
             offset: ScrollPos { x: self.offset_x, y: along },
             rows,
             max_y: extent - f64::from(rows.height()),
@@ -427,7 +424,16 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.offset_x = range.start;
             focus::note_body_scroll(&cx.core.ctx, cx.core.id);
         }
-        self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect.width()));
+        self.offset_x = self.offset_x.clamp(0.0, self.max_offset_x(rect));
+        // A sheet takes its own keys before this step, and they can have moved the selection.
+        if Self::selects_cells(comp)
+            && comp.selection().is_some_and(|bind| !bind.shown_matches(&self.selection))
+            && let Some(held) = bound_selection(comp).filter(|held| *held != self.selection)
+        {
+            self.own_selection = Some(held.clone());
+            self.selection = held;
+        }
+        self.follow_active_cell(comp);
         self.open_lead(comp);
         self.requested_lead(comp);
         self.follow_lead_source(comp);
@@ -483,6 +489,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             && self.renaming.key.is_none()
             && cx.core.intents.untaken(&Intent::Cancel)
             && !self.placed().rows().is_empty()
+            && !focus::escape_closes_layer(&cx.core.ctx)
             && cx.core.intents.take(Intent::Cancel)
         {
             self.change(craft_behavior::SelectionChange::Clear);
@@ -523,23 +530,23 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 None => focus::FocusShape::Rect,
             });
         }
-        if let Some((at, asked)) = self.page_reveal.take() {
-            let row = self.page_reveal_rect(&layout, rect, at, rtl);
-            cx.core.reveal = row.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
+        if let Some((spot, asked)) = self.page_reveal.take() {
+            let shown = self.page_reveal_rect(&layout, rect, spot, rtl);
+            cx.core.reveal = shown.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
         }
     }
 
     #[inline(never)]
     fn apply(&mut self, comp: &mut C, cx: &mut Cx<'_, C>) {
-        if self.selection == self.selection_at_read {
+        let before = self.own_selection.as_ref().unwrap_or(&self.selection_at_read);
+        if &self.selection == before {
             return;
         }
         let id = cx.core.id;
         match comp.selection() {
             Some(mut bind) => {
                 let (label, doc_key) = (cx.core.label_arc(), cx.core.resolved.doc_key);
-                let before = self.selection_at_read.clone();
-                bind.apply(&EditEvent::set(Mixed::Same(before), self.selection.clone(), label, doc_key));
+                bind.apply(&EditEvent::set(Mixed::Same(before.clone()), self.selection.clone(), label, doc_key));
                 // A given selection is the host's to apply: the rows show the change this pass, and the next pass runs
                 // the collection again, so a memoized view around it shows what the host then gives (the change, or
                 // the old selection a host that keeps it gives back) instead of replaying this pass's rows, as a given
@@ -582,7 +589,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         });
         let known = self.known(comp, false);
         let known_at_read = self.known(comp, true);
-        let declared = self.offset;
+        let declared = (self.offset_x, self.offset);
         let tail_span = match self.revealing {
             Some(super::Revealing::Tail(span)) => Some(span),
             _ => None,
@@ -597,17 +604,17 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         }
         // The parts (the scroll bar's thumb among them) stand at the offset before the reveal moved it: the next pass
         // declares them where the rows now are, and a memoized view around the rows runs it instead of replaying this.
-        if self.offset != declared {
+        if (self.offset_x, self.offset) != declared {
             crate::runtime::egui::repaint::request(&ctx);
         }
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
-        if let Some((at, asked)) = self.reveal_around.take() {
-            let row = self.page_reveal_rect(&layout, rect, at, rtl);
-            cx.core.reveal = row.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
+        if let Some((spot, asked)) = self.reveal_around.take() {
+            let shown = self.page_reveal_rect(&layout, rect, spot, rtl);
+            cx.core.reveal = shown.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
         }
         Arc::make_mut(&mut layout).set_view(rect.size(), offset);
         if self.scrolls {
-            note_scroll_regions(ui, rect, self.content, offset, rtl, self.header.view());
+            note_scroll_regions(ui, rect, Vec2::new(self.extent_x(rect), self.content.y), offset, rtl, self.header.view());
         }
         let sheet = Self::selects_cells(comp);
         let columns: Vec<u64> = match layout.grid() {
@@ -653,6 +660,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let shown_rect = if comp.items().docked_bar { in_rows(self.clear_of_bar(rect, bar, rtl)) } else { rows_rect };
         let forward = areas::Forward { root: id, sense: response::to_egui(cx.core.root_sense), rect: cx.core.rect.intersect(ui.clip_rect()) };
         let placed = known.placed.clone();
+        let fitted = self.fitted_active_cell(comp, &layout);
         let pixels = crate::runtime::egui::scale::pixels_per_point(&ctx);
         let tolerance = craft_behavior::layout_memory::measure_tolerance(pixels);
         let height_key = layout.height_cache_key();
@@ -765,7 +773,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     *cell = self.to_screen(&layout, rect, *cell, rtl);
                 }
                 if sheet {
-                    rows::put_cell_flags(&ctx, item_id, self.cell_flag_list(&placed, at, &columns, focused));
+                    rows::put_cell_flags(&ctx, item_id, self.cell_flag_list((comp, &layout), &placed, fitted, at, &columns, focused));
                 }
                 let column_keys: Vec<craft_behavior::ColumnKey> = cells.iter().map(|(key, _)| key.clone()).collect();
                 let shown_cells = cells.clone();
@@ -1064,6 +1072,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.settle_rename(&ctx, id);
         if (focused || lead_child.is_some())
             && let Some(at) = lead.as_ref().and_then(|key| self.index_of(key))
+            && layout.shown(at)
         {
             let key = self.source.key(at);
             if self.source.section_stop(at) {
@@ -1073,7 +1082,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     access::set_focus(&ctx, super::members::shown_item_node(&ctx, id, &key));
                 } else {
                     let item_id = super::members::item_id(&ctx, id, &key);
+                    // A cell in a column that is scrolled out of the view has no node, so its row takes the focus.
+                    let mut shown = Vec::new();
+                    layout.cells(at, offset, &mut shown);
                     let cell = (sheet && self.selection.lead_column().is_some()).then_some(self.lead.column);
+                    let cell = cell.filter(|&column| layout.column_key(column).is_some_and(|key| shown.iter().any(|(shown, _)| *shown == key)));
                     access::set_focus(&ctx, crate::runtime::access::items::focus_node(item_id, lead_child, cell));
                 }
             }
@@ -1098,7 +1111,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.header.paint_grips(ui, cx, env, rtl);
         let frame = RowsFrame {
             rect,
-            content: self.content,
+            width: self.extent_x(rect),
             offset: ScrollPos { x: self.offset_x, y: self.offset },
             range: (self.min_offset(rect.height()), self.max_offset(rect.height())),
             bar: self.shows_bar(rect),
@@ -1145,6 +1158,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let end = self.from_end_at_read.map(|_| end);
             cx.core.memory.keep_session(sub(id, "left_end"), LeftEnd { left, end });
         }
+        self.note_active_cell(comp);
         cx.core.memory.keep_session(sub(id, "lead"), self.lead.clone());
         cx.core.memory.shown::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0 = self.across.as_ref().or(self.layout.as_ref()).cloned();
         let requests = std::mem::take(&mut cx.core.column_requests);
@@ -1178,6 +1192,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             events: std::mem::take(&mut self.events),
             shown: std::mem::take(&mut self.shown),
             activation_clicks: self.activation_clicks,
+            pressed: self.row_press.take(),
+            picked_by: self.row_pick.take(),
             pending_drop: self.drags.pending.clone(),
             hovered: self.hovered.take(),
             menu: self.drags.menu.clone().filter(|request| self.index_of(&request.key).is_some()),
@@ -1186,6 +1202,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         cx.core.visible_rows = self.visible.clone();
         cx.core.gestures = Gestures::of(comp.items());
     }
+}
+
+/// The selection that the host binds, empty for a mixed value. `None` for a collection that keeps its own.
+fn bound_selection<C: Collection>(comp: &mut C) -> Option<C::Selection> {
+    comp.selection().map(|bind| match bind.get() {
+        Some(Mixed::Same(held)) => held,
+        _ => C::Selection::default(),
+    })
 }
 
 /// A reset-on-open starts an unbound list at its leading origin, even if its previous opening left it following the
@@ -1451,7 +1475,8 @@ struct RowsWheel {
     scrolls: bool,
     notch: craft_behavior::WheelNotch,
     overflow: Axis,
-    content: Vec2,
+    /// How much there is to scroll over sideways (`ItemsHooks::extent_x`).
+    width: f32,
     offset: ScrollPos,
     /// The rows' rect, below the header row.
     rows: Rect,
@@ -1474,8 +1499,8 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
     } else if rows.scrolls {
         // The wheel over the header scrolls the rows (Shift sideways).
         let view = rows.rows;
-        let (vertical, horizontal) = (rows.overflow == Axis::Y, rows.content.x > view.width());
-        let max = Vec2::new((rows.content.x - view.width()).max(0.0), rows.max_y as f32);
+        let (vertical, horizontal) = (rows.overflow == Axis::Y, rows.width > view.width());
+        let max = Vec2::new((rows.width - view.width()).max(0.0), rows.max_y as f32);
         let offset = Vec2::new(rows.offset.x as f32, rows.offset.y as f32);
         wheel::register(
             &core.ctx,
@@ -1496,8 +1521,8 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
 struct RowsFrame {
     /// The rows' rect.
     rect: Rect,
-    /// The size of the rows' content.
-    content: Vec2,
+    /// How much there is to scroll over sideways (`ItemsHooks::extent_x`).
+    width: f32,
     /// The scroll offset the rows end the pass at.
     offset: ScrollPos,
     /// The least and the most the rows' offset along y can be (`min_offset`, `max_offset`).
@@ -1568,25 +1593,25 @@ fn horizontal_scroll(view: Rect, height: f32, width: f32, offset: f64) -> (Rect,
 }
 
 /// A collection's scroll bar among `looks`, `docked` or floating.
-fn bar_look(looks: &ScrollStyle, docked: bool) -> Cow<'_, ScrollBarLook> {
+pub(super) fn bar_look(looks: &ScrollStyle, docked: bool) -> Cow<'_, ScrollBarLook> {
     if docked { looks.zooming(ScrollBarKind::Docked) } else { Cow::Borrowed(&looks.floating) }
 }
 
 /// The scroll fades of a collection whose rows scroll, its scroll bar while the rows run past their rect, and the
 /// middle-button latch's mark.
 fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, looks: &ScrollStyle, frame: &RowsFrame) {
-    let RowsFrame { rect, content, offset, range: (least, most), rtl, .. } = *frame;
+    let RowsFrame { rect, width, offset, range: (least, most), rtl, .. } = *frame;
     let look = bar_look(looks, frame.docked);
     // The rows blend into the surface they sit on.
     let background = surface_style(&env.tokens, SurfaceKind::under(frame.surface, env.surface)).fill;
-    let mut hidden = HiddenContent::new(Vec2::new(content.x, 0.0), Vec2::new(rect.width(), 0.0), Vec2::new(offset.x as f32, 0.0), rtl);
+    let mut hidden = HiddenContent::new(Vec2::new(width, 0.0), Vec2::new(rect.width(), 0.0), Vec2::new(offset.x as f32, 0.0), rtl);
     // Each side from the end of the range it leaves, before it narrows: at that end it is exactly nothing, where the
     // rounded extent and offset could leave a sliver that marks the edge.
     (hidden.top, hidden.bottom) = ((offset.y - least).max(0.0) as f32, (most - offset.y).max(0.0) as f32);
     ui.painter().extend(ScrollBar::edges(rect, hidden, background, &looks.rows_fade));
     if frame.horizontal_bar > 0.0 {
         let look = bar_look(looks, true);
-        let (track, span) = horizontal_scroll(rect, frame.horizontal_bar, content.x, offset.x);
+        let (track, span) = horizontal_scroll(rect, frame.horizontal_bar, width, offset.x);
         let state = core.scroll_bar_state(SCROLL_X);
         ui.painter().extend(ScrollBar::shapes(&look, track, Axis::X, rtl, &span, &state));
     }
@@ -1727,6 +1752,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let editor = comp.rename_editor(row_ui, Bind::bound(&mut draft), label, &name);
         self.renaming.draft = draft;
         if let Some(editor) = editor {
+            focus::registration::record_rename(ctx, editor.response.id);
             let accepted_name = editor.events.iter().rev().find_map(|event| match event {
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after.as_str()),
                 _ => None,
@@ -2031,16 +2057,19 @@ fn rename_input(
         .rev()
         .find(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. } | EditEvent::Cancel { .. }) && !left_over(event))
         .cloned();
+    // A field that Escape leaves (`RootEnv::escape_leaves_fields`) has taken the Escape and given up the focus by now.
+    let focused_still = focus::is_focused(ctx, id);
     if end.is_some() {
-        *refocus = focus::is_focused(ctx, id);
+        *refocus = editor.escaped || focused_still;
     }
     keys::hold_escape(ctx, id);
-    let escaped = editor.events.is_empty() && focus::is_focused(ctx, id) && {
+    let left_by_field = || {
         let mut intents = keys::intents_of(ctx, Some(id), rtl);
         let left = intents.take(Intent::Cancel);
         keys::settle(ctx, Some(id), &intents);
         left
     };
+    let escaped = editor.events.is_empty() && (editor.escaped || (focused_still && left_by_field()));
     (end, escaped)
 }
 
@@ -2092,13 +2121,14 @@ pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The scroll bars and edge marks.
     #[expect(clippy::expect_used, reason = "step 2 takes the looks before any step that measures or draws")]
-    fn scroll_look(&self) -> Arc<ScrollStyle> {
+    pub(super) fn scroll_look(&self) -> Arc<ScrollStyle> {
         Arc::clone(self.scroll_look.as_ref().expect("step 2 ran"))
     }
 
     fn scrollbar_lane(&self, width: f32) -> f32 {
-        let overflows = self.max_offset_x(width) > OVERFLOW_TOLERANCE;
-        if self.scrolls && self.header.has_columns() && overflows { bar_look(&self.scroll_look(), true).lane() } else { 0.0 }
+        // The gutter of a docked bar adds to what columns under a header scroll over only when they run past the width.
+        let overflows = f64::from(self.content.x - width) > OVERFLOW_TOLERANCE;
+        if self.scrolls && !self.in_view && self.header.has_columns() && overflows { bar_look(&self.scroll_look(), true).lane() } else { 0.0 }
     }
 
     /// Step 5 in both runs: what the rows take in the room `measuring` gives. The auto rows in view are measured

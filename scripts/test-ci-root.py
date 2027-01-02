@@ -26,6 +26,14 @@ def load(name):
 
 gen, stage = load("gen-ci-root"), load("library-stage")
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+# The start of a program in place of cargo: in a test run it writes a report without tests where its settings want one.
+WRITE_REPORT = """import sys, tomllib
+if "--tool-config-file" in sys.argv:
+    with open(sys.argv[sys.argv.index("--tool-config-file") + 1].partition(":")[2], "rb") as settings:
+        report = tomllib.load(settings)["profile"]["default"]["junit"]["path"]
+    with open(report, "w") as file:
+        file.write("<testsuites/>")
+"""
 
 
 def dependency(name, req="^1.2.3", kind="dev", source=REGISTRY, path=None, target=None, features=(), default=True):
@@ -189,15 +197,15 @@ class Stage(unittest.TestCase):
             "1 other units were compiled, which the libraries should have had:", "serde#0.1.0 lib serde"])
         self.assertFalse(stage.report(list(stage.units([artifact("tool", "bin")])))[1], "a build that used no library")
 
-    def run_stage(self, *arguments, cargo):
+    def run_stage(self, *arguments, cargo="", **env):
         """(exit status, output with the job summary) of the script with the Python program `cargo` in place of cargo."""
         with tempfile.TemporaryDirectory() as folder:
             plan, summary = Path(folder) / "plan.json", Path(folder) / "summary"
             summary.touch()
             plan.write_text(json.dumps({"groups": [GROUP]}))
-            program = [sys.executable, "-c", cargo]
-            stub = mock.patch.object(stage, "nextest", lambda group, root: program)
-            env = mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)})
+            program = [sys.executable, "-c", WRITE_REPORT + cargo]
+            stub = mock.patch.object(stage, "nextest", lambda group, root: [*program, "nextest", "run"])
+            env = mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary), "RUNNER_TEMP": folder} | env)
             with stub, env, mock.patch.object(stage, "LIBRARIES", program), contextlib.redirect_stdout(io.StringIO()) as printed:
                 status = stage.main([word.replace("PLAN", str(plan)) for word in arguments])
             return status, printed.getvalue() + summary.read_text(encoding="utf-8")
@@ -224,11 +232,22 @@ class Stage(unittest.TestCase):
             with self.subTest(given), mock.patch.dict(os.environ, given):
                 self.assertEqual(self.run_stage("test", "--plan", "PLAN", "--group", "1", cargo=audited)[0], 0)
 
+    def test_every_test_run_lists_the_tests_that_skip_something(self):
+        """scripts/early-tests.py runs the command, with its own settings for the report."""
+        listed = "import sys; raise SystemExit('--tool-config-file' not in sys.argv)"
+        self.assertEqual(self.run_stage("test", "--plan", "PLAN", "--group", "1", cargo=listed)[0], 0)
+
     def test_a_group_outside_the_plan_is_refused(self):
         for number in ("0", "2"):
             with self.subTest(number), contextlib.redirect_stderr(io.StringIO()) as printed, self.assertRaises(SystemExit):
-                self.run_stage("build", "--plan", "PLAN", "--group", number, cargo="")
+                self.run_stage("build", "--plan", "PLAN", "--group", number)
             self.assertIn("--group takes 1 to 1", printed.getvalue())
+
+    def test_a_plan_outside_the_folders_of_the_job_is_refused(self):
+        """Without $RUNNER_TEMP the plan is in the checkout."""
+        for plan, env in ((ROOT / ".config/test-weights.json", {}), ("PLAN/../../plan.json", {}), (ROOT.parent / "plan.json", {"RUNNER_TEMP": ""})):
+            with self.subTest(plan, **env), self.assertRaisesRegex(SystemExit, "--plan takes a file in"):
+                self.run_stage("build", "--plan", str(plan), "--group", "1", **env)
 
 
 if __name__ == "__main__":

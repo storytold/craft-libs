@@ -1,12 +1,14 @@
 //! The side label as a leaf component: its node, press state, reset dot and colon.
 
 use super::place::with_tolerance;
-use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelUnderline, SideLabel};
+use super::props::{
+    AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelLook, LinkLabelUnderline, SideLabel,
+};
 use crate::contract::InBar;
 use crate::contract::Tooltip;
 use crate::contract::{Component, Props};
-use crate::contract::{Cx, MeasureCx, Meta as _, PaintUi, PartsCx, Styled as _};
-use crate::primitives::{DataWidth, IconSpec, PaintShape, Span, StrokeWidth, TextRun, Wrap};
+use crate::contract::{Cx, MeasureCx, Meta as _, PaintUi, PartsCx, Pointer as _, Styled as _};
+use crate::primitives::{DataWidth, IconSpec, PaintShape, StrokeWidth, TextRun, Wrap};
 use crate::runtime::access::{Access, Name};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::words::CommonWords;
@@ -48,6 +50,9 @@ pub struct LabelStyle {
     /// The width (`stroke.thin`) of a one-line link's underline where the label draws it inside its rect
     /// ([`LinkLabelUnderline::Inside`]); `None` where egui draws it with the text.
     pub underline: Option<f32>,
+    /// Whether a link label's underline shows only while hovered, including while it holds a drag outside its bounds.
+    /// Applies under [`LinkLabelLook::Hovered`] at standard contrast.
+    pub hides_underline: bool,
     /// The width (`stroke.thin`) of the line under an access key's letter.
     #[style(closed = "a label with room under its text shows the text's own underline, which the same token gives; a `TokenAdjust` changes both")]
     key_line: f32,
@@ -297,6 +302,7 @@ impl Component for LabelLeaf {
                 Stateful::new(None).off(States::new(None, None, None, off))
             },
             underline: (cx.env::<LinkLabelUnderline>() == LinkLabelUnderline::Inside).then_some(cx.tokens.stroke.thin),
+            hides_underline: cx.env::<LinkLabelLook>() == LinkLabelLook::Hovered && cx.contrast() != craft_theme::Contrast::High,
             key_line: cx.tokens.stroke.thin,
             drops_underline: cx.contrast() == craft_theme::Contrast::High,
         }
@@ -423,7 +429,7 @@ impl Component for LabelLeaf {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         use crate::contract::Pointer as _;
-        self.double_click = self.resettable && cx.press().double_pressed();
+        self.double_click = cx.double_pressed() && self.resettable;
         self.dot_click = self.slot > 0.0 && self.differs && cx.part(DOT).press.phase.is_click();
         self.activated = cx.activation().is_some();
     }
@@ -498,11 +504,20 @@ impl Component for LabelLeaf {
             let colon_width = colon.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().x);
             // A disabled link is not underlined at high contrast, where its color stands only a small step from an
             // enabled one's.
-            let underlined = self.link && (cx.core.resolved.enabled || !cx.style.drops_underline);
+            let enabled = cx.core.resolved.enabled;
+            let shown = if cx.style.hides_underline { enabled && cx.hover().over } else { enabled || !cx.style.drops_underline };
+            let underlined = self.link && shown;
             let underline = cx.style.underline.filter(|_| underlined && !wrapped);
             let key = self.shown_access_key(cx);
             let named = if underlined && underline.is_none() {
-                TextRun::spans(vec![Span::new(cx.core.resolved.label).underline()])
+                // Where the line comes and goes with the pointer, the access key's letter is laid out on its own under the
+                // line too, so the name has the same kerning in both states and no letter moves.
+                let mut lined = TextRun::mnemonic(cx.core.resolved.label, key.filter(|_| cx.style.hides_underline));
+                for span in &mut lined.spans {
+                    span.apart = span.underline;
+                    span.underline = true;
+                }
+                lined
             } else {
                 TextRun::mnemonic(cx.core.resolved.label, key)
             };

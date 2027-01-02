@@ -399,7 +399,7 @@ pub(crate) fn min_thumb(tokens: &UiTokens) -> f32 {
 
 /// The thickness of a scroll area's bar in the theme, which the grip of a table column's edge is as wide as.
 pub(crate) fn scroll_bar_thickness(tokens: &UiTokens) -> f32 {
-    scroll_bar_look_of(tokens, ScrollBarKind::Floating).thickness
+    tokens.size.handle.sm
 }
 
 /// A scroll area's bar: the floating look, at the app's `rest`. Its thickness is the same at either rest.
@@ -443,6 +443,11 @@ const THUMB_STEP: f64 = 1.2;
 /// otherwise the state before, moved that far. In a theme with no room left on that side the move goes to the other
 /// side, or stops at black or white.
 fn solid_thumb(tokens: &UiTokens) -> Stateful<StyleColor> {
+    let states = *tokens.solid_thumb.get_or_init(|| solid_thumb_states(tokens));
+    Stateful::new(states.rest).off(states)
+}
+
+fn solid_thumb_states(tokens: &UiTokens) -> craft_theme::States<StyleColor> {
     let c = &tokens.color;
     let track = over(c.state.hover, c.surface.panel);
     let shows = |ink: Rgba| contrast_ratio(ink, track);
@@ -451,11 +456,12 @@ fn solid_thumb(tokens: &UiTokens) -> Stateful<StyleColor> {
         let (ink, least) = (over(ink, track), shows(before) * THUMB_STEP);
         if lighter(ink) == lighter(before) && shows(ink) >= least { ink } else { ensure_contrast(before, track, least) }
     };
+
     let rest = ensure_contrast(over(c.line.control_edge, track), track, non_text_contrast_min(tokens.contrast()));
     let hover = stronger(rest, c.text.faint);
     let pressed = stronger(hover, c.text.muted);
-    let rest = style_color(rest);
-    Stateful::new(rest).off(craft_theme::States::new(rest, style_color(hover), style_color(pressed), style_color(c.state.disabled_fill)))
+
+    craft_theme::States::new(style_color(rest), style_color(hover), style_color(pressed), style_color(c.state.disabled_fill))
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {
@@ -478,7 +484,7 @@ pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> Scro
     };
     let hover = style_color(c.state.hover);
     let (thickness, thin) = match kind {
-        ScrollBarKind::Floating => (tokens.size.handle.sm, tokens.stroke.thick),
+        ScrollBarKind::Floating => (scroll_bar_thickness(tokens), tokens.stroke.thick),
         ScrollBarKind::Docked => (tokens.size.icon.md, tokens.size.icon.md),
     };
     let (track, rest) = match kind {

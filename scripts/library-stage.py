@@ -4,11 +4,12 @@ runs one group of its tests on them.
 
     library-stage.py libraries                   builds every library that the tests use, and the crates those need
     library-stage.py build --plan FILE --group N builds the tests of group N, and fails when that compiles a library again
-    library-stage.py test --plan FILE --group N  runs them
+    library-stage.py test --plan FILE --group N  runs them through scripts/early-tests.py
 
-FILE is the output of `scripts/test-groups.py plan`. Every command selects the example `ci-root` with --all-features, which
-gives each build the features of the whole workspace (scripts/gen-ci-root.py). `build` names every unit that Cargo compiled:
-those of the group itself are its test binaries and programs. Any other one was not in the libraries or was out of date.
+FILE is the output of `scripts/test-groups.py plan`, in $RUNNER_TEMP or, where that is not set, in the checkout. Every
+command selects the example `ci-root` with --all-features, which gives each build the features of the whole workspace
+(scripts/gen-ci-root.py). `build` names every unit that Cargo compiled: those of the group itself are its test binaries and
+programs. Any other one was not in the libraries or was out of date.
 """
 import argparse
 import json
@@ -22,6 +23,8 @@ CONFIG = ["--locked", "--config", ".config/cargo-dev.toml", "--config", ".config
 SELECT = ["-p", "ci-root", "--example", "ci-root"]
 # The `test` profile: a build with the dev profile shares almost no unit with the tests.
 LIBRARIES = ["cargo", "build", "--profile", "test", "--all-features", *SELECT, *CONFIG]
+# Runs a cargo-nextest command and lists the tests that passed but said that they skip something.
+EARLY_TESTS = [sys.executable, str(ROOT / "scripts/early-tests.py")]
 
 
 def nextest(group, root):
@@ -90,7 +93,7 @@ def test(group):
         env = {name: value for name, value in os.environ.items() if name != "CRAFT_UI_AUDIT_REPLAY"}
         if audit:
             env["CRAFT_UI_AUDIT_REPLAY"] = "1"
-        status = subprocess.run(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL).returncode or status
+        status = subprocess.run([*EARLY_TESTS, *command], cwd=ROOT, env=env, stdin=subprocess.DEVNULL).returncode or status
     return status
 
 
@@ -105,7 +108,10 @@ def main(arguments=None):
     arguments = parser.parse_args(arguments)
     if arguments.command == "libraries":
         return subprocess.run(LIBRARIES, cwd=ROOT, stdin=subprocess.DEVNULL).returncode
-    groups = json.loads(arguments.plan.read_text(encoding="utf-8"))["groups"]
+    plan = arguments.plan.resolve()
+    if not plan.is_relative_to(Path(os.environ.get("RUNNER_TEMP") or ROOT).resolve()):
+        raise SystemExit("::error::--plan takes a file in $RUNNER_TEMP, or in the checkout where that is not set")
+    groups = json.loads(plan.read_text(encoding="utf-8"))["groups"]
     if not 1 <= arguments.group <= len(groups):
         parser.error(f"--group takes 1 to {len(groups)}")
     return {"build": build, "test": test}[arguments.command](groups[arguments.group - 1])

@@ -18,10 +18,13 @@ struct Context<F> {
 /// PdfCraft patch (3): most unreadable tokens one CMap may step over before its scan stops.
 pub(crate) const MAX_SKIPPED: usize = 1024;
 
+/// Craft patch (used CMaps): `base` is the CMap that this one uses, when it is given outside of
+/// `data`. The CMaps that `data` names with `usecmap` count only without it.
 pub(crate) fn parse_inner<'a>(
     data: &[u8],
     get_cmap: impl Fn(CMapName<'_>) -> Option<&'a [u8]> + Clone + 'a,
     depth: u32,
+    base: Option<CMap>,
 ) -> Option<CMap> {
     // Prevent stack overflow for malicious cmap files or circular references.
     if depth >= MAX_NESTING_DEPTH {
@@ -31,9 +34,11 @@ pub(crate) fn parse_inner<'a>(
     // Check if it's in our custom embedded cmap format.
     #[cfg(feature = "embed-cmaps")]
     if data.starts_with(b"bcmap") {
-        return bcmap::parse(data, get_cmap, depth);
+        return bcmap::parse(data, get_cmap, depth, base);
     }
 
+    let base_is_given = base.is_some();
+    let mut base = base.map(Box::new);
     let mut scanner = Scanner::new(data);
     let mut ctx = Context {
         buf: Vec::new(),
@@ -43,7 +48,6 @@ pub(crate) fn parse_inner<'a>(
     let mut ranges = PartitionedRanges::new();
     let mut notdef_ranges = PartitionedRanges::new();
     let mut bf_entries = Vec::new();
-    let mut base = None;
 
     let mut registry = None;
     let mut ordering = None;
@@ -150,7 +154,7 @@ pub(crate) fn parse_inner<'a>(
                         break;
                     }
                 }
-                Some("usecmap") => {
+                Some("usecmap") if !base_is_given => {
                     // PdfCraft patch: an unresolvable or unparseable `usecmap`
                     // reference drops only the base, not the whole CMap, but
                     // is remembered so a stream that then yields no mappings
@@ -160,7 +164,7 @@ pub(crate) fn parse_inner<'a>(
                     });
                     match resolved {
                         Some(nested_data) => {
-                            match parse_inner(nested_data, ctx.get_cmap.clone(), depth + 1) {
+                            match parse_inner(nested_data, ctx.get_cmap.clone(), depth + 1, None) {
                                 Some(nested) => base = Some(Box::new(nested)),
                                 None => usecmap_failed = true,
                             }
