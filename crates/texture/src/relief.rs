@@ -771,6 +771,21 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_one_pixel_over_the_limit_is_refused_before_a_pixel_is_read() {
+        let limit = usize::try_from(MAX_PIXELS).unwrap();
+        // The first pixel stops the work, so a picture of exactly the limit is not read through.
+        assert_eq!(SurfaceOffsets::from_height(limit, 1, |_, _| None), Err(ReliefError::Stopped));
+        // Each side is far below the limit; only their product is over it.
+        let long = (limit + 1) / 5;
+        assert_eq!(long * 5, limit + 1);
+        for (w, h) in [(long, 5), (5, long)] {
+            let unread = |x: usize, y: usize| -> Option<[f32; 4]> { panic!("read pixel {x}, {y} of {w} x {h}") };
+            assert_eq!(SurfaceOffsets::from_height(w, h, unread), Err(ReliefError::TooLarge));
+            assert_eq!(SurfaceOffsets::from_shading(w, h, unread), Err(ReliefError::TooLarge));
+        }
+    }
+
+    #[test]
     fn hostile_pixels_are_left_out() {
         assert_eq!(SurfaceOffsets::from_height(0, 5, |_, _| gray(1.0)), Err(ReliefError::Empty));
         assert_eq!(SurfaceOffsets::from_height(5, 5, |_, _| Some([1.0, 1.0, 1.0, 0.0])), Err(ReliefError::Transparent));

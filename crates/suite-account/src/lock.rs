@@ -55,23 +55,35 @@ impl Wait {
             self.since = now;
             return false;
         }
-        now.saturating_duration_since(self.since) > timeout()
+        time_limit().is_some_and(|limit| now.saturating_duration_since(self.since) > limit)
     }
 }
 
+/// How long a waiter waits for one hold, or `None` for as long as the hold lasts.
 #[cfg(not(test))]
-fn timeout() -> Duration {
-    LOCK_TIMEOUT
+fn time_limit() -> Option<Duration> {
+    Some(LOCK_TIMEOUT)
 }
 
 #[cfg(test)]
-fn timeout() -> Duration {
-    if IMPATIENT.get() { Duration::ZERO } else { LOCK_TIMEOUT }
+fn time_limit() -> Option<Duration> {
+    TIMEOUT.get()
 }
 
 #[cfg(test)]
 thread_local! {
-    static IMPATIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How long this thread waits for one hold. `None` waits for as long as the hold lasts.
+    static TIMEOUT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(Some(LOCK_TIMEOUT)) };
+}
+
+/// Runs `f`, whose waits for the lock on this thread have the time limit `limit` in place of
+/// [`LOCK_TIMEOUT`]. With `None` they have no limit.
+#[cfg(test)]
+pub(crate) fn with_timeout<T>(limit: Option<Duration>, f: impl FnOnce() -> T) -> T {
+    let before = TIMEOUT.replace(limit);
+    let result = f();
+    TIMEOUT.set(before);
+    result
 }
 
 /// Runs `f` while another process holds the lock on `path`. A wait for it on this thread gives up
@@ -80,10 +92,7 @@ thread_local! {
 pub(crate) fn while_held_elsewhere<T>(path: &Path, f: impl FnOnce() -> T) -> T {
     let other = open_lock_file(path).unwrap();
     other.lock().unwrap();
-    IMPATIENT.set(true);
-    let result = f();
-    IMPATIENT.set(false);
-    result
+    with_timeout(Some(Duration::ZERO), f)
 }
 
 fn hold_mark(lock: &File) -> Option<HoldMark> {
@@ -237,6 +246,17 @@ mod tests {
         let mut blind = Wait::new(t0, None);
         assert!(!blind.expired(t0 + LOCK_TIMEOUT, None));
         assert!(blind.expired(t0 + LOCK_TIMEOUT + Duration::from_millis(1), None));
+    }
+
+    #[test]
+    fn a_waiter_without_a_limit_waits_through_one_long_hold() {
+        let t0 = Instant::now();
+        let hour = t0 + Duration::from_secs(3_600);
+        for hold in [Some((3, None)), None] {
+            let mut wait = Wait::new(t0, hold);
+            with_timeout(None, || assert!(!wait.expired(hour, hold), "gave up on {hold:?}"));
+            assert!(wait.expired(hour, hold), "the usual limit applies again afterwards");
+        }
     }
 
     #[test]
