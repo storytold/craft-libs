@@ -59,7 +59,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   plot after them.
 - It ends an open label with the terminator in force, leaves polygon mode without drawing, lifts the pen and puts it
   away. A file that switches the printer language also gets the Universal Exit Language.
-- `Ending::complete` is `false` when an instruction was still open after 1,024 bytes or the file ends inside one.
+- `Ending::complete` is `false` when an instruction was still open after 1,024 bytes or the given bytes show that the file
+  ends inside one. When `Ending::more` is larger than the rest of the file, the file ends inside printer data. The plot
+  is then not complete either, whatever `complete` says: the plotter can take the closing bytes as data and leave the pen
+  down.
 - Nothing calls it yet.
 - The HP-GL reader no longer counts leading zeros among the 18 digits of a number that it reads, so a padded number such
   as `0000000000000000005` is 5.
