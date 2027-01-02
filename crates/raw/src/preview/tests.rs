@@ -122,6 +122,38 @@ fn cr2_preview_colour_space_comes_from_the_canon_maker_note() {
     assert_eq!(embedded_preview_color_space(&cr2("Leica", 0xFFFF, Some(2))), None, "only a Canon note");
 }
 
+/// A Nikon-origin DNG carries the camera's Make and maker note (with ColorSpace 0x001e = 2 for Adobe RGB),
+/// while its embedded previews were rendered by the DNG converter: DNGs return `None` before consulting vendor
+/// maker notes, whereas an ordinary NEF with the same maker note returns `AdobeRgb` (#13532).
+#[test]
+fn nikon_origin_dng_ignores_nikon_maker_note_color_space() {
+    let build = |is_dng: bool| {
+        // Nikon v3 maker note: 10-byte header, embedded LE TIFF header (IFD at +8), one-entry IFD with tag 0x001e = 2 (Adobe RGB)
+        let mut mn = b"Nikon\0\x02\x10\0\0II".to_vec();
+        mn.extend(42u16.to_le_bytes());
+        mn.extend(8u32.to_le_bytes());
+        mn.extend(1u16.to_le_bytes());
+        mn.extend(0x001eu16.to_le_bytes());
+        mn.extend(3u16.to_le_bytes());
+        mn.extend(1u32.to_le_bytes());
+        mn.extend(2u16.to_le_bytes());
+        mn.extend([0, 0]);
+        mn.extend(0u32.to_le_bytes());
+        let mut exif = IfdBuilder::new();
+        exif.set(t::MAKER_NOTE, Value::Undefined(mn));
+        let mut ifd0 = IfdBuilder::new().with(t::MAKE, Value::Ascii("NIKON CORPORATION".into()));
+        if is_dng {
+            ifd0.set(t::DNG_VERSION, Value::Byte(vec![1, 4, 0, 0]));
+        }
+        ifd0.set_child(t::EXIF_IFD, exif);
+        TiffWriter::new(craft_tiff::ByteOrder::Little, false).write(&[ifd0]).unwrap()
+    };
+    let nef = build(false);
+    let dng = build(true);
+    assert_eq!(embedded_preview_color_space(&nef), Some(PreviewColorSpace::AdobeRgb));
+    assert_eq!(embedded_preview_color_space(&dng), None);
+}
+
 /// A structurally complete DCT JPEG (no real image data): `nc` components, `n` entropy bytes.
 fn scan_jpeg(nc: u8, n: usize) -> Vec<u8> {
     let mut j = vec![0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43, 0x00];
