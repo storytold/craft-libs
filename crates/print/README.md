@@ -130,6 +130,11 @@ captured output.
 - **Browser/other targets:** discovery is empty and submission reports an unsupported
   platform; callers can offer PDF export instead.
 
+The PDF rewrites of the Windows path (the grayscale spool copy, the font renaming and the image tiling below) need
+the `pdf-rewrite` feature, which is off by default. Without it a Windows PDF job prints the PDF as it is: the driver's
+grayscale request still applies, the job is not refused, and the receipt says so when the pages stay in colour.
+Direct `craft-print` consumers enable `pdf-rewrite` to keep the rewrites; the `craft` facade's `print` feature does.
+
 Windows PDF jobs briefly use a file in a private temporary folder (random name, this user's only),
 named after the job's title because the spooler shows it as the document name; the folder is
 removed once the spooler has the job, on success and failure. Failed and canceled terminal

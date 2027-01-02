@@ -912,8 +912,18 @@ fn without_the_rewrites_a_colour_job_is_noted_not_refused() {
     assert_eq!(grey_note(&ticket_xml(&gray, false), &offers_grey, &gray, false).unwrap(), GreyNote::Quiet, "the driver prints grey");
     assert_eq!(grey_note(&color, &offers_grey, &Job::default(), false).unwrap(), GreyNote::Quiet, "colour asked");
     // A job with no saved driver settings gets the same note: the colour check needs no chosen settings.
-    assert_eq!(unconverted_colour(&color, &gray, false).unwrap(), Some(GreyNote::ColorPages));
-    assert_eq!(unconverted_colour(&color, &gray, true).unwrap(), None);
+    assert_eq!(unconverted_colour(&color, &gray, false, Offered::default()).unwrap(), Some(GreyNote::ColorPages));
+    assert_eq!(unconverted_colour(&color, &gray, true, Offered::default()).unwrap(), None);
+    // A monochrome-only printer cannot print in colour, with or without the colour option in the ticket.
+    let monochrome_only = Offered { color: Some(false), ..Offered::default() };
+    assert_eq!(unconverted_colour(&color, &gray, false, monochrome_only).unwrap(), None, "a monochrome-only printer");
+    let no_colour_option = without(&color, "PageOutputColor");
+    assert_eq!(unconverted_colour(&no_colour_option, &gray, false, monochrome_only).unwrap(), None, "and a ticket with no colour");
+    assert_eq!(unconverted_colour(&no_colour_option, &gray, false, Offered::default()).unwrap(), Some(GreyNote::ColorPages));
+    // The refusal itself is the build's: the same colour ticket for a grayscale job is accepted
+    // without the rewrites and refused with them, whatever the driver offers.
+    assert!(verify_job_options_for(&color, &gray, 1, Offered::default(), false).is_ok(), "without the rewrites it prints");
+    assert!(verify_job_options_for(&color, &gray, 1, Offered::default(), true).is_err(), "with the rewrites it is refused");
     // The receipt says the pages stayed in colour; a job with nothing to say adds nothing.
     assert!(GreyNote::ColorPages.receipt().contains("in color"));
     assert!(GreyNote::Quiet.receipt().is_empty());

@@ -621,7 +621,7 @@ fn driver_ticket(
         ticket::verify_chosen_options(std::str::from_utf8(chosen_xml).map_err(spool_error)?, xml)?;
         ticket::grey_note(xml, capabilities_xml, job, cfg!(feature = "pdf-rewrite"))?
     } else {
-        ticket::unconverted_colour(xml, job, cfg!(feature = "pdf-rewrite"))?.unwrap_or(ticket::GreyNote::Quiet)
+        ticket::unconverted_colour(xml, job, cfg!(feature = "pdf-rewrite"), ticket::offered(capabilities_xml))?.unwrap_or(ticket::GreyNote::Quiet)
     };
     Ok((validated, paper, grey_note))
 }
@@ -760,8 +760,10 @@ pub(crate) fn submit_observing(
                 ticket::verify_job_options(xml, job, count, offered)?;
             }
         }
-        if route == Route::Gdi {
-            verify_dev_mode(&device, &ticket, &ticket_job, count, paper, landscape, offers)?;
+        if route == Route::Gdi
+            && let Some(note) = verify_dev_mode(&device, &ticket, &ticket_job, count, paper, landscape, offers)?
+        {
+            grey_note = note;
         }
         let (fit, paper) = match job.scaling {
             Scaling::Exact => (Fit::Exact, first),
@@ -1016,7 +1018,8 @@ fn error_chain(error: &dyn std::error::Error) -> String {
 /// the copies, collation, sides and color of `job` ([`ticket::verify_job_options`]). `paper` is the
 /// size the ticket confirmed, in micrometres, and `offers` the driver's offers when they have been
 /// read; they are read here when the strict check fails. A conversion that fails or drops an option
-/// is refused before anything is sent.
+/// is refused before anything is sent. Without the PDF rewrites a grayscale job whose DEVMODE keeps
+/// colour gets [`ticket::GreyNote::ColorPages`] back, so the receipt says so; the job is not refused.
 fn verify_dev_mode(
     device: &PrinterDevice,
     ticket: &PrintTicket,
@@ -1025,7 +1028,7 @@ fn verify_dev_mode(
     paper: (u32, u32),
     landscape: bool,
     offers: Option<ticket::Offered>,
-) -> Result<(), Error> {
+) -> Result<Option<ticket::GreyNote>, Error> {
     let converted = {
         let _provider = print_ticket_provider();
         let dev_mode = ticket.to_dev_mode(device).map_err(spool_error)?;
@@ -1033,10 +1036,16 @@ fn verify_dev_mode(
     };
     let xml = std::str::from_utf8(converted.get_xml()).map_err(spool_error)?;
     ticket::verify_ticket(xml, Some(paper), landscape)?;
-    if ticket::verify_job_options(xml, job, pages, offers.unwrap_or_default()).is_err() {
-        ticket::verify_job_options(xml, job, pages, offers.unwrap_or_else(|| driver_offers(device)))?;
+    let rewrites = cfg!(feature = "pdf-rewrite");
+    if ticket::verify_job_options_for(xml, job, pages, offers.unwrap_or_default(), rewrites).is_err() {
+        ticket::verify_job_options_for(xml, job, pages, offers.unwrap_or_else(|| driver_offers(device)), rewrites)?;
     }
-    Ok(())
+    // The colour that prints is the DEVMODE's, so the note is read from it, not from the ticket
+    // before the conversion. Only a grayscale job whose pages this build leaves in colour can get one.
+    if rewrites || !job.grayscale || job.grey_pages {
+        return Ok(None);
+    }
+    ticket::unconverted_colour(xml, job, rewrites, offers.unwrap_or_else(|| driver_offers(device)))
 }
 
 /// Where a GDI route job stood when `error` ended it. A render error is counted as inside the

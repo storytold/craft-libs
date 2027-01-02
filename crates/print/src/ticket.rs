@@ -304,7 +304,7 @@ impl GreyNote {
 /// with pages in colour is printed in colour and noted, not refused: the driver's own monochrome
 /// request is all that is left.
 pub(crate) fn grey_note(validated: &str, capabilities_xml: &str, job: &Job, rewrites: bool) -> Result<GreyNote, Error> {
-    if let Some(note) = unconverted_colour(validated, job, rewrites)? {
+    if let Some(note) = unconverted_colour(validated, job, rewrites, offered(capabilities_xml))? {
         return Ok(note);
     }
     Ok(if verify_chosen_grey(validated, capabilities_xml, job)? { GreyNote::GreyPagesColorMode } else { GreyNote::Quiet })
@@ -312,9 +312,11 @@ pub(crate) fn grey_note(validated: &str, capabilities_xml: &str, job: &Job, rewr
 
 /// The note for a job whose colour pages this build does not convert: a grayscale job, without
 /// grey pages, whose driver ticket is not grey. Needs no chosen driver settings, so a job that
-/// has none gets the note too. `None` when the build converts the pages (`rewrites`).
-pub(crate) fn unconverted_colour(validated: &str, job: &Job, rewrites: bool) -> Result<Option<GreyNote>, Error> {
-    Ok((!rewrites && job.grayscale && !job.grey_pages && !ticket_is_grey(validated)?).then_some(GreyNote::ColorPages))
+/// has none gets the note too. `None` when the build converts the pages (`rewrites`), and when
+/// the printer is monochrome-only (`offered.color == Some(false)`): its pages cannot be in colour.
+pub(crate) fn unconverted_colour(validated: &str, job: &Job, rewrites: bool, offered: Offered) -> Result<Option<GreyNote>, Error> {
+    let monochrome_only = offered.color == Some(false);
+    Ok((!rewrites && !monochrome_only && job.grayscale && !job.grey_pages && !ticket_is_grey(validated)?).then_some(GreyNote::ColorPages))
 }
 
 /// Standard paper sizes (points, portrait) and the names drivers give them. A driver can list
@@ -760,6 +762,13 @@ pub(crate) fn one_job_sides(xml: &str, require_duplex_option: bool) -> Option<bo
 /// if both appear, both must match. The exception is an explicit one-sided request when the
 /// driver is known to have no duplex feature. Malformed XML and unretained options are errors.
 pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Offered) -> Result<(), Error> {
+    verify_job_options_for(xml, job, pages, offered, cfg!(feature = "pdf-rewrite"))
+}
+
+/// [`verify_job_options`] for a build that converts the pages when `rewrites` is set. Without
+/// the rewrites a driver that drops a grayscale request is not a refusal: the job prints in colour
+/// and [`unconverted_colour`] notes it.
+pub(crate) fn verify_job_options_for(xml: &str, job: &Job, pages: usize, offered: Offered, rewrites: bool) -> Result<(), Error> {
     let document = crate::xml::parse(xml).map_err(spool_error)?;
     let root = document.root_element();
     let option = |name: &str| {
@@ -794,7 +803,7 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
     // only a vendor's own (storytold/pdfcraft#5806), still prints.
     // Without the `pdf-rewrite` feature the pages are not converted, so a driver that drops the
     // request prints in colour, noted by `grey_note`, rather than refusing the job.
-    if cfg!(feature = "pdf-rewrite") && job.grayscale && !job.grey_pages && !monochrome_only && !gray_option_in(root) {
+    if rewrites && job.grayscale && !job.grey_pages && !monochrome_only && !gray_option_in(root) {
         return Err(refused("grayscale"));
     }
     if job.output_color() == Some(OutputColor::Color) && !option("PageOutputColor").is_some_and(|n| named(n, "Color")) {
