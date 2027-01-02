@@ -217,6 +217,8 @@ pub(super) struct PageOutput {
 ///
 /// - `Slider`: a `SliderField` over the range with the unit, whole numbers; a drag is a gesture, a typed value or an
 ///   arrow a `Set`.
+/// - `Number`: a whole-number field over the range with the unit and the same parameter edits and range alerts,
+///   without a slider.
 /// - `Angle`: an `AngleDial` beside a number field, −180..=180; with the instance's `useGlobalLight` on its edits go to
 ///   the shared light angle.
 /// - `AngleRange`: as `Angle`, with the number field over the field's range (the dial keeps −180..=180); a value the
@@ -430,6 +432,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 }
             }
         }
+        FieldKind::Number { min, max, unit } => number_row(ui, input, field, shown, out, *min..=*max, *unit),
         FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => {
             // The dial keeps its own one turn; only the degree field takes the field's range.
             let (range, wide) = angle_field(&field.kind);
@@ -702,6 +705,41 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
     }
 }
 
+/// A numeric-only style row uses the same parameter and range-alert paths as the other numeric controls.
+fn number_row(
+    ui: &mut Ui,
+    input: &PageInput<'_>,
+    field: &EffectField,
+    shown: &StyleParams,
+    out: &mut PageOutput,
+    range: std::ops::RangeInclusive<f64>,
+    unit: FieldUnit,
+) {
+    let key = field.key.as_ref();
+    let label = field_label(input, field);
+    let param = |value: StyleValue| StyleOp::Param { id: input.instance.id, key: key.to_owned(), value };
+    let value = shown.number(key).unwrap_or(*range.start());
+    let mut bind = Bind::given(Some(value));
+    if let Some(default) = input.spec.defaults.number(key) {
+        bind = bind.reset(Some(default));
+    }
+    let number = Field::new(label.clone()).id_salt(key).show(ui, |ui, _| {
+        NumberField::new(label.clone(), bind.reborrowed())
+            .codec(NumberCodec::new(input.units.reader(Some(unit_kind(unit))), WHOLE))
+            .unit_kind(unit_kind(unit))
+            .range(range.clone())
+            .step(1.0)
+            .id_salt("field")
+            .show(ui)
+    });
+    if let Some(number) = number.inner {
+        if let Some(alert) = number.out_of_range {
+            out.range_alert = Some((alert, number.edit.response.id));
+        }
+        push_edit(&mut out.edit, style_edit(&number.edit.map(|v| v.unwrap_or(value).round()), input.style, |v| param(StyleValue::Number(*v))));
+    }
+}
+
 /// The degree field's range of an angle field, and whether it is an `AngleRange` (a full turn typed in it is stored as
 /// 0). An `AngleRange` with a bound that is not finite, or its `min` above its `max`, takes −180..=180.
 fn angle_field(kind: &FieldKind) -> (std::ops::RangeInclusive<f64>, bool) {
@@ -757,14 +795,14 @@ fn dial_from_stored(ui: &Ui, mut dial: EditResponse<f64>, pointed: f64, stored: 
     dial
 }
 
-/// The first field of `spec` whose value in `params` has the wrong type: a slider or angle not a number, a check not a
+/// The first field of `spec` whose value in `params` has the wrong type: a slider, number or angle not a number, a check not a
 /// bool, a colour not a colour, a contour not a contour, a choice, radio, blend or pattern not text. Missing keys are fine
 /// (the defaults show), and so are rows the page hides ([`EffectSpec::shows`]). A contour's Anti-aliased key is held
 /// to a bool as well.
 fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s EffectField> {
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
     spec.fields.iter().filter(|field| spec.shows(&field.key, params)).find(|field| match &field.kind {
-        FieldKind::Slider { .. } | FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => {
+        FieldKind::Slider { .. } | FieldKind::Number { .. } | FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => {
             wrong(&field.key, |v| matches!(v, StyleValue::Number(_)))
         }
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
