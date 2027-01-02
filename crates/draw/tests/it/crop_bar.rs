@@ -232,7 +232,8 @@ fn one_value_of_the_size_that_the_app_sets_under_the_preset_list_stays() {
     // 16 : 9 is the last ratio of the list, and the first size preset follows it.
     let ratio = CropRatio::Sides { width: 16.0, height: 9.0 };
     let start = CropSettings { ratio, ratio_fields: [16.0, 9.0], size, ..CropSettings::default() };
-    let cases: [(&str, fn(&mut CropSizeFields)); 4] = [
+    type SizeChange = fn(&mut CropSizeFields);
+    let cases: [(&str, SizeChange); 4] = [
         ("the unit of an empty width", |size| size.width_unit = Some(UnitKind::Centimetres)),
         ("the unit of an empty height", |size| size.height_unit = Some(UnitKind::Centimetres)),
         ("the width", |size| size.width = Some(CropLength::new(9.0, UnitKind::Inches))),
@@ -270,8 +271,9 @@ fn a_value_that_the_app_sets_beside_the_edited_one_stays() {
         CropSettings { ratio: CropRatio::Size, ratio_fields: [3.0, 7.0], size, ..CropSettings::default() }
     };
     let (inch, centimetre) = (ResolutionUnit::PixelsPerInch, ResolutionUnit::PixelsPerCentimetre);
-    let resolution: fn(&mut CropSettings) = |settings| settings.size.resolution = "50".to_owned();
-    let cases: [(&str, CropSettings, Edit, fn(&mut CropSettings), CropSettings); 4] = [
+    type Change = fn(&mut CropSettings);
+    let resolution: Change = |settings| settings.size.resolution = "50".to_owned();
+    let cases: [(&str, CropSettings, Edit, Change, CropSettings); 4] = [
         (
             "the height of a ratio whose width is typed",
             CropSettings::default(),
