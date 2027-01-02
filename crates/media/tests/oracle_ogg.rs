@@ -185,9 +185,8 @@ fn assert_opus_timing_matches(name: &str, file: &OggFile, s: usize, json: &Value
 }
 
 /// `VorbisTiming` against ffmpeg: from the second packet on, the starts are its pts and the
-/// durations its packet durations (the last one trimmed by the discard padding), and the total is
-/// the sum of those durations. ffmpeg gives the first packet, which returns no samples, a pts and
-/// duration of its own, so it is compared only for returning nothing.
+/// durations its packet durations before trimming. ffmpeg gives the first packet, which returns
+/// no samples, a pts and duration of its own, so it is compared only for returning nothing.
 fn assert_vorbis_timing_matches(name: &str, file: &OggFile, s: usize, json: &Value, ff: usize) {
     let timing = VorbisTiming::of(&file.streams[s]).unwrap_or_else(|| panic!("{name}: Vorbis headers"));
     let theirs = ff_packets(json, ff);
@@ -195,13 +194,27 @@ fn assert_vorbis_timing_matches(name: &str, file: &OggFile, s: usize, json: &Val
     assert_eq!(timing.starts.len(), theirs.len(), "{context}: packet count");
     assert_eq!(timing.durations[0], 0, "{context}: the first packet returns nothing");
     let last = theirs.len() - 1;
+    let total = common::int(&json["streams"][ff]["duration_ts"]).expect("Vorbis stream duration");
+    let mut untrimmed = 0;
     for (k, p) in theirs.iter().enumerate().skip(1) {
         assert_eq!(p.pts, Some(timing.starts[k]), "{context}: start of packet {k}");
-        let duration = p.duration.unwrap() + if k == last { p.discard } else { 0 };
+        let mut duration = p.duration.unwrap();
+        if k == last {
+            // ffprobe 8.0 reports the playable tail, 9.1 the whole packet. Both give the
+            // discard padding and the same stream end for this zero-based fixture.
+            let tail = total - p.pts.unwrap();
+            assert!(
+                duration == tail || duration == tail + p.discard,
+                "{context}: last packet duration {duration}, tail {tail}, padding {}",
+                p.discard
+            );
+            duration = tail + p.discard;
+        }
         assert_eq!(duration, i64::from(timing.durations[k]), "{context}: duration of packet {k}");
+        untrimmed += duration;
     }
-    let playable: i64 = theirs.iter().skip(1).map(|p| p.duration.unwrap()).sum();
-    assert_eq!((timing.skip, timing.first, timing.total), (0, 0, playable), "{context}: skip, first, total");
+    assert_eq!(untrimmed - theirs[last].discard, total, "{context}: playable samples");
+    assert_eq!((timing.skip, timing.first, timing.total), (0, 0, total), "{context}: skip, first, total");
     eprintln!("{context}: timing of {} packets matches, {} samples", theirs.len(), timing.total);
 }
 
