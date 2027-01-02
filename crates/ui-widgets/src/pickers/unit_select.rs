@@ -44,8 +44,8 @@ pub struct UnitSelectOutput {
     /// [`invalid_entries`](UnitSelect::invalid_entries) (the number field's own `invalid_entry`): the number is the
     /// one from before the edit, and the app shows the alert that says so.
     pub invalid_entry: Option<RangeAlert>,
-    /// The user deleted the number's text and has not typed a number in its place, so the number is the one from before
-    /// the typing (the number field's own [`empty_draft`](crate::text::NumberOutput::empty_draft)). A host that keeps the
+    /// The user deleted the number's text, or Enter refused it, and no number is typed in its place, so the number is the
+    /// one from before the typing (the number field's own [`empty_draft`](crate::text::NumberOutput::empty_draft)). A host that keeps the
     /// number in another unit, or with more digits than the field shows, puts its own value back while this is true.
     pub empty_draft: bool,
 }

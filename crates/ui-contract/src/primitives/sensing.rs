@@ -97,10 +97,15 @@ pub struct TextOutcome<V> {
     /// ([`Codec::is_blank`](craft_behavior::Codec::is_blank)): the user deleted the text and has not typed another.
     /// `None` otherwise.
     pub blank: Option<V>,
+    /// The value from before the typing, in every pass in which the component shows it again while the draft is open:
+    /// the draft is [`blank`](Self::blank), or Enter refused it ([`rejected`](Self::rejected)) and the user has not
+    /// changed it since. `None` otherwise.
+    pub put_back: Option<V>,
     /// What the parse learned in the pass the draft committed through Enter, a separator or blur; `None` otherwise.
     pub committed: Option<craft_behavior::ParseNote>,
-    /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. A separator or a step key
-    /// that meets such a draft is not reported.
+    /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. The value from before the typing
+    /// comes back, except with `TextOptions::keeps_rejected`. A separator or a step key that meets such a draft is not
+    /// reported.
     pub rejected: bool,
     /// Enter met a draft that is not a value and the part let go of it (`TextOptions::cancel_rejected_submit`), in this
     /// pass. Focus that leaves such a draft, with a press elsewhere or Tab, is not reported.
@@ -125,6 +130,7 @@ impl<V> TextOutcome<V> {
             caret_visible: true,
             invalid: false,
             blank: None,
+            put_back: None,
             committed: None,
             rejected: false,
             refused: false,

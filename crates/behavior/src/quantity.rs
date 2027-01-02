@@ -54,6 +54,11 @@ impl Unit {
 /// `10in/2in` reads as `5` does. A registered spelling that starts with `/` (`/in`) is a unit when
 /// the letters after the `/` start it, so `40/in` is 40 of it; any other `/` divides (`80/2`). A group separator counts
 /// only before exactly three digits; so does one space between digits (`1 234`), in any locale.
+///
+/// The one of `.` and `,` that is not the decimal separator is a decimal separator too where it cannot group digits: it
+/// is the number's only mark, and the digits after it are not three. With a decimal comma `18.5` is 18.5 as `18,5` is,
+/// while `1.234` and `1.234.567` stay whole numbers, and `18.5.3`, `18.5,3` and `18.` are no numbers.
+/// [`Reader::own_decimal_only`] turns this off.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reader {
     decimal: char,
@@ -62,6 +67,7 @@ pub struct Reader {
     /// The factor of a number with no unit ([`Reader::bare`]).
     bare: f64,
     leading_plus_absolute: bool,
+    own_decimal_only: bool,
 }
 
 /// Why a strict decimal entry could not be read.
@@ -80,7 +86,7 @@ pub enum StrictReadError {
 
 impl Default for Reader {
     fn default() -> Self {
-        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false }
+        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false, own_decimal_only: false }
     }
 }
 
@@ -121,10 +127,18 @@ impl Reader {
     }
 
     /// The digit-group separator, which the reader skips between digits. A comma or point after zero reads as a
-    /// decimal when it is the number's only separator and digits follow it.
+    /// decimal when it is the number's only separator and digits follow it, also with [`Reader::own_decimal_only`].
     #[must_use]
     pub fn group(mut self, group: char) -> Self {
         self.group = Some(group);
+        self
+    }
+
+    /// Refuses a fraction written with the one of `.` and `,` that is not the decimal separator (`18.5` with a decimal
+    /// comma), for a field that answers such text itself. Digit groups read as they do without it.
+    #[must_use]
+    pub fn own_decimal_only(mut self) -> Self {
+        self.own_decimal_only = true;
         self
     }
 
@@ -172,8 +186,13 @@ impl Reader {
     /// The value of `text` and the tag of the unit its last quantity named (`None` for a bare number, a quotient whose
     /// units cancel or an untagged unit).
     pub fn read_tagged(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), NotAValue> {
-        let chars = self.squeeze(text)?;
-        let mut parse = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0 };
+        self.read_marks(text, start, !self.own_decimal_only)
+    }
+
+    /// [`Self::read_tagged`], where `either_decimal` says whether both `.` and `,` can be the decimal separator.
+    fn read_marks(&self, text: &str, start: Option<f64>, either_decimal: bool) -> Result<(f64, Option<u32>), NotAValue> {
+        let chars = self.squeeze(text, either_decimal)?;
+        let mut parse = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0, either_decimal };
         let value = match (chars.first(), start) {
             (Some('+'), Some(start)) if !self.leading_plus_absolute => parse.expr_from(start)?,
             (Some('*' | '/' | '×' | '÷'), Some(start)) => parse.expr_from(start)?,
@@ -186,8 +205,9 @@ impl Reader {
     /// `text` without its whitespace. One whitespace between a digit and exactly three more is a digit-group mark
     /// (`1 234`, as fr, ru and pl write it with U+0020, U+00A0 or U+202F, whatever the reader's group mark), so the
     /// number reads whole; any other whitespace between number characters (`1920 1080`, `1 .5`) refuses the text
-    /// rather than merging two numbers.
-    fn squeeze(&self, text: &str) -> Result<Vec<char>, NotAValue> {
+    /// rather than merging two numbers. With `either_decimal` both `.` and `,` are number characters where they cannot
+    /// group digits (`1 .5` with a decimal comma).
+    fn squeeze(&self, text: &str, either_decimal: bool) -> Result<Vec<char>, NotAValue> {
         let raw: Vec<char> = text.chars().collect();
         let mut chars = Vec::with_capacity(raw.len());
         let mut at = 0;
@@ -201,9 +221,13 @@ impl Reader {
             while raw.get(at).is_some_and(|c| c.is_whitespace()) {
                 at += 1;
             }
-            let number_char = |c: &char| digit(*c).is_some() || *c == self.decimal;
+            // `mark` is the place whose next character starts the digits that a mark would group.
+            let number_char = |c: &char, mark: usize| {
+                let other_decimal = || either_decimal && matches!(c, '.' | ',') && !three_digits_after(&raw, mark);
+                digit(*c).is_some() || *c == self.decimal || other_decimal()
+            };
             let before = start.checked_sub(1).and_then(|i| raw.get(i));
-            if before.is_some_and(number_char) && raw.get(at).is_some_and(number_char) {
+            if before.is_some_and(|c| number_char(c, at - 1)) && raw.get(at).is_some_and(|c| number_char(c, at)) {
                 let group = at == start + 1 && before.is_some_and(|c| digit(*c).is_some()) && three_digits_after(&raw, start);
                 if !group {
                     return Err(NotAValue);
@@ -224,15 +248,15 @@ impl Reader {
             _ => None,
         };
         let Some((before, after)) = other.and_then(|mark| text.split_once(mark)) else {
-            return self.read_tagged(text, start).map_err(|_| StrictReadError::Invalid);
+            return self.read_marks(text, start, false).map_err(|_| StrictReadError::Invalid);
         };
         if after.trim_start().chars().next().and_then(digit).is_none() {
             return Err(StrictReadError::Invalid);
         }
 
-        let chars = self.squeeze(before).map_err(|_| StrictReadError::Invalid)?;
+        let chars = self.squeeze(before, false).map_err(|_| StrictReadError::Invalid)?;
         let signed = matches!(chars.first(), Some('+' | '-'));
-        let mut parse = Parse { reader: self, chars: &chars, at: usize::from(signed), tag: None, depth: 0 };
+        let mut parse = Parse { reader: self, chars: &chars, at: usize::from(signed), tag: None, depth: 0, either_decimal: false };
         let number = parse.number().map_err(|_| StrictReadError::Invalid)?;
         let sign = if chars.first() == Some(&'-') { -1.0 } else { 1.0 };
         let value = sign * number * self.bare;
@@ -275,7 +299,7 @@ impl Reader {
                 break;
             }
         }
-        let number = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0 }.number().ok()?;
+        let number = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0, either_decimal: false }.number().ok()?;
         let value = if sign == Some('-') { -number } else { number } * self.bare;
         let leading = match (sign, start) {
             (Some('+'), Some(start)) if !self.leading_plus_absolute => start + value,
@@ -287,9 +311,10 @@ impl Reader {
     /// The fraction a lone percentage writes (`50%` is 0.5): a number and `%`, with no sign, unit or operator;
     /// `None` for any other text.
     pub fn share(&self, text: &str) -> Option<f64> {
-        let chars = self.squeeze(text).ok()?;
+        let either_decimal = !self.own_decimal_only;
+        let chars = self.squeeze(text, either_decimal).ok()?;
         let number = chars.strip_suffix(&['%'])?;
-        let mut parse = Parse { reader: self, chars: number, at: 0, tag: None, depth: 0 };
+        let mut parse = Parse { reader: self, chars: number, at: 0, tag: None, depth: 0, either_decimal };
         let value = parse.number().ok()?;
         (parse.at == number.len()).then_some(value / 100.0)
     }
@@ -341,6 +366,8 @@ struct Parse<'a> {
     /// The tag of the unit the last quantity named.
     tag: Option<u32>,
     depth: usize,
+    /// Whether the other of `.` and `,` than the reader's decimal separator can be one too.
+    either_decimal: bool,
 }
 
 fn three_digits_after(chars: &[char], at: usize) -> bool {
@@ -504,6 +531,7 @@ impl<'a> Parse<'a> {
     fn number(&mut self) -> Result<f64, NotAValue> {
         let mut text = String::new();
         let mut seen_decimal = false;
+        let mut grouped = false;
         // One number's digits come from one set: `1٢` is refused, as craft-i18n's `parse_number` refuses it.
         let mut set = None;
         while let Some(c) = self.peek() {
@@ -515,16 +543,11 @@ impl<'a> Parse<'a> {
             } else if c == self.reader.decimal && !seen_decimal {
                 seen_decimal = true;
                 text.push('.');
-            } else if Some(c) == self.reader.group && !seen_decimal && !text.is_empty() {
-                let after = &self.chars[self.at + 1..];
-                let digits = after.iter().take_while(|c| digit(**c).is_some()).count();
-                let only_mark = after.get(digits).is_none_or(|&next| next != c && next != self.reader.decimal);
-                if text == "0" && matches!(c, '.' | ',') && digits > 0 && only_mark {
-                    seen_decimal = true;
-                    text.push('.');
-                } else if digits != 3 {
-                    break;
-                }
+            } else if !seen_decimal && !grouped && self.is_other_decimal(c, &text) {
+                seen_decimal = true;
+                text.push('.');
+            } else if Some(c) == self.reader.group && !seen_decimal && !text.is_empty() && three_digits_after(self.chars, self.at) {
+                grouped = true;
             } else {
                 break;
             }
@@ -534,6 +557,20 @@ impl<'a> Parse<'a> {
             return Err(NotAValue);
         }
         text.parse().map_err(|_| NotAValue)
+    }
+
+    /// Whether `c`, a mark after the digits `text` that is not the reader's decimal separator, is the decimal separator
+    /// of this number: a `.` or `,` that is its only mark and that cannot group digits, as digits follow it and they are
+    /// not three, or `text` is empty or zero.
+    fn is_other_decimal(&self, c: char, text: &str) -> bool {
+        let after = &self.chars[self.at + 1..];
+        let digits = after.iter().take_while(|c| digit(**c).is_some()).count();
+        let only_mark = after.get(digits).is_none_or(|&next| !matches!(next, '.' | ',') && next != c && next != self.reader.decimal);
+        if !matches!(c, '.' | ',') || digits == 0 || !only_mark {
+            return false;
+        }
+        // A reader for its own decimal separator takes the other one only after zero, where it writes digit groups.
+        if self.either_decimal { digits != 3 || text.is_empty() || text == "0" } else { Some(c) == self.reader.group && text == "0" }
     }
 }
 
@@ -761,9 +798,66 @@ mod tests {
         let german = Reader::new().decimal(',').group('.');
         near(&german, "1.234,5", 1234.5);
         near(&german, "1.234.567", 1_234_567.0);
-        for bad in ["1.2", "1.2345", "×3", "x3"] {
+        for bad in ["1.2.3", "1.2,3", "×3", "x3"] {
             assert_eq!(german.read(bad, None), Err(NotAValue), "{bad:?} is not a value");
         }
+    }
+
+    #[test]
+    fn a_lone_mark_that_cannot_group_digits_reads_as_the_decimal_separator() {
+        for (decimal, other) in [('.', ','), (',', '.')] {
+            let reader = Reader::new().decimal(decimal).group(other).unit("mm", 2.0).unit("%", 1.0);
+            let fraction = |text: &str| text.replace('.', &other.to_string());
+            for (text, want) in [
+                ("18.5", 18.5),
+                ("-18.5", -18.5),
+                ("18.25", 18.25),
+                ("1.2345", 1.2345),
+                ("1234.5", 1234.5),
+                ("1 234.5", 1234.5),
+                (".5", 0.5),
+                (".125", 0.125),
+                ("18.5 mm", 37.0),
+                ("2*18.5", 37.0),
+                ("18.5+1", 19.5),
+                ("(18.5)/2", 9.25),
+                ("١٨.٥", 18.5),
+                ("1.234", 1234.0),
+                ("1.234.567", 1_234_567.0),
+            ] {
+                let text = fraction(text);
+                assert_eq!(reader.read(&text, None), Ok(want), "{text:?} with the decimal mark {decimal:?}");
+            }
+            assert_eq!(reader.read(&fraction("+1.5"), Some(10.0)), Ok(11.5));
+            assert_eq!(reader.share(&fraction("12.5%")), Some(0.125));
+
+            let refused = ["18.", "18.5.3", "1.234.5", "1 .5", "1. 5", ".", "18.5x"].map(fraction);
+            for text in refused.into_iter().chain([format!("18{other}5{decimal}3"), format!("18{decimal}5{other}3")]) {
+                assert_eq!(reader.read(&text, None), Err(NotAValue), "{text:?} with the decimal mark {decimal:?}");
+            }
+
+            let own = reader.own_decimal_only();
+            for text in ["18.5", "18.5 mm", ".5", "1.2345"].map(fraction) {
+                assert_eq!(own.read(&text, None), Err(NotAValue), "{text:?} for the reader's own decimal mark {decimal:?} only");
+            }
+            assert_eq!(own.share(&fraction("12.5%")), None);
+            assert_eq!(own.read(&format!("18{decimal}5"), None), Ok(18.5));
+            assert_eq!(own.read(&fraction("1.234"), None), Ok(1234.0), "digit groups read as without the option");
+            assert_eq!(own.read(&fraction("0.125"), None), Ok(0.125), "so does a fraction after zero");
+        }
+    }
+
+    #[test]
+    fn a_fraction_reads_with_either_mark_where_neither_groups_digits() {
+        let swiss = Reader::new().group('’');
+        assert_eq!(swiss.read("18,5", None), Ok(18.5));
+        assert_eq!(swiss.read("1’234,5", None), Err(NotAValue), "a number with digit groups keeps the reader's own mark");
+        assert_eq!(swiss.read("1,234", None), Err(NotAValue), "three digits after a mark that is no group mark are ambiguous");
+        let arabic = Reader::new().decimal('\u{66b}').group('\u{66c}');
+        for (text, want) in [("١٨٫٥", 18.5), ("18.5", 18.5), ("18,5", 18.5), ("١٨.٥", 18.5)] {
+            assert_eq!(arabic.read(text, None), Ok(want), "{text:?}");
+        }
+        assert_eq!(arabic.read_tagged_strict("18.5", None), Err(StrictReadError::Invalid), "strict reading takes the reader's own mark only");
     }
 
     #[test]

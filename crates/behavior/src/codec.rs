@@ -526,7 +526,7 @@ impl NumberCodec {
 
     /// [`refuse_letters`](Self::refuse_letters) for a field that answers text it cannot read: `.` and `,` are both
     /// kept, so the mark the reader does not write can still be typed ("4.6" under a decimal comma) and the reader
-    /// decides what it is, a group mark or no number. Parsing is unchanged.
+    /// decides what it is: a decimal mark, a group mark or no number. Parsing is unchanged.
     #[must_use]
     pub fn refuse_letters_but_marks(mut self) -> Self {
         self.refuse_letters = true;

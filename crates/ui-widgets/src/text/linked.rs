@@ -121,7 +121,8 @@ pub struct LinkedOutput<const N: usize> {
     pub link: EditEvents<bool>,
     /// The field whose caption link was clicked in this pass (`caption_with` with a `Link` press), if any.
     pub caption_link: Option<usize>,
-    /// The user deleted the text of a field and has not typed a number in its place ([`NumberOutput::empty_draft`]). An
+    /// The user deleted the text of a field, or Enter refused it, and no number is typed in its place
+    /// ([`NumberOutput::empty_draft`]). An
     /// `Update` of `edit` then gives every field its value from before the typing, and a part that is mixed in it
     /// stands for each target's own number: a host that wrote a typed number to several targets gives each target its
     /// own numbers back. False in a pass in which another field is edited.
@@ -154,7 +155,7 @@ impl<const N: usize> Deref for LinkedOutput<N> {
 /// `LinkMode::Ratio` by its factor, kept inside each field's range; in `LinkMode::Equal` to the same value. The value
 /// is one `[Option<f64>; N]`, so a linked edit is one gesture and one event. Every value a gesture reports is built from
 /// the values at its start, so a scrub or a value typed digit by digit keeps the starting ratio. Unlinked, a field
-/// moves alone. While a field is open with its text deleted, every field has its value from before the typing
+/// moves alone. While a field is open with its text deleted or refused, every field has its value from before the typing
 /// ([`LinkedOutput::empty_draft`]).
 ///
 /// Turning the link on in `LinkMode::Equal` sets every field to the first one's value in one step; in

@@ -1,6 +1,6 @@
-//! What puts a live number field's value back: Escape during a wheel run, and emptying the typed text. A host that edits
-//! two numbers with one field gives each its own number back while the text is empty. A step, a picked preset and a
-//! number that an assistive tool sets end the text.
+//! What puts a live number field's value back: Escape during a wheel run, emptying the typed text, and Enter on text that
+//! is no number. A host that edits two numbers with one field gives each its own number back while the text is empty or
+//! refused. A step, a picked preset and a number that an assistive tool sets end the text.
 
 use craft_behavior::{CancelReason, EditEvent, GESTURE_GAP, Mixed};
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Validity};
@@ -262,6 +262,120 @@ fn a_field_left_empty_keeps_each_number_of_a_pair() {
             fixture.key(end, Modifiers::NONE).settle();
             assert_eq!(pair.borrow().seen(), (PAIR, false), "{typed:?}, {end:?}: the edit has ended");
         }
+    }
+}
+
+/// Enter on text that is no number gives each number of a pair its own value back. The text stays for the user to
+/// correct, and a number read from it goes to both again. Until Enter, the last number that was read stays.
+#[trial]
+fn enter_on_text_that_is_no_number_gives_each_number_of_a_pair_its_own_value_back() {
+    for look in [NumberLook::default(), NumberLook::Inline] {
+        let (mut fixture, pair) = pair_field(look, first);
+        select_digits(&mut fixture, 2);
+        fixture.type_text("5").settle();
+        fixture.type_text("x").settle();
+        assert_eq!(pair.borrow().seen(), ([5.0; 2], false), "{look:?}: the last number that was read stays");
+        fixture.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(pair.borrow().seen(), (PAIR, true), "{look:?}: Enter refuses the text");
+        fixture.idle(3);
+        assert_eq!(pair.borrow().seen(), (PAIR, true), "{look:?}: the refused text stays");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, true), "{look:?}: a second Enter changes nothing");
+
+        select_digits(&mut fixture, 2);
+        fixture.type_text("6").settle();
+        assert_eq!(pair.borrow().seen(), ([6.0; 2], false), "{look:?}: the corrected text goes to both");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), ([6.0; 2], false), "{look:?}: and Enter commits it");
+    }
+}
+
+/// How a user leaves a field.
+type Leave = fn(&mut Fixture);
+
+const LEAVES: [(&str, Leave); 3] = [
+    ("Escape", |fixture| {
+        fixture.key(Key::Escape, Modifiers::NONE);
+    }),
+    ("Tab", |fixture| {
+        fixture.key(Key::Tab, Modifiers::NONE);
+    }),
+    ("a click elsewhere", |fixture| {
+        let other = fixture.by_label("Angle").expect("the other field");
+        fixture.click(&other);
+    }),
+];
+
+/// A field left with text that is no number keeps each number of a pair, whether Enter refused the text before or not.
+#[trial]
+fn a_field_left_with_text_that_is_no_number_keeps_each_number_of_a_pair() {
+    for (name, leave) in LEAVES {
+        for entered in [false, true] {
+            let (mut fixture, pair) = pair_field(NumberLook::default(), first);
+            select_digits(&mut fixture, 2);
+            fixture.type_text("5").settle();
+            fixture.type_text("x").settle();
+            if entered {
+                fixture.key(Key::Enter, Modifiers::NONE).settle();
+            }
+            assert_eq!(pair.borrow().seen(), (if entered { PAIR } else { [5.0; 2] }, entered), "{name}, entered {entered}: the open text");
+            leave(&mut fixture);
+            fixture.settle();
+            assert_eq!(pair.borrow().seen(), (PAIR, false), "{name}, entered {entered}: the edit has ended");
+        }
+    }
+}
+
+/// A refused number is no edit: Enter puts the value back, and nothing commits when the field is left.
+#[trial]
+fn a_refused_number_commits_nothing() {
+    for (typed, refused) in [("7", "x"), ("7", "*"), ("", "x")] {
+        let (mut fixture, value, seen) = focused_field(RootEnv::new(), NumberLook::default());
+        select_digits(&mut fixture, 2);
+        for text in [typed, refused].into_iter().filter(|text| !text.is_empty()) {
+            fixture.type_text(text).settle();
+        }
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), Some(START), "{typed:?} then {refused:?}: Enter puts the value back");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(value.get(), Some(START), "{typed:?} then {refused:?}: the value stays when the field is left");
+        assert!(!seen.borrow().iter().any(is_commit), "{typed:?} then {refused:?}: nothing commits: {:?}", seen.borrow());
+    }
+}
+
+/// A field that applies typed text on Enter, over different numbers or over one, changes no number for text that is no
+/// number. The corrected number goes to both.
+#[trial]
+fn refused_text_that_waits_for_enter_changes_no_number() {
+    let waiting: ShowField = |ui, value| NumberField::new("Opacity", value).id_salt("opacity").range(0.0..=100.0).commit_typed(true).show(ui);
+    let over_different = pair_field(NumberLook::default(), shared);
+    for (name, (mut fixture, pair)) in [("different numbers", over_different), ("one number", pair_of(NumberLook::default(), first, waiting))] {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("x").settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, false), "{name}: the text waits for Enter");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, true), "{name}: Enter refuses the text");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("6").settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, false), "{name}: the corrected text waits for Enter");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), ([6.0; 2], false), "{name}: Enter applies it to both");
+    }
+}
+
+/// A number that an assistive tool sets over refused text goes to both numbers of a pair and ends the text, also where
+/// it is the number from before the typing.
+#[trial]
+fn a_set_number_ends_refused_text() {
+    for set in [START, 60.0] {
+        let (mut fixture, pair) = pair_field(NumberLook::default(), first);
+        select_digits(&mut fixture, 2);
+        fixture.type_text("5").settle();
+        fixture.type_text("x").settle().key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), (PAIR, true), "{set}: Enter refuses the text");
+        act(&mut fixture, AccessActionKind::SetValue(set));
+        fixture.settle();
+        assert_eq!(pair.borrow().seen(), ([set; 2], false), "{set}: the set number goes to both");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(pair.borrow().seen(), ([set; 2], false), "{set}: Enter changes nothing");
     }
 }
 
@@ -588,6 +702,43 @@ fn a_key_step_over_an_empty_field_that_cannot_be_blank_is_one_edit() {
             seen.borrow()
         );
     }
+}
+
+/// An Up key over text that Enter refused cancels the typing and then sets the number one step from the value before
+/// it, so the number that was typed before the refused text commits nowhere.
+#[trial]
+fn a_key_step_over_refused_text_steps_from_the_value_before_the_typing() {
+    let value = Rc::new(Cell::new(START));
+    let seen: Rc<RefCell<Vec<EditEvent<f64>>>> = Rc::default();
+    let (held, events) = (value.clone(), seen.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let field = NumberField::named("Opacity", Bind::bound(&mut now)).id_salt("opacity").range(0.0..=100.0);
+        let out = field.popup_slider(0.0..=100.0).step_from_typed().show(ui);
+        events.borrow_mut().extend(out.edit.events.iter().cloned());
+        held.set(now);
+    });
+    fixture.settle();
+    focus(&mut fixture);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("7").settle();
+    fixture.type_text("x").settle();
+    assert_eq!(value.get(), 7.0, "the typed number applies");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), START, "Enter refuses the text and puts the value back");
+    seen.borrow_mut().clear();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert!(value.get() > START, "the step goes up from the value before the typing: {}", value.get());
+    assert!(
+        matches!(
+            seen.borrow().as_slice(),
+            [
+                EditEvent::Cancel { reason: CancelReason::Unchanged, .. },
+                EditEvent::Set { before: Mixed::Same(before), .. },
+            ] if *before == START
+        ),
+        "a cancel, then the stepped number: {:?}",
+        seen.borrow()
+    );
 }
 
 /// An Up key whose number the binding refuses changes nothing in a field that steps from typed text, over deleted text

@@ -879,7 +879,14 @@ impl Units {
         READER_BUILDS.with(|builds| builds.set(builds.get() + 1));
         let (decimal, group) = self.format.separators();
         let mut reader = Reader::new().decimal(decimal);
-        if let Some(group) = group {
+        // A locale that groups digits with a space also reads digits grouped with the one of `.` and `,` that it does not
+        // write as its decimal mark.
+        let other_mark = match decimal {
+            ',' => Some('.'),
+            '.' => Some(','),
+            _ => None,
+        };
+        if let Some(group) = group.or(other_mark) {
             reader = reader.group(group);
         }
         let english = Units::new(self.format.clone(), english_words(), Arc::new(Words::english()), self.point_size).inches(self.inches);

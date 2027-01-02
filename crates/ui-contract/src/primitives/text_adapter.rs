@@ -152,6 +152,8 @@ pub(crate) struct TextState {
     pub invalid: bool,
     /// The draft parses to a value that stands in for text the codec cannot read (`Codec::misreads`).
     pub misread: bool,
+    /// Enter refused the draft and the value from before the typing came back; the draft has not changed since.
+    pub put_back: bool,
     /// The text a commit left, shown for the pass after it.
     pub normalised: Option<String>,
     pub preedit: Option<Preedit>,
@@ -206,6 +208,7 @@ impl TextState {
         self.start = None;
         self.dirty = false;
         self.invalid = false;
+        self.put_back = false;
         self.draft.take().is_some()
     }
 }

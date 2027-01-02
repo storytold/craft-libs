@@ -294,6 +294,40 @@ fn a_slider_field_reports_a_deleted_number() {
     assert!(!edit_is_empty.get(), "the step is the slider's edit");
 }
 
+/// Enter on typed text that is no number puts back the value from before the typing, and the output says so until the
+/// text changes. Text that reads as a number again applies, and Escape drops refused text.
+#[trial]
+fn a_slider_field_puts_the_value_back_when_enter_refuses_the_text() {
+    let (value, is_empty) = (Rc::new(Cell::new(0.5)), Rc::new(Cell::new(false)));
+    let (held, seen) = (Rc::clone(&value), Rc::clone(&is_empty));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        seen.set(SliderField::new("Strength", Bind::bound(&mut now), 0.0..=1.0).show(ui).empty_draft);
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Strength").expect("the number field");
+    fixture.click(&field).settle();
+    let type_and_refuse = |fixture: &mut Fixture| {
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("0.25").settle();
+        fixture.type_text("x").settle();
+        assert_eq!((value.get(), is_empty.get()), (0.25, false), "the last number that was read stays until Enter");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!((value.get(), is_empty.get()), (0.5, true), "Enter refuses the text");
+    };
+    type_and_refuse(&mut fixture);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!((value.get(), is_empty.get()), (0.5, false), "Escape drops the text and keeps the value");
+
+    let field = fixture.by_label("Strength").expect("the number field");
+    fixture.click(&field).settle();
+    type_and_refuse(&mut fixture);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("0.75").settle();
+    assert_eq!((value.get(), is_empty.get()), (0.75, false), "the corrected text applies");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!((value.get(), is_empty.get()), (0.75, false), "Enter commits it");
+}
+
 /// Limits imported high end first: the field neither panics nor refuses a value typed between them.
 #[trial]
 fn a_slider_field_with_reversed_limits_takes_typed_values_between_them() {

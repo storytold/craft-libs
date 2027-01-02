@@ -666,6 +666,27 @@ fn a_media_unit_reads_only_its_own_spelling() {
     }
 }
 
+/// Under a decimal comma, a decimal point reads as the comma does where it cannot group digits, also where the locale
+/// groups digits with a space.
+#[trial]
+fn a_unit_reader_takes_a_decimal_point_under_a_decimal_comma() {
+    use craft_i18n::{WordSet as _, Words};
+    use craft_ui::runtime::env::{PointSize, UnitKind, UnitWords, Units};
+    use std::sync::Arc;
+
+    for tag in ["de", "sv", "fr"] {
+        let format = Arc::new(craft_i18n::Format::from_tag(tag));
+        let units = Units::new(format, Arc::new(UnitWords::english()), Arc::new(Words::english()), PointSize::default());
+        let reader = units.reader(Some(UnitKind::Millimetres));
+        for (text, want) in [("18.5", 18.5), ("18,5", 18.5), ("18.5 mm", 18.5), ("0.125", 0.125), ("1.234", 1234.0), ("1.234,5", 1234.5)] {
+            assert_eq!(reader.read(text, None), Ok(want), "{text} under {tag}");
+        }
+        for text in ["18.5.3", "18.5,3", "18."] {
+            assert!(reader.read(text, None).is_err(), "{text} under {tag} is no number");
+        }
+    }
+}
+
 /// A read-only zoom text follows the env's zoom precision: whole under `Whole`, with its fraction by default.
 #[trial]
 fn zoom_percent_follows_the_zoom_precision() {

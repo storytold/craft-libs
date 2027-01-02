@@ -312,6 +312,34 @@ fn a_field_left_empty_leaves_the_other_field_alone() {
     }
 }
 
+/// Enter on text that is no number gives every field its value from before the typing, and Escape keeps those values.
+/// The corrected number sets the fields again.
+#[trial]
+fn a_pair_has_its_own_values_after_enter_refuses_a_text() {
+    let start = same(50.0, 80.0);
+    for layout in [LinkedLayout::Row, LinkedLayout::Sliders] {
+        for corrects in [false, true] {
+            let (mut fixture, values, is_empty) = linked_pair(layout, LinkMode::Equal, start);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the first field");
+            let case = format!("{layout:?}, corrected {corrects}");
+            fixture.access(AccessActionKind::Focus, &field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("5").settle();
+            fixture.type_text("x").settle();
+            assert_eq!((values.get(), is_empty.get()), (same(5.0, 5.0), false), "{case}: the last number that was read stays");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!((values.get(), is_empty.get()), (start, true), "{case}: Enter refuses the text");
+            let (end, left) = if corrects {
+                fixture.key(Key::A, Modifiers::COMMAND).type_text("6").settle();
+                (Key::Enter, same(6.0, 6.0))
+            } else {
+                (Key::Escape, start)
+            };
+            fixture.key(end, Modifiers::NONE).settle();
+            assert_eq!((values.get(), is_empty.get()), (left, false), "{case}: the edit has ended");
+        }
+    }
+}
+
 /// A step of another field sets its value while the text of the first stays empty, and the output of that pass says
 /// that a field has a number.
 #[trial]

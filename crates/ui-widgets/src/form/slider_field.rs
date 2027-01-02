@@ -393,15 +393,16 @@ pub struct SliderFieldOutput {
     /// A value typed into the field outside the range and clamped, or with `whole_only` a typed fraction rounded, in the
     /// pass it committed; never for a slider drag or a step.
     pub out_of_range: Option<RangeAlert>,
-    /// Enter committed text in the field that is not a number, in that pass; the value stays.
+    /// Enter met text in the field that is not a number, in that pass; the text stays and the value from before the
+    /// typing comes back.
     pub rejected: bool,
     /// The number field's codec cannot read the open draft, which applies no value. True from the input that makes
     /// it unreadable and in every pass while it stays unreadable. Enter refuses it ([`Self::rejected`]). Hosts can
     /// use this flag to drop a preview of typed numbers. False while no draft is open. See
     /// [`NumberOutput::invalid`](crate::text::NumberOutput::invalid).
     pub invalid: bool,
-    /// The user deleted the number field's text and has not typed a number in its place, so the value is the one from
-    /// before the typing. True in every pass until the user types again, the edit ends, or a step or the slider gives
+    /// The user deleted the number field's text, or Enter refused it, and no number is typed in its place, so the value is
+    /// the one from before the typing. True in every pass until the user types again, the edit ends, or a step or the slider gives
     /// the field a value. A host that writes the value to several targets gives each target its own number back while
     /// it is true. See [`NumberOutput::empty_draft`](crate::text::NumberOutput::empty_draft).
     pub empty_draft: bool,

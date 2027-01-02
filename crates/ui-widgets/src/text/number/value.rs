@@ -195,7 +195,9 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub emptied: Option<RangeAlert>,
     /// The committed text held more than the codec reads, in the pass it committed.
     pub cut: bool,
-    /// Enter committed text that is not a number, in that pass; the value and the draft stay and the host may say so.
+    /// Enter met text that is not a number, in that pass, and the draft stays; the host may say so. The value from before
+    /// the typing comes back, except in a field with
+    /// [`NumberField::keeps_rejected`](crate::text::NumberField::keeps_rejected).
     pub rejected: bool,
     /// The field's codec cannot read a draft that stays open. Typing or pasting text the codec cannot read sets
     /// this flag, and it stays true in every pass while the draft stays unreadable. The field marks the same
@@ -205,18 +207,20 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// without leaving a draft or setting this flag.
     /// The draft applies no value, so the value stays where earlier input in the edit left it. If the field does not
     /// accept empty text, clearing it restores the value from before the edit.
-    /// Enter refuses the draft. By default the draft stays and [`Self::rejected`] is set. With
+    /// Enter refuses the draft. By default the draft stays, [`Self::rejected`] is set and the value from before the edit
+    /// comes back ([`Self::empty_draft`]). With
     /// [`NumberField::cancel_rejected_submit`](crate::text::NumberField::cancel_rejected_submit), the edit is
     /// canceled and `invalid` clears. Hosts can use this flag to drop their own preview of typed numbers.
     /// False while no draft is open.
     pub invalid: bool,
     /// The user deleted the field's text and has not typed a number in its place. A unit that is left in the text does
-    /// not count as a number. The flag stays true in every pass until the user types again, the edit ends, or another
+    /// not count as a number. Text that is no number counts as deleted once Enter refused it ([`Self::rejected`]), until
+    /// the user changes it. The flag stays true in every pass until the user types again, the edit ends, or another
     /// edit such as a step gives the field a value.
     ///
     /// The field then holds the value from before the typing, and its edit reports that value in an `Update`, the same
     /// event that a typed number has. A host that writes each `Update` to several targets reads this flag to tell them
-    /// apart: a typed number goes to every target, and an empty field gives each target its own number back.
+    /// apart: a typed number goes to every target, and a field without one gives each target its own number back.
     pub empty_draft: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.
     pub link: bool,

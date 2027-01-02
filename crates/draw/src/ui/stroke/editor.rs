@@ -57,7 +57,7 @@ pub struct StrokeEditorOutput {
     /// report in one pass, for example when an assistive tool sets one while another is edited. Each edit then starts
     /// from the style that the edit before it leaves.
     pub event_fields: Vec<StrokeField>,
-    /// The number field whose text the user deleted, until a number is typed in its place or the edit ends
+    /// The number field whose text the user deleted or Enter refused, until a number is typed in its place or the edit ends
     /// ([`NumberOutput::empty_draft`](craft_ui::text::NumberOutput::empty_draft)). An `Update` from that field
     /// ([`event_fields`](Self::event_fields)) then has the number from before the typing. A host that edits several
     /// strokes gives each stroke its own number back instead of writing this one to all of them.

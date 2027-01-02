@@ -255,8 +255,9 @@ impl ValueOps {
 
 enum TextEvent<V> {
     Propose(V),
-    /// The draft was emptied and does not apply as typed: a running gesture goes back to this value, the one from
-    /// before the typing (or to the mixed value it began with), so a host that commits the preview before the field's own commit keeps no deleted number.
+    /// The draft was emptied and does not apply as typed, or Enter refused it: a running gesture goes back to this value,
+    /// the one from before the typing (or to the mixed value it began with), so a host that commits the preview before the
+    /// field's own commit keeps no deleted or refused number.
     PutBack(V),
     Commit(V),
     Cancel(CancelReason),
@@ -318,6 +319,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         if std::mem::take(&mut state.dirty)
             && let Some(draft) = state.draft.clone()
         {
+            state.put_back = false;
             let start = run.start.clone();
             let (typed, dropped) = typing.edit(&mut run, &start, &draft);
             refused |= dropped;
@@ -410,6 +412,11 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                 (Ended::Rejected, _) => {
                     submit_rejected = end == End::Submit;
                     ended_edit = submit_rejected;
+                    // The refused text stays for the user to correct, with the value from before the typing.
+                    if submit_rejected && !keeps_rejected {
+                        state.put_back = true;
+                        events.push(TextEvent::PutBack(run.start.clone()));
+                    }
                 }
                 (Ended::Idle, _) => submitted = end == End::Submit,
                 _ => {}
@@ -436,9 +443,11 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         state.start = run.is_open().then(|| Arc::new(run.start.clone()) as Arc<dyn Any + Send + Sync>);
         state.invalid = run.error.is_some();
         state.misread = run.draft.as_deref().is_some_and(|draft| typing.codec().misreads(draft, &run.start));
+        state.put_back &= run.is_open();
         let mut outcome = TextOutcome::new(rect);
         outcome.draft = run.draft.clone();
         outcome.blank = run.draft.as_deref().is_some_and(|draft| typing.codec().is_blank(draft)).then(|| run.start.clone());
+        outcome.put_back = outcome.blank.clone().or_else(|| state.put_back.then(|| run.start.clone()));
         outcome.invalid = state.invalid;
         outcome.committed = committed_note;
         outcome.rejected = submit_rejected;

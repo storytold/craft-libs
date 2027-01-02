@@ -1875,7 +1875,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
         let next = V::of_number(next);
         let accepted = self.accepts(cx, &next);
-        if accepted && over == StepOver::NoNumber {
+        // Text that Enter refused has no typed number to keep: `end_draft` cancels its edit.
+        if accepted && over == StepOver::NoNumber && cx.text(&text_part::<V>()).is_none_or(|outcome| outcome.put_back.is_none()) {
             cx.commit();
         }
         self.set_over_draft(cx, next);
@@ -1898,11 +1899,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// Ends an open draft unless the field already has the number typed in it. The field then shows its value, also
     /// where the edit that follows leaves the value as it is or the value was mixed, and Enter does not commit the draft
-    /// over that edit. Typing whose text was deleted ends as a cancel: a host that edits several values gives each its
-    /// own back before the edit that follows goes to all of them.
+    /// over that edit. Typing whose text was deleted or refused ends as a cancel: a host that edits several values gives
+    /// each its own back before the edit that follows goes to all of them.
     fn end_draft(cx: &mut Cx<'_, Self>) {
         let Some(outcome) = cx.text(&text_part::<V>()).filter(|outcome| outcome.draft.is_some()) else { return };
-        if outcome.blank.is_some() {
+        if outcome.put_back.is_some() {
             cx.cancel(CancelReason::Unchanged);
         }
         if !matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
@@ -2203,13 +2204,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.shown_number(Some(&read))
     }
 
-    /// Whether the text is deleted and the field holds the value from before the typing, as the binding's check leaves
-    /// it. A step, the wheel, the popup slider, a picked preset and an accessibility edit give the field a value in a
-    /// pass in which the text part still has the empty draft, also where that value is the one from before the typing.
+    /// Whether the text is deleted, or refused by Enter, and the field holds the value from before the typing, as the
+    /// binding's check leaves it. A step, the wheel, the popup slider, a picked preset and an accessibility edit give the
+    /// field a value in a pass in which the text part still has that draft, also where that value is the one from before the typing.
     /// A step, a preset and an accessibility edit that the field or its binding refuses give it none. The wheel and the
     /// slider preview a value that the binding refuses, and the end of their gesture takes it back.
     fn has_empty_draft(&mut self, cx: &Cx<'_, Self>, events: &EditEvents<V>) -> bool {
-        let Some(start) = cx.text(&text_part::<V>()).and_then(|outcome| outcome.blank.as_ref()) else { return false };
+        let Some(start) = cx.text(&text_part::<V>()).and_then(|outcome| outcome.put_back.as_ref()) else { return false };
         if self.wheeled || self.slid || self.drafted.is_some() || events.committed().is_some() {
             return false;
         }
