@@ -461,6 +461,7 @@ fn a_command_between_two_arrows_of_a_frame_runs_between_the_moves() {
     let cases = [
         ("Undo", [stroke(Key::Z, Modifiers::COMMAND), right.clone()].concat(), CommandRef::from(EditCommands::Undo), &between[..]),
         ("G", [stroke(Key::G, Modifiers::NONE), right.clone()].concat(), step.clone(), &between[..]),
+        ("a repeat of G", [vec![key_repeat(Key::G, Modifiers::NONE)], right.clone()].concat(), step.clone(), &between[..]),
         // The text of a key that arrives without its press is read as a press of the key.
         ("the text g", bare, step.clone(), &between[..2]),
     ];
@@ -469,7 +470,8 @@ fn a_command_between_two_arrows_of_a_frame_runs_between_the_moves() {
             let case = format!("{name}, focused: {focused}");
             let (mut canvas, ..) = session(false);
             let def = CommandDef::new(step.clone(), "Step", Scope::app()).with_default(Binding::parse("G").expect("the trial's chord parses"));
-            canvas.fixture().commands(CommandInput::new().catalog(AppCatalog::new(vec![def], 1).expect("the trial's catalog is valid")));
+            let input = CommandInput::new().catalog(AppCatalog::new(vec![def], 1).expect("the trial's catalog is valid"));
+            canvas.fixture().commands(input.shortcut_repeats(egui::ViewportId::ROOT, vec![step.id.clone()].into()));
             canvas.fixture().settle();
             if focused {
                 canvas.fixture().key(Key::Tab, Modifiers::NONE).settle();

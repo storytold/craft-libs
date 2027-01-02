@@ -763,10 +763,10 @@ impl Strip<'_> {
     }
 
     /// Whether a nudge with `mods` waits for the keys in `batch`: for a nudge with other modifiers, and for a key that acts
-    /// at the component that reads the nudges (a claimed chord, an Escape, an edit command, or an Enter, a Delete or a
-    /// Backspace that is no auto-repeat).
+    /// at the component that reads the nudges (a claimed chord, an Escape, an edit command, an Enter, a Delete or a
+    /// Backspace).
     fn nudge_waits(&self, batch: &Batch, mods: Mods) -> bool {
-        let acts = |press: &Press| !press.repeat && matches!(press.key, Key::Enter | Key::Delete | Key::Backspace);
+        let acts = |press: &Press| matches!(press.key, Key::Enter | Key::Delete | Key::Backspace);
         batch.presses.iter().any(|press| press.mods != mods && self.is_nudge(press.key, press.mods))
             || !batch.claimed.is_empty()
             || !batch.escapes.is_empty()
@@ -775,15 +775,26 @@ impl Strip<'_> {
     }
 
     /// Whether `batch` has a key that can open a list with a search field from the focused control: Enter, Space, or Up or
-    /// Down with Alt. The field takes the focus after the pass that opens the list, so text behind the key waits for it. In
-    /// a text field the text belongs to that field.
+    /// Down with Alt, or a chord the control claims that types no text, as F4 is. The field takes the focus after the pass
+    /// that opens the list, so text behind the key waits for it. In a text field the text belongs to that field.
     fn opens_list(&self, batch: &Batch) -> bool {
         let opens = |press: &Press| match press.key {
             Key::Enter | Key::Space => !(press.mods.cmd || press.mods.ctrl || press.mods.alt),
-            Key::ArrowDown | Key::ArrowUp => press.mods.alt,
+            Key::Down | Key::Up => press.mods.alt,
             _ => false,
         };
-        self.stop_keys.is_some_and(|keys| keys.owner != OwnerClass::Text) && batch.presses.iter().any(|press| !press.repeat && opens(press))
+        self.stop_keys.is_some_and(|keys| keys.owner != OwnerClass::Text)
+            && (batch.presses.iter().any(|press| !press.repeat && opens(press)) || batch.claimed.iter().any(|&chord| !types_text(chord)))
+    }
+
+    /// Whether the focused text field has marked text at the event being read and `batch` has an edit command or a key that
+    /// deletes or moves the caret. Such input ends the composition, and a text field puts the text typed beside marked text
+    /// in its place before it applies the pass's other edits, so text behind that input waits for it.
+    fn edited_beside_marked(&self, ctx: &Context, viewport: ViewportId, batch: &Batch) -> bool {
+        let edits = |press: &Press| is_arrow(press.key) || matches!(press.key, Key::Backspace | Key::Delete | Key::Home | Key::End);
+        self.in_text_field()
+            && (batch.clips.iter().any(|(command, _, _)| *command != EditCommand::Copy) || batch.presses.iter().any(edits))
+            && crate::runtime::ime::marked_at(ctx, viewport, batch.place)
     }
 
     /// Whether `text` is typed behind a key that can open a list (`opens_list`). The space that a press of Space types is
@@ -812,9 +823,9 @@ impl Strip<'_> {
     /// chord, an Escape or a clipboard event waits for a nudge before it (`is_nudge`), and a nudge waits for the keys before
     /// it that a component reads apart from its nudges (`nudge_waits`), so a move, an undo and a move run in that order.
     /// Text and a key that types text wait for a key before them that can open a list (`opens_list`,
-    /// `text_follows_opening`). Nudges with the same modifiers do not wait for one another. The auto-repeats of a held key
-    /// do not wait for one another either: they run in one pass, so the key does not go on after its release when frames
-    /// are slow.
+    /// `text_follows_opening`), and for an edit before them that ends a composition (`edited_beside_marked`). Nudges with the
+    /// same modifiers do not wait for one another. The auto-repeats of a held key do not wait for one another either: they
+    /// run in one pass, so the key does not go on after its release when frames are slow.
     /// `down` are the keys held before `event`.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, (event, alt_gr): (&KeyEvent, bool), down: &[Key]) -> bool {
         let typed = !batch.texts.is_empty()
@@ -853,10 +864,10 @@ impl Strip<'_> {
                     PressUse::Tab | PressUse::Pane(_) => typed || edited || selected,
                     PressUse::Press if self.is_nudge(*key, input.mods) => self.nudge_waits(batch, input.mods),
                     PressUse::Press => {
-                        !repeats
-                            && (nudged()
-                                || (types_text(Chord::new(input.mods, *key)) && self.opens_list(batch))
-                                || ((typed || edited || selected) && leaves_field(ctx, viewport, self.os, *key, input.mods)))
+                        nudged()
+                            || (types_text(Chord::new(input.mods, *key))
+                                && ((!repeats && self.opens_list(batch)) || self.edited_beside_marked(ctx, viewport, batch)))
+                            || (!repeats && (typed || edited || selected) && leaves_field(ctx, viewport, self.os, *key, input.mods))
                     }
                     PressUse::Edit(command @ (EditCommand::Undo | EditCommand::Redo), _) => {
                         edited
@@ -864,14 +875,18 @@ impl Strip<'_> {
                             || (!repeats && Self::repeats_step(ctx, viewport, batch, command))
                             || crate::runtime::ime::queued_before(ctx, viewport, batch.place)
                     }
-                    PressUse::Claimed { .. } | PressUse::Edit(..) | PressUse::Escape => !repeats && nudged(),
+                    PressUse::Claimed { .. } | PressUse::Edit(..) | PressUse::Escape => nudged(),
                     _ => false,
                 };
                 after_move || held || waits_for_access() || waits_for_leave()
             }
             KeyEvent::Text(text) => {
                 // Text that no press typed is read as a press of its key (`text_as_key`).
-                (batch.last_press.is_none() && nudged()) || self.text_follows_opening(batch, text) || waits_for_access() || waits_for_leave()
+                (batch.last_press.is_none() && nudged())
+                    || self.text_follows_opening(batch, text)
+                    || self.edited_beside_marked(ctx, viewport, batch)
+                    || waits_for_access()
+                    || waits_for_leave()
             }
             KeyEvent::Clip { .. } => nudged() || waits_for_access() || waits_for_leave(),
             KeyEvent::Access(request) => {

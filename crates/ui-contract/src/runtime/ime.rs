@@ -727,6 +727,14 @@ pub(crate) fn queued_before(ctx: &Context, viewport: ViewportId, place: usize) -
     with(ctx, viewport, |engine| engine.queue.iter().any(|(event, at)| *at <= place && !matches!(event, os::Raw::WindowLeft)))
 }
 
+/// Whether the editor of `viewport` has marked text at the event at `place` among the frame's events.
+pub(crate) fn marked_at(ctx: &Context, viewport: ViewportId, place: usize) -> bool {
+    with(ctx, viewport, |engine| {
+        let before = engine.queue.partition_point(|(_, at)| *at <= place);
+        engine.marked_behind(&engine.queue[..before]).0
+    })
+}
+
 /// Whether a text edit that arrived behind `split` is queued.
 pub(crate) fn queued_edits_behind(ctx: &Context, viewport: ViewportId, split: InputSplit) -> bool {
     with(ctx, viewport, |engine| {

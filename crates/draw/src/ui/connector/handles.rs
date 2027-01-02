@@ -301,7 +301,9 @@ impl Component for ConnectorHandles<'_> {
 }
 
 impl ConnectorHandles<'_> {
-    /// The keys: the pick follows the focus; arrows move the picked bend or the picked end.
+    /// The keys: the pick follows the focus; arrows move the picked bend or the picked end. The arrows of a pass all move
+    /// the bend that was picked as the pass began, by their sum: a move of an elbow's first or last run adds runs, and the
+    /// bend's number then stands for another run.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, item: &ConnectorItem, from: RouteEnd, to: RouteEnd, points: &[Point]) {
         let Some(part) = cx.active_part().filter(|part| part.key == END || part.key == BEND) else { return };
         let Some(index) = part.index else { return };

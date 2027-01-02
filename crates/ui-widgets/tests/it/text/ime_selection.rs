@@ -242,6 +242,9 @@ fn text_typed_beside_a_composition_stays_in_order() {
         // The next composition starts behind it.
         (&[&[marked("7")], &[typed("7"), marked("8")], &[marked(""), done("8")]], "78"),
         (&[&[marked("7")], &[typed("7")], &[marked("7")], &[done("7")]], "77"),
+        // A paste keeps the marked text, and the text typed after the paste follows both.
+        (&[&[marked("7")], &[Event::Paste("5".to_owned()), typed("8")]], "758"),
+        (&[&[marked("7"), Event::Paste("5".to_owned()), typed("8")]], "758"),
     ];
     for (row, (frames, insert)) in cases.into_iter().enumerate() {
         let (kind, selected) = field_of_row(row);
