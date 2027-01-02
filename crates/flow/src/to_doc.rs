@@ -913,6 +913,7 @@ impl<'a> Builder<'a> {
             let space = |v: Option<f32>| v.filter(|v| v.is_finite() && *v > 0.0).map(|v| v.min(1584.0));
             (tb.props.space_before, tb.props.space_after) = (space(x.space[0]), space(x.space[1]));
             tb.props.bidi_visual = x.rtl;
+            tb.props.float = x.float;
         }
         for (ri, r) in rows {
             let mut row = craft_wordmodel::Row { props: RowProps::default(), cells: Vec::new(), controls: Default::default() };

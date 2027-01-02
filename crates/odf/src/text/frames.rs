@@ -13,6 +13,7 @@ use craft_wordmodel::line_dash::LineDash;
 use craft_wordmodel::para::{Anchor, Float, FloatAlign, ShapeKind, Wrap, WrapText};
 use craft_wordmodel::props::BorderStyle;
 use craft_wordmodel::props::Rgb;
+use craft_wordmodel::props::TableFloat;
 
 /// Largest offset or distance read, points (22 inches).
 const MAX_LEN: f32 = 1584.0;
@@ -43,6 +44,8 @@ pub(super) struct Graphic {
     margins: [Option<f32>; 4],
     /// The frame's line (`fo:border`): colour and width, or `Some(None)` for none.
     line: Option<Option<(Rgb, f32)>>,
+    /// Whether it has a line at its bottom or right, which `line` leaves out when it is there alone.
+    far_line: Option<bool>,
     /// `fo:padding-left`, `-top`, `-right`, `-bottom` (or `fo:padding` for each).
     padding: [Option<f32>; 4],
     /// Its fill style (`draw:fill`: none, solid, gradient, hatch, bitmap) and colour
@@ -79,6 +82,8 @@ pub(super) struct Graphic {
     anchor: Option<String>,
     x: Option<String>,
     y: Option<String>,
+    /// Whether it may overlap other frames (`loext:allow-overlap`).
+    overlap: Option<bool>,
 }
 
 /// A `fo:clip` value, `rect(top, right, bottom, left)` (commas or spaces between; `auto` is 0):
@@ -152,6 +157,11 @@ impl Graphic {
                 .find_map(|k| get(a, k))
                 .and_then(parse_border)
                 .map(|b| (b.style != BorderStyle::None && b.width > 0.0).then(|| (b.color.unwrap_or(Rgb::BLACK), b.width.clamp(0.0, 12.0)))),
+            far_line: ["fo:border-bottom", "fo:border-right"]
+                .iter()
+                .filter_map(|k| parse_border(get(a, k).or_else(|| get(a, "fo:border"))?))
+                .map(|b| b.style != BorderStyle::None && b.width > 0.0)
+                .reduce(|bottom, right| bottom || right),
             padding: ["left", "top", "right", "bottom"].map(|side| m(&format!("fo:padding-{side}")).or_else(|| m("fo:padding"))),
             fill: s("draw:fill"),
             fill_color: get(a, "draw:fill-color").and_then(parse_color),
@@ -179,6 +189,7 @@ impl Graphic {
             anchor: s("text:anchor-type"),
             x: s("svg:x"),
             y: s("svg:y"),
+            overlap: get(a, "loext:allow-overlap").map(|v| v.trim() != "false"),
         }
     }
 
@@ -207,6 +218,7 @@ impl Graphic {
             *m = m.or(p);
         }
         self.line = self.line.or(parent.line);
+        self.far_line = self.far_line.or(parent.far_line);
         fill(&mut self.fill, &parent.fill);
         self.fill_color = self.fill_color.or(parent.fill_color);
         self.opacity = self.opacity.or(parent.opacity);
@@ -221,6 +233,7 @@ impl Graphic {
         fill(&mut self.anchor, &parent.anchor);
         fill(&mut self.x, &parent.x);
         fill(&mut self.y, &parent.y);
+        self.overlap = self.overlap.or(parent.overlap);
         self.grow = self.grow.or(parent.grow);
         fill(&mut self.dash, &parent.dash);
         fill(&mut self.gradient, &parent.gradient);
@@ -402,6 +415,60 @@ pub(super) fn float_of(anchor: Option<&str>, x: Option<&str>, y: Option<&str>, g
         dist_bottom: bottom.unwrap_or(0.0),
         ..Float::default()
     }
+}
+
+/// Where a table alone in the frame `a`, placed as `f` in graphic style `g`, floats. `None` for a
+/// placement a floating table can't have: one in line or on a page of its own, turned, lined at
+/// its bottom or right, with text on one side only, or measured from a line, a character or a page's margin area.
+pub(super) fn table_float(a: &Attrs, f: &Float, g: &Graphic) -> Option<TableFloat> {
+    let by_paragraph = get(a, "text:anchor-type").or(g.anchor.as_deref()).map(str::trim) == Some("paragraph");
+    let text_around = f.wrap == Wrap::Square && f.wrap_text == WrapText::BothSides;
+    if !by_paragraph || !text_around || turned(f) || g.far_line == Some(true) {
+        return None;
+    }
+    let h_rel = match f.h_rel {
+        Anchor::Paragraph | Anchor::Column => Anchor::Column,
+        rel @ (Anchor::Margin | Anchor::Page) => rel,
+        _ => return None,
+    };
+    let v_rel = match f.v_rel {
+        rel @ (Anchor::Paragraph | Anchor::Margin | Anchor::Page) => rel,
+        _ => return None,
+    };
+    let [left, right, top, bottom] = g.margins.map(|m| m.unwrap_or(0.0));
+    Some(TableFloat {
+        h_rel,
+        v_rel,
+        x: f.x,
+        y: f.y,
+        h_align: f.h_align,
+        v_align: f.v_align,
+        dist: [left, top, right, bottom],
+        overlap: g.overlap != Some(false),
+    })
+}
+
+/// How the frame of a table floating at `f` is written (the reverse of [`table_float`]): its
+/// graphic style's `style:graphic-properties` attributes, and its `svg:x`/`svg:y`.
+pub(super) fn frame_of_table(f: &TableFloat) -> (String, String) {
+    let rel = |r: Anchor| match r {
+        Anchor::Page => "page",
+        Anchor::Margin => "page-content",
+        _ => "paragraph",
+    };
+    let len = |v: f32| pt(if v.is_finite() { v.clamp(-MAX_LEN, MAX_LEN) } else { 0.0 });
+    let [left, top, right, bottom] = f.dist_from_text().map(pt);
+    let overlap = if f.overlap { "" } else { " loext:allow-overlap=\"false\"" };
+    let props = format!(
+        " style:wrap=\"parallel\" style:horizontal-pos=\"{}\" style:horizontal-rel=\"{}\" style:vertical-pos=\"{}\" style:vertical-rel=\"{}\" fo:margin-left=\"{left}\" fo:margin-right=\"{right}\" fo:margin-top=\"{top}\" fo:margin-bottom=\"{bottom}\"{overlap}",
+        horizontal_pos(f.h_align),
+        rel(f.h_rel),
+        vertical_pos(f.v_align),
+        rel(f.v_rel),
+    );
+    let x = if f.h_align.is_none() { format!(" svg:x=\"{}\"", len(f.x)) } else { String::new() };
+    let y = if f.v_align.is_none() { format!(" svg:y=\"{}\"", len(f.y)) } else { String::new() };
+    (props, x + &y)
 }
 
 /// Where a frame or shape `w` × `h` (points) sits: anchored as its `text:anchor-type` says, at
@@ -625,6 +692,29 @@ pub(super) fn turned(f: &Float) -> bool {
     f.rot.is_finite() && f.rot.rem_euclid(360.0) > 0.001 && f.rot.rem_euclid(360.0) < 359.999
 }
 
+/// A frame's `style:horizontal-pos` (§20.300) aligned as `align` says, or at its offset.
+fn horizontal_pos(align: Option<FloatAlign>) -> &'static str {
+    match align {
+        Some(FloatAlign::Start) => "left",
+        Some(FloatAlign::Center) => "center",
+        Some(FloatAlign::End) => "right",
+        Some(FloatAlign::Inside) => "inside",
+        Some(FloatAlign::Outside) => "outside",
+        None => "from-left",
+    }
+}
+
+/// A frame's `style:vertical-pos` (§20.387) aligned as `align` says, or at its offset. ODF has no
+/// inside and outside here: the top and the bottom.
+fn vertical_pos(align: Option<FloatAlign>) -> &'static str {
+    match align {
+        Some(FloatAlign::Start) | Some(FloatAlign::Inside) => "top",
+        Some(FloatAlign::Center) => "middle",
+        Some(FloatAlign::End) | Some(FloatAlign::Outside) => "bottom",
+        None => "from-top",
+    }
+}
+
 /// How a floating picture is written: its `text:anchor-type`, its graphic style's
 /// `style:graphic-properties` attributes, and the frame's `svg:x`/`svg:y` attributes, or its
 /// `draw:transform` when it is turned (`w` × `h` its size).
@@ -670,20 +760,8 @@ pub(super) fn frame_of(f: &Float, w: f32, h: f32) -> (&'static str, String, Stri
         Anchor::Line => "line",
         _ => "paragraph",
     };
-    let hpos = match f.h_align {
-        Some(FloatAlign::Start) => "left",
-        Some(FloatAlign::Center) => "center",
-        Some(FloatAlign::End) => "right",
-        Some(FloatAlign::Inside) => "inside",
-        Some(FloatAlign::Outside) => "outside",
-        None => "from-left",
-    };
-    let vpos = match f.v_align {
-        Some(FloatAlign::Start) | Some(FloatAlign::Inside) => "top",
-        Some(FloatAlign::Center) => "middle",
-        Some(FloatAlign::End) | Some(FloatAlign::Outside) => "bottom",
-        None => "from-top",
-    };
+    let hpos = horizontal_pos(f.h_align);
+    let vpos = vertical_pos(f.v_align);
     let d = |v: f32| pt(if v.is_finite() { v.clamp(0.0, MAX_LEN) } else { 0.0 });
     let props = format!(
         " style:wrap=\"{wrap}\" style:horizontal-pos=\"{hpos}\" style:horizontal-rel=\"{hrel}\" style:vertical-pos=\"{vpos}\" style:vertical-rel=\"{vrel}\" fo:margin-left=\"{}\" fo:margin-right=\"{}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\"",

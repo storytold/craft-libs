@@ -92,6 +92,9 @@ impl Body<'_> {
     /// End a frame or drawing shape: its picture, equation, text box or shape goes into the
     /// paragraph.
     pub(in crate::text) fn end_frame(&mut self) {
+        if self.end_table_frame() {
+            return;
+        }
         if let Some((w, h, img, alt, eq, chart, object)) = self.frame.take() {
             let boxed = self.frame_box.take();
             let mut float = self.frame_float.take();

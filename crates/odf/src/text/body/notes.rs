@@ -93,6 +93,10 @@ pub(in crate::text) struct OpenNote {
     pub(in crate::text) tables: usize,
     pub(in crate::text) cells: usize,
     pub(in crate::text) lists_saved: usize,
+    /// The tables floating at the paragraph put aside, and the frame put aside as a floating
+    /// table's.
+    pub(in crate::text) anchored: Vec<super::AnchoredTable>,
+    pub(in crate::text) table_frame: Option<super::TableFrame>,
     /// The index entries open in the paragraph put aside, which its own text doesn't end.
     pub(in crate::text) index_marks: Vec<(String, (Option<String>, Option<String>), (usize, usize))>,
     /// The drawing ids of the shapes in the text put aside (see [`super::Body::story_shapes`]):
@@ -221,6 +225,8 @@ impl Body<'_> {
             comment: None,
             text_box: None,
             para: self.para.take(),
+            anchored: std::mem::take(&mut self.anchored),
+            table_frame: self.table_frame.take(),
             index_marks: std::mem::take(&mut self.index_marks),
             story_shapes: std::mem::take(&mut self.story_shapes),
             fmt: std::mem::take(&mut self.fmt),
@@ -257,6 +263,7 @@ impl Body<'_> {
         self.containers.truncate(n.containers + 1);
         let blocks = if self.containers.len() > n.containers { self.containers.pop().unwrap_or_default() } else { Vec::new() };
         self.para = n.para;
+        (self.anchored, self.table_frame) = (n.anchored, n.table_frame);
         self.index_marks = n.index_marks;
         self.story_shapes = n.story_shapes;
         self.fmt = n.fmt;

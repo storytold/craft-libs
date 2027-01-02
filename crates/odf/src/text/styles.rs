@@ -1360,9 +1360,8 @@ impl Styles {
         self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.fmt.font.as_deref().map(str::to_string)).or_else(|| self.default_font.clone())
     }
 
-    /// The document's default paragraph spacing: the default style's, with the Standard
-    /// paragraph style's over it, on ODF's initial values (no margins, single lines).
-    pub(super) fn doc_spacing(&self) -> Spacing {
+    /// The default style's paragraph spacing on ODF's initial values (no margins, single lines).
+    fn initial_spacing(&self) -> Spacing {
         let mut sp = Spacing {
             before: Some(0.0),
             after: Some(0.0),
@@ -1373,7 +1372,24 @@ impl Styles {
             ..Default::default()
         };
         overlay_spacing(&mut sp, &self.default_spacing);
+        sp
+    }
+
+    /// The document's default paragraph spacing: the default style's, with the Standard
+    /// paragraph style's over it.
+    pub(super) fn doc_spacing(&self) -> Spacing {
+        let mut sp = self.initial_spacing();
         if let Some(s) = self.map.get("Standard").filter(|s| !s.auto) {
+            overlay_spacing(&mut sp, &s.spacing);
+        }
+        sp
+    }
+
+    /// The spacing a paragraph of style `name` shows with: what its styles set, however far up.
+    pub(super) fn shown_spacing(&self, name: Option<&str>) -> Spacing {
+        let Some(name) = name else { return self.doc_spacing() };
+        let mut sp = self.initial_spacing();
+        for (_, s) in self.chain(name).iter().rev() {
             overlay_spacing(&mut sp, &s.spacing);
         }
         sp

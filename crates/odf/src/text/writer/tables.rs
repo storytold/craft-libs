@@ -151,8 +151,9 @@ impl Writer {
     }
 
     pub(in crate::text) fn table(&mut self, t: &FTable, out: &mut String, depth: usize) {
-        // As read, while it is what was read.
-        if let Some(xml) = &t.kept
+        // As read, while it is what was read (a floating one's markup is its frame's: see
+        // `table_frame`).
+        if let Some(xml) = t.kept.as_ref().filter(|_| t.extra.as_ref().is_none_or(|x| x.float.is_none()))
             && (self.master.is_none() || self.kept_pages)
             && self.kept_markup(xml, out)
         {
