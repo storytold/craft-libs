@@ -270,7 +270,6 @@ impl<'a> TableProperties<'a> {
     /// ([`NumberField::edit_target`]). Changing the key ends the edit of a number field and discards its text, even when
     /// the new cells have the same values, so a later Enter or Escape changes nothing in them. The fields keep their
     /// identity and focus.
-    #[must_use]
     pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
         self.edit_target = Some(egui::IdSalt::new(key));
         self
