@@ -60,14 +60,16 @@ fn a_table_style_indent_of_zero_survives_a_save() {
 }
 
 #[test]
-fn a_table_style_indent_that_is_no_length_sets_none() {
-    // `pct` and `auto` are no lengths for an indent; `nil` is none.
+fn a_table_style_indent_that_is_no_length_is_cleared() {
+    // `pct`, `auto` and `nil` are no lengths for an indent: Word clears it, whatever `w:w` says,
+    // so a style based on one with an indent doesn't take it (measured in Word for Windows; the
+    // reader settles where a table starts before mode 15).
     let style = |ty: &str| {
         format!(
             r#"<w:style w:type="table" w:styleId="Indented"><w:name w:val="Indented"/><w:tblPr><w:tblInd w:w="720" w:type="{ty}"/></w:tblPr></w:style>"#
         )
     };
-    for (ty, want) in [("pct", None), ("auto", None), ("nil", Some(0.0)), ("dxa", Some(36.0))] {
+    for (ty, want) in [("pct", Some(0.0)), ("auto", Some(0.0)), ("nil", Some(0.0)), ("dxa", Some(36.0))] {
         let d = craft_docx::read(&docx(BODY, &style(ty))).unwrap();
         let got = d.styles.get("Indented").and_then(|s| s.table.clone()).unwrap_or_default().indent;
         assert_eq!(got, want, "w:type={ty}");
