@@ -4,6 +4,7 @@
 pub(crate) mod alt_keys;
 pub(crate) mod appearance;
 pub(crate) mod classic;
+pub(crate) mod color_row;
 pub(crate) mod description;
 pub(crate) mod enter_confirms;
 pub(crate) mod help;
