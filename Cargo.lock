@@ -7313,7 +7313,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=1934b1694837761c72bc078cf4ea737ff24d76aa#1934b1694837761c72bc078cf4ea737ff24d76aa"
+source = "git+https://github.com/storytold/egui.git?rev=b405e20dd1217dc27b818c4bc3e6620c53ca3c01#b405e20dd1217dc27b818c4bc3e6620c53ca3c01"
 dependencies = [
  "bytemuck",
  "emath",
@@ -7372,7 +7372,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=1934b1694837761c72bc078cf4ea737ff24d76aa#1934b1694837761c72bc078cf4ea737ff24d76aa"
+source = "git+https://github.com/storytold/egui.git?rev=b405e20dd1217dc27b818c4bc3e6620c53ca3c01#b405e20dd1217dc27b818c4bc3e6620c53ca3c01"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -7407,7 +7407,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=1934b1694837761c72bc078cf4ea737ff24d76aa#1934b1694837761c72bc078cf4ea737ff24d76aa"
+source = "git+https://github.com/storytold/egui.git?rev=b405e20dd1217dc27b818c4bc3e6620c53ca3c01#b405e20dd1217dc27b818c4bc3e6620c53ca3c01"
 dependencies = [
  "accesskit",
  "ahash",
@@ -7426,7 +7426,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=1934b1694837761c72bc078cf4ea737ff24d76aa#1934b1694837761c72bc078cf4ea737ff24d76aa"
+source = "git+https://github.com/storytold/egui.git?rev=b405e20dd1217dc27b818c4bc3e6620c53ca3c01#b405e20dd1217dc27b818c4bc3e6620c53ca3c01"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -7445,7 +7445,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=1934b1694837761c72bc078cf4ea737ff24d76aa#1934b1694837761c72bc078cf4ea737ff24d76aa"
+source = "git+https://github.com/storytold/egui.git?rev=b405e20dd1217dc27b818c4bc3e6620c53ca3c01#b405e20dd1217dc27b818c4bc3e6620c53ca3c01"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -7466,7 +7466,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=1934b1694837761c72bc078cf4ea737ff24d76aa#1934b1694837761c72bc078cf4ea737ff24d76aa"
+source = "git+https://github.com/storytold/egui.git?rev=b405e20dd1217dc27b818c4bc3e6620c53ca3c01#b405e20dd1217dc27b818c4bc3e6620c53ca3c01"
 dependencies = [
  "bytemuck",
  "egui",
@@ -7479,7 +7479,7 @@ dependencies = [
 [[package]]
 name = "egui_kittest"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=1934b1694837761c72bc078cf4ea737ff24d76aa#1934b1694837761c72bc078cf4ea737ff24d76aa"
+source = "git+https://github.com/storytold/egui.git?rev=b405e20dd1217dc27b818c4bc3e6620c53ca3c01#b405e20dd1217dc27b818c4bc3e6620c53ca3c01"
 dependencies = [
  "eframe",
  "egui",
@@ -7532,7 +7532,7 @@ dependencies = [
 [[package]]
 name = "emath"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=1934b1694837761c72bc078cf4ea737ff24d76aa#1934b1694837761c72bc078cf4ea737ff24d76aa"
+source = "git+https://github.com/storytold/egui.git?rev=b405e20dd1217dc27b818c4bc3e6620c53ca3c01#b405e20dd1217dc27b818c4bc3e6620c53ca3c01"
 dependencies = [
  "bytemuck",
 ]
@@ -7605,7 +7605,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=1934b1694837761c72bc078cf4ea737ff24d76aa#1934b1694837761c72bc078cf4ea737ff24d76aa"
+source = "git+https://github.com/storytold/egui.git?rev=b405e20dd1217dc27b818c4bc3e6620c53ca3c01#b405e20dd1217dc27b818c4bc3e6620c53ca3c01"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -7632,7 +7632,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=1934b1694837761c72bc078cf4ea737ff24d76aa#1934b1694837761c72bc078cf4ea737ff24d76aa"
+source = "git+https://github.com/storytold/egui.git?rev=b405e20dd1217dc27b818c4bc3e6620c53ca3c01#b405e20dd1217dc27b818c4bc3e6620c53ca3c01"
 dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
@@ -16129,7 +16129,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/storytold/winit.git?rev=b760984a9ed185e0ad3458b5f958f03a05a4cc61#b760984a9ed185e0ad3458b5f958f03a05a4cc61"
+source = "git+https://github.com/storytold/winit.git?rev=b90827427514c0666f1f399aa458f70693bb8ecc#b90827427514c0666f1f399aa458f70693bb8ecc"
 dependencies = [
  "ahash",
  "android-activity",

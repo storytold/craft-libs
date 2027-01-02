@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### Wayland file-drag coordinates (`RawInput::file_drag_pos` and `file_drop_pos`)
+
+- Repinned egui at `b405e20dd1217dc27b818c4bc3e6620c53ca3c01`, the head of egui's `next` branch and
+  `craft::egui_fork::REV`, and winit at `b90827427514c0666f1f399aa458f70693bb8ecc`, the head of winit's
+  `craft/0.30.13` branch and `craft::egui_fork::WINIT_REV`. On Wayland, winit now forwards file-drag
+  coordinates via `WindowEvent::HoveredFileMoved` (storytold/winit#29), and egui/egui-winit expose them
+  in `RawInput::file_drag_pos` while hovering and `RawInput::file_drop_pos` when dropped
+  (storytold/egui#17).
+- The egui pin also brings storytold/egui#167 (`EframeWinitApplication::take_error` and exit code 1 on
+  error when `run_and_return` is off) and storytold/egui#175 (epaint font scale / oversized glyph fixes
+  and `zbus` 5.19.3 for RUSTSEC-2026-0752). The winit pin also brings storytold/winit#93 (CI only).
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
