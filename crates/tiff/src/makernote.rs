@@ -289,32 +289,42 @@ mod tests {
             order.put_u32(&mut v, 222);
             v
         };
-        // (name, file, note offset and length, byte order, whether the note is a small part of the file)
-        let mut cases: Vec<(&str, Vec<u8>, u64, u64, ByteOrder, bool)> = Vec::new();
+        /// A file, its note's offset and length and the stream's byte order; `small` when the note is a small
+        /// part of the file.
+        struct Case {
+            name: &'static str,
+            file: Vec<u8>,
+            off: u64,
+            len: u64,
+            order: ByteOrder,
+            small: bool,
+        }
+        let mut cases = Vec::new();
+        let mut case = |name, file, off, len, order, small| cases.push(Case { name, file, off, len, order, small });
         // "SONY DSC " + IFD + values, all inside the note (the values' file offset is not known until it is placed)
         let sony = |at: u32| [b"SONY DSC \0\0\0".to_vec(), tiny_ifd(le, at + 12 + 30), values(le)].concat();
         let (mut file, off, len) = with_note(le, sony(0));
         file[off as usize..(off + len) as usize].copy_from_slice(&sony(off as u32));
         file.resize(file.len() + 4096, 0x55);
-        cases.push(("sony", file.clone(), off, len, le, true));
+        case("sony", file.clone(), off, len, le, true);
         // the same bytes declared as a 12-byte note: the IFD and its values lie outside it
-        cases.push(("sony, header only", file.clone(), off, 12, le, true));
+        case("sony, header only", file.clone(), off, 12, le, true);
         // the value 2000 bytes on, in the padding
         let far = file.len() - 2096;
         file[off as usize..(off + len) as usize].copy_from_slice(&[b"SONY DSC \0\0\0".to_vec(), tiny_ifd(le, far as u32), values(le)].concat());
         file[far..far + 8].copy_from_slice(&[7, 0, 0, 0, 9, 0, 0, 0]);
-        cases.push(("sony, far value", file, off, len, le, true));
+        case("sony, far value", file, off, len, le, true);
         // no header: a plain IFD at the note's start, its values at a file offset 10 bytes past it
         let plain = |at: u32| [tiny_ifd(le, at + 40), vec![0; 10], values(le)].concat();
         let (mut file, off, len) = with_note(le, plain(0));
         file[off as usize..(off + len) as usize].copy_from_slice(&plain(off as u32));
         file.resize(file.len() + 4096, 0x55);
-        cases.push(("plain", file, off, len, le, true));
+        case("plain", file, off, len, le, true);
         // a Sony header with an empty IFD after it: the parser then reads the note as a plain IFD at its start, whose
         // entry count is the header's "SO", so it reads on to the end of the file
         let entry = [7, 0, 1, 0, 1, 0, 0, 0, 9, 0, 0, 0]; // tag 7: one BYTE, at the third entry of the plain IFD
         let (file, off, len) = with_note(le, [b"SONY DSC \0\0\0".to_vec(), vec![0; 14], entry.to_vec()].concat());
-        cases.push(("sony header, plain IFD", file, off, len, le, false));
+        case("sony header, plain IFD", file, off, len, le, false);
         for order in [ByteOrder::Little, ByteOrder::Big] {
             let mut note = b"Nikon\0\x02\x10\0\0".to_vec();
             note.extend_from_slice(if order == ByteOrder::Little { b"II" } else { b"MM" });
@@ -324,7 +334,7 @@ mod tests {
             note.extend(values(order));
             let (mut file, off, len) = with_note(order, note);
             file.resize(file.len() + 4096, 0x55);
-            cases.push(("nikon", file, off, len, order, true));
+            case("nikon", file, off, len, order, true);
         }
         let mut note = b"FUJIFILM".to_vec();
         le.put_u32(&mut note, 12);
@@ -332,8 +342,8 @@ mod tests {
         note.extend(values(le));
         let (mut file, off, len) = with_note(ByteOrder::Big, note);
         file.resize(file.len() + 4096, 0x55);
-        cases.push(("fujifilm", file, off, len, ByteOrder::Big, true));
-        for (name, file, off, len, order, small) in cases {
+        case("fujifilm", file, off, len, ByteOrder::Big, true);
+        for Case { name, file, off, len, order, small } in cases {
             let whole = parse_makernote(&file, off, len, order, "");
             assert!(whole.is_some(), "{name}: the fixture's note parses");
             for fill in [0, 0xff] {
