@@ -92,6 +92,8 @@ fn apply_binding<V: Value>(
     let key = bind.key(core.id);
     let slot = gesture_key(core.id);
     let (mut emitted, mut began, mut landing, mut last_update) = (None, false, None, None);
+    // The app got the last proposal, in its binding or as an event it may store.
+    let mut delivered = false;
     let (mut given, mut written) = (false, false);
     let shown_before_edits = state.shown_before_edits.take();
     let mut dropped_set = false;
@@ -145,7 +147,8 @@ fn apply_binding<V: Value>(
             }
             EditEvent::Update { value, .. } => {
                 last_update = Some(value.clone());
-                if bind.writes(event) || bind.is_given() {
+                delivered = bind.writes(event) || bind.is_given();
+                if delivered {
                     emitted = Some(Mixed::Same(value.clone()));
                 }
             }
@@ -193,7 +196,7 @@ fn apply_binding<V: Value>(
         // A value the check replaced is the gesture's proposal, so the next pass shows it.
         if let Some(value) = last_update {
             gesture.proposal = Some(value);
-            gesture.awaits_host = true;
+            gesture.awaits_host = delivered;
         }
     }
     // The owner's eviction while the gesture runs ends it as removed (7.2).

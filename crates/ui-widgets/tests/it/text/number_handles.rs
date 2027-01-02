@@ -2,7 +2,7 @@
 //! step arrow is one edit.
 
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{CanvasView, EditEvent, HoldRepeat, Mixed, PartKey};
+use craft_behavior::{CanvasView, EditEvent, EditPolicy, HoldRepeat, Mixed, PartKey};
 use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
 use craft_ui::runtime::env::{LengthUnits, Scale, ScrubDrags, UnitKind};
@@ -423,6 +423,37 @@ fn a_held_arrow_goes_on_from_the_number_the_host_stores() {
             assert_eq!((host.committed.get(), host.counts()), (host.number(), (1, 0)), "one edit, which commits the stored number");
         }
     }
+}
+
+/// A binding that writes commits only never showed the app the arrow's step: a number the app sets then is no answer to
+/// it, so it ends the press, and Escape does not bring the old number back.
+#[trial]
+fn a_held_arrow_ends_where_an_app_that_takes_commits_only_changes_the_number() {
+    let (stored, id) = (Rc::new(Cell::new(Some(START))), Rc::new(Cell::new(Id::NULL)));
+    let (shown, field) = (Rc::clone(&stored), Rc::clone(&id));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let bind = Bind::bound(&mut now).policy(EditPolicy::OnCommit);
+        field.set(NumberField::new("Width", bind).step(STEP).step_arrows(StepArrows::Leading).show(ui).edit.response.id);
+        shown.set(now);
+    });
+    fixture.root_value(ScrubDrags::Handle).settle();
+    let up = fixture.part_rect(id.get(), NumberField::STEP_UP).expect("the up arrow").center();
+    fixture.frame(vec![moved(up)]).frame(vec![press(up)]);
+    stored.set(Some(90.0));
+    fixture.idle(1).key(Key::Escape, Modifiers::NONE).release_at(up).settle();
+    assert_eq!(stored.get(), Some(90.0));
+}
+
+/// The app stops asking for handles while an arrow is down: its release still commits the edit of the press.
+#[trial]
+fn a_held_arrow_commits_where_the_setting_changes_before_its_release() {
+    let (host, other) = (Host::new(Some(START)), Host::new(Some(START)));
+    let mut fixture = fields(ScrubDrags::Handle, &host, &other, plain);
+    let up = part(&fixture, &host, NumberField::STEP_UP).center();
+    fixture.frame(vec![moved(up)]).frame(vec![press(up)]).idle(1);
+    fixture.root_value(ScrubDrags::LabelOnly).idle(1).release_at(up).settle();
+    assert_eq!((host.number(), host.counts()), (Some(START + STEP), (1, 0)), "one edit");
 }
 
 /// The unit is a handle only where the app asks for handles. A drag on it grows a zoom by its size, a click on it

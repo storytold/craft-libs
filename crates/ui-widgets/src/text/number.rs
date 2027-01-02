@@ -2824,7 +2824,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // draft that does not parse stays, and no step source changes the value under it, as the keys do not.
         let refused = self.options.commit_before_step && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
         Self::focus_from_unit(cx);
-        let unread = self.handles && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
+        // An edit that an arrow's press carries goes on to its release, also when the app changes the setting meanwhile.
+        let handles = self.handles || cx.recall::<ArrowEdit>().0;
+        let unread = handles && cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
         // A press on a half steps in the pass it goes down; while it is held the steps due since the last pass
         // repeat, from the press's own start time and the pass's time, so a rerun pass (no time elapsed) steps none.
         for (key, notches) in [(NumberField::STEP_UP, 1), (NumberField::STEP_DOWN, -1)] {
@@ -2832,8 +2834,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let (start, first) = match press.phase {
                 PressPhase::Down { start, .. } => (start, true),
                 PressPhase::Held { start, .. } => (start, false),
-                PressPhase::DragStart { start, .. } | PressPhase::Drag { start, .. } if self.handles => (start, false),
-                PressPhase::Release { .. } | PressPhase::Cancel { .. } if self.handles => {
+                PressPhase::DragStart { start, .. } | PressPhase::Drag { start, .. } if handles => (start, false),
+                PressPhase::Release { .. } | PressPhase::Cancel { .. } if handles => {
                     // A press that was cancelled has cancelled its edit already.
                     if std::mem::take(&mut cx.memory::<ArrowEdit>().0) {
                         cx.commit();
@@ -2842,17 +2844,17 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 }
                 _ => continue,
             };
-            if self.handles && cx.resolved.read_only && std::mem::take(&mut cx.memory::<ArrowEdit>().0) {
+            if handles && cx.resolved.read_only && std::mem::take(&mut cx.memory::<ArrowEdit>().0) {
                 cx.cancel(CancelReason::Dismissed);
             }
             if refused || unread || cx.resolved.read_only || !cx.resolved.enabled || crate::contract::edit_target_press_blocked(cx, press) {
                 continue;
             }
-            if self.handles && cx.value().is_none() {
+            if handles && cx.value().is_none() {
                 continue;
             }
             // A field that steps its draft makes no edit before the text commits.
-            self.arrow_edit = self.handles && !(self.applies_on_commit && cx.is_focused());
+            self.arrow_edit = handles && !(self.applies_on_commit && cx.is_focused());
             if self.arrow_edit {
                 if first {
                     self.begin_arrow(cx, notches);
