@@ -75,6 +75,7 @@ pub struct HostedSaveForWeb {
     browser: BrowserPreview,
     optimize: bool,
     table_files: bool,
+    preview_color: bool,
     profile_unavailable: bool,
     output_settings: bool,
     blur: bool,
@@ -171,6 +172,17 @@ impl HostedSaveForWeb {
     #[must_use]
     pub fn table_files(mut self) -> Self {
         self.table_files = true;
+        self
+    }
+
+    /// Shows the preview colour list below Convert to sRGB. Opt in only when the app applies
+    /// [`SaveForWebOptions::preview_color`] to the panes, or says which entry it does not simulate. A pick asks for
+    /// new encoded previews through [`wanted_variants`](Self::wanted_variants); the Original pane is the app's own
+    /// picture and gets no request, so the app reads [`current`](Self::current) each pass and gives the simulated
+    /// picture with [`set_original`](Self::set_original).
+    #[must_use]
+    pub fn preview_color(mut self) -> Self {
+        self.preview_color = true;
         self
     }
 
@@ -327,6 +339,7 @@ impl HostedSaveForWeb {
             browser: BrowserPreview::default(),
             optimize: false,
             table_files: false,
+            preview_color: false,
             profile_unavailable: false,
             output_settings: false,
             blur: false,
@@ -821,6 +834,7 @@ impl StackDialog for HostedSaveForWeb {
                 marks: Some(&self.marks),
                 optimize: self.optimize,
                 table_files: self.table_files,
+                preview_color: self.preview_color,
                 profile_unavailable: self.profile_unavailable,
                 output_settings: self.output_settings,
                 blur: self.blur,

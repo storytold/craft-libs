@@ -51,7 +51,7 @@ use model::reduction_drops_edits;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
     SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMatte, WebMetadata, WebPixel,
-    WebPixels, WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
+    WebPixels, WebPreset, WebPresetEvent, WebPreviewColor, WebSlice, WebSlices, WebVariant, WebView,
 };
 
 /// The key of the matte colour request the dialog files.
@@ -314,7 +314,8 @@ impl OptimizeRows {
 
     /// The host's answer: found options replace the settings and the rows close; a refusal keeps them open with its
     /// reason. The matte of found options is settled for the host's `foreground` and `background`, so the result line
-    /// compares what the settings hold.
+    /// compares what the settings hold. The preview colour stays the current one: it is how the panes look, not what
+    /// the search found, and the user may have picked another while the host searched.
     fn answered(
         &mut self,
         answer: &Result<OptimizeAnswer, Label>,
@@ -328,7 +329,7 @@ impl OptimizeRows {
                 let mut found = found.clone();
                 if let Some(taken) = &mut found.options {
                     taken.settle_matte(foreground, background);
-                    *options = taken.clone();
+                    *options = SaveForWebOptions { preview_color: options.preview_color, ..taken.clone() };
                 }
                 self.answer = Some(found);
             }
@@ -777,6 +778,11 @@ pub struct SaveForWebDialog<'a> {
     /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
     #[prop(flag)]
     table_files: bool,
+    /// Shows the preview colour list below Convert to sRGB. The host applies
+    /// [`SaveForWebOptions::preview_color`] to every pane it supplies, the Original included: a pick asks for new
+    /// encoded previews, but the Original is the host's own picture, so the host reads the options for it.
+    #[prop(flag)]
+    preview_color: bool,
     /// Greys Embed Color Profile in every format that shows it: the document has no profile the host writes into a
     /// web file.
     #[prop(flag)]
@@ -844,6 +850,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks: None,
             optimize: false,
             table_files: false,
+            preview_color: false,
             profile_unavailable: false,
             output_settings: false,
             blur: false,
@@ -886,6 +893,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks,
             optimize,
             table_files,
+            preview_color,
             profile_unavailable,
             output_settings,
             blur,
@@ -949,6 +957,10 @@ impl<'a> SaveForWebDialog<'a> {
                 live = Live::open(size, saved.as_ref());
                 if let Some(last) = &saved {
                     *options = last.options.remembered();
+                    // A dialog without the list cannot show or reset a colour an opted-in build remembered.
+                    if !preview_color {
+                        options.preview_color = WebPreviewColor::default();
+                    }
                     restored = true;
                 }
             }
@@ -1111,6 +1123,7 @@ impl<'a> SaveForWebDialog<'a> {
                         document: &document,
                         optimize,
                         table_files,
+                        preview_color,
                         profile_unavailable,
                         output_settings,
                         blur,
