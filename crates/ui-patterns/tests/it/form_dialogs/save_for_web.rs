@@ -612,14 +612,18 @@ fn a_reset_restores_the_settings_and_the_generated_table_once() {
 fn a_reset_applies_a_waiting_table_color_only_when_the_reduction_stays() {
     let shift = (ColorTableEdit::Shift([255, 0, 255]), vec![[0, 255, 0]]);
     let restore = (ColorTableEdit::Restore, Vec::new());
-    // Where the list has Custom, an applied color would pick that table, so a Reset drops it either way.
-    for (custom, field, value, expected) in [
-        (false, "interlaced", serde_json::Value::from(true), vec![shift]),
-        (false, "colors", 16.into(), vec![restore.clone()]),
-        (true, "interlaced", true.into(), Vec::new()),
-        (true, "colors", 16.into(), vec![restore]),
+    // Where the list has Custom, an applied color would pick that table, so a Reset drops it either way. In a dialog that
+    // opened with Custom the color picks nothing.
+    for (custom, table, field, value, expected) in [
+        (false, ColorTable::Selective, "interlaced", serde_json::Value::from(true), vec![shift.clone()]),
+        (false, ColorTable::Selective, "colors", 16.into(), vec![restore.clone()]),
+        (true, ColorTable::Selective, "interlaced", true.into(), Vec::new()),
+        (true, ColorTable::Selective, "colors", 16.into(), vec![restore]),
+        (true, ColorTable::Custom, "interlaced", true.into(), vec![shift]),
     ] {
-        let mut web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));
+        let mut options = gif(8);
+        options.color_table = table;
+        let mut web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options);
         if custom {
             web = web.color_tables(vec![ColorTable::Selective, ColorTable::Adaptive, ColorTable::Custom]);
         }
@@ -637,9 +641,10 @@ fn a_reset_applies_a_waiting_table_color_only_when_the_reduction_stays() {
         assert!(host.borrow().can_reset_by_id(id), "{field}: the setting changed");
         assert!(host.borrow_mut().reset_by_id(fixture.ctx(), id), "{field}: Reset restores the setting");
         fixture.idle(4);
-        assert_eq!(table_events(&host), expected, "{field}, Custom listed {custom}: the table edits that Reset leaves");
-        assert_eq!(current(&host), opening, "{field}, Custom listed {custom}: the restored settings stay");
-        assert!(!host.borrow().can_reset_by_id(id), "{field}, Custom listed {custom}: nothing is left to reset");
+        let case = format!("{field}, {table:?}, Custom listed {custom}");
+        assert_eq!(table_events(&host), expected, "{case}: the table edits that Reset leaves");
+        assert_eq!(current(&host), opening, "{case}: the restored settings stay");
+        assert!(!host.borrow().can_reset_by_id(id), "{case}: nothing is left to reset");
     }
 }
 

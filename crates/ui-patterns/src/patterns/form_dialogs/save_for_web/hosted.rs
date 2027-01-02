@@ -484,10 +484,11 @@ impl HostedSaveForWeb {
     }
 
     /// Drops answers superseded by Reset. A pending table edit is kept when the palette reduction stays the same, unless the
-    /// app lists the Custom table: the edit would then pick that table over the restored one.
+    /// edit would pick the Custom table over the restored one, which it does where the app lists that table.
     /// A successful Optimize answer closes the rows without applying its settings or showing a result.
     fn drop_reset_answers(&mut self, same_palette: bool) {
-        let keeps_edit = same_palette && !self.color_tables.contains(&ColorTable::Custom);
+        let picks_custom = self.options.color_table != ColorTable::Custom && self.color_tables.contains(&ColorTable::Custom);
+        let keeps_edit = same_palette && !picks_custom;
         self.requests.drop_answers_to(|key| !keeps_edit || key != PALETTE_COLOR_KEY);
         if let Some(Ok(found)) = &mut self.optimize_answer {
             found.options = None;

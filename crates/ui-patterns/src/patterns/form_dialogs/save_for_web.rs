@@ -630,7 +630,7 @@ pub struct SaveForWebOutput {
     /// The active preview pane. Adopting an alternative makes Optimized current unless a newer pane click selected another.
     pub selected: WebPane,
     pub(super) variant_pending: bool,
-    /// A press of Save or Done waits for the pending variant.
+    /// A press of Save, Done or Remember waits for the pending variant.
     pub(super) finish_pending: bool,
     /// This pass's colour table edits.
     pub table: Vec<ColorTableEvent>,

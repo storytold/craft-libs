@@ -762,7 +762,7 @@ fn answer_of(
             outputs: options.asset_outputs(source, asset.size),
         })
         .collect();
-    let source = listed.and_then(|rows| rows.rows.get(rows.selected.min(rows.rows.len().saturating_sub(1)))).map_or(source, |row| row.asset.source);
+    let source = listed.and_then(selected_row).map_or(source, |row| row.asset.source);
     ExportAsResult {
         size: options.output_size(source),
         outputs: options.outputs(source),
@@ -1166,11 +1166,8 @@ impl StackDialog for HostedExportAs {
         if let serde_json::Value::Object(map) = &mut fields {
             let path = self.path.as_ref().map_or(serde_json::Value::Null, |path| serde_json::Value::String(path.to_string_lossy().into_owned()));
             map.insert("path".to_owned(), path);
-            let row = self
-                .rows
-                .as_ref()
-                .and_then(|rows| rows.rows.get(rows.selected))
-                .map_or(serde_json::Value::Null, |row| serde_json::Value::String(row.asset.id.clone()));
+            let row =
+                self.rows.as_ref().and_then(selected_row).map_or(serde_json::Value::Null, |row| serde_json::Value::String(row.asset.id.clone()));
             map.insert("row".to_owned(), row);
             let ticked = self.rows.as_ref().map_or(serde_json::Value::Null, |rows| {
                 serde_json::Value::Array(rows.ticked().map(|row| serde_json::Value::String(row.asset.id.clone())).collect())
@@ -1253,9 +1250,7 @@ impl StackDialog for HostedExportAs {
         }
         set_serde_field(&mut self.options, field, value)?;
         // The selected row owns the settings the pass reads back, so an answer set here reaches that row and no other.
-        if let Some(rows) = self.rows.as_mut()
-            && let Some(row) = rows.rows.get_mut(rows.selected)
-        {
+        if let Some(row) = self.rows.as_mut().and_then(selected_row_mut) {
             row.options.clone_from(&self.options);
         }
         Ok(())
@@ -1297,9 +1292,7 @@ impl StackDialog for HostedExportAs {
         let target = self.reset_target();
         self.reset.reset_to(ctx, &mut self.options, target);
         // The pass that follows reads the row's own settings when it shows another row, so they are restored with it.
-        if let Some(rows) = self.rows.as_mut()
-            && let Some(row) = rows.rows.get_mut(rows.selected)
-        {
+        if let Some(row) = self.rows.as_mut().and_then(selected_row_mut) {
             row.options.clone_from(&self.options);
         }
         if !self.lists_rows() {
@@ -1355,7 +1348,7 @@ impl StackDialog for HostedExportAs {
         }
         // The selected row's asset has no pixels, so the dialog asks nothing for it: a request an earlier selection
         // filed is not this row's and is dropped, that `wanted_preview` cannot hand it out.
-        if self.rows.as_ref().is_some_and(|rows| rows.rows.get(rows.selected).is_some_and(|row| row.asset.empty)) {
+        if self.rows.as_ref().and_then(selected_row).is_some_and(|row| row.asset.empty) {
             self.wanted = None;
         }
         if let Some(request) = shown.requests.take_path() {
@@ -1398,9 +1391,20 @@ fn opened_options(
     last.unwrap_or(base).fitted(formats, methods, source)
 }
 
-/// The row of `rows` whose settings the dialog edits, kept inside the rows the app gave; `None` for a list without rows.
+/// The place of the row whose settings the dialog edits, kept inside the rows the app gave.
+fn selected_at(rows: &ExportAsRows) -> usize {
+    rows.selected.min(rows.rows.len().saturating_sub(1))
+}
+
+/// The row at [`selected_at`]; `None` for a list without rows.
 fn selected_row(rows: &ExportAsRows) -> Option<&ExportAsRow> {
-    rows.rows.get(rows.selected.min(rows.rows.len().saturating_sub(1)))
+    rows.rows.get(selected_at(rows))
+}
+
+/// [`selected_row`], to change it.
+fn selected_row_mut(rows: &mut ExportAsRows) -> Option<&mut ExportAsRow> {
+    let at = selected_at(rows);
+    rows.rows.get_mut(at)
 }
 
 /// The settings `row` opened with, fitted to its own asset.
@@ -1458,8 +1462,7 @@ struct Pass<'p> {
 impl Pass<'_> {
     /// The row the asset list has selected, kept inside the rows the app gave.
     fn row_of(&self, cell: &RefCell<ExportAsRows>) -> usize {
-        let rows = cell.borrow();
-        rows.selected.min(rows.rows.len().saturating_sub(1))
+        selected_at(&cell.borrow())
     }
 
     /// The text `row` shows: its asset's name, and for an asset with pixels the name of the format its settings pick,

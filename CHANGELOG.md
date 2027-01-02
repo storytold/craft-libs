@@ -212,10 +212,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `confirm_by_id` answered nothing until the next pass, and that pass still drew OK disabled.
 - A Reset of the host drops the answers that the app gave and the dialog has not applied yet: a color, a path, the files
   of a folder, an eyedropper sample and the settings that Optimize to File Size found. It also drops a press of a footer
-  row or of an adjustment's own footer button that waits for the next pass. `HostedPropertiesDialog::reset_tab` drops
-  the answers for the rows of its tab. Before, the next pass of a `HostedParamDialog` or a `HostedPropertiesDialog`
-  applied them over the restored values. A dialog type of an app that holds `HostRequests` calls the new
-  `HostRequests::drop_answers` in its `StackDialog::reset`.
+  row or of an adjustment's own footer button that waits for the next pass. Save for Web keeps a waiting color of its
+  color table when the Reset leaves the palette's reduction as it is, unless the color would pick the Custom table.
+  `HostedPropertiesDialog::reset_tab` drops the answers for the rows of its tab. Before, the next pass of a
+  `HostedParamDialog` or a `HostedPropertiesDialog` applied them over the restored values. A dialog type of an app that
+  holds `HostRequests` calls the new `HostRequests::drop_answers` in its `StackDialog::reset`.
 - A Reset of the host ends every edit that runs, such as a drag or the preview in an open list. Before, Escape in a list
   that was still open put the value from before the preview over the restored one.
 - The rows of a print dialog that the app gives no value have their defaults from the first pass on, in every section,
