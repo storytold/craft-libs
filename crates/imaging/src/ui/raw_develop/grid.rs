@@ -122,7 +122,8 @@ pub struct RawFilmMeta {
     pub shutter: Option<f64>,
     /// The ISO speed.
     pub iso: Option<f64>,
-    /// The developed picture's width and height in pixels.
+    /// The developed picture's width and height in pixels. The Save Options window fits this size: with Resize to Fit
+    /// on it shows the size the first raw saved gets, and shows none for a raw without it.
     pub pixels: Option<[u32; 2]>,
 }
 

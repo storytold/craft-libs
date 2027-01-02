@@ -17,7 +17,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::pickers::Select;
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton, Section};
@@ -206,6 +206,8 @@ craft_ui::words! {
         megapixels: "rawDevelopSave.megapixels" = "Megapixels";
         /// The percentage field.
         percent: "rawDevelopSave.percent" = "Percent";
+        /// The size Resize to Fit gives the first photo; `{width}` by `{height}` pixels, `{megapixels}` million pixels.
+        fitted_size: template "rawDevelopSave.fittedSize" = "{width} x {height} ({megapixels}MP)";
         /// Don't Enlarge.
         dont_enlarge: "rawDevelopSave.dontEnlarge" = "Don't Enlarge";
         /// The Resolution field.
@@ -259,6 +261,9 @@ pub(super) struct SaveView<'a> {
     pub(super) formats: &'a [SaveFormat],
     /// The first photo saved, for the Example line.
     pub(super) first: Option<&'a NameInput>,
+    /// The width and height of the first photo saved, in pixels, for the size Resize to Fit gives it; `None` when the
+    /// app gave none.
+    pub(super) pixels: Option<[u32; 2]>,
     /// A save is running: Save waits until it has ended.
     pub(super) running: bool,
 }
@@ -408,7 +413,7 @@ pub(super) fn show_window(
             Section::new(words.file_naming.clone()).initially_open(true).show(ui, |ui, _| naming_rows(ui, draft, view, words));
             Section::new(words.format.clone()).initially_open(true).show(ui, |ui, _| format_rows(ui, draft, view, words));
             Section::new(words.color_space.clone()).initially_open(true).show(ui, |ui, _| color_rows(ui, draft, words));
-            Section::new(words.image_sizing.clone()).initially_open(true).show(ui, |ui, _| sizing_rows(ui, draft, words));
+            Section::new(words.image_sizing.clone()).initially_open(true).show(ui, |ui, _| sizing_rows(ui, draft, view, words));
             Section::new(words.output_sharpening.clone()).initially_open(true).show(ui, |ui, _| sharpening_rows(ui, draft, words));
         });
     });
@@ -603,8 +608,29 @@ fn color_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, words: &SaveImagesWord
     choose(ui, &words.intent, &mut draft.intent, &intents, "intent");
 }
 
-/// Image Sizing: Resize to Fit, the fit and its sizes, Don't Enlarge and Resolution.
-fn sizing_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, words: &SaveImagesWords) {
+/// The size Resize to Fit gives a first photo saved of `pixels`: what the app's writer gets from
+/// [`SaveImagesOptions::fitted`]. `None` while Resize to Fit is off, and when the app gave no size for that photo.
+pub(super) fn fitted_pixels(draft: &SaveImagesOptions, pixels: Option<[u32; 2]>) -> Option<(u32, u32)> {
+    if !draft.resize {
+        return None;
+    }
+    let [width, height] = pixels?;
+    Some(draft.fitted(width, height))
+}
+
+/// The line that shows [`fitted_pixels`]: the width and height, and their megapixels to one decimal
+/// (`1000 x 667 (0.7MP)`, the one form measured in the reference application, photocraft#27695).
+fn fitted_size(ui: &Ui, draft: &SaveImagesOptions, view: &SaveView<'_>, words: &SaveImagesWords) -> Option<String> {
+    let (width, height) = fitted_pixels(draft, view.pixels)?;
+    let units = Env::of(ui).units();
+    let pixels = |side: u32| units.number_ungrouped(f64::from(side), 0..=0);
+    let megapixels = units.number_ungrouped(f64::from(width) * f64::from(height) / 1.0e6, 1..=1);
+    Some(words.fitted_size.fill(&[("width", pixels(width).as_str()), ("height", pixels(height).as_str()), ("megapixels", megapixels.as_str())]))
+}
+
+/// Image Sizing: Resize to Fit, the fit and its sizes, the size they give the first photo saved, Don't Enlarge and
+/// Resolution.
+fn sizing_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, view: &SaveView<'_>, words: &SaveImagesWords) {
     let fits: Vec<(SaveFit, Label)> = SaveFit::ALL
         .iter()
         .map(|fit| {
@@ -634,6 +660,9 @@ fn sizing_rows(ui: &mut Ui, draft: &mut SaveImagesOptions, words: &SaveImagesWor
         SaveFit::LongSide | SaveFit::ShortSide => whole(ui, &words.side, &mut draft.side, 1.0..=65_535.0, on, "side"),
         SaveFit::Megapixels => decimal(ui, &words.megapixels, &mut draft.megapixels, 0.1..=1000.0, on, "megapixels"),
         _ => decimal(ui, &words.percent, &mut draft.percent, 1.0..=1000.0, on, "percent"),
+    }
+    if let Some(size) = fitted_size(ui, draft, view, words) {
+        Text::new(Label::from(size)).role(TypeRole::Caption).id_salt("fitted-size").show(ui);
     }
     check(ui, &words.dont_enlarge, &mut draft.dont_enlarge, on, "dont-enlarge");
     whole(ui, &words.resolution, &mut draft.resolution, 1.0..=999.0, true, "resolution");

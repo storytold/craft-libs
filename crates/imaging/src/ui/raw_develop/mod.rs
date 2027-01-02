@@ -1619,10 +1619,12 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
 
                 // The Save Options window, over the workspace.
-                let first = w.targets().first().and_then(|index| w.save_inputs.get(*index)?.as_ref()).cloned();
+                let first_raw = w.targets().first().copied();
+                let first = first_raw.and_then(|index| w.save_inputs.get(index)?.as_ref()).cloned();
+                let pixels = first_raw.and_then(|index| w.filmstrip.get(index)?.meta.pixels);
                 let formats = w.save_formats.clone();
                 if let Some(window) = w.saving.as_mut() {
-                    let view = save_images::SaveView { formats: &formats, first: first.as_ref(), running: w.save_progress.is_some() };
+                    let view = save_images::SaveView { formats: &formats, first: first.as_ref(), pixels, running: w.save_progress.is_some() };
                     match save_images::show_window(ui, window, &view, &save_words, &common) {
                         Some(save_images::SaveOutcome::Save(options)) => {
                             actions.borrow_mut().push(Action::Saved(options));
@@ -2255,15 +2257,19 @@ impl RawDevelopWorkspace {
     }
 
     /// The `saveImages` reply: whether the window is open, the options it shows, the formats the app writes, the
-    /// Example line, the running save and whether a save can start.
+    /// Example line, the size Resize to Fit gives the first raw saved (`fittedSize`, its width and height), the running
+    /// save and whether a save can start.
     fn save_fields(&self) -> serde_json::Value {
         let options = self.saving.as_ref().map(|window| window.draft.clone());
-        let first = self.targets().first().and_then(|index| self.save_inputs.get(*index)?.as_ref()).cloned();
+        let first_raw = self.targets().first().copied();
+        let first = first_raw.and_then(|index| self.save_inputs.get(index)?.as_ref()).cloned();
+        let pixels = first_raw.and_then(|index| self.filmstrip.get(index)?.meta.pixels);
         let progress = self.save_progress.map_or(serde_json::Value::Null, |p| serde_json::json!({"done": p.done, "count": p.count}));
         serde_json::json!({
             "windowOpen": self.saving.is_some(),
             "options": options.as_ref().map_or(serde_json::Value::Null, |o| serde_json::to_value(o).unwrap_or(serde_json::Value::Null)),
             "example": options.as_ref().zip(first.as_ref()).map(|(o, first)| o.example(first)),
+            "fittedSize": options.as_ref().and_then(|o| save_images::fitted_pixels(o, pixels)).map(|(width, height)| [width, height]),
             "formats": self.save_formats.iter().map(|format| format.id()).collect::<Vec<_>>(),
             "progress": progress,
             "enabled": SAVE_COMMANDS.iter().any(|command| self.save_enabled(*command)),
