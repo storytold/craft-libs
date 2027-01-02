@@ -191,7 +191,7 @@ pub(super) fn effect_list(
         .selection(Bind::given(selection))
         .show_items(ui, &source, &mut |key, icx| match key {
             EffectRow::Gap => ListRow::spacer(),
-            EffectRow::Styles => ListRow::new(words.styles.clone()).cells(icx.cells()),
+            EffectRow::Styles => ListRow::new(words.styles.clone()).tooltip(words.styles_tip.clone()).cells(icx.cells()),
             EffectRow::Blending => ListRow::new(words.blending_options.clone()).cells(icx.cells()),
             EffectRow::Absent(kind) => ListRow::new(words.effect(*kind).clone())
                 .cells(icx.cells())
