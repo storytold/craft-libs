@@ -16,9 +16,11 @@ workspace = true
 
 [features]
 suite = ["testing", "craft-ui-panels/suite"]
-default = []
+default = ["default_fonts"]
 # `shell::app`: the eframe entry point.
 app = ["dep:eframe", "dep:winit", "craft-host/winit-adapter", "dep:log", "craft-platform/diagnostics"]
+# egui's default faces in eframe, for an app that installs no fonts of its own.
+default_fonts = ["eframe?/default_fonts"]
 # `craft_ui::testing`.
 testing = ["craft-ui-panels/testing"]
 
@@ -33,7 +35,7 @@ craft-theme = { workspace = true }
 craft-theme-store = { workspace = true }
 craft-ui-macros = { workspace = true }
 egui = { workspace = true }
-eframe = { version = "0.37", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts"], optional = true }
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "x11", "wayland"], optional = true }
 craft-host = { workspace = true }
 # `ui`: `desktop::fits`, for `embed::before_ui`'s first fit.
 craft-window = { workspace = true, features = ["ui"] }
