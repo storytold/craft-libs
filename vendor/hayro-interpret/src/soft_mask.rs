@@ -127,7 +127,13 @@ impl<'a> SoftMask<'a> {
         // TODO: With this setup, if there is a luminosity mask and alpha mask pointing to the
         // same xobject, the ID will be the same.
         let obj_id = dict.get_ref(G)?.into();
-        let group_stream = dict.get::<Stream<'_>>(G)?;
+        let Some(group_stream) = dict.get::<Stream<'_>>(G) else {
+            // Craft patch (external streams)
+            if dict.external_stream(G).is_some() {
+                crate::context::note_content_left_out();
+            }
+            return None;
+        };
         let group = FormXObject::new(&group_stream)?;
         // PdfCraft patch: the group's /CS is optional (ISO 32000-2 §11.6.5.2; Chrome/Skia omit
         // it). Upstream returned None here, silently dropping the whole soft mask. Fall back to

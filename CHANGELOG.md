@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### hayro-syntax, hayro-interpret: content that a PDF keeps in another file is reported
+
+- A page whose content is in another file (`/F` in the stream dictionary) makes `ContentReader::truncated` true, and the
+  interpreter reports `ContentTruncated` for it. The other streams of a `/Contents` array are drawn; those after such a
+  stream were lost before. A form, a tiling pattern and the group of a soft mask in another file are reported the same
+  way, and an image or its mask as `ImageDecodeFailure`.
+- `Resources::get_x_object` and `Resources::get_pattern` return `None` for a name whose own entry is in another file. They
+  returned an entry of the same name in the parent resources before.
+- Page content with a predictor or several filters is also reported when its Flate data has no end.
+- An image whose `/ColorSpace` cannot be read, or is the name of a page resource, is reported as
+  `ExtendedWarning::ColorFallback`. It is drawn as before.
+- A form or a shading in a glyph of a Type 3 font whose `/FontBBox` is four zeros is drawn. It was left out before.
+- New `Dict::external_stream`, `Resources::external_x_object` and `Resources::external_pattern` find a stream that is in
+  another file.
+
 ### craft-pdf: `optional-content` reads and edits layers
 
 - The new `optional-content` feature adds `craft_pdf::optional_content`: `layers` lists a file's layers and `properties`

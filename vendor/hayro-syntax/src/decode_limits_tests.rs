@@ -404,7 +404,9 @@ fn ordinary_stream_expansion_is_document_local_and_keeps_caller_budget() {
     assert_eq!(low_stream.decoded().unwrap().as_ref(), &[b'A'; 32]);
     assert_eq!(normal_stream.decoded().unwrap().as_ref(), &[b'A'; 512]);
     assert_eq!(low_stream.decoded_within(7).unwrap().len(), 7);
-    assert_eq!(low_stream.decoded_raw_within(low_stream.raw_data(), 7).unwrap().len(), 7);
+    let (data, incomplete) = low_stream.decoded_raw_within(low_stream.raw_data(), 7).unwrap();
+    assert_eq!(data.len(), 7);
+    assert!(incomplete, "the caller's budget cut the data");
     // A second document or a clone of its xref cannot mutate the first document's limit.
     assert_eq!(low.decode_limits().max_decoded_stream(), 32);
     assert_eq!(normal.decode_limits(), DecodeLimits::default());
