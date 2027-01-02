@@ -2,11 +2,12 @@
 //! ([MS-DOC] §2.8.27 PlcfSpa, §2.9.253 Spa) joined with the OfficeArt shapes they name, and the
 //! text box stories (`PlcftxbxTxt`, §2.8.30) that fill text boxes.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use craft_wordmodel::fill::Fill;
 use craft_wordmodel::para::{Anchor, Float, FloatAlign, GroupChild, InlineObject, ShapeKind, Wrap};
-use craft_wordmodel::props::Rgb;
+use craft_wordmodel::props::{Rgb, TextVert};
 
 use crate::media::Pictures;
 use crate::officeart::{Node, Sp};
@@ -66,6 +67,8 @@ pub(crate) struct Build<'a> {
     pub(crate) delay: &'a [u8],
     /// Text box part ids by shape spid.
     pub(crate) stories: &'a HashMap<u32, u32>,
+    /// The text box parts whose text is turned, filled in as their shapes are built.
+    pub(crate) turned: RefCell<Vec<(u32, TextVert)>>,
 }
 
 /// The floating objects anchored by `PlcfSpa` (at `pair`), as (absolute anchor CP, object),
@@ -198,6 +201,14 @@ fn leaf(sp: &Sp, w: f32, h: f32, float: Float, b: &Build, pics: &mut Pictures) -
         return Some(InlineObject::Image { media, w, h, alt: p.alt.clone(), float, crop: p.crop, fx: Default::default(), ole: None });
     }
     let story = b.stories.get(&sp.spid).copied().filter(|_| sp.textbox || sp.spt == 202);
+    if let Some(id) = story {
+        // `MSOTXFL`: 2 runs up; 1, 3 and 5 run down; 0 and 4 are horizontal.
+        match p.text_flow {
+            Some(2) => b.turned.borrow_mut().push((id, TextVert::Vert270)),
+            Some(1 | 3 | 5) => b.turned.borrow_mut().push((id, TextVert::Vert)),
+            _ => {}
+        }
+    }
     let mut kind = match sp.spt {
         1 => ShapeKind::Rectangle,
         2 => ShapeKind::RoundedRectangle,
