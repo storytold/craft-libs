@@ -10,8 +10,8 @@
 //! changes (`aml:annotation`), lists (`w:listPr` and a `w:lists` block), pictures (`w:pict` with
 //! `w:binData` in base64) and the core properties (`o:DocumentProperties`).
 //!
-//! What the 2003 format cannot carry is dropped or degraded, never an error: drawings other than
-//! pictures (shapes, text boxes, groups, charts, SmartArt, ink), picture crop, rotation and
+//! Shapes with a VML fallback keep their frame and editable text. Unsupported features are dropped
+//! or degraded: non-picture drawings without a VML fallback, picture crop, rotation and
 //! floating position (pictures become inline), content controls (their content stays), math,
 //! theme colours and fonts, custom XML, macros, embedded objects and `docDefaults` other than fonts (folded into the Normal style). Elements outside the 2003
 //! vocabulary are not written, so Word has nothing to reject. Bounded: nesting is capped by the
@@ -250,7 +250,7 @@ impl<'a> Conv<'a> {
             "w:drawing" => return self.picture(e, rels),
             // A VML fallback is kept for what the modern drawing could not be.
             "mc:AlternateContent" => return e.child("mc:Fallback").map(|c| self.kids(c, rels, parent, depth)).unwrap_or_default(),
-            "w:object" | "w:txbxContent" => return Vec::new(),
+            "w:object" => return Vec::new(),
             "w:footnoteReference" | "w:endnoteReference" => return self.note(e, depth),
             "w:commentReference" => return self.comment(e, depth),
             "w:commentRangeStart" | "w:commentRangeEnd" | "w:bookmarkStart" | "w:bookmarkEnd" => return self.range_marker(e),
@@ -277,7 +277,7 @@ impl<'a> Conv<'a> {
             }
             _ => {}
         }
-        if !allowed(name) {
+        if !allowed(name, parent) {
             return Vec::new();
         }
         let mut el = El { name: rename(name), attrs: attrs(e), kids: Vec::new() };
@@ -682,10 +682,12 @@ fn trim_num(v: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// Is this element written? WordprocessingML elements of the 2003 vocabulary, and the VML a
-/// picture needs; everything else (DrawingML, `w14`, math, markup compatibility…) is not.
-fn allowed(name: &str) -> bool {
+/// Is this element written? WordprocessingML elements of the 2003 vocabulary and VML for
+/// pictures and shapes; everything else (DrawingML, `w14`, math, markup compatibility…) is not.
+fn allowed(name: &str, parent: &str) -> bool {
     match name.split_once(':') {
+        // A VML text box holds a story. Convert its paragraphs and runs just like the body's.
+        Some(("w", "txbxContent")) => parent == "v:textbox",
         Some(("w", local)) => allowed_w(local),
         Some(("v" | "o" | "w10", _)) => true,
         _ => false,

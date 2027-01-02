@@ -82,6 +82,35 @@ fn a_text_box_gets_a_vml_fallback_with_its_text() {
     assert_eq!(r.plain_text(craft_wordmodel::StoryRef::Part(boxes[0])), "29");
 }
 
+#[test]
+fn word_2003_xml_keeps_the_floating_text_box_story() {
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::{Paragraph, Pos, StoryRef};
+
+    let mut doc = Document::from_text("Before\nSee  here\nAfter");
+    let mut line = Paragraph::with_text(" Tea & ", Default::default());
+    let link = CharProps { bold: Some(true), link: Some("https://example.org/?a=1&b=2".into()), ..Default::default() };
+    let at = line.len();
+    line.insert_text(at, "<mint> ", &link).unwrap();
+    let id = doc.add_part(PartKind::TextBox, vec![para_block(line), para_block(Paragraph::with_text("Next", Default::default()))]);
+    doc.insert_object(&Pos::body(1, 4), shape(ShapeKind::TextBox, Some(id)), &Default::default()).unwrap();
+
+    let xml = craft_docx::write_wordml2003(&doc).unwrap();
+    let back = craft_docx::read_xml(&xml).unwrap();
+    let anchor = back.body[1].as_para().unwrap();
+    let [InlineObject::Shape { story: Some(story), float, .. }] = anchor.objects.as_slice() else {
+        panic!("expected one text box at the anchor");
+    };
+    assert_eq!(float.wrap, Wrap::Square);
+    assert_eq!(back.text_box_anchor(*story), doc.text_box_anchor(id));
+    assert_eq!(back.plain_text(StoryRef::Body), doc.plain_text(StoryRef::Body));
+    assert_eq!(back.plain_text(StoryRef::Part(*story)), doc.plain_text(StoryRef::Part(id)));
+
+    // The link has to be converted to w:hlink, not copied from the DOCX fallback.
+    let run = back.parts[story].blocks[0].as_para().unwrap().props_of_char(at);
+    assert_eq!((run.bold, &run.link), (link.bold, &link.link));
+}
+
 /// The fallback keeps the box's own stacking order (not that of a floating object inside it),
 /// its hidden flag and its text direction.
 #[test]
