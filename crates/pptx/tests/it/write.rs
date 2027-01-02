@@ -515,3 +515,13 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
     assert!(links.contains(&("#_ftn1", false)), "{links:?}");
     assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }
+
+#[test]
+fn a_video_stays_in_its_placeholder() {
+    let mut p = deck();
+    let media = p.add_media("clip.mp4", "video/mp4", vec![7; 32]).unwrap();
+    let ph = Some(craft_pptx::Placeholder { idx: 1, kind: craft_pptx::PhType::Obj, ..Default::default() });
+    let kind = ShapeKind::Media(craft_pptx::MediaClip { media, video: true, ..Default::default() });
+    add(&mut p, Shape { ph: ph.clone(), kind, ..Default::default() });
+    assert_eq!(common::import(&common::export(&p)).slides[0].shapes[0].ph, ph);
+}
