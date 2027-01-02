@@ -578,7 +578,7 @@ fn the_receipt_follows_the_colour_the_driver_printed() {
     let grey_pages = Job { grey_pages: true, ..gray.clone() };
     let mut colour = Job::default();
     colour.set_output_color(Some(OutputColor::Color));
-    let cases: [(bool, &Job, i16, Option<i16>, Option<&str>); 20] = [
+    let cases: [(bool, &Job, i16, Option<i16>, Option<&str>); 22] = [
         (true, &grey_pages, 1, Some(2), Some(COLOR_MODE_KEPT)),
         (true, &grey_pages, 2, Some(1), Some("")),
         (true, &grey_pages, 1, None, Some(GREY_PAGES_COLOR_UNKNOWN)),
@@ -600,6 +600,7 @@ fn the_receipt_follows_the_colour_the_driver_printed() {
         (false, &gray, 1, None, Some(COLOR_UNKNOWN)),
         (false, &colour, 2, Some(2), Some("")),
         (false, &colour, 2, Some(1), None),
+        (false, &colour, 2, None, None),
     ];
     let notes = [COLOR_MODE_KEPT, GREY_PAGES_COLOR_UNKNOWN, COLOR_UNKNOWN, PAGES_IN_COLOR];
     for (rewrites, job, accepted, last, expected) in cases {
