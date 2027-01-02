@@ -559,6 +559,17 @@ pub(crate) struct GridPicks<'a> {
     pub(crate) menu: &'a mut PhotoMenu,
     /// It leaves it out because a drag swept other tiles, not because of a pick.
     pub(crate) swept: bool,
+    /// What put the raw shown back in the selection from outside a drag.
+    pub(crate) joined: Joined,
+}
+
+/// How often the raw shown was put back in the selection from outside a drag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Joined {
+    /// The app showed a raw, or the selection was set.
+    pub(crate) shown: u64,
+    /// Grid View was left, which takes back what a drag there left out, but no pick the app has not answered.
+    pub(crate) grid_left: u64,
 }
 
 /// The selection a press in the grid found: a drag from empty space builds on it, and gives it back when it is cancelled.
@@ -569,6 +580,8 @@ struct DragStart {
     selection: Selection<usize>,
     apart: bool,
     swept: bool,
+    /// [`GridPicks::joined`] at the press.
+    joined: Joined,
     /// Shift, Cmd/Ctrl or Alt was held: the drag adds, turns or takes out tiles.
     modified: bool,
     /// The first frame the button was up again.
@@ -576,6 +589,15 @@ struct DragStart {
 }
 
 impl DragStart {
+    /// This start for a pass with `joined`: once the raw shown was put back in the selection since the press, it is in it as
+    /// in a drag that began now.
+    fn at(mut self, joined: Joined) -> Self {
+        if self.joined.shown != joined.shown || (self.swept && self.joined.grid_left != joined.grid_left) {
+            (self.apart, self.swept) = (false, false);
+        }
+        self
+    }
+
     /// What a drag that adds, turns or takes out tiles leaves selected of `order`, the tiles shown: `tiles`, and the
     /// photos the filter hides, which the grid does not know. Back on the tiles it found, the drag has changed nothing.
     /// Whether the shown raw is left out starts over from the press at each step, so tiles the drag passed on its way
@@ -645,7 +667,7 @@ pub(crate) fn grid_view(
     browse: &mut RawBrowse,
     save_rows: bool,
 ) -> GridOutput {
-    let GridPicks { current, selection, apart, menu: photo_menu, swept } = picks;
+    let GridPicks { current, selection, apart, menu: photo_menu, swept, joined } = picks;
     let words = Env::of(ui).words::<RawDevelopWords>();
     let mut out = GridOutput::default();
     let show_marks = browse.show_marks;
@@ -662,8 +684,9 @@ pub(crate) fn grid_view(
         let start = drag_start(ui, || {
             let mods = craft_ui::runtime::pointer::frame(&ctx).press_mods.unwrap_or(held);
             let modified = mods.shift || mods.cmd || mods.ctrl || mods.alt;
-            DragStart { selection: selection.clone(), apart: *apart, swept, modified, up: None }
-        });
+            DragStart { selection: selection.clone(), apart: *apart, swept, joined, modified, up: None }
+        })
+        .map(|start| start.at(joined));
         let grid = TileGrid::<usize>::new(words.grid_view.clone())
             .zoom(GridZoom::Bound(Bind::bound(&mut size), GRID_ZOOM))
             .select(SelectMode::Multi)

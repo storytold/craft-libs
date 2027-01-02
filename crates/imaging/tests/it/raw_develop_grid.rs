@@ -300,6 +300,90 @@ fn a_modified_drag_that_passed_over_the_shown_raw_ends_as_one_that_did_not() {
     }
 }
 
+/// A Cmd/Ctrl-drag ends as one that began after the app had answered the pick, or after the shown raw was selected again
+/// in another way, also when that happened while it was under way: the raw shown stays selected.
+#[trial]
+fn a_modified_drag_under_way_when_the_shown_raw_is_selected_again_does_not_leave_it_out() {
+    for case in ["pick answered", "grid off and on", "selected"] {
+        for cancelled in [false, true] {
+            let mut ends = Vec::new();
+            for before in [true, false] {
+                let (host, mut fixture) = opened();
+                set(&host, &mut fixture, "browse", json!({"grid": true}));
+                // The raw shown is out of the selection: by a pick that waits for its answer, or by a drag.
+                if case == "pick answered" {
+                    let third = tile_rect(&fixture, "c.CR3").center();
+                    fixture.click_at(third).idle(4);
+                } else {
+                    sweep_past_the_shown_raw(&mut fixture);
+                }
+                let shown = if case == "pick answered" { "c.CR3" } else { "b.CR3" };
+                assert_eq!(marks_of(&host, "selected")[0], json!(false), "{case}");
+                let join = |fixture: &mut Fixture| {
+                    let ctx = fixture.ctx().clone();
+                    let set = |field: &str, value| host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), field, value);
+                    match case {
+                        "pick answered" => {
+                            let settings = RawDevelopSettings::default;
+                            let mut host = host.borrow_mut();
+                            host.get_mut::<Hosted>().expect("open").workspace_mut().show_item(2, settings(), settings(), None);
+                        }
+                        "selected" => assert_eq!(set("select", json!([1, 2])), Ok(())),
+                        _ => {
+                            assert_eq!(set("browse", json!({"grid": false})), Ok(()));
+                            assert_eq!(set("browse", json!({"grid": true})), Ok(()));
+                        }
+                    }
+                    fixture.idle(4);
+                };
+                if before {
+                    join(&mut fixture);
+                }
+                // Over the shown raw's own tile, which the drag takes out, and over the second one with it after a pick.
+                let tile = tile_rect(&fixture, shown);
+                let (from, to) = if case == "pick answered" {
+                    (tile.right_top() + egui::Vec2::new(2.0, -2.0), tile_rect(&fixture, "a.NEF").center())
+                } else {
+                    (tile.left_top() - egui::Vec2::splat(2.0), tile.center())
+                };
+                fixture.hold(Modifiers::COMMAND).drag_hold_at(from, (to - from) * 0.4);
+                if !before {
+                    join(&mut fixture);
+                }
+                fixture.frame(vec![egui::Event::PointerMoved(to)]).idle(1);
+                if cancelled {
+                    fixture.key(Key::Escape, Modifiers::NONE);
+                }
+                fixture.release_at(to).hold(Modifiers::NONE).idle(4);
+                let selected = marks_of(&host, "selected");
+                let place = if case == "pick answered" { 2 } else { 0 };
+                assert_eq!(selected[place], json!(true), "{case}, cancelled: {cancelled}, before: {before}: {selected:?}");
+                ends.push(selected);
+            }
+            assert_eq!(ends[0], ends[1], "{case}, cancelled: {cancelled}");
+        }
+    }
+}
+
+/// Grid View left and entered again during a drag answers no pick: cancelled, the drag gives the pick back alone.
+#[trial]
+fn grid_view_left_during_a_drag_keeps_an_unanswered_pick_alone() {
+    let (host, mut fixture) = opened();
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    let third = tile_rect(&fixture, "c.CR3").center();
+    fixture.click_at(third).idle(4);
+    let first = tile_rect(&fixture, "b.CR3");
+    let from = first.left_top() + egui::Vec2::new(4.0, -2.0);
+    fixture.hold(Modifiers::COMMAND).drag_hold_at(from, first.center() - from);
+    assert_eq!(marks_of(&host, "selected"), [json!(true), json!(false), json!(true)], "the drag adds the shown raw");
+    let ctx = fixture.ctx().clone();
+    for grid in [false, true] {
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "browse", json!({"grid": grid})), Ok(()));
+    }
+    fixture.idle(2).key(Key::Escape, Modifiers::NONE).release_at(first.center()).hold(Modifiers::NONE).idle(4);
+    assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)]);
+}
+
 /// Grid View turned off and on again before a pass draws the preview: the raw a drag left out is selected again, as it is
 /// when the preview was drawn between.
 #[trial]

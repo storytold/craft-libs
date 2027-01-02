@@ -437,6 +437,9 @@ pub struct RawDevelopWorkspace {
     /// `apart` is a drag's in Grid View, which swept tiles without the shown raw's. It holds while Grid View is on:
     /// the preview shows the raw, so outside Grid View the raw is selected with the tiles swept.
     swept: bool,
+    /// What put the shown raw back in the selection from outside a drag: a drag that began before must not leave it out
+    /// again.
+    joined: grid::Joined,
     /// The photo menu: whether it is open, and the tile it was opened on when that tile is outside the selection.
     menu: filmstrip::PhotoMenu,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
@@ -560,6 +563,7 @@ impl RawDevelopWorkspace {
             browse_written: None,
             apart: false,
             swept: false,
+            joined: grid::Joined::default(),
             menu: filmstrip::PhotoMenu::default(),
         }
     }
@@ -686,10 +690,12 @@ impl RawDevelopWorkspace {
     /// pass draws the preview before Grid View is back.
     fn set_browse(&mut self, next: RawBrowse) {
         let was_out = self.left_out();
+        if self.browse.as_ref().is_some_and(|browse| browse.grid) && !next.grid {
+            self.joined.grid_left = self.joined.grid_left.wrapping_add(1);
+        }
         self.browse = Some(next);
         if was_out && !self.left_out() {
-            self.apart = false;
-            self.swept = false;
+            self.join_shown();
             filmstrip::keep_shown(&mut self.selected, self.current, &mut self.apart);
         }
     }
@@ -772,8 +778,7 @@ impl RawDevelopWorkspace {
         self.demosaic = demosaic;
         self.current = current;
         self.selected = Selection::single(current);
-        self.apart = false;
-        self.swept = false;
+        self.join_shown();
         self.diagnostic = None;
     }
 
@@ -816,9 +821,15 @@ impl RawDevelopWorkspace {
         let mut items = vec![self.current];
         items.extend(indices.iter().copied().filter(|index| *index != self.current));
         self.selected = Selection::new(items, Some(self.current), Some(self.current));
+        self.join_shown();
+        Ok(())
+    }
+
+    /// The selection holds the shown raw from now on.
+    fn join_shown(&mut self) {
         self.apart = false;
         self.swept = false;
-        Ok(())
+        self.joined.shown = self.joined.shown.wrapping_add(1);
     }
 
     /// The history's value now.
@@ -1203,6 +1214,7 @@ struct Checkpoint {
     selected: Selection<usize>,
     apart: bool,
     swept: bool,
+    joined: grid::Joined,
     demosaic: Option<Demosaic>,
     demosaics: Vec<Option<Demosaic>>,
     /// Each tile's stars, label, reject and delete marks.
@@ -1229,6 +1241,7 @@ impl Checkpoint {
             selected: w.selected.clone(),
             apart: w.apart,
             swept: w.swept,
+            joined: w.joined,
             demosaic: w.demosaic,
             demosaics: w.filmstrip.iter().map(|item| item.demosaic).collect(),
             marks: w.filmstrip.iter().map(|item| (item.rating, item.label, item.rejected, item.delete)).collect(),
@@ -1253,6 +1266,7 @@ impl Checkpoint {
         w.selected = self.selected;
         w.apart = self.apart;
         w.swept = self.swept;
+        w.joined = self.joined;
         w.demosaic = self.demosaic;
         for (item, demosaic) in w.filmstrip.iter_mut().zip(self.demosaics) {
             item.demosaic = demosaic;
@@ -1669,6 +1683,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                     apart: &mut left_out,
                                     menu: &mut menu,
                                     swept: swept.get(),
+                                    joined: w.joined,
                                 };
                                 let out = grid::grid_view(ui, &items, &order, picks, &mut browse.borrow_mut(), offers_save);
                                 apart.set(left_out);
