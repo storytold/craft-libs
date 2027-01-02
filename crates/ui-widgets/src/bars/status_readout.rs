@@ -68,6 +68,8 @@ pub struct StatusValues {
     pub timing: Option<Duration>,
     /// The active tool's command; the readout shows its label as the rail and the menus do.
     pub current_tool: Option<CommandRef>,
+    /// Text shown for the active tool in place of its command's label, for an app that names it differently here.
+    pub current_tool_text: Option<String>,
     /// The number of layers.
     pub layer_count: Option<usize>,
 }
@@ -136,9 +138,11 @@ impl StatusItem {
             StatusItem::Timing => values
                 .timing
                 .map_or_else(|| MISSING.to_owned(), |time| words.readout_timing_text.fill(&[("value", &units.duration(time.as_secs_f64()))])),
-            StatusItem::CurrentTool => {
-                values.current_tool.as_ref().map_or_else(|| MISSING.to_owned(), |tool| commands::resolve(ctx, tool.clone()).label.to_string())
-            }
+            StatusItem::CurrentTool => values
+                .current_tool_text
+                .clone()
+                .or_else(|| values.current_tool.as_ref().map(|tool| commands::resolve(ctx, tool.clone()).label.to_string()))
+                .unwrap_or_else(|| MISSING.to_owned()),
             StatusItem::LayerCount => {
                 values.layer_count.map_or_else(|| MISSING.to_owned(), |n| words.readout_layers.text(n as u64, &env.format().integer(n as u64)))
             }
