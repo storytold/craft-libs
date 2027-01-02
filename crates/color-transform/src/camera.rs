@@ -1,5 +1,6 @@
-//! Camera gamuts from FilmCraft's colour space table (storytold/filmcraft#5603).
-//! White is D65 for all eight. Keep the signed blue coordinates even when
+//! Camera gamuts from FilmCraft's colour space table (storytold/filmcraft#5603), and DaVinci
+//! Wide Gamut from Blackmagic Design's "DaVinci Wide Gamut Intermediate" information note
+//! (revision 1.1, 2021). White is D65 for all nine. Keep the signed blue coordinates even when
 //! they fall outside the visible locus.
 
 use crate::{D65, RgbSpace, Xy};
@@ -28,6 +29,9 @@ pub const D_GAMUT: RgbSpace = RgbSpace { r: Xy::new(0.71, 0.31), g: Xy::new(0.21
 /// FGamutC RGB primaries.
 pub const F_GAMUT_C: RgbSpace = RgbSpace { r: Xy::new(0.7347, 0.2653), g: Xy::new(0.0263, 0.9737), b: Xy::new(0.1173, -0.0224), white: D65 };
 
+/// DaVinci Wide Gamut RGB primaries.
+pub const DAVINCI_WIDE_GAMUT: RgbSpace = RgbSpace { r: Xy::new(0.8, 0.313), g: Xy::new(0.1682, 0.9877), b: Xy::new(0.079, -0.1155), white: D65 };
+
 /// ACES white point shared by AP0 and AP1.
 pub const ACES_WHITE: Xy = Xy::new(0.32168, 0.33767);
 /// ACES2065-1.
@@ -44,6 +48,15 @@ mod tests {
         let expected = [[0.9525523959, 0.0, 0.0000936786], [0.3439664498, 0.7281660966, -0.0721325464], [0.0, 0.0, 1.0088251844]];
         for (actual, reference) in AP0.to_xyz().0.iter().flatten().zip(expected.into_iter().flatten()) {
             assert!((actual - reference).abs() < 1e-9);
+        }
+    }
+
+    /// The RGB to XYZ matrix Blackmagic Design's information note prints, to eight decimals.
+    #[test]
+    fn davinci_wide_gamut_matches_the_published_matrix() {
+        let expected = [[0.70062239, 0.14877482, 0.10105872], [0.27411851, 0.87363190, -0.14775041], [-0.09896291, -0.13789533, 1.32591599]];
+        for (actual, reference) in DAVINCI_WIDE_GAMUT.to_xyz().0.iter().flatten().zip(expected.into_iter().flatten()) {
+            assert!((actual - reference).abs() < 1e-8);
         }
     }
 }

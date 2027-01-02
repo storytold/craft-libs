@@ -87,10 +87,17 @@ License: MIT OR Apache-2.0.
 
 The `log` module contains [FilmCraft's camera log curves](https://github.com/storytold/filmcraft/blob/7fb9700f4e04fdb334c4006a14fac9f21000737a/crates/color/src/log.rs)
 and their reference tests. `LogCurve` encodes and decodes S-Log3, V-Log, Canon Log 2 and 3,
-LogC3 and C4, Apple Log, D-Log, F-Log and F-Log2. The formulas use `f64`, with scene-linear
+LogC3 and C4, Apple Log, D-Log, F-Log, F-Log2 and DaVinci Intermediate. The formulas use `f64`, with scene-linear
 0.18 at 18% grey. The conversion helpers take `craft_color::Range` and convert between
 decoder-normalised values and each curve's domain, either full-scale code values or IRE.
 The module cites the manufacturer specifications alongside the formulas.
+
+DaVinci Intermediate and the DaVinci Wide Gamut primaries (`camera::DAVINCI_WIDE_GAMUT`) come
+from Blackmagic Design, "DaVinci Wide Gamut Intermediate", DaVinci Resolve 17 information note,
+revision 1.1 (31 July 2021),
+<https://documents.blackmagicdesign.com/at/InformationNotes/DaVinci_Resolve_17_Wide_Gamut_Intermediate.pdf>.
+The tests check the curve against the note's table of linear to DaVinci Intermediate values and
+the primaries against its RGB to XYZ matrix.
 
 ## Tests
 
