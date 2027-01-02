@@ -126,17 +126,18 @@ pub fn write<'a>(groups: impl IntoIterator<Item = (i32, &'a str)>, link: &Hyperl
         texts.push(text(at.location, &link.location));
     }
     let mut new = vec![text(at.url, &link.url)];
+    // A new list goes before all that is kept: a brace there that closes nothing ends the reading.
+    if at.list.is_none() && !texts.is_empty() {
+        new.push(Group::New(1002, "{".into()));
+        new.append(&mut texts);
+        new.push(Group::New(1002, "}".into()));
+    }
     let gone = [at.url, at.description, at.location];
     for i in (0..old.len()).filter(|i| !gone.contains(&Some(*i))) {
         new.push(Group::Kept(i));
         if at.list == Some(i) {
             new.append(&mut texts);
         }
-    }
-    if !texts.is_empty() {
-        new.push(Group::New(1002, "{".into()));
-        new.append(&mut texts);
-        new.push(Group::New(1002, "}".into()));
     }
     new
 }

@@ -81,7 +81,8 @@ fn broken_data_is_read_as_far_as_it_goes() {
     ] {
         let x = run(groups);
         assert_eq!(link_in(&x), want, "{groups:?}");
-        let new = link_in(&with(&x, &link("v", "d", "p")));
-        assert_eq!(new.map(|l| l.url).as_deref(), Some("v"), "{groups:?}");
+        for l in [link("v", "d", "p"), link("", "", "p")] {
+            assert_eq!(link_in(&with(&x, &l)), Some(l), "{groups:?}");
+        }
     }
 }
