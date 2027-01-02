@@ -115,7 +115,8 @@ About 60 ms for a 6.5 MP EOS file and 70 ms for the 7.4 MP G6 in release mode on
   reference, recorded as the SHA-256 of the sample buffer, with its levels, white balance and
   metadata. The files (5–11 MB each) are not in the repository. The script downloads each one from
   raw.pixls.us or, when that fails, from its Internet Archive capture. It asks a site that failed
-  last for the files that follow:
+  last for the files that follow. CI keeps the files of a run on `main` for 90 days and downloads
+  only what they lack:
 
   ```sh
   python scripts/fetch-crw-samples.py ~/crw-samples        # downloads and verifies by SHA-256

@@ -50,8 +50,8 @@ def download(url, digest):
     return data
 
 
-def is_permanent(error):
-    """Whether another request for the same URL would fail in the same way."""
+def is_final(error):
+    """Whether the host answered that it does not serve the URL, and is neither down nor busy."""
     if isinstance(error, urllib.error.HTTPError):
         return error.code not in (408, 429) and not 500 <= error.code <= 599
     return isinstance(error, ValueError)
@@ -62,14 +62,16 @@ def fetch(urls, digest, failures):
 
     Each attempt asks every URL once, and the wait comes after all of them failed. `failures` counts
     the failed requests per host over all samples: the host with the fewest is asked first, so a host
-    that is down costs one timeout and not one per sample. A URL that fails permanently is dropped.
+    that is down costs one timeout and not one per sample. The attempts end early when every host
+    answers that it does not serve the file. While one of them is down or busy, the others are asked
+    again too: under load the Internet Archive answers 404 for a capture that it has.
     """
-    urls = list(urls)
     for attempt in range(ATTEMPTS):
         if attempt > 0:
             delay = min(5 * 2 ** (attempt - 1), 60) + random.uniform(0, 1)
             print(f"Trying again in {delay:.0f} s", flush=True)
             time.sleep(delay)
+        final = True
         for url in sorted(urls, key=lambda url: failures[urllib.parse.urlsplit(url).netloc]):
             try:
                 return download(url, digest)
@@ -79,9 +81,8 @@ def fetch(urls, digest, failures):
                     error.close()
                 failures[urllib.parse.urlsplit(url).netloc] += 1
                 failure = error
-                if is_permanent(error):
-                    urls.remove(url)
-        if not urls:
+                final = final and is_final(error)
+        if final:
             break
     raise failure
 
