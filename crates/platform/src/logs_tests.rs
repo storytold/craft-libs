@@ -40,6 +40,7 @@ fn filter_directives_follow_env_logger_and_hostile_specs_never_panic() {
     assert_eq!(Filter::parse(" WARN , photocraft = Debug ").level_for("eframe"), LevelFilter::Warn);
     let defaults = Filter::parse(&NAMES.default_filter());
     assert_eq!(defaults.level_for("photocraft_gpu::device"), LevelFilter::Info);
+    assert_eq!(defaults.level_for("craft_dialogs::native"), LevelFilter::Info, "how a file dialog ended");
     assert_eq!(defaults.level_for("wgpu_core::device"), LevelFilter::Warn);
 
     let long = "x".repeat(100_000);

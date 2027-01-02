@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dialogs, craft-host: file dialogs open for an XWayland window on compositors other than GNOME's
+
+- In a Wayland session an app whose window runs through XWayland no longer names that window as the parent of Open,
+  Folder and Save dialogs, except on GNOME. On niri before 26.12 the named parent made GNOME's file chooser crash, and
+  no dialog showed. X11 sessions and GNOME keep the dialog attached to the window.
+- On Linux and the BSDs the log has a line when a file dialog ends without a file. A Save that the user ends with Cancel
+  in the portal's dialog, or that the app cancels, writes none.
+- The default log filter of craft-platform (`LogNames::default_filter`) now keeps the `info` lines of craft-dialogs.
+- New `DesktopKind::from_vars` in craft-host reads the kind of desktop from environment variables. craft-window and
+  craft-platform use it in place of their own copies of the rules. An empty `KDE_FULL_SESSION` or
+  `GNOME_DESKTOP_SESSION_ID` now counts as unset.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
