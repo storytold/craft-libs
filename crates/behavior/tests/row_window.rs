@@ -1032,6 +1032,9 @@ fn a_row_that_is_acted_on_ends_following_by_what_comes_of_it() {
         Opens,
         /// Rows come after the last one, and another one in the view changes.
         Streams,
+        /// The next row gets another key, as what the server calls it.
+        NextIsReplaced,
+        NextGoes,
     }
     // The row from the end, what happens, after which time, and whether the list follows its end still.
     let cases = [
@@ -1041,6 +1044,9 @@ fn a_row_that_is_acted_on_ends_following_by_what_comes_of_it() {
         (2, Then::Opens, 0.1, false),
         (2, Then::Changes, 1.5, true),
         (2, Then::Opens, 600.0, true),
+        (2, Then::NextIsReplaced, 0.1, false),
+        (1, Then::NextIsReplaced, 0.1, true),
+        (1, Then::NextGoes, 0.1, true),
         (0, Then::Streams, 0.1, true),
         (0, Then::Changes, 0.1, false),
         (0, Then::Changes, 1.5, true),
@@ -1059,6 +1065,8 @@ fn a_row_that_is_acted_on_ends_following_by_what_comes_of_it() {
             Then::Nothing => {}
             Then::Changes => rows.write(at as u64),
             Then::Opens => rows.keys.insert(at + 1, 100_001),
+            Then::NextIsReplaced => rows.keys[at + 1] = 100_001,
+            Then::NextGoes => _ = rows.keys.remove(at + 1),
             Then::Streams => {
                 rows.keys.push(100_001);
                 rows.write(498);
@@ -1123,6 +1131,24 @@ fn what_is_opened_at_the_end_and_closed_again_leaves_the_list_following() {
     }
 }
 
+/// What the person opens and closes is not taken for an answer that is being written: opened again right after, it stays in place.
+#[test]
+fn what_is_opened_again_soon_stays_in_place_too() {
+    let rows = Rows::new(500).in_frame();
+    let mut window = window();
+    window.list_mut().follow_end();
+    let mut before = painted_with(&mut window, &rows, 1, 0.0);
+    for (time, is_open) in [(0.0, true), (0.4, false), (0.8, true), (1.2, false), (1.6, true)] {
+        window.act_on(&499, time);
+        rows.edits.borrow_mut().insert(499, u32::from(is_open));
+        let shown = painted_with(&mut window, &rows, 1, time + FRAME);
+        let top = |arranged: &Arranged<u64>| seen(arranged, &rows).iter().find(|row| row.0 == 499).map(|row| row.1);
+        assert!(!is_open || (!window.list().follows_end() && top(&shown) == top(&before)), "at {time}");
+        before = painted_with(&mut window, &rows, 1, time + 2.0 * FRAME);
+        assert!(is_open || window.list().follows_end(), "closed at {time}");
+    }
+}
+
 /// Once the person scrolled up from what they opened, the list follows its end again only as they go there: not as the end comes
 /// into view by a taller view, by a state line that goes away, or as what was opened is closed.
 #[test]
@@ -1133,9 +1159,16 @@ fn a_list_that_was_scrolled_up_follows_its_end_by_the_person_only() {
         LastRowsGo,
         Closes,
     }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Way {
+        Wheel,
+        Thumb,
+        /// The app shows a row for them.
+        Reveal,
+    }
     for then in [Then::TallerView, Then::LastRowsGo, Then::Closes] {
-        for by_thumb in [false, true] {
-            let context = format!("{then:?}, by the thumb: {by_thumb}");
+        for way in [Way::Wheel, Way::Thumb, Way::Reveal] {
+            let context = format!("{then:?}, by {way:?}");
             let mut rows = Rows::new(100).in_frame();
             rows.write(97);
             let mut window = window();
@@ -1144,14 +1177,16 @@ fn a_list_that_was_scrolled_up_follows_its_end_by_the_person_only() {
             window.act_on(&97, 0.0);
             rows.write(97);
             painted_with(&mut window, &rows, 1, FRAME);
-            painted_with(&mut window, &rows, 1, 5.0);
+            let shown = painted_with(&mut window, &rows, 1, 5.0);
             assert!(!window.list().follows_end() && !window.list().at_end(), "{context}");
-            if by_thumb {
-                window.press_thumb();
-                window.drag_thumb(-0.0001);
-                window.release_thumb(false);
-            } else {
-                window.list_mut().scroll_by(-2.0);
+            match way {
+                Way::Wheel => window.list_mut().scroll_by(-2.0),
+                Way::Thumb => {
+                    window.press_thumb();
+                    window.drag_thumb(-0.0001);
+                    window.release_thumb(false);
+                }
+                Way::Reveal => assert!(window.list_mut().reveal(&seen(&shown, &rows)[0].0, craft_behavior::RevealAlign::Start)),
             }
             painted_with(&mut window, &rows, 1, 6.0);
             let mut view = VIEW;
