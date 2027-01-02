@@ -47,7 +47,7 @@ pub struct HeaderRead {
     /// The focus point a whole-file read gives: [`crate::extract`]`(file).focus`, or for a HEIF, which
     /// [`crate::extract`] does not open, [`crate::read_exif`] of the Exif [`craft_heif::items::read`] returns.
     pub focus: Option<FocusPoint>,
-    /// The drive mode and frame number a whole-file read gives ([`crate::extract`]`(file).capture_sequence`).
+    /// The drive mode and frame number that same whole-file read gives (its `capture_sequence`).
     pub sequence: Option<CaptureSequence>,
     /// Bytes read from the file.
     pub bytes_read: u64,
