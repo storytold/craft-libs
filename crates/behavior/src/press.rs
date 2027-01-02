@@ -531,12 +531,14 @@ pub struct PassInput<'a> {
     /// starts its drag on a part a long hold drags (`Sense::HOLD_DRAGS`). `None` leaves a press within slop held
     /// however long it stays down.
     pub time: Option<f64>,
+    /// The pass knows no pointer position ([`unplaced`](Self::unplaced)).
+    pub unplaced: bool,
 }
 
 impl<'a> PassInput<'a> {
     /// A pass with these events, no movement, no cancel and no time.
     pub const fn new(events: &'a [PointerEvent], slop: f32, pos: Pos2, held: bool) -> Self {
-        PassInput { events, slop, pos, delta: Vec2::ZERO, held, cancel: None, time: None }
+        PassInput { events, slop, pos, delta: Vec2::ZERO, held, cancel: None, time: None, unplaced: false }
     }
 
     /// The pass time, on the clock of the presses' [`PressStart::time`].
@@ -554,6 +556,14 @@ impl<'a> PassInput<'a> {
     /// A reason the captured press ends now.
     pub const fn cancel(mut self, cancel: Option<PressCancel>) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// Whether the pass knows no pointer position, as while the pointer is outside the window. An open press then stays
+    /// where the pointer last was instead of going to `pos`, and its drag's delta in this pass and in the one that brings
+    /// the pointer back is the way from there.
+    pub const fn unplaced(mut self, unplaced: bool) -> Self {
+        self.unplaced = unplaced;
         self
     }
 }
@@ -651,6 +661,8 @@ struct Open<T> {
     drag_reported: bool,
     /// Where the last pass that reported the drag put the pointer.
     drag_at: Option<Pos2>,
+    /// The last pass knew no pointer position ([`PassInput::unplaced`]).
+    unplaced: bool,
     /// Where the button went up and whether that was a click, when it did in a pass that still owed the press's `Down`
     /// or `DragStart`. That pass reports the owed phase and a later one the release, so every part reads a press's
     /// phases in order, one per pass.
@@ -729,6 +741,30 @@ impl<T> Open<T> {
     /// A release at `at` is a place the reported drag has not been at in its last phase.
     fn moves_to(&self, at: Pos2) -> bool {
         self.drag_at.is_some_and(|reported| reported != at)
+    }
+
+    /// The phase of a pass that leaves the press open with the pointer at `pos`.
+    fn next_phase(&mut self, pos: Pos2, input: &PassInput<'_>) -> PressPhase {
+        let phase = if !self.reported {
+            PressPhase::Down { start: self.start }
+        } else if self.dragging && !self.drag_reported {
+            self.drag_reported = true;
+            PressPhase::DragStart { start: self.start, pos }
+        } else if self.dragging {
+            // The pass's own delta starts at the position of the pass before, which one of the two does not know.
+            let delta = match self.drag_at {
+                Some(from) if input.unplaced || self.unplaced => pos - from,
+                _ => input.delta,
+            };
+            PressPhase::Drag { start: self.start, pos, delta }
+        } else {
+            PressPhase::Held { start: self.start, pos }
+        };
+        if self.drag_reported {
+            self.drag_at = Some(pos);
+        }
+        self.unplaced = input.unplaced;
+        phase
     }
 
     /// A release now is a click.
@@ -844,6 +880,7 @@ impl<T: Copy> PressMachine<T> {
             reported: true,
             drag_reported: false,
             drag_at: None,
+            unplaced: false,
             released_at: None,
             passing: None,
             silent: false,
@@ -860,7 +897,7 @@ impl<T: Copy> PressMachine<T> {
     /// there; it returns `None` when no shape of this root takes the press. A secondary press goes only to a shape that
     /// senses `Sense::CONTEXT_CLICK`, so `pick` passes over the others for it, to the next shape under the press.
     pub fn step(&mut self, input: PassInput<'_>, mut pick: impl FnMut(Pos2, PointerButton) -> Option<PressPick<T>>) -> PressStep<T> {
-        let mut pos = input.pos;
+        let mut pos = self.open.filter(|_| input.unplaced).map_or(input.pos, |open| open.drag_at.unwrap_or(open.at));
         // The press released or cancelled in this pass, and whether it was silent: one that ends silent reports nothing.
         let mut released: Option<(T, PressStart, Pos2, bool, bool, bool)> = None;
         let mut final_move = false;
@@ -972,6 +1009,7 @@ impl<T: Copy> PressMachine<T> {
                                 reported: silent,
                                 drag_reported: false,
                                 drag_at: None,
+                                unplaced: false,
                                 released_at: None,
                             }
                         });
@@ -1046,19 +1084,7 @@ impl<T: Copy> PressMachine<T> {
         if let Some(at) = &mut open.passing {
             *at = pos;
         }
-        let phase = if !open.reported {
-            PressPhase::Down { start: open.start }
-        } else if open.dragging && !open.drag_reported {
-            open.drag_reported = true;
-            PressPhase::DragStart { start: open.start, pos }
-        } else if open.dragging {
-            PressPhase::Drag { start: open.start, pos, delta: input.delta }
-        } else {
-            PressPhase::Held { start: open.start, pos }
-        };
-        if open.drag_reported {
-            open.drag_at = Some(pos);
-        }
+        let phase = open.next_phase(pos, &input);
         // A passing press owes its `Down` to the shape `hand_over` gives it when this pass is its first.
         if open.passing.is_none() {
             open.reported = true;
@@ -1277,6 +1303,37 @@ mod tests {
             "coming back does not bring the click back"
         );
         assert_eq!(phases(&[&[press(0.0, 1.0)], &[moved(0.0)], &[up(0.0)]], Sense::CLICK), "D H R!", "a press that stays in still clicks");
+    }
+
+    /// The pointer leaves the window before and during a drag: the press stays where the pointer was last, and the
+    /// deltas of the drag add up to its whole way.
+    #[test]
+    fn a_press_without_a_pointer_position_stays_where_it_was() {
+        let moved = |x: f32| PointerEvent::Moved { at: pos2(x, 0.0), sample: None };
+        // A pass's events, its position and its own delta, then the phase, the place and the delta the target reads.
+        type Pass<'a> = (&'a [PointerEvent], Option<f32>, f32, (char, f32, f32));
+        let passes: &[Pass<'_>] = &[
+            (&[press(50.0, 1.0)], Some(50.0), 0.0, ('D', 50.0, 0.0)),
+            (&[PointerEvent::Gone], None, 0.0, ('H', 50.0, 0.0)),
+            (&[moved(70.0)], Some(70.0), 0.0, ('S', 70.0, 0.0)),
+            (&[moved(90.0)], Some(90.0), 20.0, ('G', 90.0, 20.0)),
+            (&[moved(95.0), PointerEvent::Gone], None, 0.0, ('G', 95.0, 5.0)),
+            (&[], None, 0.0, ('G', 95.0, 0.0)),
+            (&[moved(120.0)], Some(120.0), 0.0, ('G', 120.0, 25.0)),
+            (&[moved(121.0)], Some(121.0), 1.0, ('G', 121.0, 1.0)),
+        ];
+        let mut machine = PressMachine::new();
+        for (nr, (events, x, delta, expected)) in passes.iter().enumerate() {
+            let input = PassInput::new(events, SLOP, pos2(x.unwrap_or(0.0), 0.0), true).unplaced(x.is_none()).delta(Vec2::new(*delta, 0.0));
+            let read = match machine.step(input, |_, _| Some(PressPick::new(1u8, Sense::DRAG))).phase {
+                Some(PressPhase::Down { start }) => ('D', start.origin.x, 0.0),
+                Some(PressPhase::Held { pos, .. }) => ('H', pos.x, 0.0),
+                Some(PressPhase::DragStart { pos, .. }) => ('S', pos.x, 0.0),
+                Some(PressPhase::Drag { pos, delta, .. }) => ('G', pos.x, delta.x),
+                other => panic!("pass {nr}: {other:?}"),
+            };
+            assert_eq!(read, *expected, "pass {nr}");
+        }
     }
 
     /// Where the pointer goes within slop between a press and its release.
