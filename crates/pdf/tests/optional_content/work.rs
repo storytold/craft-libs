@@ -2,7 +2,7 @@
 //! file lists together with something that is no layer.
 
 use super::*;
-use craft_pdf::optional_content::layers;
+use craft_pdf::optional_content::{LayerProperties, all_properties, layers};
 
 fn print(state: OutputState) -> LayerEdit {
     LayerEdit { print: Some(state), ..edit() }
@@ -200,6 +200,56 @@ fn the_layers_of_a_file_leave_out_what_is_no_group_and_can_all_be_edited() {
 #[test]
 fn a_file_without_layers_has_none() {
     assert_eq!(layers(&Document::new_empty()), Ok(vec![]));
+    assert_eq!(all_properties(&Document::new_empty()), Ok(vec![]));
+}
+
+/// What reading each listed layer alone gives.
+fn one_by_one(doc: &Document) -> Vec<(ObjRef, LayerProperties)> {
+    layers(doc).unwrap().into_iter().map(|layer| (layer, properties(doc, layer).unwrap())).collect()
+}
+
+#[test]
+fn all_layers_read_together_are_as_read_one_by_one() {
+    let (listed_with_a_membership, l, _) = with_a_listed_membership_dictionary(true);
+    let mut files = ordinary_files();
+    files.push(("a membership dictionary in the list", listed_with_a_membership, l));
+    for (name, mut doc, l) in files {
+        assert_eq!(all_properties(&doc).unwrap(), one_by_one(&doc), "{name}");
+        set_properties(&mut doc, l[1], &LayerEdit { visible: Some(true), locked: Some(true), ..print(OutputState::Never) }).unwrap();
+        let all = all_properties(&doc).unwrap();
+        assert_eq!(all.iter().map(|(layer, _)| *layer).collect::<Vec<_>>(), l, "{name}");
+        assert_eq!(all, one_by_one(&doc), "{name}, edited");
+        assert!(all[1].1.locked && all[1].1.print == OutputState::Never, "{name}");
+    }
+}
+
+#[test]
+fn a_layer_in_both_lists_or_without_a_name_reads_the_same_in_a_batch() {
+    let (mut doc, l) = layered(&["Walls", "Doors", "Text"], Dict::new(), true);
+    set_config(&mut doc, "ON", refs(&[l[0], l[1]]));
+    set_config(&mut doc, "OFF", refs(&[l[1]]));
+    let mut nameless = doc.get(l[2]).as_dict().cloned().unwrap();
+    nameless.set("Name", Object::Int(3));
+    doc.set(l[2], Object::Dict(nameless));
+    let all = all_properties(&doc).unwrap();
+    assert_eq!(all.iter().map(|(_, p)| (p.name.as_str(), p.visible)).collect::<Vec<_>>(), [("Walls", true), ("Doors", false), ("Layer", true)]);
+    assert_eq!(all, one_by_one(&doc));
+}
+
+#[test]
+fn a_long_name_that_many_layers_share_counts_for_each_copy_of_it() {
+    let named = |count: usize| {
+        let (mut doc, l) = many(count, Dict::new());
+        let name = doc.add(Object::String(craft_pdf::cos::PdfString::text(&"n".repeat(2_000_000))));
+        for layer in &l {
+            let mut group = doc.get(*layer).as_dict().cloned().unwrap();
+            group.set("Name", Object::Ref(name));
+            doc.set(*layer, Object::Dict(group));
+        }
+        all_properties(&doc).map(|all| all.len())
+    };
+    assert_eq!(named(4), Ok(4));
+    assert_eq!(named(60), Err(LayerError::TooMuchWork));
 }
 
 #[test]

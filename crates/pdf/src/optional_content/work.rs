@@ -24,6 +24,8 @@ const LOADED_BYTES: usize = 512 << 20;
 const LOADED_BYTES_PER_BYTE: usize = 16;
 const LOADED_BYTES_PER_LAYER: usize = 16 << 10;
 const MAX_COUNTED_LAYERS: usize = 65_536;
+/// What a byte of text counts as, loaded or copied ([`held_bytes`]).
+const BYTES_PER_TEXT_BYTE: usize = 8;
 /// Most names a [`Store`] remembers, and the longest: no name this module looks for is longer.
 const MAX_NAMES: usize = 65_536;
 const MAX_NAME_BYTES: usize = 32;
@@ -130,6 +132,12 @@ impl<'d> Reader<'d> {
 
     pub(crate) fn doc(&self) -> &'d Document {
         self.doc
+    }
+
+    /// Counts a copy of `bytes` bytes of text as loaded, as an object that holds them is; false when
+    /// that is past the limit ([`Work::finish`]).
+    pub(crate) fn spend_text(&mut self, bytes: usize) -> bool {
+        self.store.try_borrow_mut().is_ok_and(|mut store| store.spend(bytes.saturating_mul(BYTES_PER_TEXT_BYTE)))
     }
 
     /// Whether the object at `at` is the file's own, and so the same in every state of the

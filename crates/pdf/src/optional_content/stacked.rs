@@ -1,7 +1,7 @@
 //! Small files whose objects are large: many numbers of one object stream at one place in it.
 
 use super::work::{CHARGED, LOADED, MAX_HELD_BYTES, MOST_HELD, Work};
-use super::{LayerEdit, LayerError, OutputState, layers, owners::RefCounts, properties, set_properties_all, write::edit_layers};
+use super::{LayerEdit, LayerError, OutputState, all_properties, layers, owners::RefCounts, properties, set_properties_all, write::edit_layers};
 use crate::cos::{Document, ObjRef};
 use std::rc::Rc;
 
@@ -113,6 +113,37 @@ fn a_large_object_that_every_layer_names_is_loaded_once() {
     set_properties_all(&mut doc, &layers, &hidden()).unwrap();
     let once = crate::cos::held_bytes(&doc.get(ObjRef::new(FIRST, 0)), doc.bytes(), 0);
     assert!(once > MAX_HELD_BYTES && LOADED.get() < 2 * once, "{} bytes loaded, {once} in one", LOADED.get());
+}
+
+#[test]
+fn the_lists_of_the_configuration_are_loaded_once_however_many_layers_are_read() {
+    // Each list is too large to keep beside the other, so a read of both for each layer loads both again.
+    let loaded = |count: usize| {
+        let catalog = format!("<</Type/Catalog/OCProperties<</OCGs[]/D<</OFF {FIRST} 0 R/Locked {} 0 R>>>>>>", FIRST + 1);
+        let mut doc = stacked(2, &catalog, &format!("[{}]", nulls(300_000)));
+        for _ in 0..count {
+            super::add_layer(&mut doc, "L", &LayerEdit::default()).unwrap();
+        }
+        LOADED.set(0);
+        assert_eq!(all_properties(&doc).unwrap().len(), count);
+        LOADED.get()
+    };
+    let one = loaded(1);
+    assert!(one > MAX_HELD_BYTES, "{one} bytes loaded");
+    assert!(loaded(8) < 2 * one, "{} bytes loaded for 8 layers, {one} for one", loaded(8));
+}
+
+#[test]
+fn every_large_layer_is_loaded_once_when_all_are_read() {
+    let (doc, expected) = stacked_layers(200, 5000);
+    LOADED.set(0);
+    assert_eq!(layers(&doc).unwrap(), expected);
+    let listing = LOADED.get();
+    LOADED.set(0);
+    MOST_HELD.set(0);
+    assert_eq!(all_properties(&doc).unwrap().iter().map(|(layer, _)| *layer).collect::<Vec<_>>(), expected);
+    assert!(LOADED.get() < listing + listing / 2, "{} bytes loaded, {listing} to list them", LOADED.get());
+    assert!(MOST_HELD.get() <= MAX_HELD_BYTES, "{} bytes kept", MOST_HELD.get());
 }
 
 #[test]

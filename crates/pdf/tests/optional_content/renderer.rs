@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_pdf::cos::{Document, ObjRef};
 use craft_pdf::interpret::InterpreterSettings;
-use craft_pdf::optional_content::{LayerError, OutputState, properties};
+use craft_pdf::optional_content::{LayerError, OutputState, all_properties, properties};
 use craft_pdf::raster::{self, Options, RenderCache};
 use craft_pdf::testing::Pdf;
 
@@ -41,7 +41,10 @@ fn drawn_with(bytes: &[u8], settings: &InterpreterSettings) -> bool {
 
 fn shows_in_properties(bytes: &[u8]) -> bool {
     let doc = Document::open(Arc::new(bytes.to_vec())).unwrap();
-    properties(&doc, LAYER).unwrap().visible
+    let read = properties(&doc, LAYER).unwrap();
+    let all = all_properties(&doc).unwrap();
+    assert_eq!(all.iter().find(|(layer, _)| *layer == LAYER), Some(&(LAYER, read.clone())), "read with every layer");
+    read.visible
 }
 
 const VIEW_APP: &str = "<< /Event /View /Category [/View] /OCGs [5 0 R] >>";
