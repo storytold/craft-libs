@@ -333,7 +333,7 @@ struct PressedTab {
     tab: PanelKey,
     /// The dock area and workspace generation the group showed; `None` outside a dock area.
     shows: Option<drop::Arrangement>,
-    /// Whether the group was minimized at the press. The host restores a minimized group to show a tab from behind, so
+    /// Whether the layout had the group minimized at the press. The host restores a minimized group to show a tab from behind, so
     /// the double press aims for the other state from the one the first press found, not from the one it left.
     minimized: bool,
     number: u64,
@@ -469,7 +469,8 @@ pub struct DockGroupOutput {
     /// [`tab_double_click_minimizes`](DockGroup::tab_double_click_minimizes), a panel's tab, asked to minimize or
     /// expand the group. Both presses of a double click on the band or the empty room go down on the header's empty
     /// room: a click on a tab or a button is not the first of them. A tab's double click whose first click already
-    /// restored the group (by showing a tab from behind, which follows the group's `minimized` prop) asks nothing more.
+    /// restored the group (by showing a tab from behind, which follows the group's `minimized` prop, or its
+    /// `layout_minimized` prop where the host gives one) asks nothing more.
     pub toggle_minimized: bool,
     /// The shown panel's title in a titled header received a double click, both presses on that title.
     pub title_double_pressed: bool,
@@ -598,6 +599,11 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// the panel turns it off ([`PanelTitle::tab_double_click_minimizes`]). A document's tab and Enter never do.
     #[prop(flag)]
     tab_double_click_minimizes: bool,
+    /// Whether the group is minimized in the layout. A flyout and a maximized frame show a minimized group open, and a
+    /// double click on a tab there tells by this state whether its first click restored the group. Without it the
+    /// layout has the group as it shows ([`minimized`](DockGroup::minimized)).
+    #[prop]
+    layout_minimized: Option<bool>,
     /// The tab strip is hidden: no header, the body takes the whole group, and a mark in its top start corner shows
     /// the strip again: [`tabs_hidden`](DockGroup::tabs_hidden).
     tabs_hidden: bool,
@@ -740,6 +746,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             closable: false,
             wheel_selects_tabs: false,
             tab_double_click_minimizes: false,
+            layout_minimized: None,
             tabs_hidden: false,
             header_region: Some(header_region),
             tab_look: PanelTabLook::Plain,
@@ -1946,7 +1953,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         // Without a tab menu, as in a flyout, a request from the keyboard opens the group menu and shows no other tab.
         let picks = !self.tab_menu.is_empty();
         let shown = (picks || behind_opens).then(|| shown_tab(self.panels.as_slice(), self.active));
-        let minimized = self.minimized;
+        let minimized = self.layout_minimized.unwrap_or(self.minimized);
         let last_press = |change: &mut dyn FnMut(&mut TabPress)| {
             let slot = crate::runtime::memory::global("craft_ui_panels.dock.tab_press", ());
             crate::runtime::memory::with_session(ui.ctx(), slot, |last: &mut TabPress| change(last));

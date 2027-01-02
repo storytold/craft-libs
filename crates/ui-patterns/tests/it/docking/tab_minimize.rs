@@ -421,19 +421,27 @@ fn tab_at(fixture: &Fixture, panel: usize) -> Pos2 {
     tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some(name.as_str())).expect("the tab shows").rect.center()
 }
 
-/// However the events of a double click fall into frames, a plain one on a tab in front or behind minimizes the group,
-/// in a floating window and in a flyout, which shows a tab behind in the flyout of its own icon after the first click.
-/// One with Shift, lifted right after the second press, leaves it open.
+/// However the events of a double click fall into frames, a plain one on a tab in front or behind minimizes an open group
+/// and restores a minimized one, in a floating window and in a flyout, which shows a minimized group open and a tab
+/// behind in the flyout of its own icon after the first click. One with Shift, lifted right after the second press,
+/// leaves an open group open.
 #[trial]
 fn a_double_click_counts_however_its_events_fall_into_frames() {
+    use craft_behavior::dock::Action;
+    let (plain, shift) = (Modifiers::NONE, Modifiers::SHIFT);
     let mut broken = Vec::new();
     for flyout in [false, true] {
         let (mut fixture, workspace, open) = bed_in(flyout, DockConfig::default().tab_double_click_minimizes(true));
         let start = workspace.borrow().clone();
-        for (panel, mods) in [(4, Modifiers::NONE), (4, Modifiers::SHIFT), (5, Modifiers::NONE), (5, Modifiers::SHIFT)] {
-            // The four events, press and release twice, by the frames they arrive in: every split.
-            for frames in [&[1, 1, 1, 1][..], &[2, 1, 1], &[1, 2, 1], &[1, 1, 2], &[2, 2], &[3, 1], &[1, 3], &[4]] {
-                *workspace.borrow_mut() = start.clone();
+        let mut closed = start.clone();
+        Arc::make_mut(&mut closed).apply(Action::set_minimized(4, true), false, |_| Permissions::ALL).expect("the group minimizes");
+        for (from_open, panel, mods) in [(true, 4, plain), (true, 4, shift), (true, 5, plain), (true, 5, shift), (false, 4, plain), (false, 5, plain)]
+        {
+            // The four events, press and release twice, by the frames they arrive in: every split for a plain double click on
+            // an open group, and the first four for the others.
+            let splits = [&[1, 1, 1, 1][..], &[2, 2], &[1, 2, 1], &[4], &[2, 1, 1], &[1, 1, 2], &[3, 1], &[1, 3]];
+            for &frames in &splits[..if from_open && mods.is_none() { 8 } else { 4 }] {
+                *workspace.borrow_mut() = if from_open { start.clone() } else { closed.clone() };
                 *open.borrow_mut() = flyout.then_some(4);
                 fixture.advance(1.0).idle(4);
                 let at = tab_at(&fixture, panel);
@@ -449,8 +457,9 @@ fn a_double_click_counts_however_its_events_fall_into_frames() {
                 }
                 fixture.hold(Modifiers::NONE).idle(6);
                 let (_, minimized, shown) = state(&workspace, panel);
-                if !shown || minimized != mods.is_none() {
-                    broken.push(format!("flyout {flyout}, Panel {panel}, {mods:?}, frames {frames:?}: minimized {minimized}, shown {shown}"));
+                if !shown || minimized != (from_open && mods.is_none()) {
+                    let case = format!("flyout {flyout}, from open {from_open}, Panel {panel}, {mods:?}, frames {frames:?}");
+                    broken.push(format!("{case}: minimized {minimized}, shown {shown}"));
                 }
             }
         }
@@ -626,24 +635,24 @@ fn a_double_click_on_a_tab_under_the_canvas_minimizes_the_upper_row() {
 }
 
 /// A maximized frame draws a minimized row open, and Minimize acts on the row as the workspace has it: a double click on
-/// the frame's tab and the command each open the row, and a second one minimizes it again. The frame stays drawn open
-/// throughout.
+/// the frame's tab, in front or behind, and the command each open the row, and a second one minimizes it again. The
+/// frame stays drawn open throughout.
 #[trial]
 fn minimize_in_a_maximized_frame_inverts_the_state_the_workspace_has() {
     use craft_behavior::dock::Action;
     use craft_ui::docking::DockCommands;
     use craft_ui::runtime::commands::{FireSource, fire};
 
-    /// Notes that Panel 0's body is drawn.
+    /// Notes that the body of a panel in the upper row, Panel 0 or 2, is drawn.
     struct Drawn(Rc<Cell<bool>>);
     impl DockPanels<usize> for Drawn {
         fn body(&mut self, panel: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {
-            self.0.set(self.0.get() || *panel == 0);
+            self.0.set(self.0.get() || [0, 2].contains(panel));
         }
     }
 
-    for command in [false, true] {
-        let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![0], 0), Node::tabs(vec![1], 0));
+    for tab in [Some("Panel 0"), Some("Panel 2"), None] {
+        let rows = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![0, 2], 0), Node::tabs(vec![1], 0));
         let root = Node::split(Axis::Y, SplitSize::Ratio(0.4), Node::tabs(vec![CANVAS], 0), rows);
         let mut start = Workspace::new(Layout::new(Some(root), Vec::new()));
         let rights = |panel: &usize| if *panel == CANVAS { Permissions::PROTECTED } else { Permissions::ALL };
@@ -660,16 +669,17 @@ fn minimize_in_a_maximized_frame_inverts_the_state_the_workspace_has() {
         });
         fixture.room(Vec2::new(1200.0, 600.0)).settle();
         for minimized in [false, true] {
-            if command {
-                assert!(fire(fixture.ctx(), DockCommands::ToggleMinimized, FireSource::Key), "Minimize is enabled");
-                fixture.idle(3);
-            } else {
-                double_click_tab(&mut fixture, "Panel 0");
+            match tab {
+                Some(tab) => double_click_tab(&mut fixture, tab),
+                None => {
+                    assert!(fire(fixture.ctx(), DockCommands::ToggleMinimized, FireSource::Key), "Minimize is enabled");
+                    fixture.idle(3);
+                }
             }
-            assert_eq!(workspace.borrow().layout().minimized(&0), minimized, "by the command: {command}");
+            assert_eq!(workspace.borrow().layout().minimized(&0), minimized, "by a double click on {tab:?}, else by the command");
             drawn.set(false);
             fixture.idle(1);
-            assert!(drawn.get(), "the maximized frame draws its body, minimized: {minimized}");
+            assert!(drawn.get(), "the maximized frame draws its body, minimized: {minimized}, {tab:?}");
         }
     }
 }

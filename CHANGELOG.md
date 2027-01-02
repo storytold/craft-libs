@@ -470,6 +470,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the column is expanded. Minimize in an open flyout leaves the body showing and also takes effect then.
 - The group that an `IconicColumn` passes to the view of its flyouts is never minimized. The column's own group has the
   saved state.
+- With `DockConfig::tab_double_click_minimizes`, a double click on a tab from behind expands a minimized group that a
+  flyout or a maximized frame shows open. Before, the group was minimized again. A `DockGroup` shown without a dock area
+  gets the saved state in the new property `layout_minimized`.
 
 ### craft-design-lint: `contract/monitor-zoom` finds a monitor lookup that leaves out the interface zoom
 
