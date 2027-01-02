@@ -595,6 +595,26 @@ fn toggle_button_own_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.into()
 }
 
+/// Full-width toggles that are the rows of a list, their labels at the reading start
+/// ([`HAlign::Start`](crate::primitives::HAlign::Start)): one off, one on, and one on with a trailing icon, which
+/// stays at the reading end.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never, title = "Labels at the reading start")]
+fn toggle_button_start_aligned(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Stack::new().least_width(LeastWidth::SideMenu).show(ui, |ui, _| {
+        for (key, on, checked) in [("Name (A–Z)", false, false), ("Date added", true, false), ("Size", true, true)] {
+            let toggle = ToggleButton::new(key, data.bind(key, on))
+                .variant(Variant::GHOST)
+                .active_look(super::ActiveLook::Solid)
+                .sizing(Sizing::FillWidth)
+                .align(HAlign::Start)
+                .id_salt(key);
+            let toggle = if checked { toggle.trailing_icon(IconId::new("check")) } else { toggle };
+            toggle.show(ui);
+        }
+    });
+    shown.into()
+}
+
 /// An app whose labelled toggles have their own on look ([`TextToggleLook`](super::TextToggleLook)): its icon toggles
 /// show on in the scope's [`ActiveLook::Pressed`](super::ActiveLook::Pressed) fill, its labelled ones as a solid accent
 /// tile, side by side in one panel.

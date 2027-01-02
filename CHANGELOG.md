@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a toggle button can put its label at the reading start
+
+- `ToggleButton::align(HAlign::Start)` puts the icons and the label of a toggle wider than they are at the reading
+  start, as `Button::align` does: a full-width toggle that is a row of a list. A trailing icon then stays at the
+  reading end.
+- A toggle that does not call it centres them, as before.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is

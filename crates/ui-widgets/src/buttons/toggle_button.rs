@@ -97,6 +97,11 @@ pub struct ToggleButton<'a> {
     #[style_key]
     #[prop]
     active_look: Option<super::ActiveLook>,
+    /// Where the icons and the label sit in a button wider than they are: centred unless set. A full-width toggle
+    /// that is a row of a list (a sort order, a version) names its item at the reading start, as the plain rows
+    /// beside it do; its trailing icon then stays at the reading end.
+    #[prop]
+    align: crate::primitives::HAlign,
 }
 
 impl<'a> ToggleButton<'a> {
@@ -116,6 +121,7 @@ impl<'a> ToggleButton<'a> {
             arrangement: Arrangement::default(),
             meaning: None,
             active_look: None,
+            align: crate::primitives::HAlign::Center,
         }
         .label(label)
     }
@@ -136,6 +142,7 @@ impl<'a> ToggleButton<'a> {
             arrangement: Arrangement::default(),
             meaning: None,
             active_look: None,
+            align: crate::primitives::HAlign::Center,
         };
         <ToggleButton as Props>::command(button, command)
     }
@@ -151,7 +158,7 @@ impl<'a> ToggleButton<'a> {
             trail: self.trailing_icon.as_ref(),
             loading: false,
             mnemonic: None,
-            align: crate::primitives::HAlign::Center,
+            align: self.align,
             chord: None,
             detail: None,
         }
