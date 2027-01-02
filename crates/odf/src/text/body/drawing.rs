@@ -120,6 +120,9 @@ impl Body<'_> {
             // (Still in line when raised, turned or mirrored.)
             let in_line = float.as_ref().is_none_or(|f| f.wrap == craft_wordmodel::para::Wrap::Inline);
             let fit = (!says(w) && !says(h) && in_line && room.is_finite() && room > 0.0).then_some(room);
+            // A frame offering nothing WordCraft can show, but an SVG: the SVG is its picture, kept
+            // as read, so the paragraph still holds it when it is written from the model.
+            let img = img.or_else(|| self.frame_unread.take().filter(|d| is_svg(d)));
             let inline = match (boxed, eq) {
                 (Some(blocks), _) => {
                     let mut look = std::mem::take(&mut self.frame_look);
@@ -426,7 +429,38 @@ pub(in crate::text) fn readable_picture(data: &[u8]) -> bool {
     craft_metafile::is_metafile(data) || model::sniff_image(data).is_some()
 }
 
-/// A picture from a package's bytes: a raster image, or a Windows metafile (WMF, EMF: LibreOffice
+/// Whether these bytes are an SVG document: XML whose root element is `svg` (SVG 1.1 §5.1.1), after
+/// any byte order mark, XML declaration, comments, processing instructions and document type.
+/// Only its start is looked at.
+pub(in crate::text) fn is_svg(data: &[u8]) -> bool {
+    fn after<'a>(d: &'a [u8], end: &[u8]) -> Option<&'a [u8]> {
+        d.windows(end.len()).position(|w| w == end).and_then(|i| d.get(i + end.len()..))
+    }
+    let mut rest = data.get(..data.len().min(64 * 1024)).unwrap_or_default();
+    rest = rest.strip_prefix(b"\xef\xbb\xbf").unwrap_or(rest);
+    loop {
+        rest = rest.trim_ascii_start();
+        let next = if rest.starts_with(b"<?") {
+            after(rest, b"?>")
+        } else if rest.starts_with(b"<!--") {
+            after(rest, b"-->")
+        } else if rest.starts_with(b"<!") {
+            // A document type may hold declarations of its own, in brackets.
+            let close = rest.iter().position(|b| *b == b'>').unwrap_or(rest.len());
+            if rest.get(..close).is_some_and(|d| d.contains(&b'[')) { after(rest, b"]>") } else { after(rest, b">") }
+        } else {
+            break;
+        };
+        let Some(next) = next else { return false };
+        rest = next;
+    }
+    let Some(tag) = rest.strip_prefix(b"<") else { return false };
+    let name = tag.split(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/')).next().unwrap_or_default();
+    name.len() < tag.len() && name.rsplit(|b| *b == b':').next() == Some(b"svg".as_slice())
+}
+
+/// A picture from a package's bytes: a raster image, an SVG (which WordCraft doesn't draw: kept
+/// for saving), or a Windows metafile (WMF, EMF: LibreOffice
 /// keeps clip art and logos so), sized `w` × `h` (points) when the frame says.
 pub(in crate::text) fn picture(data: Vec<u8>, w: Option<f32>, h: Option<f32>, alt: &str) -> Option<model::Img> {
     // What the frame states, if it could be a size (far past any page, kept from overflowing).
@@ -438,6 +472,8 @@ pub(in crate::text) fn picture(data: Vec<u8>, w: Option<f32>, h: Option<f32>, al
         // Its own size, when the frame gives none: a placeable WMF's or an EMF's frame, points.
         let natural = if w.is_some() && h.is_some() { None } else { metafile_size(&data) };
         model::sized_img(std::sync::Arc::new(data), ext, natural, w, h, alt)
+    } else if is_svg(&data) {
+        model::sized_img(std::sync::Arc::new(data), "svg", None, w, h, alt)
     } else {
         make_img(data, w, h, alt)?
     };

@@ -43,6 +43,7 @@ mod shapes;
 mod spacing;
 mod strokes;
 mod style_look;
+mod svg_pictures;
 mod tables;
 mod tabs;
 mod text_boxes;
