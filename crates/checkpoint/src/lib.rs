@@ -567,10 +567,11 @@ impl<'a> Machine<'a> {
                 b'b' => {
                     // the state of an object we do not build, dropped. A tensor's is refused: `torch.save` never
                     // writes one, and `Tensor.__setstate__` reads it by position, where a four-item state is a new
-                    // storage and the first of a five-item one (a dictionary keyed 0 to 4 included) new numbers
+                    // storage and the first of a five-item one (a dictionary keyed 0 to 4 included) new numbers. So is a
+                    // storage's: Python sets its attributes, the numbers and their type among them
                     self.pop()?;
-                    if matches!(self.top()?, Value::TensorRef { .. }) {
-                        return format("a tensor is given a saved state, which this reader does not apply");
+                    if matches!(self.top()?, Value::TensorRef { .. } | Value::Storage { .. }) {
+                        return format("a tensor or its storage is given a saved state, which this reader does not apply");
                     }
                 }
                 b'Q' => {
@@ -969,7 +970,11 @@ mod tests {
             keyed.extend(if i == 0 { tensor("1", Some(0), &[2], &[1], None) } else { vec![b'N'] });
         }
         keyed.push(b'u');
-        for state in [built(b"}"), legacy, built(&keyed)] {
+        // so is its storage, whose state sets its attributes (the numbers and their type) before the tensor is made
+        let w = tensor("0", Some(0), &[2], &[1], None);
+        let at = w.iter().position(|&b| b == b'Q').unwrap() + 1;
+        let on_storage = [&w[..at], b"}b", &w[at..]].concat();
+        for state in [built(b"}"), legacy, built(&keyed), on_storage] {
             assert!(matches!(describe(&bare(&[(b"w", state)])), Err(Error::Format(m)) if m.contains("given a saved state")));
         }
         // refused, where a weight would otherwise be dropped or misread while the others load
