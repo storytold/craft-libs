@@ -1,9 +1,11 @@
 //! `HostedPresetManager` with its own row menu: a secondary click selects only the row it lands on and opens the
 //! host's rows for it, and a chosen row reaches the host as a menu command on that preset.
 
+use super::{press, with};
 use craft_ui::contract::{Entry, Role};
 use craft_ui::dialog::{DialogHost, StackDialog as _};
-use craft_ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetRow};
+use craft_ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetFooterEvent, PresetRow};
+use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Vec2};
 use std::cell::RefCell;
@@ -95,6 +97,140 @@ fn a_command_on_a_preset_that_became_a_group_is_dropped() {
     let targets: Vec<usize> =
         events.iter().filter_map(|event| if let PresetEvent::Menu { target, .. } = event { Some(*target) } else { None }).collect();
     assert_eq!(targets, [0, 2], "only the command on Chalk is gone: {events:?}");
+}
+
+/// The manager of `opened` with a Load… button and a Save Set… button that acts on the selection, after the user chose
+/// Delete Mark on Hard Edge and pressed the footer's Delete and New, Load… and Save Set…. The host has taken none of it.
+fn opened_with_reports() -> (Rc<RefCell<DialogHost>>, Fixture) {
+    let (host, mut fixture) = opened();
+    with(&host, |manager| {
+        manager.actions(vec![(Label::from("Load…"), None), (Label::from("Save Set…"), None)]);
+        manager.selection_actions(vec![1]);
+    });
+    fixture.idle(4);
+    secondary_click(&mut fixture, "Hard Edge");
+    for label in ["Delete Mark", "Delete", "New", "Load…", "Save Set…"] {
+        press(&mut fixture, label);
+    }
+    (host, fixture)
+}
+
+/// The names `opened` sets.
+fn names() -> Vec<String> {
+    ["Soft Round", "Chalk", "Hard Edge"].map(String::from).to_vec()
+}
+
+/// Events and presses about the rows are dropped when the rows change before the host takes them, by other names or by
+/// another kind, so no index is read against other presets. What is about no row stays.
+#[trial]
+fn other_rows_drop_the_reports_about_the_rows_before() {
+    type Change = fn(&mut Manager, &egui::Context);
+    let changes: [(&str, Change); 6] = [
+        ("the same names with the selected preset as a group", |manager, _| {
+            manager.rows(vec![PresetRow::item(0, "Soft Round", 0), PresetRow::item(1, "Chalk", 0), PresetRow::group(2, "Hard Edge", 0)]);
+        }),
+        ("the names in another order", |manager, _| manager.names(names().into_iter().rev().collect())),
+        ("fewer names", |manager, _| manager.names(names().into_iter().skip(1).collect())),
+        ("no names", |manager, _| manager.names(Vec::new())),
+        ("rows with other names", |manager, _| {
+            manager.rows(vec![PresetRow::item(0, "Chalk", 0), PresetRow::item(1, "Hard Edge", 0), PresetRow::item(2, "Soft Round", 0)]);
+        }),
+        ("another kind", |manager, ctx| manager.set_json_field(ctx, "kind", serde_json::json!(1)).expect("a kind the manager shows")),
+    ];
+    for (change, apply) in changes {
+        let (host, fixture) = opened_with_reports();
+        let taken = with(&host, |manager| {
+            apply(manager, fixture.ctx());
+            manager.take()
+        });
+        assert_eq!(taken.events, [PresetEvent::Footer(PresetFooterEvent::New)], "{change}: only the event about no row stays");
+        assert_eq!(taken.actions, [0], "{change}: Load… stays, and the press of Save Set… for the old selection is gone");
+    }
+}
+
+/// The reports stay while the rows do: under the same names, with the kind already shown, and after a batch of fields
+/// that is refused once it changed the kind.
+#[trial]
+fn the_same_rows_keep_the_reports_about_them() {
+    type Change = fn(&mut Manager, &egui::Context);
+    let changes: [(&str, Change); 3] = [
+        ("the same names", |manager, _| manager.names(names())),
+        ("the kind already shown", |manager, ctx| manager.set_json_field(ctx, "kind", serde_json::json!(0)).expect("the kind shown")),
+        ("a refused batch", |manager, ctx| {
+            let batch = [("kind".to_owned(), serde_json::json!(1)), ("unknown".to_owned(), serde_json::json!(true))];
+            manager.set_json_fields(ctx, &batch).expect_err("an unknown field refuses the batch");
+        }),
+    ];
+    for (change, apply) in changes {
+        let (host, fixture) = opened_with_reports();
+        let taken = with(&host, |manager| {
+            apply(manager, fixture.ctx());
+            manager.take()
+        });
+        // The clicks on the row can report picks too.
+        let commands: Vec<_> = taken.events.iter().filter(|event| matches!(event, PresetEvent::Menu { .. } | PresetEvent::Footer(_))).collect();
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [
+                    PresetEvent::Menu { target: 2, command, .. },
+                    PresetEvent::Footer(PresetFooterEvent::Delete),
+                    PresetEvent::Footer(PresetFooterEvent::New)
+                ] if command == "delete"
+            ),
+            "{change}: every command stays, in order: {commands:?}"
+        );
+        assert_eq!(taken.actions, [0, 1], "{change}: both presses stay");
+    }
+}
+
+/// After the user picks another kind, the list shows the rows of the kind before until the host sets the new names. An
+/// event about one of those rows is not reported with the new kind, and a press about no row is.
+#[trial]
+fn a_row_of_the_kind_shown_before_reports_nothing() {
+    let (host, mut fixture) = opened_with_reports();
+    for label in ["Preset Type", "Patterns", "Chalk", "New", "Load…"] {
+        press(&mut fixture, label);
+    }
+    let taken = with(&host, Manager::take);
+    assert_eq!(taken.kind, Some(1), "the kind pick is reported");
+    let new = PresetEvent::Footer(PresetFooterEvent::New);
+    assert_eq!(taken.events, [new.clone(), new], "both presses of New stay, and no event names a row of the kind before");
+    assert_eq!(taken.actions, [0, 0], "both presses of Load… stay; Save Set… was pressed for a preset of the kind before");
+
+    with(&host, |manager| manager.names(names()));
+    fixture.idle(4);
+    press(&mut fixture, "Chalk");
+    let events = with(&host, Manager::take).events;
+    assert!(events.iter().any(|event| matches!(event, PresetEvent::Select { key: 1, .. })), "the new kind's row reports its pick: {events:?}");
+}
+
+/// While the list shows the rows of the kind before, every command of their row menu is greyed, in the app's own menu and
+/// in the standard one. The commands take a pick again once the new names are set.
+#[trial]
+fn the_row_menu_is_greyed_until_the_new_kind_has_its_names() {
+    for own_menu in [true, false] {
+        let (host, mut fixture) = opened();
+        if !own_menu {
+            with(&host, |manager| manager.row_items(Vec::new()));
+            fixture.idle(4);
+        }
+        press(&mut fixture, "Preset Type");
+        press(&mut fixture, "Patterns");
+        let enabled = |fixture: &mut Fixture| {
+            secondary_click(fixture, "Chalk");
+            let commands = fixture.by_role(Role::MENU_ITEM);
+            assert!(!commands.is_empty(), "the row menu opens (the app's own: {own_menu})");
+            let enabled = commands.iter().filter(|command| !fixture.tree().is_disabled_key(command.node)).count();
+            fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+            enabled
+        };
+        assert_eq!(enabled(&mut fixture), 0, "no command acts on a row of the kind before (the app's own: {own_menu})");
+
+        with(&host, |manager| manager.names(names()));
+        fixture.idle(4);
+        assert_eq!(enabled(&mut fixture), 2, "Rename and Delete act on the new kind's row (the app's own: {own_menu})");
+    }
 }
 
 /// A selection made while the manager had its own rows does not come back when the host removes the rows and sets

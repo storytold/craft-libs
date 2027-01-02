@@ -1,6 +1,7 @@
 //! `HostedPresetManager`: the list keeps a selection the host reads, Shift and Cmd/Ctrl pick several presets under
 //! `SelectMode::Multi`, and a button that acts on the selection is disabled while nothing is selected.
 
+use super::with;
 use craft_ui::contract::{Entry, SelectMode};
 use craft_ui::dialog::{DialogHost, StackDialog};
 use craft_ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetRow};
@@ -30,10 +31,6 @@ fn rig() -> (Fixture, Rc<RefCell<DialogHost>>) {
     host.borrow_mut().open(manager);
     fixture.room(vec2(640.0, 520.0)).idle(10);
     (fixture, host)
-}
-
-fn with<R>(host: &Rc<RefCell<DialogHost>>, f: impl FnOnce(&mut Manager) -> R) -> R {
-    f(host.borrow_mut().get_mut::<Manager>().expect("the manager is open"))
 }
 
 fn save_set_enabled(fixture: &Fixture) -> bool {
