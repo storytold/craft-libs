@@ -1828,12 +1828,12 @@ struct Divided<P> {
     /// floating window.
     saved: f32,
     /// The groups whose shown heights are not saved (`DockColumnOutput::dividing`), without those the drag resized.
-    shown: Vec<ShownGroup<P>>,
+    shown: Vec<DividedGroup<P>>,
 }
 
 /// A group of a column as it shows while a divider moves, at a height that is not the one saved for it.
 #[derive(Clone, Debug, PartialEq)]
-struct ShownGroup<P> {
+struct DividedGroup<P> {
     /// The first panel of the group.
     panel: P,
     /// The height saved for the group: `None` when it was never resized.
@@ -1842,7 +1842,7 @@ struct ShownGroup<P> {
     height: f32,
 }
 
-impl<P: PartialEq> ShownGroup<P> {
+impl<P: PartialEq> DividedGroup<P> {
     /// Whether `group` is this one and still has the height that was saved for it. One the host resized since keeps its new
     /// height.
     fn matches(&self, group: &Group<P>) -> bool {
@@ -5389,8 +5389,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 let dividing = output.dividing.take().filter(|heights| tight || holding || !heights.is_empty());
                 let shown = dividing.map(|heights| {
                     let saved_for = |panel: &P| column.groups.iter().find(|group| group.panels.contains(panel)).and_then(|group| group.height);
-                    let reported = || heights.into_iter().map(|(panel, height)| ShownGroup { saved: saved_for(&panel), panel, height }).collect();
-                    let mut shown: Vec<ShownGroup<P>> = held.map_or_else(reported, |(_, shown)| shown);
+                    let reported = || heights.into_iter().map(|(panel, height)| DividedGroup { saved: saved_for(&panel), panel, height }).collect();
+                    let mut shown: Vec<DividedGroup<P>> = held.map_or_else(reported, |(_, shown)| shown);
                     shown.retain(|group| output.resized.iter().all(|(resized, _)| *resized != group.panel));
                     shown
                 });
