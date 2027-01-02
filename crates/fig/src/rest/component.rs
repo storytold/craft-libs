@@ -327,7 +327,10 @@ impl<'a> Mapper<'a> {
         let mut lists = Vec::new();
         let (mut swapped, mut own) = (None, None);
         for (layer, scale) in v.layers.iter().copied().zip(v.scales.iter().copied()) {
-            swapped = layer.get("overriddenSymbolID").and_then(swap_guid).or(swapped);
+            // The empty GUID undoes a swap below it, as it does where the main is picked.
+            if let Some(swap) = layer.get("overriddenSymbolID") {
+                swapped = swap_guid(swap);
+            }
             own = layer.get("symbolData").and_then(|s| s.get("symbolID")).and_then(guid).or(own);
             if let Some(list) = layer.get("componentPropAssignments").map(Kv::list) {
                 lists.push((list, scale, swapped.as_ref().or(own.as_ref()).is_none_or(|main| main == sym)));

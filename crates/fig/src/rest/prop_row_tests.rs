@@ -68,6 +68,11 @@ fn characters(text: &str) -> (&'static str, Kv<'static>) {
 /// copies of the set's definitions, as files write them, and shows its icon and label only. A Wrap
 /// (60) holds a title and an Item set to the Circle icon, the label "Inner" and a dot.
 fn map_rows(rows: Vec<Kv<'static>>) -> Value {
+    mapped(list_nodes(rows))
+}
+
+/// The nodes of [`map_rows`].
+fn list_nodes(rows: Vec<Kv<'static>>) -> Vec<Kv<'static>> {
     let def = |id: u64, name: &str, ty: &'static str, initial: Fields| {
         o(vec![("id", g(id)), ("name", s(name)), ("type", e(ty)), ("initialValue", o(initial))])
     };
@@ -83,7 +88,7 @@ fn map_rows(rows: Vec<Kv<'static>>) -> Value {
         ("symbolData", symbol(30, vec![row(&[31], vec![bindings(vec![variable_entry("WIDTH")])])])),
         ("componentPropAssignments", arr(vec![set_icon(20), set_label("Second"), show_dot(false)])),
     ];
-    let nodes = vec![
+    vec![
         node(1, None, "DOCUMENT", "Document", vec![]),
         node(2, Some(1), "CANVAS", "Page", vec![]),
         node(10, Some(2), "SYMBOL", "Circle", vec![]),
@@ -110,8 +115,7 @@ fn map_rows(rows: Vec<Kv<'static>>) -> Value {
         node(61, Some(60), "INSTANCE", "Item", wrapped),
         node(62, Some(60), "TEXT", "Heading", vec![characters("Title"), bindings(vec![prop_entry(TITLE, "TEXT_DATA")])]),
         node(50, Some(2), "INSTANCE", "Placed", vec![("symbolData", symbol(40, rows))]),
-    ];
-    mapped(nodes)
+    ]
 }
 
 /// The file JSON of `nodes`.
@@ -200,6 +204,29 @@ fn a_swap_without_property_values_drops_those_of_the_old_component() {
     assert_eq!(parts(&wrap["children"][0]), expect("Circle shape", "Inner", true));
     assert_eq!(wrap["children"][1]["characters"], "Title");
     assert!(wrap.get("componentProperties").is_none());
+}
+
+#[test]
+fn a_row_that_undoes_a_swap_sets_the_values_of_the_first_component() {
+    // A Section swaps the List's Item to the Wrap; a Screen undoes that, with the empty GUID, and
+    // gives the Item a label; the placed Screen adds `last`.
+    let item = |last: Fields| {
+        let none = o(vec![("sessionID", Kv::Uint(4_294_967_295)), ("localID", Kv::Uint(4_294_967_295))]);
+        let undo = vec![("overriddenSymbolID", none), ("componentPropAssignments", arr(vec![set_label("Third")]))];
+        let mut nodes = list_nodes(vec![]);
+        nodes.extend([
+            node(70, Some(2), "SYMBOL", "Section", vec![]),
+            node(71, Some(70), "INSTANCE", "List", vec![("symbolData", symbol(40, vec![row(&[41], vec![("overriddenSymbolID", g(60))])]))]),
+            node(72, Some(2), "SYMBOL", "Screen", vec![]),
+            node(73, Some(72), "INSTANCE", "Section", vec![("symbolData", symbol(70, vec![row(&[71, 41], undo)]))]),
+            node(74, Some(2), "INSTANCE", "Placed screen", vec![("symbolData", symbol(72, vec![row(&[73, 71, 41], last)]))]),
+        ]);
+        named(&mapped(nodes), "Placed screen")["children"][0]["children"][0]["children"][0].clone()
+    };
+    assert_eq!(parts(&item(vec![])), expect("Star shape", "Third", false));
+    // Swapped again, the label was for the component replaced: the Item in the Wrap keeps its own.
+    let wrap = item(vec![("overriddenSymbolID", g(60))]);
+    assert_eq!(parts(&wrap["children"][0]), expect("Circle shape", "Inner", true));
 }
 
 #[test]
