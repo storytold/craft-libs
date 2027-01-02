@@ -6,7 +6,7 @@
 //! - `apple_events` (macOS, feature `apple-events`): the open-documents and quit Apple events,
 //!   fed into a [`FileIntake`].
 //! - [`natural_cmp`], [`same_file`]: the order files open in and the check that keeps an open
-//!   file from opening twice.
+//!   file from opening twice. [`same_file_on_disk`] is that check for one pair of paths.
 //! - [`OPEN_FAILED`] and the other [`PlatformText`]s: the open errors every app words the same way.
 //! - [`reveal`], [`open_external`]: show a file in the system file manager; open a file or URL
 //!   with the system's handler.
@@ -292,11 +292,39 @@ impl FileIntake {
 
 /// Whether an open document's path `open` names the file at `path`. Equal paths match at once;
 /// otherwise both are resolved on disk (`fs::canonicalize`), `path` once by the caller
-/// (`canonical`) and `open` only when the cheap checks fail. A file moved or deleted since it was
-/// opened matches only its old path as written. On wasm only equal paths match.
+/// (`canonical`) and `open` only when the cheap checks fail. On Unix two resolved paths also match
+/// when they are the same name in one folder that is mounted at two places. A file moved or deleted
+/// since it was opened matches only its old path as written. On wasm only equal paths match.
 // pc: crates/ui-egui/src/file_open.rs:438 same_file, :425 canonical
 pub fn same_file(open: &Path, path: &Path, canonical: Option<&Path>) -> bool {
-    open == path || canonical.is_some_and(|c| open == c || resolve(open).is_some_and(|q| q == c))
+    open == path || canonical.is_some_and(|c| open == c || resolve(open).is_some_and(|q| q == c || same_entry(&q, c)))
+}
+
+/// [`same_file`] for one pair of paths: whether `a` and `b` are equal or lead to the same name in the
+/// same folder on disk, through a linked folder, a link to the file or a second mount of the folder.
+/// The disk is read only when they are not equal. Another hard link of the file has another name or
+/// folder, so it does not match. A path that can't be resolved (a missing file, or any path on wasm)
+/// matches only itself.
+pub fn same_file_on_disk(a: &Path, b: &Path) -> bool {
+    a == b || same_file(a, b, resolve(b).as_deref())
+}
+
+/// Whether the resolved paths `a` and `b` are one file under the same name in one folder. The file and
+/// the folder are compared by device and inode, since another file can be mounted over the name in
+/// one view of the folder.
+#[cfg(unix)]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let same = |a: &Path, b: &Path| match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    };
+    a.file_name() == b.file_name() && same(a, b) && a.parent().zip(b.parent()).is_some_and(|(a, b)| same(a, b))
+}
+
+#[cfg(not(unix))]
+fn same_entry(_a: &Path, _b: &Path) -> bool {
+    false
 }
 
 /// `path` with symlinks, `.` and `..` resolved; `None` when it can't be (a missing file, or wasm).
