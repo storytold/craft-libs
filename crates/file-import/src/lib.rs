@@ -649,6 +649,8 @@ mod format_tests {
         assert_eq!(format_for("rose.exp", &[0xFF, 0xD8, 0xFF, 0x20, 10, 10]), Some(ImportFormat::Embroidery));
         assert_eq!(format_for("rose.exp", b"\0\xffKA\x0a\x00\x0a\x00"), Some(ImportFormat::Embroidery));
         assert_eq!(format_for("rose.exp", &[0x76, 0x2f, 0x31, 0x01, 10, 0, 10, 0]), Some(ImportFormat::Embroidery));
+        // (the Light LRI magic: only a registry built with `raw` looks for it)
+        assert_eq!(format_for("rose.exp", &[&b"LELR"[..], &[10, 0, 0, 10].repeat(16)].concat()), Some(ImportFormat::Embroidery));
         // ...while a real JPEG (segments leading to a scan) and a real PostScript header keep their reader.
         assert_eq!(format_for("scan.exp", &[0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xDA, 0, 2]), Some(ImportFormat::Raster));
         assert_eq!(format_for("figure.exp", b"%!PS-Adobe-3.0 EPSF-3.0\n"), Some(ImportFormat::Eps));

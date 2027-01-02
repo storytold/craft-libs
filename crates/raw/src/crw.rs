@@ -10,8 +10,7 @@
 //! refused; PowerShot bodies without CC0 samples (G2/G3/Pro1/S-series) decode through the same model
 //! unverified. The file carries no colour matrices.
 
-use jiff::tz::Offset;
-
+use crate::plausible_capture_time;
 use crate::{BlackLevel, Camera, Cfa, ColorData, Limits, Mode, OpcodeLists, Orientation, RawData, RawError, RawFormat, RawImage, Rect, Result};
 
 fn map_err(e: craft_crw::Error) -> RawError {
@@ -72,12 +71,6 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, caller: &Limits) -> Result<RawIma
     };
     img.validate_for(mode)?;
     Ok(img)
-}
-
-/// Whether a TimeStamp record is a capture time: before 1970 or after 2200 is a garbage clock.
-fn plausible_capture_time(t: i64) -> bool {
-    // The record counts seconds on the camera's local clock, so the year is read without a time zone.
-    jiff::Timestamp::from_second(t).is_ok_and(|time| (1970..=2200).contains(&Offset::UTC.to_datetime(time).year()))
 }
 
 #[cfg(test)]
