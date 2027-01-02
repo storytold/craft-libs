@@ -462,6 +462,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `DocumentWindow::cascade_in` takes is now named `pixels_per_point`. An app that calls it at an interface zoom has to
   pass the window's scale times that zoom.
 
+### craft-ui: the flyout of a minimized group shows the body of its panel
+
+- A group that was minimized before its column was collapsed to icons opened from its icon with its tab strip over an
+  empty body. The flyout now shows the panel's body, and where there is room it is at least as tall as the strip over
+  the least height of that panel. Opening it leaves the group minimized in the layout, so the group shows minimized once
+  the column is expanded. Minimize in an open flyout leaves the body showing and also takes effect then.
+- The group that an `IconicColumn` passes to the view of its flyouts is never minimized. The column's own group has the
+  saved state.
+
 ### craft-design-lint: `contract/monitor-zoom` finds a monitor lookup that leaves out the interface zoom
 
 - A function that calls `craft_behavior::placement::monitor_of` or `monitor_of_points` has to name the interface zoom or
