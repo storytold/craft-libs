@@ -148,6 +148,22 @@ fn jpeg_ls_capabilities_follow_the_codec() {
     }
 }
 
+/// A small DesignCraft document as its single-JSON files were written, keys sorted, with one `picture`.
+fn designcraft_json(picture: &str) -> String {
+    format!(
+        r#"{{"assetData":{{"9":"{picture}"}},"assets":{{}},"format":1,"layers":[],"nextId":12,"parents":[],"sections":[],"settings":{{}},"spreads":[],"stories":{{}},"styles":{{}},"swatches":[],"title":"Untitled-1","version":1}}"#
+    )
+}
+
+#[test]
+fn an_older_designcraft_json_document_is_recognised() {
+    assert_eq!(super::detect("", designcraft_json("").as_bytes()), Some(Format::DesignCraftJson));
+    let picture = "A".repeat(2 << 20);
+    assert_eq!(super::detect("", designcraft_json(&picture).as_bytes()), Some(Format::DesignCraftJson), "with a large picture");
+    let other = designcraft_json("").replace("spreads", "pages");
+    assert_eq!(super::detect("", other.as_bytes()), None, "another app's JSON");
+}
+
 #[test]
 fn registered_mime_and_preferred_extensions_remain_distinct() {
     assert_eq!(Format::Svg.mime_type(), Format::Svgz.mime_type());
