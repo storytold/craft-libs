@@ -3732,6 +3732,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             }
             if scene.config.tab_double_click_minimizes {
                 group = group.tab_double_click_minimizes();
+                // Only a flyout and a maximized frame show a group open that the layout has minimized.
+                if look.flyout.is_some() || scene.maximized.is_some() {
+                    group = group.layout_minimized(scene.unpruned.minimized(&members[at]));
+                }
             }
             group
         };

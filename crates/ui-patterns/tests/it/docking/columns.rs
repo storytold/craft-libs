@@ -625,6 +625,80 @@ fn an_icon_dragged_out_of_a_collapsed_column_floats_expanded_unless_it_is_the_wh
     }
 }
 
+/// The panels of [`Sides`]; Beta shows a button under its text that counts its clicks.
+struct WithButton {
+    clicks: Rc<Cell<u32>>,
+}
+
+impl DockPanels<u32> for WithButton {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, body: &mut BodyCx<'_>) {
+        Sides.body(panel, ui, body);
+        if *panel == 11 {
+            self.clicks.set(self.clicks.get() + Button::new("Beta button").show(ui).clicks);
+        }
+    }
+}
+
+/// A group minimized before its column was collapsed to icons shows the body and the controls of the panel whose icon is
+/// pressed, also of a tab behind the front one, in the dock and in a floating window. The group stays minimized in the
+/// layout, so it shows no body once the column is expanded.
+#[trial]
+fn the_flyout_of_a_minimized_group_shows_the_body_and_the_group_stays_minimized() {
+    for floating in [false, true] {
+        let side = Column::new(vec![Group::new(vec![10, 11], 0)]);
+        let canvas = Node::tabs(vec![1], 0);
+        let layout = if floating {
+            let at = Rect::from_min_size(Pos2::new(300.0, 80.0), Vec2::new(240.0, 300.0));
+            Layout::new(Some(canvas), vec![Floating::new(100, side, at)])
+        } else {
+            Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.6), canvas, Node::dock(DockEdge::End, vec![side]))), Vec::new())
+        };
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+        let apply = |action: Action<u32>| {
+            Arc::make_mut(&mut *workspace.borrow_mut()).apply(action, false, |_: &u32| Permissions::ALL).expect("the action applies");
+        };
+        let clicks = Rc::new(Cell::new(0));
+        let (held, specs, mut panels) = (Rc::clone(&workspace), Tracked::new(Sides), WithButton { clicks: Rc::clone(&clicks) });
+        let mut fixture = Fixture::new(move |ui| {
+            let mut workspace = Arc::clone(&held.borrow());
+            let config = DockConfig::default().native_windows(false);
+            let out = DockArea::new("Minimized flyout dock", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, config).show(ui);
+            for action in out.actions {
+                drop(Arc::make_mut(&mut workspace).apply(action, false, |_: &u32| Permissions::ALL));
+            }
+            *held.borrow_mut() = workspace;
+        });
+        fixture.room(Vec2::new(900.0, 500.0)).settle();
+        assert!(fixture.by_label("Alpha body").is_some(), "floating {floating}: the open group shows its front panel");
+        apply(Action::set_minimized(10, true));
+        fixture.settle();
+        assert!(fixture.by_label("Alpha body").is_none(), "floating {floating}: the minimized group shows no body");
+        apply(Action::set_iconic(10, true));
+        fixture.settle();
+
+        let icon = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .find(|button| craft_ui::testing::access::name(fixture.tree(), button.node) == Some("Beta"))
+            .expect("the collapsed column shows the Beta icon")
+            .rect;
+        fixture.click_at(icon.center()).settle();
+        assert!(fixture.by_label("Beta body").is_some(), "floating {floating}: the flyout shows the body of the pressed icon's panel");
+        let button = fixture.by_label("Beta button").expect("the flyout shows the panel's button").rect;
+        fixture.click_at(button.center()).settle();
+        assert_eq!(clicks.get(), 1, "floating {floating}: the button in the flyout takes the click");
+        assert!(workspace.borrow().layout().minimized(&11), "floating {floating}: the layout keeps the group minimized");
+
+        apply(Action::set_iconic(10, false));
+        fixture.settle();
+        assert!(workspace.borrow().layout().minimized(&11), "floating {floating}: the group of the expanded column is minimized");
+        assert!(
+            fixture.by_label("Alpha body").is_none() && fixture.by_label("Beta body").is_none(),
+            "floating {floating}: the expanded column shows the tab strip alone"
+        );
+    }
+}
+
 /// How tall the flyout of [`UnderWindow`]'s Alpha group measures.
 const FLYOUT_HEIGHT: f32 = 300.0;
 

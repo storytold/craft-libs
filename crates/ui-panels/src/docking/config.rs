@@ -146,7 +146,8 @@ pub struct DockConfig {
     pub wheel_selects_tabs: bool,
     /// A plain double click on a panel's tab minimizes its group to its tab row, or restores a minimized group, in dock
     /// columns, their flyouts and floating windows, as one on the strip's empty room does; an accordion section opens or
-    /// closes. In the docked tree a row under the canvas with another row below it minimizes, and no other tab group of
+    /// closes. A flyout keeps showing the body: there the group is minimized or restored in the layout, which shows once
+    /// its column is expanded. In the docked tree a row under the canvas with another row below it minimizes, and no other tab group of
     /// the tree does. The second press acts as it goes down, so a double press that turns into a drag also drags the
     /// tab, as on the empty room. The first click shows the tab as any click does. Any other press between the two
     /// clicks, of any button and in any of the app's windows, makes them two single clicks, and so does another
@@ -178,7 +179,8 @@ pub struct DockConfig {
     /// area's top-left corner rather than in the viewport, so one workspace shows alike in areas at different places
     /// (two previews of one app side by side).
     pub native_windows: bool,
-    /// Docked groups' menus get Minimize and Move Group Up and Down.
+    /// Docked groups' menus get Minimize and Move Group Up and Down. Minimize in a flyout leaves its body showing and
+    /// takes effect once the column is expanded.
     pub group_order_items: bool,
     /// Right-clicking a docked or floating group's tab opens a tab menu of its own instead of the group's panel menu: the
     /// Close rows `close_menu_items` shows, the Minimize row `group_order_items` shows, the Hide Tabs row

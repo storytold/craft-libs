@@ -1211,7 +1211,8 @@ fn a_flyout_is_never_shorter_than_its_strip_and_its_panels_least_height() {
     let mut minimized = Flyouts::new(&[&[5]], false, screen());
     minimized.apply(Action::set_minimized(5, true));
     minimized.open("Channels");
-    assert!(near(minimized.rect().height(), dock_least), "a minimized group uses the dock's least height: {:?}", minimized.rect());
+    assert!(near(minimized.rect().height(), least), "the flyout of a minimized group has its panel's least height: {:?}", minimized.rect());
+    assert!(minimized.group(0).minimized, "the group stays minimized in the layout");
 
     let taller = one_line(&sizes) + 40.0;
     let (limited, _) =
