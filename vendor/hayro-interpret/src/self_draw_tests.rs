@@ -211,7 +211,92 @@ const SQUARE: &str = "0 0 10 10 re f";
 
 // A form that names itself in its own resources is a reference cycle, which hayro-syntax reads
 // as a missing object. The forms below have no resources of their own and reach themselves
-// through the page's.
+// through the page's. The tests of shared resources are of forms, patterns, masks and fonts that
+// name the resource dictionary of the page as their own.
+
+/// A form that has `resources` and draws `content`.
+fn form_with(resources: &str, content: &str) -> String {
+    stream(
+        &format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources {resources}"),
+        content,
+    )
+}
+
+/// Page, form, soft mask, tiling pattern and Type 3 font all name the resource dictionary 5, or
+/// dictionaries of their own that share the category 5. Each of them draws form 6, which draws a
+/// square with the form 7.
+#[test]
+fn art_that_shares_the_resources_of_its_page_is_drawn() {
+    let square = || form(SQUARE);
+    let draws_form = |paths: usize| Drawn {
+        paths,
+        ..Drawn::default()
+    };
+    let shared = "<< /XObject << /F 6 0 R /G 7 0 R >> >>";
+    let category = "<< /XObject 5 0 R >>";
+    for (resources, object) in [
+        ("5 0 R", shared),
+        (category, "<< /F 6 0 R /G 7 0 R >>"),
+    ] {
+        let pdf = pdf(
+            resources,
+            "/F Do",
+            &[object.to_string(), form_with(resources, "/G Do 0 0 10 10 re f"), square()],
+        );
+        assert_eq!(draw(&pdf, false), (draws_form(2), false), "{resources}");
+    }
+
+    let of = |entry: &str, content: &str, objects: &[String]| {
+        let mut all = vec![format!("<< /XObject << /F 6 0 R /G 7 0 R >> {entry} >>")];
+        all.extend([form_with("5 0 R", "/G Do"), square()]);
+        all.extend_from_slice(objects);
+        draw(&pdf("5 0 R", content, &all), false)
+    };
+    let (drawn, truncated) = of(
+        "/ExtGState << /GS << /SMask << /S /Alpha /G 8 0 R >> >> >>",
+        "/GS gs 0 0 10 10 re f",
+        &[mask_group("5 0 R", "/F Do")],
+    );
+    assert!(drawn.in_masks > 0 && !truncated, "{drawn:?}");
+    let (drawn, truncated) = of(
+        "/Pattern << /P 8 0 R >>",
+        "/Pattern cs /P scn 0 0 10 10 re f",
+        &[tiling("5 0 R", "/F Do")],
+    );
+    assert!(drawn.in_patterns > 0 && !truncated, "{drawn:?}");
+    let (drawn, truncated) = of(
+        "/Font << /T 8 0 R >>",
+        "BT /T 10 Tf (a) Tj ET",
+        &[type3("5 0 R", 9), stream("", "1000 0 d0 /F Do")],
+    );
+    assert!(drawn.in_glyphs > 0 && !truncated, "{drawn:?}");
+}
+
+/// A form that draws itself through the resource dictionary it shares with the page paints its
+/// square once, and so does each of two forms that draw each other. The page is not reported
+/// truncated.
+#[test]
+fn a_form_that_draws_itself_through_shared_resources_is_skipped() {
+    for (entries, second, paths) in [
+        ("/F 6 0 R", form(SQUARE), 1),
+        ("/F 7 0 R /G 6 0 R", form_with("5 0 R", "0 0 10 10 re f /G Do"), 2),
+    ] {
+        let pdf = pdf(
+            "5 0 R",
+            "/F Do",
+            &[
+                format!("<< /XObject << {entries} >> >>"),
+                form_with("5 0 R", "0 0 10 10 re f /F Do"),
+                second,
+            ],
+        );
+        let drawn = Drawn {
+            paths,
+            ..Drawn::default()
+        };
+        assert_eq!(draw(&pdf, false), (drawn, false), "{entries}");
+    }
+}
 
 #[test]
 fn a_soft_mask_set_outside_a_form_draws_that_form() {
