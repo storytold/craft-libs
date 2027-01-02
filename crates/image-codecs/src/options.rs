@@ -362,6 +362,18 @@ pub(crate) fn alloc_zeroed<T: Copy + Default>(len: usize) -> Result<Vec<T>, Code
     Ok(v)
 }
 
+/// Checks that the system has the memory for `held`, the sizes in bytes of buffers that a decoder holds
+/// together, by reserving them all and giving them back. This is for a decoder that allocates its
+/// buffers unchecked, where a refused allocation ends the process. Another thread can still take the
+/// memory in between.
+pub(crate) fn check_room(held: impl IntoIterator<Item = u64>) -> Result<(), CodecError> {
+    let room = held.into_iter().map(|bytes| alloc_empty::<u8>(usize::try_from(bytes).unwrap_or(usize::MAX)));
+    let room = room.collect::<Result<Vec<_>, _>>()?;
+    // The compiler may leave out an allocation nothing uses, and its refusal with it.
+    std::hint::black_box(&room);
+    Ok(())
+}
+
 /// Asked before each allocation of [`alloc_empty`] and each growth of an encoder's output; tests
 /// answer no to reach the error paths.
 #[cfg(not(test))]

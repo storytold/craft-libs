@@ -11,6 +11,7 @@ const MACOS: &[Mode] = &[Mode::Default];
 #[test]
 fn no_mode_validates_indirect_calls() {
     if std::env::var_os("WGPU_VALIDATION_INDIRECT_CALL").is_some() {
+        eprintln!("SKIPPED: WGPU_VALIDATION_INDIRECT_CALL is set");
         return;
     }
     let mut default = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
@@ -48,6 +49,7 @@ fn fallback_modes_leave_out_the_crashing_backends() {
 #[test]
 fn fallback_modes_that_can_run_dx12_choose_the_shader_compiler_too() {
     if std::env::var_os("WGPU_DX12_COMPILER").is_some() {
+        eprintln!("SKIPPED: WGPU_DX12_COMPILER is set");
         return;
     }
     for mode in [Mode::Dx12, Mode::Software] {
@@ -424,6 +426,7 @@ fn step_down_walks_the_ladder_and_saves_each_mode_at_once() {
 #[test]
 fn the_software_selector_only_picks_a_software_adapter() {
     if wgpu::Instance::enabled_backend_features().is_empty() {
+        eprintln!("SKIPPED: no graphics backend is compiled in");
         return;
     }
     // only the backends software mode uses: no driver this test loads is one the app avoids

@@ -13,8 +13,8 @@
 //! time. The number of rounds is a count the caller gives, multiplied by a variable the caller
 //! names. [`DIVISOR_VARIABLE`] (`CRAFT_HOSTILE_DIVISOR`) runs a fraction of every sweep for quick
 //! runs such as pull requests: every N-th truncation and 1/N of the rounds; `divisor` reads it
-//! for sweeps written without `hammer`. `hammer`, `HammerConfig` and `divisor` are not
-//! built for `wasm32`.
+//! for sweeps written without `hammer`, and `full_run` for a test that has no smaller part.
+//! `hammer`, `HammerConfig`, `divisor` and `full_run` are not built for `wasm32`.
 
 use std::fmt::Write as _;
 
@@ -382,6 +382,30 @@ fn divisor_with(lookup: impl FnOnce(&str) -> Option<OsString>) -> Result<usize, 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_variable(name: &str) -> Option<OsString> {
     std::env::var_os(name)
+}
+
+/// Whether [`divisor`] is 1, for a test, or a part of one, whose input cannot be smaller. When it is
+/// above 1, this prints one `SKIPPED:` line with `what`, the input that only a full run has, as
+/// [`skip`](crate::skip::skip) does. Panics as [`divisor`] does.
+///
+/// ```
+/// if !craft_testkit::hostile::full_run("a table of 1,000,000 cells") {
+///     return;
+/// }
+/// ```
+#[cfg(not(target_arch = "wasm32"))]
+#[track_caller]
+pub fn full_run(what: &str) -> bool {
+    match left_out(what, divisor()) {
+        Some(reason) => crate::skip::skip_with(false, &reason, DIVISOR_VARIABLE),
+        None => true,
+    }
+}
+
+/// Why a run with this divisor leaves `what` out, or `None` when it is a full run.
+#[cfg(not(target_arch = "wasm32"))]
+fn left_out(what: &str, divisor: usize) -> Option<String> {
+    (divisor > 1).then(|| format!("{what}: only a run with {DIVISOR_VARIABLE}=1 has it, and this one has {divisor}"))
 }
 
 /// Runs `parse` on `seed`, on every truncation of it (lengths 0 to one less than its length), and
@@ -808,6 +832,19 @@ mod tests {
         assert_eq!(lengths.len(), 7, "{lengths:?}");
         assert_eq!(lengths[..4], [10, 0, 4, 8]);
         assert_eq!(divisor_with(unset), Ok(1));
+    }
+
+    #[test]
+    fn a_full_run_has_the_divisor_1() {
+        assert_eq!(left_out("a large table", 1), None);
+        let reason = left_out("a large table", 8).unwrap();
+        for part in ["a large table", DIVISOR_VARIABLE, "8"] {
+            assert!(reason.contains(part), "{reason}");
+        }
+        // Above 1 the call prints the line of a test that ends early, and this one does not.
+        if divisor() == 1 {
+            assert!(full_run("a large table"));
+        }
     }
 
     #[test]

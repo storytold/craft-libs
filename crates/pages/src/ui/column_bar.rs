@@ -254,7 +254,7 @@ impl Component for ColumnBar<'_> {
         let dividers = dividers(&shares, rect, cx.style.grab);
         for (at, divider) in &dividers {
             let part = DIVIDER.at(*at);
-            if cx.part(part).press.double_pressed() {
+            if cx.part_double_pressed(part) {
                 self.double_clicked = Some(*at as usize);
             }
             let dragged = divider::pointer(cx, DIVIDER, *at, divider);

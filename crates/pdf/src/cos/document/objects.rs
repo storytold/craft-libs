@@ -9,6 +9,7 @@ use super::xref::{Revision, XrefEntry, XrefIndex};
 use super::{
     Arc, CosError, Cow, Dict, Document, Lexer, MAX_DECODED, MAX_JBIG2_GLOBALS, ObjRef, Object, Stream, is_whitespace, parse_indirect_shared,
 };
+use crate::cos::read_work;
 
 /// The most decoded `/JBIG2Globals` a document keeps for its images to share (see
 /// `Document::jbig2_globals`): two streams at [`MAX_JBIG2_GLOBALS`].
@@ -28,7 +29,7 @@ impl Document {
     /// What the document reads as now (see [`ReadState`]): unlike [`Self::source_identity`], it
     /// changes with every edit, so a value derived from the document can be cached against it.
     pub fn read_state(&self) -> ReadState {
-        ReadState { source: self.source_identity(), trailer: self.trailer.clone(), overlay: self.overlay.clone() }
+        ReadState { source: self.source_identity(), trailer: Arc::clone(&self.trailer), overlay: self.overlay.clone() }
     }
 
     pub fn version(&self) -> &str {
@@ -45,7 +46,7 @@ impl Document {
     }
 
     pub fn trailer_mut(&mut self) -> &mut Dict {
-        &mut self.trailer
+        Arc::make_mut(&mut self.trailer)
     }
 
     pub fn revisions(&self) -> &[Revision] {
@@ -761,6 +762,14 @@ impl Document {
         self.limits.stream_bytes < crate::cos::object::MAX_DECODED
     }
 
+    /// Whether `other` holds this document's trailer itself, not a copy of it: a clone shares it until one is edited.
+    #[cfg(test)]
+    pub(crate) fn shares_trailer_with(&self, other: &Document) -> bool {
+        Arc::ptr_eq(&self.trailer, &other.trailer)
+    }
+
+    /// A private reader of this document whose caches are its own. It shares the trailer and the
+    /// edited objects as allocations: it copies no value, only the table of the edited numbers.
     pub(crate) fn object_reader(&self) -> ObjectReader {
         let mut document = self.clone();
         document.cache = Arc::default();
@@ -808,8 +817,15 @@ impl Document {
                 let stm = self.objstm(stream)?;
                 // The member at the entry's position, else wherever the stream lists `num`.
                 let at = usize::try_from(index).ok().and_then(|i| stm.index.get(i)).copied().flatten().filter(|(n, _)| *n == num);
-                let (_, off) = at.or_else(|| stm.index.iter().flatten().find(|(n, _)| *n == num).copied()).ok_or(CosError::MissingObject(num))?;
-                Lexer::new(&stm.data, off).object()
+                let listed = || {
+                    read_work::note(stm.index.len());
+                    stm.index.iter().flatten().find(|(n, _)| *n == num).copied()
+                };
+                let (_, off) = at.or_else(listed).ok_or(CosError::MissingObject(num))?;
+                let mut lx = Lexer::new(&stm.data, off);
+                let object = lx.object();
+                read_work::note_text(off, lx.pos);
+                object
             }
         }
     }
@@ -847,13 +863,14 @@ impl Document {
         let readable = crate::cos::security::following(Cow::Borrowed(s), || self.with_direct_parms(s));
         #[cfg(test)]
         super::tests::OBJSTM_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
-        let data = readable.decoded_within(self.limits.stream_bytes)?;
+        let data = readable.decoded_within_noting(self.limits.stream_bytes)?;
         let mut lx = Lexer::new(&data, 0);
         let mut index = Vec::with_capacity(n);
         for _ in 0..n {
             let (Some(Object::Int(onum)), Some(Object::Int(off))) = (lx.object().ok(), lx.object().ok()) else { break };
             index.push(objstm_member(onum, off, first, data.len()));
         }
+        read_work::note_text(0, lx.pos);
         let stm = Arc::new(ObjStm { index, data: Arc::new(data), reads: frame.reads() });
         // A stream whose load or decoding read this document's edits (its `/Length`, its
         // `/DecodeParms`) is as much its own as an edited one.
@@ -902,6 +919,7 @@ impl Document {
         }
         #[cfg(test)]
         super::tests::FILE_SCANS.with(|scans| scans.set(scans.get() + 1));
+        read_work::note_search(self.data.len());
         let needle = format!("{num} ");
         let data = &self.data;
         let budget = ScanLengths::enter();

@@ -3,7 +3,7 @@
 use super::divider::{self, Divider};
 use super::dock_column::{
     BarRecord, CHEVRON, ColumnArrow, ColumnBar, ColumnRowsFn, ColumnStatesFn, HostRows, MenuAsk, bar_band, bar_slots, card_bar_style, card_rect,
-    card_style, column_grip, describe_chevron, paint_card, paint_chevron, register_edges, show_bar,
+    card_style, column_grip, describe_chevron, least_body, paint_card, paint_chevron, register_edges, show_bar,
 };
 use super::group::GripMarks;
 use super::{
@@ -860,8 +860,8 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         Plan { bar, cells, names, grips, groups, body }
     }
 
-    /// The height of the flyout of `group`: the group's own height, else the docked default heights of its panels
-    /// whose flyout takes them ([`FlyoutHeight::Docked`]), else the least.
+    /// The height the flyout of `group` asks for: the group's own height, else the tallest docked default height of its
+    /// panels whose flyout takes them ([`FlyoutHeight::Docked`]), else none.
     fn flyout_height(&self, group: &Group<P>, sizes: &DockSizes) -> f32 {
         let content = group
             .panels
@@ -870,8 +870,8 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             .filter(|spec| spec.flyout_height == FlyoutHeight::Docked)
             .filter_map(|spec| spec.heights.filter(|heights| heights.valid()))
             .map(|heights| heights.default + sizes.open_strip())
-            .fold(sizes.open_strip() + sizes.least, f32::max);
-        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content).max(sizes.open_strip() + sizes.least)
+            .fold(0.0, f32::max);
+        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content)
     }
 
     /// The flyout of the cell `at`: the group with that cell's panel active.
@@ -885,24 +885,18 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
     /// The flyout of the cell `at` beside `column`, inside `bounds`, on the screen side `right` of the column: its top
     /// is the top of its group's icons shifted by the group's saved offset and kept inside the bounds, its width the
     /// group's flyout width else `expanded` or the shown panel's wider [`asked_width`], its height the group's own
-    /// else what its panels ask for, and neither is less than `least`, nor the width less than the least width of a
-    /// shown panel that asks for a flyout width.
-    fn flyout_plan(
-        &self,
-        at: usize,
-        column: Rect,
-        bounds: Rect,
-        right: bool,
-        (expanded, least): (f32, Vec2),
-        sizes: &DockSizes,
-    ) -> Option<FlyoutPlan<P>> {
+    /// else what its panels ask for. The flyout is no narrower than the dock's least width, nor than the least width of
+    /// a shown panel that asks for a flyout width. Where the bounds have room, the flyout is at least as tall as the
+    /// strip plus the dock's least group height. An open body counts at least the shown panel's minimum height.
+    fn flyout_plan(&self, at: usize, column: Rect, bounds: Rect, right: bool, expanded: f32, sizes: &DockSizes) -> Option<FlyoutPlan<P>> {
         let (group_at, _) = *self.flat().get(at)?;
         let icons = self.laid.as_ref()?.cells.iter().find(|(group, _, _)| *group == group_at)?.2.top();
         let group = self.flyout_group(at)?;
         let shown = group.active_panel().map(|panel| (self.spec)(panel));
         // A panel that asks for a width keeps its own least width in its flyout too.
         let own = shown.as_ref().filter(|spec| asked_width(spec).is_some()).map_or(0.0, |spec| spec.limits.min.x);
-        let least = Vec2::new(least.x.max(own).min(bounds.width()), least.y);
+        let body = if group.minimized { sizes.least } else { least_body(shown.as_ref(), sizes) };
+        let least = Vec2::new(sizes.least_pane.max(own), sizes.open_strip() + body).min(bounds.size());
         let opening = shown.as_ref().and_then(asked_width).map_or(expanded, |width| width.max(expanded));
         let width = group.flyout_width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(opening).max(least.x).min(bounds.width());
         let fixed = group.flyout_height.is_some_and(|height| height.is_finite() && height >= 0.0);
@@ -1282,7 +1276,6 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         if !bounds.is_positive() {
             return;
         }
-        let least = Vec2::new(sizes.least_pane, sizes.open_strip() + sizes.least).min(bounds.size());
         // A panel that asks for its flyout's width does not widen the flyouts of the column's other panels: its own
         // least width holds in its own flyout (`flyout_plan`). Its most width still caps the column's.
         let others = |panel: &P| {
@@ -1294,7 +1287,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         };
         let expanded = sizes.expanded_width(self.column, &others);
         let plans: Vec<Option<FlyoutPlan<P>>> =
-            (0..self.flat().len()).map(|at| self.flyout_plan(at, column, bounds, right, (expanded, least), &sizes)).collect();
+            (0..self.flat().len()).map(|at| self.flyout_plan(at, column, bounds, right, expanded, &sizes)).collect();
         let (dock, id, open_cell) = (self.dock, cx.core.id, self.shown);
         let Some(view) = self.view.as_mut() else { return };
         let mut dismissed = false;

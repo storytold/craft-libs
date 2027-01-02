@@ -20,7 +20,7 @@ use crate::Format;
 use crate::error::CodecError;
 use crate::fidelity::Plan;
 use crate::image::{ChannelLayout, DecodeWarning, Image, Metadata, SampleType};
-use crate::options::{EncodeOptions, JpegFormat, Limits, alloc_empty, alloc_zeroed};
+use crate::options::{EncodeOptions, JpegFormat, Limits, alloc_empty, alloc_zeroed, check_room};
 use crate::resolution::{exif_resolution, export_exif, export_xmp, photoshop_resolution, xmp_resolution};
 
 const F: Format = Format::Jpeg;
@@ -98,23 +98,10 @@ fn validate_jpeg_rgba8_with_panic_policy(bytes: &[u8], max_pixels: u64, panic_ab
             return Err(CodecError::malformed(F, "unexpected RGBA output"));
         }
         let mut output = alloc_zeroed::<u8>(length)?;
-        check_room(&frame_coefficients(&file))?;
+        check_room(frame_coefficients(&file))?;
         decoder.decode_into(&mut output).map_err(|error| CodecError::malformed(F, format_args!("{error:?}")))
     };
     std::panic::catch_unwind(decode).map_err(|_| CodecError::malformed(F, "JPEG decoder failed on this frame"))?
-}
-
-/// Checks that the system has the memory for `held`, the bytes of each component's coefficients
-/// ([`frame_coefficients`]), by reserving a buffer for each, together, and giving them back.
-/// `zune-jpeg` allocates those buffers itself and unchecked, and a refused allocation there ends
-/// the process. Another thread can still take the memory in between.
-fn check_room(held: &[u64]) -> Result<(), CodecError> {
-    let Some((&bytes, rest)) = held.split_first() else { return Ok(()) };
-    let room = alloc_empty::<u8>(usize::try_from(bytes).unwrap_or(usize::MAX))?;
-    // The compiler may leave out an allocation nothing uses, and its refusal with it.
-    std::hint::black_box(&room);
-    // `room` is held until there is room for the others too.
-    check_room(rest)
 }
 
 /// The samples of the frame whose headers `dec` has read from `file`, decoded into a buffer
@@ -127,7 +114,7 @@ pub(crate) fn decode_samples(
 ) -> Result<Option<Vec<u8>>, CodecError> {
     let size = dec.output_buffer_size().ok_or_else(|| err("the frame has no size"))?;
     let mut out = alloc_zeroed::<u8>(size)?;
-    check_room(&frame_coefficients(file))?;
+    check_room(frame_coefficients(file))?;
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.decode_into(&mut out))) {
         Ok(decoded) => decoded.map(|()| Some(out)).map_err(map),
         Err(_) => Ok(None),

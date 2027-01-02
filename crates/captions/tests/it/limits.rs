@@ -19,8 +19,8 @@ fn input_over_the_size_limit_is_refused() {
         assert_eq!(parse(&big, format), Err(Error::TooLarge(MAX_INPUT)), "{format:?}");
     }
     // Reading 64 MiB at the limit takes seconds: nightly only.
-    if craft_testkit::hostile::divisor() == 1 {
-        assert!(parse(big.get(..MAX_INPUT).unwrap(), Format::Srt).is_ok());
+    if craft_testkit::hostile::full_run("a file of 64 MiB, which is the size limit") {
+        parse(big.get(..MAX_INPUT).unwrap(), Format::Srt).unwrap();
     }
 }
 
