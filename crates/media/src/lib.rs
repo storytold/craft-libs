@@ -60,6 +60,9 @@ pub use file::{FileReader, MAX_OPEN_FILES};
 pub use id::{CodecId, CodecParams, Container, PcmFormat, xiph_lace};
 pub use source::{ByteSource, ReadSeekSource};
 
+#[cfg(any(feature = "isobmff", feature = "matroska"))]
+pub mod caption_probe;
+
 #[cfg(test)]
 extern crate self as craft_media;
 
