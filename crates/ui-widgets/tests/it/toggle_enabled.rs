@@ -134,3 +134,35 @@ fn profile_switch_thumb_uses_enter_and_exit_and_skips_both_with_reduced_motion()
         }
     }
 }
+
+#[trial]
+fn list_box_options_paint_selection_without_waiting_for_list_item_motion() {
+    use craft_ui::runtime::env::{ListItemMotion, RootEnv};
+    use craft_ui::runtime::motion::{ControlMotion, Transition};
+    use craft_ui::testing::show_as_only_item;
+    const FADE: Transition = Transition::new(600, [20, 0, 80, 100]);
+    static PROFILE: ControlMotion = ControlMotion::new(FADE, FADE);
+    for swatch in [false, true] {
+        let mut root = RootEnv::default().motion(craft_behavior::MotionMode::Full);
+        root.control_motion = Some(&PROFILE);
+        root.values.set(ListItemMotion::Control);
+        let mut frames = Frames::new();
+        frames.root(root);
+        frames.still_clock();
+        let mut paint = |selected, elapsed| {
+            frames.advance(elapsed);
+            frames.frame_shapes(|ui| {
+                if swatch {
+                    let _ = craft_ui::choice::Swatch::new("Sky", craft_theme::Srgba::rgb(0.2, 0.4, 0.8)).cell().selected(selected).show(ui);
+                } else {
+                    let _ = show_as_only_item(ui, craft_ui::list::ListRow::new("Sky").option().selected(selected));
+                }
+            })
+        };
+        let rest = paint(false, 0.0);
+        let first = paint(true, 0.0);
+        let settled = paint(true, 1.0);
+        assert_ne!(rest, settled, "selection is visible, swatch={swatch}");
+        assert_eq!(first, settled, "selection is immediate, swatch={swatch}");
+    }
+}

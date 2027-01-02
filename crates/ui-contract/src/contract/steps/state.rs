@@ -142,7 +142,9 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     let immediate = !core_live
         || matches!(role, Role::MENU_ITEM | Role::MENU_ITEM_CHECK_BOX | Role::MENU_ITEM_RADIO | Role::LIST_BOX_OPTION)
         || ListItemMotion::applies_to(role) && p.core().env.get::<ListItemMotion>() == ListItemMotion::Immediate;
-    let (t, focus) = ease(p, [hovered, pressed || open, flags.intersects(Flags::ON) || on_look, focused], immediate, open);
+    // A component can supply its own focused look. Only live keyboard focus owns the ring.
+    let paint_focused = flags.contains(Flags::FOCUSED);
+    let (t, focus) = ease(p, [hovered, pressed || open, flags.intersects(Flags::ON) || on_look, paint_focused], immediate, open);
     let mut tween = p.shown_state().ring.take();
     let face = p.core().face_mode;
     // A pointer can change the active thumb or lead row while focus stays on the control.
@@ -150,11 +152,16 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     let pointer_focus = focused && !visible;
     let ring = p.core().driver().ring_mix(&mut tween, focused && visible, immediate || face || pointer_focus);
     p.shown_state().ring = tween;
-    if focused || (focus == 0.0 && ring == 0.0) {
-        let part = p.core().active;
-        p.shown_state().focus_paint = (focused && visible, part);
+    if paint_focused || focus == 0.0 {
+        p.shown_state().focus_visible = flags.contains(Flags::FOCUS_VISIBLE);
     }
-    let paint = p.shown_state().focus_paint;
+    if focused && visible {
+        p.shown_state().ring_part = p.core().active;
+    } else if ring == 0.0 {
+        p.shown_state().ring_part = None;
+    }
+    let shown = p.shown_state();
+    let paint = (shown.focus_visible, shown.ring_part);
     let core = p.core();
     core.state = StateSet::new(state, flags, t).focus_paint(focus, ring, paint);
     core.ink = surface_ink(style.surface(), &core.state, inherited);

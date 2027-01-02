@@ -867,6 +867,19 @@ pub fn paint_ring_edges(draw: &Draw<'_>, well: Rect, color: Option<Srgba>, style
 
 impl<T: Value + 'static> Component for Swatch<T> {
     const ROLE: Role = Role::COLOR_WELL;
+
+    fn feedback_role(&self) -> Role {
+        if self.member.is_some() {
+            Role::RADIO_BUTTON
+        } else if self.toggle.is_some() {
+            Role::BUTTON
+        } else if self.cell || self.icon.is_some() {
+            Role::LIST_BOX_OPTION
+        } else {
+            Self::ROLE
+        }
+    }
+
     const PARTS: bool = false;
     const OVERLAYS: bool = false;
     const ALT_ROLES: &'static [Role] = &[Role::RADIO_BUTTON, Role::BUTTON, Role::LIST_BOX_OPTION];
@@ -989,13 +1002,9 @@ impl<T: Value + 'static> Component for Swatch<T> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-        if self.member.is_some() {
-            access.role(Role::RADIO_BUTTON);
-        } else if self.toggle.is_some() {
-            // A toggle button: AccessKit has no role of its own for one, so it is a button with a pressed state.
-            access.role(Role::BUTTON);
-        } else if self.cell || self.icon.is_some() {
-            access.role(Role::LIST_BOX_OPTION);
+        let role = self.feedback_role();
+        if role != Self::ROLE {
+            access.role(role);
         }
         // The name starts with the caption the well shows; the label follows when it says more.
         if let Some(caption) = &self.caption {

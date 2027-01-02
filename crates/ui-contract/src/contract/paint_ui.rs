@@ -421,6 +421,13 @@ impl PaintUi<'_> {
         output
     }
 
+    /// Clear feedback for a button face while it is absent so it returns in its current state.
+    pub fn forget_face_feedback(&self, part: impl Into<PartRef>) {
+        if let Some(stage) = self.button_stage {
+            crate::runtime::motion::forget_child_feedback(stage, crate::primitives::face_id(self.id, part.into()));
+        }
+    }
+
     /// Paints `face` as the look of `part`: its style, surface and state fill from the part's state merged with the
     /// instance's `flags()` and the host's validity flags, then its own `paint`. The face reads the host's text
     /// colour through `StyleCx::host_ink` and its muted colour through `StyleCx::host_muted_ink`. It registers no id, senses nothing, opens no memory stage and

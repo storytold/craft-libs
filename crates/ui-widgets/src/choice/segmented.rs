@@ -479,6 +479,10 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let (Some(cell), SegmentedLayout::Fold { icon }) = (self.folded, &self.layout) {
+            // A menu pick can change the selection while none of the segments are painted.
+            for (at, _) in self.segments() {
+                ui.forget_face_feedback(Self::part(at));
+            }
             let label = cx.label();
             ui.face(FOLD, Segment::new(label, Some(IconSpec::svg(icon.clone())), self.look));
             if self.marked(cx.value()) {
@@ -489,6 +493,9 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
                 ui.draw().disabled_outline(cell, cx.style.radius, cx.state());
             }
             return;
+        }
+        if matches!(self.layout, SegmentedLayout::Fold { .. }) {
+            ui.forget_face_feedback(FOLD);
         }
         for (at, entry) in self.segments() {
             ui.face(Self::part(at), self.face(entry, cx.resolved.sizing()));

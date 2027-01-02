@@ -1378,3 +1378,43 @@ fn an_insert_gap_at_rest_is_muted() {
     let hovered = strokes(&fixture.frame_shapes());
     assert!(hovered.iter().any(|color| !rest.contains(color)), "the gap under the pointer is drawn in another colour: {rest:?} / {hovered:?}");
 }
+
+#[craft_ui::testing::trial]
+fn list_box_tiles_paint_selection_immediately_in_an_animated_scope() {
+    use craft_ui::runtime::env::{ListItemMotion, RootEnv};
+    use craft_ui::runtime::motion::{ControlMotion, Transition};
+    const FADE: Transition = Transition::new(600, [20, 0, 80, 100]);
+    static PROFILE: ControlMotion = ControlMotion::new(FADE, FADE);
+    let mut root = RootEnv::default().motion(craft_behavior::MotionMode::Full);
+    root.control_motion = Some(&PROFILE);
+    root.values.set(ListItemMotion::Control);
+    let mut frames = craft_ui::testing::Frames::new();
+    frames.root(root);
+    frames.still_clock();
+    let mut fills = |selected, elapsed| {
+        frames.advance(elapsed);
+        frames
+            .frame_shapes(|ui| {
+                let keys = [0_usize, 1];
+                let source = keyed(&keys, |key: &usize| *key);
+                let mut selection = Selection::single(selected);
+                let _ = TileGrid::new("Library").picture_edge(PictureEdge::Fill).selection(Bind::bound(&mut selection)).show_items(
+                    ui,
+                    &source,
+                    &mut |key, _| Tile::new(format!("Tile {key}")),
+                );
+            })
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r) if r.fill.a() > 0 => Some((r.rect, r.fill)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    fills(0, 0.0);
+    let before = fills(0, 1.0);
+    let first = fills(1, 0.0);
+    let settled = fills(1, 1.0);
+    assert_ne!(before, settled);
+    assert_eq!(first, settled);
+}

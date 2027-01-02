@@ -6,7 +6,7 @@ use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::runtime::motion::{ControlMotion, Transition};
 use craft_ui::style::{Flags, State, StateSet, Stateful, StyleCx};
-use craft_ui::testing::focus::named_id;
+use craft_ui::testing::focus::{is_focused, named_id};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::PlainStyle;
@@ -35,6 +35,7 @@ struct Feedback<'a, const MENU: bool> {
     #[common]
     common: Common,
     seen: &'a Cell<StateSet>,
+    flags: Flags,
 }
 
 impl<const MENU: bool> Component for Feedback<'_, MENU> {
@@ -44,6 +45,10 @@ impl<const MENU: bool> Component for Feedback<'_, MENU> {
 
     fn style(_: &StyleCx<'_>, _: FeedbackStyleKey<MENU>) -> PlainStyle {
         PlainStyle::min(egui::vec2(40.0, 20.0))
+    }
+
+    fn flags(&self) -> Flags {
+        self.flags
     }
 
     fn sense(&self) -> Sense {
@@ -63,7 +68,7 @@ impl<const MENU: bool> Component for Feedback<'_, MENU> {
 fn sample<const MENU: bool>(frames: &mut Frames, elapsed: f64, events: Vec<Event>) -> StateSet {
     let seen = Cell::new(StateSet::default());
     let mut show = |ui: &mut egui::Ui| {
-        Feedback::<MENU> { common: Common::new(), seen: &seen }.id(named_id("feedback")).show(ui);
+        Feedback::<MENU> { common: Common::new(), flags: Flags::empty(), seen: &seen }.id(named_id("feedback")).show(ui);
     };
     frames.advance(elapsed);
     frames.frame(events, &mut show);
@@ -149,19 +154,32 @@ fn menu_rows_and_reduced_or_off_motion_skip_control_feedback_delays() {
 struct Choices<'a> {
     #[common]
     common: Common,
+    declared_focus: bool,
     checked: usize,
     seen: &'a [Cell<StateSet>; 2],
 }
 
 const CHOICE: PartKey = PartKey::new("choice");
 
+#[derive(Clone, Debug, PartialEq, craft_ui::style::ComponentStyle)]
+struct ChoiceLook {
+    #[style(metrics)]
+    metrics: craft_behavior::Metrics,
+    #[style(focus)]
+    focus: craft_ui::style::FocusLook,
+}
+
 impl Component for Choices<'_> {
     const ROLE: Role = Role::RADIO_GROUP;
-    type Style = PlainStyle;
+    type Style = ChoiceLook;
     type Output = Response;
 
-    fn style(_: &StyleCx<'_>, _: ChoicesStyleKey) -> PlainStyle {
-        PlainStyle::min(egui::vec2(80.0, 20.0))
+    fn style(cx: &StyleCx<'_>, _: ChoicesStyleKey) -> ChoiceLook {
+        ChoiceLook { metrics: craft_behavior::Metrics::new().min_size(egui::vec2(80.0, 20.0)), focus: cx.focus_look() }
+    }
+
+    fn flags(&self) -> Flags {
+        if self.declared_focus { Flags::FOCUSED } else { Flags::empty() }
     }
 
     fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
@@ -178,7 +196,7 @@ impl Component for Choices<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, _: &Cx<'_, Self>) {
         for (index, seen) in self.seen.iter().enumerate() {
-            ui.face(CHOICE.at(index as u64), Feedback::<false> { common: Common::new(), seen });
+            ui.face(CHOICE.at(index as u64), Feedback::<false> { common: Common::new(), flags: Flags::empty(), seen });
         }
     }
 
@@ -193,7 +211,7 @@ fn button_faces_keep_independent_paint_values_for_the_lifetime_of_the_group() {
     let seen: [Cell<StateSet>; 2] = Default::default();
     let picked = Cell::new(0);
     let mut show = |ui: &mut egui::Ui| {
-        Choices { common: Common::new(), checked: picked.get(), seen: &seen }.show(ui);
+        Choices { common: Common::new(), declared_focus: false, checked: picked.get(), seen: &seen }.show(ui);
     };
     frames.idle(2, &mut show);
     let on = seen[0].get().t.on;
@@ -223,7 +241,7 @@ fn button_face_keeps_its_keyboard_look_while_focus_fades_out() {
     let seen: [Cell<StateSet>; 2] = Default::default();
     let id = named_id("focus choices");
     let mut show = |ui: &mut egui::Ui| {
-        Choices { common: Common::new(), checked: 0, seen: &seen }.id(id).show(ui);
+        Choices { common: Common::new(), declared_focus: false, checked: 0, seen: &seen }.id(id).show(ui);
     };
     let edge = Stateful::new(0.0_f32).when(Flags::FOCUSED | Flags::FOCUS_VISIBLE, 1.0);
     let value = || seen[0].get().resolve(&edge);
@@ -253,7 +271,7 @@ fn restoring_a_profile_keeps_the_selection_painted_without_it() {
     let seen: [Cell<StateSet>; 2] = Default::default();
     let picked = Cell::new(0);
     let mut show = |ui: &mut egui::Ui| {
-        Choices { common: Common::new(), checked: picked.get(), seen: &seen }.show(ui);
+        Choices { common: Common::new(), declared_focus: false, checked: picked.get(), seen: &seen }.show(ui);
     };
     let values = || seen.each_ref().map(|face| face.get().t.on);
     frames.idle(2, &mut show);
@@ -268,4 +286,49 @@ fn restoring_a_profile_keeps_the_selection_painted_without_it() {
     frames.root(root);
     frames.idle(1, show);
     assert_eq!(values(), immediate);
+}
+
+#[trial]
+fn declared_focus_keeps_its_style_without_taking_keyboard_focus() {
+    let mut frames = Frames::new();
+    let seen = Cell::new(StateSet::default());
+    frames.idle(2, |ui| {
+        Feedback::<false> { common: Common::new(), seen: &seen, flags: Flags::FOCUSED }.id(named_id("feedback")).show(ui);
+    });
+    let edge = Stateful::new(0.0_f32).when(Flags::FOCUSED, 1.0);
+    assert!(seen.get().resolve(&edge) > StateSet::default().resolve(&edge));
+    assert!(!seen.get().flags.contains(Flags::FOCUS_VISIBLE));
+    assert!(!is_focused(&frames.ctx, named_id("feedback")));
+}
+
+#[trial]
+fn declared_focus_keeps_the_fading_ring_on_the_previous_part() {
+    let mut frames = setup(MotionMode::Full);
+    let seen = Default::default();
+    let other = Cell::new(StateSet::default());
+    let id = named_id("choices");
+    let next = named_id("next");
+    let mut show = |ui: &mut egui::Ui| {
+        Choices { common: Common::new(), declared_focus: true, checked: 0, seen: &seen }.id(id).show(ui);
+        Feedback::<false> { common: Common::new(), seen: &other, flags: Flags::empty() }.id(next).show(ui);
+    };
+    let ring = |shapes: Vec<egui::Shape>| {
+        shapes.into_iter().find_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.stroke.width >= 2.0 => Some(r.rect),
+            _ => None,
+        })
+    };
+    frames.idle(2, &mut show);
+    frames.frame(vec![craft_ui::testing::input::key_press(egui::Key::Tab, egui::Modifiers::NONE)], &mut show);
+    request(&frames.ctx, FocusTarget::Part(id, CHOICE.at(1)));
+    frames.idle(2, &mut show);
+    frames.advance(0.3);
+    let focused = ring(frames.frame_shapes(&mut show)).expect("keyboard ring on the second choice");
+    request(&frames.ctx, FocusTarget::Id(next));
+    frames.idle(2, &mut show);
+    assert!(is_focused(&frames.ctx, next));
+    frames.advance(0.3);
+    assert_eq!(ring(frames.frame_shapes(&mut show)), Some(focused));
+    frames.advance(0.6);
+    assert_eq!(ring(frames.frame_shapes(show)), None);
 }

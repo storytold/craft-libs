@@ -2782,6 +2782,9 @@ Each is off, or as before, unless the app sets it.
   List items, tree items and table rows animate only when their scope sets `ListItemMotion::Control`.
   Reduced or no motion skips the dwell and all profile transitions, including fades.
   Without a profile nothing changes.
+- A segmented control shows the current selection on its first frame after unfolding. List box tiles and swatch
+  options respond immediately even in a scope with animated rows. A component that supplies its own focused style
+  keeps that style without acquiring keyboard focus.
 - `ControlMotion::feedback` runs a part the app paints itself on the same clock.
 - With `CustomDropMark::for_payload::<P>()` in the env of the scope a drag starts in, the ghost layer leaves out its
   outline and insertion lines for a primary payload of type `P` in the source window. Other windows keep the
