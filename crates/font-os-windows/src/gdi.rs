@@ -27,7 +27,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::core::Interface;
 
-use crate::listed::{Entry, Family, FontName, FontSet, Looks, Plan, family_name, plan, without_deleted};
+use crate::listed::{Entry, Family, FontName, FontSet, Looks, Plan, family_name, full_name, plan, without_deleted};
 
 /// The most families and faces taken from GDI's font list.
 const MAX_GDI_FONTS: usize = 1 << 16;
@@ -271,12 +271,7 @@ unsafe extern "system" fn add_face(font: *const LOGFONTW, metrics: *const TEXTME
 }
 
 /// What GDI says about a font besides its name and its character set, which is a member of `m` too.
-fn looks(full_name: &[u16; 64], m: &TEXTMETRICW, kind: u32) -> Looks {
-    // What follows the end of the name is not set.
-    let mut name = [0; 64];
-    for (to, &from) in name.iter_mut().zip(full_name.iter().take_while(|&&c| c != 0)) {
-        *to = from;
-    }
+fn looks(name: &[u16], m: &TEXTMETRICW, kind: u32) -> Looks {
     let metrics = [
         i64::from(m.tmHeight),
         i64::from(m.tmAscent),
@@ -297,7 +292,8 @@ fn looks(full_name: &[u16; 64], m: &TEXTMETRICW, kind: u32) -> Looks {
         i64::from(m.tmPitchAndFamily.0),
         i64::from(kind),
     ];
-    Looks { full_name: name, metrics }
+    // GDI does not set what follows the end of the name.
+    Looks { full_name: full_name(name), metrics }
 }
 
 /// The local files of the DirectWrite font face GDI uses for the font selected into the guard's
@@ -450,8 +446,12 @@ mod tests {
 
         let missing: Vec<_> = all_files.difference(&files).collect();
         assert!(missing.is_empty(), "{missing:?}");
-        let shared: BTreeSet<String> =
-            all_names.iter().filter_map(|name| set.installed(name, 2)).flatten().map(|f| f.to_string_lossy().to_lowercase()).collect();
+        let shared: BTreeSet<String> = all_names
+            .iter()
+            .filter_map(|name| set.installed(name, &[]).filter(|files| files.len() > 1))
+            .flatten()
+            .map(|f| f.to_string_lossy().to_lowercase())
+            .collect();
         let added: Vec<_> = files.difference(&all_files).filter(|f| !shared.contains(*f)).collect();
         assert!(added.is_empty(), "{added:?}");
     }

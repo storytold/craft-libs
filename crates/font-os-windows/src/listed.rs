@@ -2,8 +2,8 @@
 //!
 //! GDI's list names a font once for each character set it has, without its file. DirectWrite's set gives the file of each
 //! installed font at once. It can still hold a font that a program has just unloaded, and lack one that was just loaded.
-//! So a name takes its files from the set only when the set has as many fonts of that name as GDI lists, and all of them
-//! are in a folder of installed fonts.
+//! So a name takes its files from the set only when the set has as many fonts of that name as GDI lists, also for each
+//! full name, and all of them are in a folder of installed fonts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -11,13 +11,26 @@ use std::path::{Path, PathBuf};
 /// A family name as GDI keeps one: at most 31 UTF-16 units, padded with NULs.
 pub type Family = [u16; 32];
 
+/// A full name as GDI keeps one: at most 63 UTF-16 units, padded with NULs.
+pub type FullName = [u16; 64];
+
 /// `name` up to its first NUL, cut to the length GDI keeps.
 pub fn family_name(name: &[u16]) -> Family {
-    let mut family = [0; 32];
-    for (to, &from) in family.iter_mut().take(31).zip(name.iter().take_while(|&&c| c != 0)) {
+    cut(name)
+}
+
+/// `name` up to its first NUL, cut to the length GDI keeps.
+pub fn full_name(name: &[u16]) -> FullName {
+    cut(name)
+}
+
+/// `name` up to its first NUL, with at least one NUL after it.
+fn cut<const N: usize>(name: &[u16]) -> [u16; N] {
+    let mut cut = [0; N];
+    for (to, &from) in cut.iter_mut().take(N.saturating_sub(1)).zip(name.iter().take_while(|&&c| c != 0)) {
         *to = from;
     }
-    family
+    cut
 }
 
 /// The name that GDI and DirectWrite both know a font by.
@@ -31,8 +44,7 @@ pub struct FontName {
 /// What GDI says about a font besides its name and character set. Two fonts of one name usually differ in it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Looks {
-    /// The full name, with NULs after its end.
-    pub full_name: [u16; 64],
+    pub full_name: FullName,
     pub metrics: [i64; 18],
 }
 
@@ -48,6 +60,8 @@ pub struct Entry<F> {
 pub struct SetFont {
     /// Its Win32 family names in all languages.
     pub families: BTreeSet<Family>,
+    /// Its full names in all languages. GDI gives one of them.
+    pub full_names: BTreeSet<FullName>,
     pub weight: i32,
     pub italic: bool,
     /// `None` when the font has no local file.
@@ -61,6 +75,8 @@ pub struct FontSet(BTreeMap<FontName, Named>);
 struct Named {
     /// The file of each font with the name. A file with two such fonts is in it twice.
     files: Vec<PathBuf>,
+    /// How many of these fonts have each full name.
+    full_names: BTreeMap<FullName, usize>,
     /// Whether a font with the name has no file in a folder of installed fonts.
     elsewhere: bool,
 }
@@ -75,7 +91,12 @@ impl FontSet {
             for family in font.families {
                 let named = names.entry(FontName { family, weight: font.weight, italic: font.italic }).or_default();
                 match &file {
-                    Some(file) => named.files.push(file.clone()),
+                    Some(file) => {
+                        named.files.push(file.clone());
+                        for full_name in &font.full_names {
+                            *named.full_names.entry(*full_name).or_default() += 1;
+                        }
+                    }
                     None => named.elsewhere = true,
                 }
             }
@@ -83,9 +104,14 @@ impl FontSet {
         Self(names)
     }
 
-    /// The files of the fonts with `name`, when there are at least `count` and all of them are installed.
-    pub fn installed(&self, name: &FontName, count: usize) -> Option<&[PathBuf]> {
-        self.0.get(name).filter(|n| !n.elsewhere && n.files.len() >= count).map(|n| n.files.as_slice())
+    /// The files of the fonts with `name`, when all of them are installed and they can be the fonts that GDI lists.
+    /// `listed` has each full name that GDI lists for `name` once, with the number of its fonts. The set needs at least as
+    /// many fonts of each full name, and as many in all. Fonts that differ only in their metrics are not told apart.
+    pub fn installed(&self, name: &FontName, listed: &[(FullName, usize)]) -> Option<&[PathBuf]> {
+        let named = self.0.get(name).filter(|n| !n.elsewhere)?;
+        let enough = listed.iter().map(|(_, count)| count).sum::<usize>() <= named.files.len();
+        let each = listed.iter().all(|(full_name, count)| named.full_names.get(full_name).is_some_and(|has| has >= count));
+        (enough && each).then_some(named.files.as_slice())
     }
 }
 
@@ -111,7 +137,7 @@ pub struct Plan<F> {
 /// Takes the files of installed fonts from `set`, and leaves the other names to ask GDI for. The fonts of a name
 /// are counted for each of its looks, as the most entries with that look for one character set. Fonts of one name can come
 /// from different files for different character sets, so a name is asked for once for each character set, or only once
-/// when all its entries look the same. Without a set every name is asked for, once for each character set. Each lookup
+/// when GDI lists a single font of it. Without a set every name is asked for, once for each character set. Each lookup
 /// uses the first entry GDI listed for that name and character set.
 pub fn plan<F>(entries: Vec<Entry<F>>, set: Option<&FontSet>) -> Plan<F> {
     let mut names: BTreeMap<FontName, Vec<Entry<F>>> = BTreeMap::new();
@@ -124,12 +150,15 @@ pub fn plan<F>(entries: Vec<Entry<F>>, set: Option<&FontSet>) -> Plan<F> {
             // Sort only the count keys so entries with the same charset keep their GDI order.
             let mut appearances: Vec<_> = group.iter().map(|e| (&e.looks, e.charset)).collect();
             appearances.sort_unstable();
-            let count = appearances.chunk_by(|a, b| a.0 == b.0).map(|same| same.chunk_by(|a, b| a.1 == b.1).map(<[_]>::len).max().unwrap_or(0)).sum();
-            if let Some(files) = set.installed(&name, count) {
+            let listed: Vec<(FullName, usize)> = appearances
+                .chunk_by(|a, b| a.0.full_name == b.0.full_name)
+                .filter_map(|named| Some((named.first()?.0.full_name, fonts_listed(named))))
+                .collect();
+            if let Some(files) = set.installed(&name, &listed) {
                 plan.files.extend(files.iter().cloned());
                 continue;
             }
-            appearances.first().zip(appearances.last()).is_some_and(|(a, b)| a.0 == b.0)
+            fonts_listed(&appearances) == 1
         } else {
             false
         };
@@ -141,6 +170,12 @@ pub fn plan<F>(entries: Vec<Entry<F>>, set: Option<&FontSet>) -> Plan<F> {
         plan.ask.extend(group);
     }
     plan
+}
+
+/// How many fonts GDI lists with the sorted looks and character sets `appearances`: for each look, the most entries for
+/// one character set.
+fn fonts_listed(appearances: &[(&Looks, u8)]) -> usize {
+    appearances.chunk_by(|a, b| a.0 == b.0).map(|same| same.chunk_by(|a, b| a.1 == b.1).map(<[_]>::len).max().unwrap_or(0)).sum()
 }
 
 #[cfg(test)]
@@ -158,15 +193,21 @@ mod tests {
     }
 
     /// An entry of GDI's list of weight 400, upright, whose font is its character set. Entries with the same `look` look
-    /// the same.
+    /// the same, and the others have different full names.
     fn entry(name: &str, charset: u8, look: u16) -> Entry<u8> {
-        let looks = Looks { full_name: [look; 64], metrics: [0; 18] };
+        let looks = Looks { full_name: full_name(&[look]), metrics: [0; 18] };
         Entry { name: FontName { family: family(name), weight: 400, italic: false }, charset, looks, font: charset }
     }
 
-    /// A font of DirectWrite's set of weight 400, upright.
+    /// A font of DirectWrite's set of weight 400, upright, with the full name of the entries with look 1.
     fn font(families: &[&str], file: &str) -> SetFont {
-        SetFont { families: families.iter().map(|f| family(f)).collect(), weight: 400, italic: false, file: Some(PathBuf::from(file)) }
+        let families = families.iter().map(|f| family(f)).collect();
+        SetFont { families, full_names: full_names(&[1]), weight: 400, italic: false, file: Some(PathBuf::from(file)) }
+    }
+
+    /// The full names of the entries with these looks.
+    fn full_names(looks: &[u16]) -> BTreeSet<FullName> {
+        looks.iter().map(|&look| full_name(&[look])).collect()
     }
 
     /// The files that the set gives, and the character sets of the entries to ask GDI for.
@@ -185,29 +226,39 @@ mod tests {
         assert_eq!(left, [Some(PathBuf::from(there)), None]);
     }
 
-    /// A name takes its files from the set when the set has as many installed fonts of it as GDI lists: for each look
-    /// the most entries for one character set, in any order of the list.
+    /// A name takes its files from the set when the set has as many installed fonts of it as GDI lists, also for each
+    /// full name: for each look the most entries for one character set, in any order of the list.
     #[test]
     fn a_name_needs_as_many_fonts_in_the_set_as_gdi_lists() {
         const A: &str = r"C:\WINDOWS\FONTS\A.TTF";
         const B: &str = r"C:\WINDOWS\FONTS\B.TTF";
-        // The character set and the look of each entry, the files in the set, the files taken, the character sets asked.
-        type Case = (&'static [(u8, u16)], &'static [&'static str], &'static [&'static str], &'static [u8]);
-        let cases: [Case; 10] = [
-            (&[(0, 1), (0, 1), (2, 2)], &[A, B], &[], &[0, 2]),
+        const C: &str = r"C:\WINDOWS\FONTS\C.TTF";
+        // The character set and the look of each entry, the files in the set with the looks whose full names they have,
+        // the files taken, the character sets asked.
+        type Case = (&'static [(u8, u16)], &'static [(&'static str, &'static [u16])], &'static [&'static str], &'static [u8]);
+        let cases: [Case; _] = [
+            (&[(0, 1), (0, 1), (2, 2)], &[(A, &[1]), (B, &[2])], &[], &[0, 2]),
             (&[(0, 1)], &[], &[], &[0]),
-            (&[(0, 1), (2, 2)], &[A], &[], &[0, 2]),
-            (&[(0, 1), (2, 2)], &[A, B], &[A, B], &[]),
-            (&[(0, 1), (161, 1), (204, 1)], &[A], &[A], &[]),
-            (&[(0, 1), (0, 2)], &[A], &[], &[0]),
-            (&[(204, 2), (0, 1), (204, 1)], &[A], &[], &[0, 204]),
-            (&[(0, 1), (0, 2)], &[A, B], &[A, B], &[]),
-            (&[(0, 1)], &[A, B], &[A, B], &[]),
-            (&[(0, 1), (0, 2), (0, 3)], &[A, B], &[], &[0]),
+            (&[(0, 1), (2, 2)], &[(A, &[1])], &[], &[0, 2]),
+            (&[(0, 1), (2, 2)], &[(A, &[1]), (B, &[2])], &[A, B], &[]),
+            (&[(0, 1), (161, 1), (204, 1)], &[(A, &[1])], &[A], &[]),
+            (&[(0, 1), (0, 2)], &[(A, &[1])], &[], &[0]),
+            (&[(204, 2), (0, 1), (204, 1)], &[(A, &[1])], &[], &[0, 204]),
+            (&[(0, 1), (0, 2)], &[(A, &[1]), (B, &[2])], &[A, B], &[]),
+            (&[(0, 1)], &[(A, &[1]), (B, &[1])], &[A, B], &[]),
+            (&[(0, 1), (0, 2), (0, 3)], &[(A, &[1]), (B, &[2])], &[], &[0]),
+            // A spare installed font does not stand for a font with another full name.
+            (&[(0, 1), (2, 2)], &[(A, &[1]), (B, &[1])], &[], &[0, 2]),
+            (&[(0, 1), (0, 1), (2, 2)], &[(A, &[1]), (B, &[2]), (C, &[2])], &[], &[0, 2]),
+            (&[(0, 2)], &[(A, &[1])], &[], &[0]),
+            (&[(0, 1)], &[(A, &[])], &[], &[0]),
+            // A font with full names in two languages counts once.
+            (&[(0, 2)], &[(A, &[1, 2])], &[A], &[]),
+            (&[(0, 1), (2, 2)], &[(A, &[1, 2])], &[], &[0, 2]),
         ];
         for (entries, fonts, files, asked) in cases {
             let listed = entries.iter().map(|&(charset, look)| entry("Name", charset, look)).collect();
-            let set = fonts.iter().map(|f| font(&["Name"], f)).collect();
+            let set = fonts.iter().map(|&(file, looks)| SetFont { full_names: full_names(looks), ..font(&["Name"], file) }).collect();
             assert_eq!(planned(listed, set), (files.iter().map(|&f| f.to_owned()).collect(), asked.to_vec()), "{entries:?} with {fonts:?}");
         }
     }
@@ -249,19 +300,26 @@ mod tests {
         assert!(!found(entry("Name", 0, 1), SetFont { italic: true, ..font(&["Name"], file) }));
         // What follows the NUL is not part of a name.
         assert_eq!(family_name(&[65, 0, 66]), family("A"));
+        // A full name keeps 63 units.
+        let (kept, longer) = (full_name(&[65; 63]), full_name(&[65; 70]));
+        assert_eq!((kept, kept[62], kept[63]), (longer, 65, 0));
     }
 
-    /// A name that the set lacks is asked for once when its entries look the same, else once for each character set.
-    /// Without a set it is asked for once for each character set.
+    /// A name that the set lacks is asked for once when GDI lists a single font of it, else once for each character set:
+    /// its entries look different, or two that look the same have one character set. Without a set it is asked for once
+    /// for each character set.
     #[test]
-    fn entries_that_look_the_same_are_asked_for_once() {
-        let same = || vec![entry("Name", 204, 1), entry("Name", 0, 1), entry("Name", 0, 1)];
+    fn a_single_font_is_asked_for_once() {
+        let same = || vec![entry("Name", 204, 1), entry("Name", 0, 1)];
         let mut other_metrics = same();
         other_metrics[0].looks.metrics[17] = 1;
-        let other_name = vec![entry("Name", 204, 2), entry("Name", 0, 1), entry("Name", 0, 1)];
+        let other_name = vec![entry("Name", 204, 2), entry("Name", 0, 1)];
+        // One font for the character sets 0 and 2, and one for 2 and 204.
+        let overlapping = [0, 2, 2, 204].map(|charset| entry("Name", charset, 1)).into();
         assert_eq!(planned(same(), vec![]), (vec![], vec![0]));
         assert_eq!(planned(other_metrics, vec![]), (vec![], vec![0, 204]));
         assert_eq!(planned(other_name, vec![]), (vec![], vec![0, 204]));
+        assert_eq!(planned(overlapping, vec![]), (vec![], vec![0, 2, 204]));
         let without_set = plan(same(), None);
         assert!(without_set.files.is_empty());
         assert_eq!(without_set.ask.iter().map(|e| e.charset).collect::<Vec<_>>(), [0, 204]);
