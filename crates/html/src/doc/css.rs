@@ -9,7 +9,7 @@ pub fn css_len_pt(v: &str) -> Option<f32> {
     css_len_pt_with_base(v, DEFAULT_FONT_SIZE_PT)
 }
 
-fn css_len_pt_with_base(v: &str, em_pt: f32) -> Option<f32> {
+pub(super) fn css_len_pt_with_base(v: &str, em_pt: f32) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
     let num = |s: &str| s.trim().parse::<f32>().ok().filter(|x| x.is_finite());
     if let Some(x) = v.strip_suffix("pt") {
@@ -316,7 +316,7 @@ fn is_valid_zero_alpha(a: &str) -> bool {
 }
 
 /// Returns true if a CSS color expression specifies a fully transparent color (alpha = 0).
-fn is_zero_alpha_color(s: &str) -> bool {
+pub(super) fn is_zero_alpha_color(s: &str) -> bool {
     let s = trim_css_whitespace(s).to_ascii_lowercase();
     if s == "transparent" {
         return true;

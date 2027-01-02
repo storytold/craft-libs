@@ -1,9 +1,10 @@
-use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, strip_important};
+use super::css::{OwnBackground, ParentStyle, apply_style, css_len_pt, css_len_pt_with_base, is_zero_alpha_color, strip_important};
 use super::import::{PAGE_FONT, PAGE_HEADING_SIZES, collapse_ws};
 use super::{
     Align, Arc, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, LineSpacing, ListInfo, Meta, Para, Rgb, Spacing, VAlign, data_uri, make_img, model,
     parse_color,
 };
+use craft_wordmodel::props::{Border, Borders};
 
 /// Open elements kept at most (deeper start tags are ignored).
 const MAX_STACK: usize = 256;
@@ -36,6 +37,11 @@ struct El {
     /// inherit it (`background: inherit` / `background-color: inherit`) and table cells can
     /// resolve shading through transparent row groups or rows (#1786).
     block_background: Option<Rgb>,
+    /// The visible borders a block's own CSS draws around it ([`block_borders`]); like its
+    /// margins they are its own, not its child blocks'.
+    borders: Option<Borders>,
+    /// How many blocks its container held when it started: with as many at its end, it made none.
+    blocks_before: usize,
     /// Margins, indents and line height its CSS states (blocks only; they don't inherit; on a
     /// page's spans, their margins).
     spacing: Spacing,
@@ -180,6 +186,11 @@ pub(super) struct Builder<'r> {
     para: Option<Para>,
     /// The current paragraph continues a list item (joins the previous paragraph).
     para_cont: bool,
+    /// The paragraph being closed is its block's only content: kept even when empty, if its
+    /// border shows (see `pop_to`).
+    keep_empty: bool,
+    /// Paragraphs joined so far to the one before them, as a list item's further paragraphs.
+    joined: usize,
     /// Pending page break from preceding elements with page-break-after or unconsumed break.
     pending_page_break: bool,
     /// Whether the current paragraph's first / last text was read with preserved white space
@@ -512,10 +523,59 @@ fn important_last(css: &str) -> String {
     normal.into_iter().chain(important).collect::<Vec<_>>().join(";")
 }
 
+/// The borders a block's CSS draws around it: [`cell_borders`]' sides that show a line. `None`
+/// when no side does (`border: none`, a zero width, a style with no line of ours).
+fn block_borders(css: &str, fmt: &Fmt) -> Option<Borders> {
+    let all = cell_borders(css, fmt)?;
+    let side = |b: Option<Border>| b.filter(Border::is_visible);
+    let b = Borders { top: side(all.top), left: side(all.left), bottom: side(all.bottom), right: side(all.right), ..Default::default() };
+    b.any_visible().then_some(b)
+}
+
+/// The border an inline element's CSS draws around its text: the one line all four sides share,
+/// as a character border is the same on every side. `None` when a side has none or differs.
+fn inline_border(css: &str, fmt: &Fmt) -> Option<Border> {
+    one_line(block_borders(css, fmt)?)
+}
+
+/// The line all four of `b`'s sides share, when they do.
+fn one_line(b: Borders) -> Option<Border> {
+    b.top.filter(|top| [b.left, b.bottom, b.right].iter().all(|side| side.as_ref() == Some(top)))
+}
+
+/// Move a paragraph's borders to its text, as a character border where the text has none, when
+/// they are one line on all sides; other borders have no character border and are left out. For
+/// paragraphs that become one with a paragraph bordered otherwise.
+fn box_text(borders: &mut Option<Borders>, inlines: &mut [Inline]) {
+    let Some(line) = borders.take().and_then(one_line) else { return };
+    for inline in inlines {
+        if let Inline::Text(_, fmt) | Inline::Ruby { fmt, .. } = inline {
+            fmt.extra.get_or_insert_with(Default::default).border.get_or_insert(line);
+        }
+    }
+}
+
+/// A border value's components: split at white space outside parentheses, so that a colour
+/// function (`rgb(255 0 0)`, `rgb(255, 0, 0)`) is one of them.
+fn border_components(v: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    v.split(move |c: char| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0 && c.is_whitespace()
+    })
+    .filter(|tok| !tok.is_empty())
+}
+
 /// The borders a cell's CSS gives it (`border`, `border-top`…: style, width and colour in any
-/// order; `windowtext` is the automatic colour). `None` when it states none.
-fn cell_borders(css: &str) -> Option<craft_wordmodel::props::Borders> {
-    use craft_wordmodel::props::{Border, BorderStyle, Borders};
+/// order; `windowtext` is the automatic colour). `None` when it states none. `fmt` is the
+/// element's text formatting: an `em` width is in its font size, and a border without a colour of
+/// its own, or with `currentColor`, has its text colour (CSS Backgrounds 3 §4.1).
+fn cell_borders(css: &str, fmt: &Fmt) -> Option<Borders> {
+    use craft_wordmodel::props::BorderStyle;
     let mut b = Borders::default();
     let mut any = false;
     for (k, v) in decls(css) {
@@ -528,8 +588,8 @@ fn cell_borders(css: &str) -> Option<craft_wordmodel::props::Borders> {
             _ => continue,
         };
         // CSS's default width is `medium`.
-        let (mut style, mut width, mut color) = (None, 2.25_f32, None);
-        for tok in v.split_whitespace() {
+        let (mut style, mut width, mut color, mut clear) = (None, 2.25_f32, fmt.color, false);
+        for tok in border_components(v) {
             let lt = tok.to_ascii_lowercase();
             match lt.as_str() {
                 "none" | "hidden" => style = Some(BorderStyle::None),
@@ -540,15 +600,25 @@ fn cell_borders(css: &str) -> Option<craft_wordmodel::props::Borders> {
                 "thin" => width = 0.75,
                 "medium" => width = 2.25,
                 "thick" => width = 3.75,
-                "windowtext" => {}
-                _ => match css_len_pt(tok).filter(|_| tok.starts_with(|c: char| c.is_ascii_digit() || c == '.')) {
-                    Some(w) => width = w.clamp(0.0, 12.0),
-                    None => color = parse_color(tok).or(color),
-                },
+                "windowtext" => (color, clear) = (None, false),
+                "currentcolor" => (color, clear) = (fmt.color, false),
+                _ => {
+                    match css_len_pt_with_base(tok, fmt.size.unwrap_or(12.0))
+                        .filter(|_| tok.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+')))
+                    {
+                        Some(w) => width = w.clamp(0.0, 12.0),
+                        None if is_zero_alpha_color(tok) => clear = true,
+                        None => {
+                            if let Some(c) = parse_color(tok) {
+                                (color, clear) = (Some(c), false);
+                            }
+                        }
+                    }
+                }
             }
         }
         // CSS draws no border without a style, or at no width.
-        let style = if width > 0.0 { style.unwrap_or(BorderStyle::None) } else { BorderStyle::None };
+        let style = if width > 0.0 && !clear { style.unwrap_or(BorderStyle::None) } else { BorderStyle::None };
         let border = Border { style, width, color, space: 0.0 };
         for side in sides {
             let slot = match side {
@@ -595,6 +665,8 @@ impl<'r> Builder<'r> {
             stack: Vec::new(),
             para: None,
             para_cont: false,
+            keep_empty: false,
+            joined: 0,
             pending_page_break: false,
             pre_lead: None,
             pre_tail: false,
@@ -672,9 +744,10 @@ impl<'r> Builder<'r> {
                 if p.align.is_none() && e.align.is_some() && e.kind != ElKind::Inline {
                     p.align = e.align;
                 }
-                // Margins belong to the paragraph's own block, not to those around it.
+                // Margins and borders belong to the paragraph's own block, not to those around it.
                 if !spaced && e.kind != ElKind::Inline {
                     p.spacing = e.spacing;
+                    p.borders = e.borders;
                     if self.page {
                         // Word opens a page's paragraphs with single lines; a margin a span
                         // states replaces the one its paragraph states, and one the paragraph
@@ -729,6 +802,7 @@ impl<'r> Builder<'r> {
     }
 
     fn flush(&mut self) {
+        let keep_empty = std::mem::take(&mut self.keep_empty);
         let Some(mut p) = self.para.take() else { return };
         let (pre_lead, pre_tail) = (self.pre_lead.take().unwrap_or(false), std::mem::take(&mut self.pre_tail));
         if p.kind != Kind::Code {
@@ -753,7 +827,7 @@ impl<'r> Builder<'r> {
             self.container().push(FBlock::Para(p));
             return;
         }
-        if p.is_empty() && p.kind != Kind::Code && p.list.is_none() {
+        if p.is_empty() && p.kind != Kind::Code && p.list.is_none() && !(keep_empty && p.borders.is_some()) {
             // Whitespace-only text between blocks.
             return;
         }
@@ -794,8 +868,14 @@ impl<'r> Builder<'r> {
                     }
                 }
             }
+            if prev.borders != p.borders {
+                // Nor does a border only one of them has surround the other's text.
+                box_text(&mut prev.borders, &mut prev.inlines);
+                box_text(&mut p.borders, &mut p.inlines);
+            }
             prev.push_text("\n", &Fmt::default());
             prev.inlines.extend(p.inlines);
+            self.joined += 1;
             return;
         }
         c.push(FBlock::Para(p));
@@ -907,6 +987,18 @@ impl<'r> Builder<'r> {
     /// Pop elements down to and including index `k`.
     fn pop_to(&mut self, k: usize) {
         while self.stack.len() > k {
+            // A block that ends without text or blocks, with a border that shows, is still a
+            // paragraph: its line is what the reader sees (`<p style="border-bottom: …"></p>`).
+            let blocks = self.container().len() + self.joined;
+            if self.stack.last().is_some_and(|e| {
+                e.borders.is_some()
+                    && !matches!(e.kind, ElKind::Inline | ElKind::Table | ElKind::Tr | ElKind::Cell | ElKind::Head)
+                    && !is_row_group(&e.name)
+                    && e.blocks_before == blocks
+            }) {
+                self.start_para();
+                self.keep_empty = true;
+            }
             let Some(e) = self.stack.pop() else { break };
             self.close(&e);
         }
@@ -1406,7 +1498,7 @@ impl<'r> Builder<'r> {
                     covered: is_mso_vmerge_continue,
                     header: name == "th",
                     shading,
-                    borders: cell_borders(&css),
+                    borders: cell_borders(&css, &fmt),
                     valign,
                     margins: None,
                     direction: Default::default(),
@@ -1420,6 +1512,24 @@ impl<'r> Builder<'r> {
             }
             _ => {}
         }
+        // A border isn't inherited, but an inline element's box surrounds the text of the inline
+        // elements in it; a block inside starts without it.
+        let borders = if kind == ElKind::Inline {
+            if let Some(border) = inline_border(&css, &fmt) {
+                fmt.extra.get_or_insert_with(Default::default).border = Some(border);
+            }
+            None
+        } else {
+            if let Some(x) = fmt.extra.as_mut().filter(|x| x.border.is_some()) {
+                x.border = None;
+                if x.is_empty() {
+                    fmt.extra = None;
+                }
+            }
+            // The page's own border (`body`, `html`) isn't its paragraphs'.
+            if matches!(name, "body" | "html") { None } else { block_borders(&css, &fmt) }
+        };
+        let blocks_before = self.container().len() + self.joined;
         // The page's own margins (`body`, `html`) aren't its paragraphs'.
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
@@ -1429,6 +1539,8 @@ impl<'r> Builder<'r> {
             kind,
             fmt,
             block_background,
+            borders,
+            blocks_before,
             spacing,
             auto_margins,
             align,
