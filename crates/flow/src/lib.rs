@@ -213,6 +213,34 @@ mod tests {
         assert!(ids[1..].iter().all(|id| *id == ids[1]), "{ids:?}");
     }
 
+    /// A row has room for 63 cells: an item in the next one is not in the document, so it has no
+    /// say in what its list shows. In a table nested too deep to be one, every cell's text is kept.
+    #[test]
+    fn a_list_takes_its_labels_from_the_cells_that_are_kept() {
+        let item = |start, format| {
+            let label = Some(Label { format, suffix: Affix::new("."), ..Label::bulleted(None) });
+            FBlock::Para(Para { list: Some(ListInfo { ordered: true, start, list: 1, label, ..Default::default() }), ..Default::default() })
+        };
+        let table = |row| FBlock::Table(FTable { rows: vec![row], ..Default::default() });
+        let cell = |block| Cell { blocks: vec![block], ..Default::default() };
+        for (around, labels) in [(0, vec!["2."]), (MAX_DEPTH, vec!["a.", "b."])] {
+            // The list begins in the row's 64th cell and goes on after the table.
+            let mut row = vec![Cell::default(); craft_wordmodel::table::MAX_COLS];
+            row.push(cell(item(1, NumFormat::LowerLetter)));
+            let first = (0..around).fold(table(row), |inner, _| table(vec![cell(inner)]));
+            let doc = to_doc(&Flow { blocks: vec![first, item(2, NumFormat::Decimal)], ..Default::default() });
+            let mut counters = craft_wordmodel::numbering::Counters::default();
+            let mut shown = Vec::new();
+            for block in &doc.body {
+                craft_wordmodel::walk::each_para(block, 0, &mut |p| {
+                    let label = p.props.numbering.and_then(|n| counters.next_label(&doc.numbering, n.num, n.level));
+                    shown.extend(label.map(|(label, _)| label));
+                });
+            }
+            assert_eq!(shown, labels, "in {around} tables");
+        }
+    }
+
     #[test]
     fn list_labels() {
         let mut c = ListCounter::default();

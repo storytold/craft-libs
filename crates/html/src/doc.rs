@@ -12,7 +12,8 @@
 //! breaks, and on paragraphs `margin`, `text-indent` and `line-height`. CSS comes from `style`
 //! attributes and from `style` elements' rules with simple selectors (`p`, `.note`, `p.note`),
 //! applied in cascade order (specificity, then source order, then the `style` attribute).
-//! Scripts are skipped; nesting is capped.
+//! A list item that a word processor wrote as a paragraph (`mso-list`) becomes a list item, and its
+//! written-out bullet or number the list's. Scripts are skipped; nesting is capped.
 //!
 //! Export writes clean semantic HTML with inline CSS, pictures as `data:` URIs and ruby as
 //! `<ruby>`.
@@ -34,6 +35,7 @@ mod entity;
 mod export;
 mod import;
 mod lexer;
+mod list_marker;
 mod math_ruby;
 
 pub use builder::ImageLoader;

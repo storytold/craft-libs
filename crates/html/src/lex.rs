@@ -473,6 +473,25 @@ impl<'a, 'o> Lexer<'a, 'o> {
         self.pos = end.min(b.len());
     }
 
+    /// What the comment at the reading position says, read past, or `None` when none is there.
+    /// `<![if x]>` says `[if x]` as `<!--[if x]-->` does: HTML reads any `<!` that starts nothing
+    /// else as a comment (HTML Living Standard §13.2.5.42).
+    #[cfg(feature = "flow")]
+    pub(crate) fn comment(&mut self) -> Option<&'a str> {
+        // Nothing reads a processing instruction (§13.2.5.72); a comment can come right after one.
+        while self.bytes().get(self.pos..self.pos + 2) == Some(b"<?") {
+            self.skip_declaration();
+        }
+        let start = self.pos;
+        if self.bytes().get(start..start + 2) != Some(b"<!") {
+            return None;
+        }
+        self.skip_declaration();
+        let text = self.slice(start + 2, self.pos);
+        let text = text.strip_suffix('>').unwrap_or(text);
+        Some(text.strip_prefix("--").and_then(|text| text.strip_suffix("--")).unwrap_or(text))
+    }
+
     /// Read the end tag at `self.pos` (`</name ...>`).
     fn close_tag(&mut self) -> Option<Token<'a>> {
         let b = self.bytes();

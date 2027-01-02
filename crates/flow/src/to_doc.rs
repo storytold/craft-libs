@@ -250,6 +250,30 @@ struct Builder<'a> {
     top_tables: usize,
 }
 
+/// The items of each list the source numbers ([`ListInfo::list`]), in order.
+type ListItems = std::collections::HashMap<u32, Vec<ListInfo>>;
+
+/// Adds the items in `blocks` to `lists`, those in table cells too: in the rows and cells that
+/// [`Builder::table`] has room for, or in all where [`Builder::blocks_of`] flattens the table.
+fn list_items(blocks: &[FBlock], depth: usize, lists: &mut ListItems) {
+    for b in blocks {
+        match b {
+            FBlock::Para(p) => {
+                if let Some(li) = p.list.filter(|li| li.list != 0) {
+                    lists.entry(li.list).or_default().push(li);
+                }
+            }
+            FBlock::Table(t) => {
+                let (rows, cols) =
+                    if depth < MAX_DEPTH { (craft_wordmodel::table::MAX_ROWS, craft_wordmodel::table::MAX_COLS) } else { (usize::MAX, usize::MAX) };
+                for c in t.rows.iter().filter(|r| !r.is_empty()).take(rows).flat_map(|r| r.iter().take(cols)) {
+                    list_items(&c.blocks, depth + 1, lists);
+                }
+            }
+        }
+    }
+}
+
 fn rev_key(kind: RevisionKind) -> u8 {
     match kind {
         RevisionKind::Insert => 0,
@@ -801,13 +825,16 @@ impl<'a> Builder<'a> {
     }
 
     fn blocks(&mut self, blocks: &[FBlock], depth: usize) -> Blocks {
+        // Each list the source numbers, all of it in these blocks and their tables: a run of it
+        // after a paragraph it doesn't number, or in a cell, may be the first to use a level.
+        let mut of_list = ListItems::new();
+        list_items(blocks, depth, &mut of_list);
+        self.blocks_of(blocks, depth, &mut of_list)
+    }
+
+    /// [`Builder::blocks`], with the items of each list there that has no instance yet.
+    fn blocks_of(&mut self, blocks: &[FBlock], depth: usize, of_list: &mut ListItems) -> Blocks {
         let mut out = Blocks::new();
-        // Each list the source numbers, all of it in these blocks: a run of it after a paragraph
-        // it doesn't number may be the first to use a level.
-        let mut of_list: std::collections::HashMap<u32, Vec<ListInfo>> = std::collections::HashMap::new();
-        for li in blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { p.list } else { None }).filter(|li| li.list != 0) {
-            of_list.entry(li.list).or_default().push(li);
-        }
         let mut i = 0;
         while let Some(b) = blocks.get(i) {
             match b {
@@ -868,10 +895,10 @@ impl<'a> Builder<'a> {
                         // Too deep: flatten into paragraphs.
                         for row in &t.rows {
                             for c in row {
-                                out.extend(self.blocks(&c.blocks, depth));
+                                out.extend(self.blocks_of(&c.blocks, depth, of_list));
                             }
                         }
-                    } else if let Some(tb) = self.table(t, depth) {
+                    } else if let Some(tb) = self.table(t, depth, of_list) {
                         out.push(Arc::new(Block::Table(tb)));
                     }
                 }
@@ -881,7 +908,7 @@ impl<'a> Builder<'a> {
         out
     }
 
-    fn table(&mut self, t: &FTable, depth: usize) -> Option<Table> {
+    fn table(&mut self, t: &FTable, depth: usize, of_list: &mut ListItems) -> Option<Table> {
         let rows: Vec<(usize, &Vec<Cell>)> =
             t.rows.iter().enumerate().filter(|(_, r)| !r.is_empty()).take(craft_wordmodel::table::MAX_ROWS).collect();
         if rows.is_empty() {
@@ -930,7 +957,7 @@ impl<'a> Builder<'a> {
                 let span = (c.colspan.clamp(1, 63) as usize).min(cols.saturating_sub(g).max(1));
                 let w: f32 = tb.grid.get(g..(g + span).min(tb.grid.len())).map(|s| s.iter().sum()).unwrap_or(72.0);
                 g += span;
-                let mut blocks = self.blocks(&c.blocks, depth + 1);
+                let mut blocks = self.blocks_of(&c.blocks, depth + 1, of_list);
                 if blocks.is_empty() || matches!(blocks.last().map(|b| &**b), Some(Block::Table(_))) {
                     blocks.push(para_block(Paragraph::new()));
                 }
