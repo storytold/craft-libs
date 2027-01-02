@@ -40,6 +40,7 @@ pub(crate) mod perspective_crop_edges;
 
 // draw-artboard
 pub(crate) mod artboard;
+pub(crate) mod artboard_size_pick;
 
 // draw-bars
 pub(crate) mod measure;

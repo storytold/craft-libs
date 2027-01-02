@@ -1,7 +1,7 @@
 //! [`ArtboardBar`]: the members the Artboard tool adds to the app's options `Bar`.
 
 use super::background::background_cells;
-use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, PreviewedPreset, preset_entries};
+use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords, PreviewedPreset, preset_entries, size_target, targeted};
 use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
@@ -15,7 +15,7 @@ use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::text::NumberField;
-use egui::{Response, Ui};
+use egui::{IdSalt, Response, Ui};
 use std::ops::RangeInclusive;
 
 /// The smallest and largest side of a board, in pixels (PhotoCraft's field range).
@@ -70,6 +70,7 @@ pub struct ArtboardBar<'a> {
     target: ArtboardBarTarget<'a>,
     presets: &'a [ArtboardPreset],
     preset: Option<&'a str>,
+    edit_target: Option<IdSalt>,
 }
 
 /// What the bar edits: a selected board, or the next board to place.
@@ -98,7 +99,7 @@ impl ArtboardBarTarget<'_> {
 impl<'a> ArtboardBar<'a> {
     /// The members for `target` with the app's `presets`.
     pub fn new(target: ArtboardBarTarget<'a>, presets: &'a [ArtboardPreset]) -> Self {
-        ArtboardBar { target, presets, preset: None }
+        ArtboardBar { target, presets, preset: None, edit_target: None }
     }
 
     /// The name of the preset the target was last given (a board's stored preset). When that preset has the shown
@@ -108,21 +109,30 @@ impl<'a> ArtboardBar<'a> {
         self
     }
 
+    /// Identifies the board the fields edit, for boards that can share a name. Changing the key ends a Size pick that
+    /// still previews a preset and discards a value typed into a number field and not yet committed, so neither reaches
+    /// the next board ([`NumberField::edit_target`]). Without a key only the board's name ends the pick.
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(IdSalt::new(key));
+        self
+    }
+
     /// Adds the members to the bar's row.
     pub fn show(self, ui: &mut Ui) -> ArtboardBarOutput {
         let words = Env::of(ui).words::<ArtboardWords>();
-        let (shown, background, has_board) = match self.target {
-            ArtboardBarTarget::Board(board) => (Size::new(board.rect.width().abs(), board.rect.height().abs()), board.background, true),
-            ArtboardBarTarget::Next { size, background } => (size, background, false),
+        let (shown, background, board) = match self.target {
+            ArtboardBarTarget::Board(board) => (Size::new(board.rect.width().abs(), board.rect.height().abs()), board.background, Some(board)),
+            ArtboardBarTarget::Next { size, background } => (size, background, None),
         };
+        let target = size_target(self.edit_target, board);
         let mut out = EditEvents::new();
         let mut preset_picked = None;
         let entries = preset_entries(words.custom.clone(), self.presets);
         Field::new(words.size.clone()).show(ui, |ui, cx| {
             // The preset a running pick previews, else the stored preset when it has the shown size, else the first
             // preset of that size, else Custom.
-            let current = cx.memory::<PreviewedPreset>().shown(self.presets, shown, self.preset);
-            let pick = Select::new(words.size.clone(), Bind::given(current), &entries).show(ui);
+            let (current, interrupted) = cx.memory::<PreviewedPreset>().shown(self.presets, shown, self.preset);
+            let pick = Select::new(words.size.clone(), Bind::given(current), &entries).edit_target((target, interrupted)).show(ui);
             // Only a committed pick names the target; a preview the user may still cancel does not. The pick's events
             // reach `size` whole: a cancel too, with the size the pick began at.
             let picked = cx.memory::<PreviewedPreset>().follow(&pick.events, self.presets, shown, self.preset);
@@ -132,7 +142,8 @@ impl<'a> ArtboardBar<'a> {
         let side = |ui: &mut Ui, caption: &craft_ui::runtime::env::Label, name: &craft_ui::runtime::env::Label, value: f64, width: bool| {
             Field::new(caption.clone())
                 .show(ui, |ui, _| {
-                    let field = NumberField::new(name.clone(), Bind::given(Some(value))).range(SIDE).unit_kind(UnitKind::Pixels).show(ui);
+                    let field = NumberField::new(name.clone(), Bind::given(Some(value))).range(SIDE).unit_kind(UnitKind::Pixels);
+                    let field = targeted(field, self.edit_target).show(ui);
                     field.edit.events.map(|v| {
                         if width { Size::new(v.unwrap_or(shown.width), shown.height) } else { Size::new(shown.width, v.unwrap_or(shown.height)) }
                     })
@@ -148,7 +159,7 @@ impl<'a> ArtboardBar<'a> {
         // Make Portrait is for a size wider than tall, Make Landscape for one taller than wide.
         let swapped = Size::new(shown.height, shown.width);
         let swap = |ui: &mut Ui, label: &craft_ui::runtime::env::Label| {
-            clicked(&Button::new(label.clone()).enabled(has_board).show(ui))
+            clicked(&Button::new(label.clone()).enabled(board.is_some()).show(ui))
                 .then(|| EditEvent::set(Mixed::Same(shown), swapped, label.as_str().into(), None))
         };
         if shown.width > shown.height {

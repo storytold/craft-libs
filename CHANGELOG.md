@@ -6289,6 +6289,18 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `ArtboardTool`: while a board is drawn, Shift makes it a square of the drag's shorter side. Under rules with
   `multi_select`, where a Shift press draws a marquee, drawing is unchanged.
 
+### craft-draw: an artboard Size pick in apps that round sizes, and while the board changes
+
+- An app may store a size that a Size pick of `ArtboardBar` or `ArtboardProperties` previews in whole pixels: that is
+  still the preview, and Escape gives the old size back. The board kept the previewed size.
+- A pick that previews a preset or Custom ends when the app gives the target a size of its own (an undo) or shows a board
+  of another name, and Escape then changes nothing. It could give that board, or the undone one, the size the pick began
+  at.
+- `ArtboardBar::edit_target` and `ArtboardProperties::edit_target` are new: with a key for each board, boards that share
+  a name are told apart too, for the Size pick and for a value typed into a number field.
+- Size recognises the preset of a board whose corner is not on a whole pixel, and the keys and the wheel step from it.
+- With two steps in one frame, the `before` of the second is the size the first one left.
+
 ### craft-draw: Alt draws an artboard from its centre
 
 - `ArtboardTool`: while a board is drawn, Alt makes the press point the board's centre. With Shift as well, the board is
