@@ -16,7 +16,7 @@ use craft_ui::sections::Section;
 
 use super::session::{BackdropMode, BackdropUse, LiquifyGlobal, LiquifySettings, MeshSize};
 use super::tools::LiquifyBrush;
-use super::words::LiquifyWords;
+use super::words::{LiquifyLayerWords, LiquifyWords};
 
 /// What [`LiquifyPanel::show`] reports.
 #[derive(Clone, Debug)]
@@ -34,6 +34,8 @@ pub struct LiquifyPanelOutput {
     /// Show Backdrop turned on, or Use changed while it is on: the backdrop to ask the app for
     /// (`None`: All Layers).
     pub backdrop_wanted: Option<Option<u64>>,
+    /// Affected layer visibility changes in the multi-layer preview.
+    pub affected_layer_visibility: Vec<(u64, bool)>,
 }
 
 /// The Properties panel in the side column, top to bottom, as PhotoCraft (and Photoshop) order it:
@@ -55,6 +57,7 @@ pub struct LiquifyPanelOutput {
 pub struct LiquifyPanel<'a> {
     settings: Bind<'a, LiquifySettings>,
     layers: &'a [(u64, String)],
+    affected_layers: &'a [(u64, String, bool)],
 }
 
 /// What the controls of one pass add up to.
@@ -64,6 +67,7 @@ struct Pass {
     global: Option<LiquifyGlobal>,
     restore_all: bool,
     backdrop_wanted: Option<Option<u64>>,
+    affected_layer_visibility: Vec<(u64, bool)>,
 }
 
 /// Where a control writes its value in the settings.
@@ -90,7 +94,7 @@ impl Outcome for LiquifyPanelOutput {
 impl<'a> LiquifyPanel<'a> {
     /// A panel over the settings `settings`, which it edits in place.
     pub fn new(settings: Bind<'a, LiquifySettings>) -> Self {
-        Self { settings, layers: &[] }
+        Self { settings, layers: &[], affected_layers: &[] }
     }
 
     /// Show Backdrop › Use's layers, bottom to top ([`LiquifySource::layers`](super::LiquifySource::layers)).
@@ -100,12 +104,20 @@ impl<'a> LiquifyPanel<'a> {
         self
     }
 
+    /// Layers whose visibility can be changed in a shared multi-layer preview.
+    #[must_use]
+    pub fn affected_layers(mut self, layers: &'a [(u64, String, bool)]) -> Self {
+        self.affected_layers = layers;
+        self
+    }
+
     /// Draws the panel and returns the pass's changes.
     pub fn show(self, ui: &mut Ui) -> LiquifyPanelOutput {
         // pc: crates/ui-egui/src/dialogs/liquify_ui.rs:995-1059 (the four sections).
-        let Self { mut settings, layers } = self;
+        let Self { mut settings, layers, affected_layers } = self;
         let env = Env::of(ui);
         let words = env.words::<LiquifyWords>();
+        let layer_words = env.words::<LiquifyLayerWords>();
         let mut done = Pass::default();
         let shown = Stack::new().show(ui, |ui, root| {
             let Some(base) = settings.reborrow().read(root).and_then(|held| held.same().cloned()) else { return };
@@ -145,6 +157,15 @@ impl<'a> LiquifyPanel<'a> {
             Section::new(words.view_options.clone()).remember(SaveKey::new("craft_imaging.liquify.view")).show(ui, |ui, _| {
                 rows.view_options(ui, &words, layers);
             });
+            if affected_layers.len() > 1 {
+                Section::new(layer_words.affected_layers.clone()).remember(SaveKey::new("craft_imaging.liquify.affectedLayers")).show(ui, |ui, _| {
+                    for (id, name, visible) in affected_layers {
+                        if let Some(value) = Checkbox::new(Bind::given(*visible)).label(Label::from(name.clone())).show(ui).events.value().copied() {
+                            rows.pass.affected_layer_visibility.push((*id, value));
+                        }
+                    }
+                });
+            }
             for event in &rows.pass.edit {
                 settings.reborrow().write(root, event);
             }
@@ -156,6 +177,7 @@ impl<'a> LiquifyPanel<'a> {
             global: done.global,
             restore_all: done.restore_all,
             backdrop_wanted: done.backdrop_wanted,
+            affected_layer_visibility: done.affected_layer_visibility,
         }
     }
 }
