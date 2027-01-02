@@ -197,6 +197,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   place where all of it fits. Before, the place could be past the last row or column.
 - A press or a drag on the headers of a `CellGrid` without cells starts no selection.
 
+### craft-image-codecs, craft-pdf: a JPEG 2000 image opens when its components have different numbers of levels
+
+- A JPEG 2000 image whose components have different numbers of decomposition levels is decoded, such as one whose opacity
+  has fewer levels than its colors. Before, `decode` returned an error for some of these files, and a PDF page was drawn
+  without the image.
+- `decode` converts a raw codestream with brightness and smaller color difference components to RGB. Before, it gave the
+  three components as red, green and blue.
+- When the system refuses to reserve the memory for a JPEG 2000 image, `decode` returns `CodecError::LimitExceeded`, and a
+  PDF page is drawn without the image. Before, the decoder ended the process. This is checked before the decoder runs, so
+  the decoder can still fail when the memory is taken in between, or when the system grants more than it has.
+- An app has to do nothing for these changes.
+
 ### craft-draw: artboard Size preset groups and the stored preset
 
 - `ArtboardPreset::separated` marks the first preset of a group: the Size list of `ArtboardBar` and
@@ -225,8 +237,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-image-codecs, craft-pdf: a JPEG 2000 image that makes the decoder panic is refused
 
-- `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics, such as some files whose
-  opacity has fewer decomposition levels than their colors. Before, the panic reached the caller.
+- `decode` returns `CodecError::Malformed` for a JPEG 2000 file on which the decoder panics. Before, the panic reached
+  the caller.
 - A PDF page is drawn without such an image or mask, as it is without one that cannot be decoded. Before, rendering the
   page returned an error.
 - Where a panic aborts, as on wasm32, it still ends the program.
