@@ -283,6 +283,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   came to the front of their tab group, and the tab that the user had selected went behind them. That tab now stays
   selected. A new panel that cannot close still shows, and a tab group that is new as a whole shows the default's tab.
 
+### craft-text: a one-line text editor is a single-line input to assistive technology
+
+- A `TextEditor` in `EditorMode::FieldLine` has the AccessKit role `TextInput`. Before, it had `MultilineTextInput`, so
+  a screen reader announced a multi-line field where Enter commits. The other modes keep `MultilineTextInput`.
+
 ### craft-text: signs such as ≥ have a mirror image in right-to-left text
 
 - `bidi::mirror` gives `≤` for `≥`, as it gives `≥` for `≤`. Before, it returned `None` for the second character of

@@ -21,6 +21,7 @@ use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolHost, To
 use craft_ui::contract::{Bind, FacesCx as _, Props as _, Show as _, ShowContainer as _};
 use craft_ui::fonts::{FaceBytes, FaceState};
 use craft_ui::primitives::Draw;
+use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, Scope};
 use craft_ui::runtime::focus::FocusRequest;
 use craft_ui::testing::focus::key_release;
@@ -909,6 +910,20 @@ fn field(mode: EditorMode, masked: bool) -> Session {
     let mut editor = session_on(Host { text: "abc".to_owned(), ..Host::default() }, None, false, mode, masked);
     editor.focus();
     editor
+}
+
+/// Assistive technology hears a one-line field as one line, and the editors that take line breaks as multi-line.
+#[trial]
+fn only_a_one_line_field_is_a_single_line_input_to_assistive_technology() {
+    for (mode, role) in [
+        (EditorMode::FieldLine, Role::TEXT_INPUT),
+        (EditorMode::FieldLines, Role::MULTILINE_TEXT_INPUT),
+        (EditorMode::Canvas, Role::MULTILINE_TEXT_INPUT),
+    ] {
+        let editor = field(mode, false);
+        let tree = editor.fixture.tree();
+        assert_eq!(tree.role_of(tree.focused_key()), Some(role), "{mode:?}");
+    }
 }
 
 #[trial]
