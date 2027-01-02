@@ -148,7 +148,9 @@ impl Directories for SystemDirectories {
             let Ok(entries) = std::fs::read_dir(&parent) else { continue };
             let mut found: Vec<Volume> = entries
                 .flatten()
-                .filter(|e| e.path().is_dir())
+                // The listing says what is a folder. Asking a mount point makes Linux connect an automatic network
+                // mount, which can wait for ever, so only a link is followed.
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && e.path().is_dir())))
                 .map(|e| Volume { path: e.path(), name: e.file_name().to_string_lossy().into_owned(), network: false, removable: false })
                 .collect();
             found.sort_by(|a, b| craft_platform::open::natural_cmp(&a.name, &b.name));

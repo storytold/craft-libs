@@ -354,6 +354,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An image pasted while the window of a popover or a dialog above a palette has the focus reaches the window that opened
   it, as pasted text does.
 
+### craft-browse: listing the volumes does not connect automatic network mounts
+
+- On Linux, `SystemDirectories::volumes` no longer makes the system connect every automatic network mount under `/mnt`,
+  where one that does not answer kept the places from being listed. A link is still followed to see whether it leads to a
+  folder, so a link to such a mount connects it, and can still wait when it does not answer.
+
 ### craft-pathops: the outlines of many strokes that lie over each other are united in less time
 
 - `stroke_region` unites the contours of an outline a few at a time also when the outline has slivers that are wound the
