@@ -216,24 +216,32 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let mut assumed_cfa = false;
     let cfa = match (ifd0.u64s(t::CFA_REPEAT_PATTERN_DIM).as_deref(), ifd0.bytes(t::CFA_PATTERN_EP)) {
         (Some([2, 2]), Some(p)) if p.len() == 4 && p.iter().all(|&c| c <= 2) => {
-            Cfa { width: 2, height: 2, pattern: p.to_vec(), origin_x: 0, origin_y: 0 }
+            Some(Cfa { width: 2, height: 2, pattern: p.to_vec(), origin_x: 0, origin_y: 0 })
         }
         // Every body states its layout in the Exif `CFAPattern`, read from the first sample of the stored array, not
         // of the image area: the *ist D (origin 19, 11) and the 645D (80, 59) only fit unshifted. The 12-bit 10 MP
-        // bodies and everything from the K-3 on say RGGB; the K-7 / K-5 / 645D generation says BGGR. Files without the
-        // tag keep BGGR.
-        _ => cfa_from_exif(&tiff).unwrap_or_else(|| {
-            assumed_cfa = true;
-            Cfa::bayer_static("BGGR")
+        // bodies and everything from the K-3 on say RGGB; the K-7 / K-5 / 645D generation says BGGR. A one-sample
+        // LinearRaw PEF without CFA tags (such as the K-3 Mark III Monochrome) has no colour filter array; other
+        // files without the tag keep BGGR.
+        _ => cfa_from_exif(&tiff).or_else(|| {
+            if info.photometric == t::photometric::LINEAR_RAW && info.samples_per_pixel == 1 {
+                None
+            } else {
+                assumed_cfa = true;
+                Some(Cfa::bayer_static("BGGR"))
+            }
         }),
     };
     let black = match black_point.as_deref() {
-        Some(v @ [_, _, _, _]) => {
-            // RGGB-ordered levels → per CFA position at the active area origin
-            let a = cfa.shifted(active.x, active.y);
-            let values = a.pattern.iter().map(|&c| [v[0], (v[1] + v[2]) / 2.0, v[3]][c as usize] as f32).collect();
-            BlackLevel { repeat_rows: 2, repeat_cols: 2, values, ..Default::default() }
-        }
+        Some(v @ [_, _, _, _]) => match &cfa {
+            Some(cfa) => {
+                // RGGB-ordered levels → per CFA position at the active area origin
+                let a = cfa.shifted(active.x, active.y);
+                let values = a.pattern.iter().map(|&c| [v[0], (v[1] + v[2]) / 2.0, v[3]][c as usize] as f32).collect();
+                BlackLevel { repeat_rows: 2, repeat_cols: 2, values, ..Default::default() }
+            }
+            None => BlackLevel::uniform((v.iter().sum::<f64>() / 4.0) as f32),
+        },
         _ if active.x >= 4 => black_from_columns(samples, w, 0..active.x.saturating_sub(2), 0..hgt, active),
         _ => BlackLevel::uniform(0.0),
     };
@@ -247,7 +255,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         height: hgt,
         cpp: 1,
         data,
-        cfa: Some(cfa),
+        cfa,
         bits,
         black,
         white: vec![white],
@@ -717,5 +725,90 @@ mod tests {
                 let _ = decode(&file, mode, &Limits::default());
             }
         }
+    }
+
+    /// A one-sample LinearRaw PEF without CFA tags (such as the Pentax K-3 Mark III Monochrome)
+    /// decodes with `cfa: None` and `assumed_cfa: false` instead of falling back to BGGR (#11629).
+    #[test]
+    fn monochrome_linear_raw_pef_decodes_without_cfa() {
+        use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
+
+        let (w, h) = (8usize, 6usize);
+        let expected: Vec<u16> = (0..w * h).map(|i| 300 + ((i * 53) % 2000) as u16).collect();
+        let (tb, codes) = test_table();
+        let compressed = encode(&expected, w, &codes);
+        let uncompressed: Vec<u8> = expected.iter().flat_map(|v| v.to_be_bytes()).collect();
+
+        // Build a PEF matching the K-3 Mark III Monochrome layout: LinearRaw (34892), 1 sample
+        // per pixel, no IFD0 or Exif CFA tags, maker note with crop, BlackPoint, and Huffman table.
+        let build = |compression: u16, photometric: u16, table_at: u32, black_at: u32| {
+            let mut ifd = IfdBuilder::new();
+            ifd.set(t::IMAGE_WIDTH, Value::Long(vec![w as u32]));
+            ifd.set(t::IMAGE_LENGTH, Value::Long(vec![h as u32]));
+            ifd.set(t::BITS_PER_SAMPLE, Value::Short(vec![14]));
+            ifd.set(t::SAMPLES_PER_PIXEL, Value::Short(vec![1]));
+            ifd.set(t::COMPRESSION, Value::Short(vec![compression]));
+            ifd.set(t::PHOTOMETRIC, Value::Short(vec![photometric]));
+            ifd.set(t::MAKE, Value::Ascii("RICOH IMAGING COMPANY, LTD.".into()));
+            ifd.set(t::MODEL, Value::Ascii("PENTAX K-3 Mark III Monochrome".into()));
+            let strip = if compression == 65535 { compressed.clone() } else { uncompressed.clone() };
+            ifd.set_image(ImageData::Strips { rows_per_strip: h as u32, strips: vec![strip] });
+
+            // AOC\0 + "MM", 4 entries (CROP_ORIGIN, CROP_SIZE, BLACK_POINT, HUFFMAN)
+            let mut note = b"AOC\0MM\0\x04".to_vec();
+            note.extend_from_slice(&[0x00, 0x38, 0, 3, 0, 0, 0, 2, 0, 0, 0, 0]);
+            note.extend_from_slice(&[0x00, 0x39, 0, 3, 0, 0, 0, 2]);
+            note.extend_from_slice(&(w as u16).to_be_bytes());
+            note.extend_from_slice(&(h as u16).to_be_bytes());
+            note.extend_from_slice(&[0x02, 0x00, 0, 3, 0, 0, 0, 4]);
+            note.extend_from_slice(&black_at.to_be_bytes());
+            note.extend_from_slice(&[0x02, 0x20, 0, 7]);
+            note.extend_from_slice(&(tb.len() as u32).to_be_bytes());
+            note.extend_from_slice(&table_at.to_be_bytes());
+            note.extend_from_slice(&0u32.to_be_bytes());
+            for _ in 0..4 {
+                note.extend_from_slice(&256u16.to_be_bytes());
+            }
+            note.extend_from_slice(&tb);
+            let mut exif = IfdBuilder::new();
+            exif.set(t::MAKER_NOTE, Value::Undefined(note));
+            ifd.set_child(t::EXIF_IFD, exif);
+            TiffWriter::new(ByteOrder::Big, false).write(&[ifd]).unwrap()
+        };
+
+        let make_pef = |compression: u16, photometric: u16| {
+            let first = build(compression, photometric, 0, 0);
+            let at = Tiff::parse(&first).unwrap().exif().unwrap().get(t::MAKER_NOTE).unwrap().offset as u32;
+            let black_at = at + 6 + 2 + 4 * 12 + 4;
+            let table_at = black_at + 8;
+            build(compression, photometric, table_at, black_at)
+        };
+
+        // Compressed LinearRaw PEF: probed as PEF and decoded as monochrome without assumed_cfa.
+        let mono_compressed = make_pef(65535, t::photometric::LINEAR_RAW);
+        assert_eq!(crate::probe(&mono_compressed), Some(RawFormat::Pef));
+        for mode in [Mode::Header, Mode::Full] {
+            let img = decode(&mono_compressed, mode, &Limits::default()).unwrap();
+            assert_eq!(img.cfa, None);
+            assert!(!img.notices.assumed_cfa);
+            assert_eq!(img.cpp, 1);
+            assert_eq!(img.black, BlackLevel::uniform(256.0));
+            if mode == Mode::Full {
+                assert_eq!(img.data, RawData::U16(expected.clone()));
+            }
+        }
+
+        // Uncompressed LinearRaw PEF also decodes with no CFA.
+        let mono_uncompressed = make_pef(1, t::photometric::LINEAR_RAW);
+        let img = decode(&mono_uncompressed, Mode::Full, &Limits::default()).unwrap();
+        assert_eq!(img.cfa, None);
+        assert!(!img.notices.assumed_cfa);
+        assert_eq!(img.data, RawData::U16(expected.clone()));
+
+        // A CFA-photometric PEF without CFA tags keeps the BGGR fallback and assumed_cfa notice.
+        let cfa_fallback = make_pef(65535, t::photometric::CFA);
+        let img = decode(&cfa_fallback, Mode::Full, &Limits::default()).unwrap();
+        assert_eq!(img.cfa, Some(Cfa::bayer_static("BGGR")));
+        assert!(img.notices.assumed_cfa);
     }
 }
