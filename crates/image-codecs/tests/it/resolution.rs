@@ -208,6 +208,88 @@ fn exif_resolution_in_centimetres_is_converted() {
     }
 }
 
+/// Exif 3.1, 4.6.5.1.9: YResolution is written with the value of XResolution, so XResolution alone
+/// gives both axes, in either unit.
+#[test]
+fn exif_with_only_an_x_resolution_opens_at_it_on_both_axes() {
+    for e in [&LE, &BE] {
+        for (exif, want) in
+            [(e.build(&[e.x(300, 1)]), 300.0), (e.build(&[e.make(), e.x(600, 2), e.unit(2)]), 300.0), (e.build(&[e.x(100, 1), e.unit(3)]), 254.0)]
+        {
+            near(exif_resolution(&exif), want);
+            let jpeg = jpeg_with(&[jfif(1, 72, 72), exif_app1(&exif)]);
+            near(dpi_of(&jpeg), want);
+            near(file_resolution(&jpeg), want);
+        }
+    }
+}
+
+/// XMP that fits its segment can outgrow it when a longer resolution is written into it. It is then
+/// left out with a warning.
+#[test]
+fn xmp_that_outgrows_its_segment_with_the_resolution_is_reported() {
+    const HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+    let packet = |pad: usize| {
+        format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description \
+             xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" tiff:XResolution=\"1\" tiff:YResolution=\"1\"/></rdf:RDF><!--{}--></x:xmpmeta>",
+            "x".repeat(pad)
+        )
+    };
+    let room = 65533 - HEADER.len();
+    let xmp = packet(room - packet(0).len());
+    assert_eq!(xmp.len(), room);
+    for (dpi, kept) in [(1.0, true), (240.0, false)] {
+        let mut img = Image::from_raw(16, 8, ChannelLayout::Rgb, SampleType::U8, vec![128; 16 * 8 * 3]).unwrap();
+        img.meta.dpi = Some((dpi, dpi));
+        img.meta.xmp = Some(xmp.clone());
+        let jpeg = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+        assert_eq!(app_segments(&jpeg).iter().any(|(m, p)| *m == 0xE1 && p.starts_with(HEADER)), kept, "{dpi}");
+        let warned = fidelity_warnings(&img, Format::Jpeg).contains(&FidelityWarning::MetadataTooLarge { what: "XMP", bytes: room });
+        assert_eq!(warned, !kept, "{dpi}");
+    }
+}
+
+/// EXIF that fills its segment has no room for resolution tags that the export adds. An XResolution
+/// alone is then rewritten in place. EXIF that cannot hold the resolution of a CMYK JPEG is left out
+/// with a warning.
+#[test]
+fn a_full_exif_segment_without_room_for_the_resolution_is_reported() {
+    const ROOM: usize = 65533 - 6;
+    let e = &LE;
+    let full = |mut entries: Vec<E>| {
+        entries.push(E(0x010E, ASCII, 0, Vec::new()));
+        let used = e.build(&entries).len();
+        let filler = ROOM - used;
+        entries.pop();
+        entries.push(E(0x010E, ASCII, filler as u32, vec![b'a'; filler]));
+        let exif = e.build(&entries);
+        assert_eq!(exif.len(), ROOM);
+        exif
+    };
+    let (equal, different) = ((240.5, 240.5), (240.0, 120.0));
+    for (layout, entries, dpi, kept) in [
+        (ChannelLayout::Rgb, vec![e.x(300, 1), e.y(300, 1)], equal, true),
+        (ChannelLayout::Rgb, vec![e.x(300, 1)], equal, true),
+        (ChannelLayout::Rgb, vec![e.x(300, 1)], different, true),
+        (ChannelLayout::Cmyk, vec![e.x(300, 1), e.y(300, 1)], different, true),
+        (ChannelLayout::Cmyk, vec![e.x(300, 1)], equal, true),
+        (ChannelLayout::Cmyk, vec![e.x(300, 1)], different, false),
+        (ChannelLayout::Cmyk, vec![], equal, false),
+    ] {
+        let count = entries.len();
+        let mut img = Image::from_raw(16, 8, layout, SampleType::U8, vec![128; 128 * layout.channels()]).unwrap();
+        img.meta.dpi = Some(dpi);
+        img.meta.exif = Some(full(entries));
+        let jpeg = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+        let written = app_segments(&jpeg).iter().any(|(m, p)| *m == 0xE1 && p.starts_with(b"Exif\0\0"));
+        assert_eq!(written, kept, "{layout:?} with {count} resolution tags");
+        assert_eq!(decode(&jpeg).unwrap().meta.dpi, kept.then_some(dpi), "{layout:?} with {count} resolution tags");
+        let warned = fidelity_warnings(&img, Format::Jpeg).contains(&FidelityWarning::MetadataTooLarge { what: "EXIF", bytes: ROOM });
+        assert_eq!(warned, !kept, "{layout:?} with {count} resolution tags");
+    }
+}
+
 #[test]
 fn jfif_aspect_ratio_only_with_exif_uses_exif() {
     near(dpi_of(&jpeg_with(&[jfif(0, 1, 1), exif_app1(&camera_exif(&LE))])), 300.0);
@@ -251,8 +333,15 @@ fn unusable_exif_falls_back_to_jfif() {
         e.build(&[e.x(0, 1), e.y(300, 1)]),
         e.build(&[E(X, SHORT, 1, e.short(300)), e.y(300, 1)]),
         e.build(&[E(X, RATIONAL, 2, [e.rational(300, 1), e.rational(300, 1)].concat()), e.y(300, 1)]),
-        // Only one axis.
-        e.build(&[e.x(300, 1)]),
+        // Only the vertical axis.
+        e.build(&[e.y(300, 1)]),
+        // A YResolution that is there and not valid does not take the value of XResolution.
+        e.build(&[e.x(300, 1), e.y(300, 0)]),
+        e.build(&[e.x(300, 1), e.y(0, 1)]),
+        e.build(&[e.x(300, 1), E(Y, SHORT, 1, e.short(300))]),
+        // Only XResolution, without an absolute unit, or not valid.
+        e.build(&[e.x(300, 1), e.unit(1)]),
+        e.build(&[e.x(300, 0)]),
     ];
     for exif in &bad {
         assert_eq!(exif_resolution(exif), None);

@@ -140,6 +140,142 @@ fn rewriting_keeps_every_other_byte() {
     }
 }
 
+/// The tags and value bytes of IFD0, read from the block itself and not with the crate's reader.
+fn ifd0_values(e: &Exif, exif: &[u8]) -> Vec<(u16, Vec<u8>)> {
+    let u16_at = |at: usize| {
+        let b = [exif[at], exif[at + 1]];
+        if e.big { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) }
+    };
+    let u32_at = |at: usize| {
+        let b = exif[at..at + 4].try_into().unwrap();
+        (if e.big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) }) as usize
+    };
+    let ifd = u32_at(4);
+    (0..usize::from(u16_at(ifd)))
+        .map(|k| {
+            let at = ifd + 2 + k * 12;
+            let size = u32_at(at + 4)
+                * match u16_at(at + 2) {
+                    ASCII => 1,
+                    SHORT => 2,
+                    RATIONAL => 8,
+                    other => panic!("type {other}"),
+                };
+            let value = if size <= 4 { at + 8 } else { u32_at(at + 8) };
+            (u16_at(at), exif[value..value + size].to_vec())
+        })
+        .collect()
+}
+
+/// A block with XResolution and no readable YResolution is written with both tags and the unit
+/// inch, whether the resolution changes or not.
+#[test]
+fn an_x_resolution_alone_is_written_with_its_y_resolution() {
+    for e in [&LE, &BE] {
+        let sources = [
+            e.build(&[e.make(), e.x(300, 1)]),
+            e.build(&[e.make(), e.x(300, 1), e.unit(2)]),
+            e.build(&[e.make(), e.x(300, 1), e.unit(3)]),
+            e.build(&[e.make(), e.x(300, 1), e.unit(1)]),
+            e.build(&[e.make(), e.x(300, 1), e.y(300, 0), e.unit(2)]),
+            // The reader refuses the first XResolution; the second one is readable.
+            e.build(&[e.make(), E(X, SHORT, 1, e.short(300)), e.x(300, 1)]),
+        ];
+        for (i, src) in sources.iter().enumerate() {
+            for (x, y) in [(300, 300), (240, 240), (240, 120)] {
+                let ppi = (x as f32, y as f32);
+                let want = vec![(0x010F, b"NIKON\0".to_vec()), (X, e.rational(x, 1)), (Y, e.rational(y, 1)), (UNIT, e.short(2))];
+                for (name, out) in [
+                    ("rewritten", exif_with_resolution(src, ppi)),
+                    ("adding missing", exif_with_resolution_adding_missing(src, ppi)),
+                    ("export", export_exif(src, Some(ppi))),
+                    ("export adding missing", export_exif_adding_missing_resolution(src, Some(ppi))),
+                ] {
+                    assert_eq!(ifd0_values(e, &out), want, "{name}, source {i}, {ppi:?}");
+                    assert_eq!(exif_resolution(&out), Some(ppi), "{name}, source {i}");
+                    // Both tags are there now, so the same resolution changes nothing more.
+                    assert!(matches!(exif_with_resolution(&out, ppi), Cow::Borrowed(_)), "{name}, source {i}, {ppi:?}");
+                }
+                let prefixed = [b"Exif\0\0".as_slice(), src].concat();
+                let out = exif_with_resolution(&prefixed, ppi);
+                assert_eq!(out.strip_prefix(b"Exif\0\0").map(|b| ifd0_values(e, b)), Some(want), "source {i}, {ppi:?}");
+                // In place, XResolution alone can hold equal axes only.
+                let out = export_exif_in_place(src, Some(ppi));
+                assert_eq!((out.len(), exif_resolution(&out)), (src.len(), (x == y).then_some(ppi)), "source {i}, {ppi:?}");
+            }
+            // Without a resolution to write, the tags stay as they are.
+            assert!(matches!(export_exif(src, None), Cow::Borrowed(_)), "source {i}");
+        }
+    }
+}
+
+/// XResolution and YResolution can point to the same value. Different values for the two axes then
+/// need a new IFD0.
+#[test]
+fn a_value_shared_by_both_axes_is_split_for_different_values() {
+    for e in [&LE, &BE] {
+        let mut src = e.build(&[e.x(300, 1), e.y(300, 1), e.unit(2)]);
+        // The offset of the first entry's value, copied into the second entry.
+        src.copy_within(18..22, 30);
+        let value = |x: u32, y: u32| vec![(X, e.rational(x, 1)), (Y, e.rational(y, 1)), (UNIT, e.short(2))];
+        assert_eq!(ifd0_values(e, &src), value(300, 300));
+        for rewrite in [exif_with_resolution, exif_with_resolution_adding_missing] {
+            assert_eq!(ifd0_values(e, &rewrite(&src, (240.0, 120.0))), value(240, 120));
+            let out = rewrite(&src, (240.0, 240.0));
+            assert_eq!((out.len(), ifd0_values(e, &out)), (src.len(), value(240, 240)));
+        }
+        let out = export_exif_in_place(&src, Some((240.0, 120.0)));
+        assert_eq!((out.len(), exif_resolution(&out)), (src.len(), None));
+    }
+}
+
+#[test]
+fn a_malformed_duplicate_does_not_force_a_resolution_split() {
+    for e in [&LE, &BE] {
+        let mut src = e.build(&[e.make(), e.x(300, 1), e.y(150, 1), E(Y, RATIONAL, 2, vec![0; 16]), e.unit(2)]);
+        // The duplicate YResolution has the wrong count, but its offset points to the XResolution value.
+        src.copy_within(30..34, 54);
+        assert_eq!(exif_resolution(&src), Some((300.0, 150.0)));
+        let ppi = (240.0, 120.0);
+        let want = [(0x010F, b"NIKON\0".to_vec()), (X, e.rational(240, 1)), (Y, e.rational(120, 1)), (UNIT, e.short(2))];
+        for out in [exif_with_resolution(&src, ppi), exif_with_resolution_adding_missing(&src, ppi), export_exif_in_place(&src, Some(ppi))] {
+            assert_eq!(out.len(), src.len());
+            assert_eq!(ifd0_values(e, &out), want);
+        }
+    }
+}
+
+/// A resolution far below 1 is written as a positive number, in EXIF and in XMP.
+#[test]
+fn a_tiny_resolution_is_not_written_as_zero() {
+    let xmp = r#"<rdf:Description tiff:XResolution="300/1" tiff:YResolution="300/1" tiff:ResolutionUnit="2"/>"#;
+    for d in [2000, 1_000_000, u32::MAX] {
+        let src = LE.build(&[LE.x(1, d)]);
+        let ppi = exif_resolution(&src).unwrap();
+        let out = exif_with_resolution(&src, ppi);
+        assert_eq!(ifd0_values(&LE, &out), [(X, LE.rational(1, d)), (Y, LE.rational(1, d)), (UNIT, LE.short(2))]);
+        let out = xmp_with_resolution(xmp, ppi);
+        assert!(out.contains(&format!("tiff:XResolution=\"1/{d}\" tiff:YResolution=\"1/{d}\"")), "{out}");
+    }
+}
+
+/// A classic IFD counts its entries in 16 bits. When two more do not fit, XResolution holds the
+/// resolution only if it is the same on both axes, and no old value stays.
+#[test]
+fn a_full_ifd0_keeps_an_x_resolution_only_for_equal_axes() {
+    let mut entries: Vec<E> = (0..65_533).map(|_| E(0x010F, ASCII, 1, vec![0])).collect();
+    entries.push(LE.x(300, 1));
+    let src = LE.build(&entries);
+    assert_eq!(exif_resolution(&src), Some((300.0, 300.0)));
+    for rewrite in [exif_with_resolution, exif_with_resolution_adding_missing] {
+        let out = rewrite(&src, (240.0, 240.0));
+        assert_eq!((out.len(), exif_resolution(&out)), (src.len(), Some((240.0, 240.0))));
+        let out = rewrite(&src, (240.0, 120.0));
+        assert_eq!((out.len(), exif_resolution(&out)), (src.len(), None));
+        assert!(ifd0_values(&LE, &out).iter().all(|(tag, _)| *tag == 0x010F));
+    }
+}
+
 #[test]
 fn entries_that_cannot_be_rewritten_are_removed() {
     for e in [&LE, &BE] {
