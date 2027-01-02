@@ -93,10 +93,9 @@ pub(crate) fn read_2003(root: &El) -> Vec<CustomProp> {
         let (kind, value) = match e.attr("dt:dt").unwrap_or_default() {
             "float" if value.parse::<i32>().is_ok() => ("i4", value.to_string()),
             "float" if value.parse::<f64>().is_ok_and(f64::is_finite) => ("r8", value.to_string()),
-            "boolean" => ("bool", truth(value).to_string()),
+            "boolean" => truth(value).map_or(("lpwstr", text), |b| ("bool", b.to_string())),
             // The schemas' text says `date`, their example and Word `dateTime.tz`.
-            "date" | "dateTime.tz" if value.contains('T') => ("filetime", value.to_string()),
-            "date" | "dateTime.tz" if !value.is_empty() => ("filetime", format!("{value}T00:00:00Z")),
+            "date" | "dateTime.tz" => timestamp(value).map_or(("lpwstr", text), |t| ("filetime", t)),
             _ => ("lpwstr", text),
         };
         CustomProp {
@@ -124,8 +123,9 @@ pub(crate) fn write_2003(props: &[CustomProp]) -> Option<El> {
                 {
                     ("float", value)
                 }
-                "bool" => ("boolean", if truth(value) { "1" } else { "0" }),
-                "date" | "filetime" if !value.is_empty() => ("dateTime.tz", value),
+                "bool" if truth(value) == Some(true) => ("boolean", "1"),
+                "bool" if truth(value) == Some(false) => ("boolean", "0"),
+                "date" | "filetime" if timestamp(value).is_some() => ("dateTime.tz", value),
                 _ => ("string", p.value.as_str()),
             };
             let mut attrs = vec![("dt:dt".to_string(), kind.to_string())];
@@ -136,8 +136,27 @@ pub(crate) fn write_2003(props: &[CustomProp]) -> Option<El> {
     (!kids.is_empty()).then(|| El { name: "o:CustomDocumentProperties".into(), attrs: Vec::new(), kids })
 }
 
-fn truth(value: &str) -> bool {
-    value == "1" || value.eq_ignore_ascii_case("true")
+/// An XML Schema boolean.
+fn truth(value: &str) -> Option<bool> {
+    match value {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ if value.eq_ignore_ascii_case("true") => Some(true),
+        _ if value.eq_ignore_ascii_case("false") => Some(false),
+        _ => None,
+    }
+}
+
+/// An XML Schema date or date and time as a date and time: a date alone is its midnight, in its
+/// own zone or else UTC. `None` for what is neither.
+fn timestamp(value: &str) -> Option<String> {
+    let valid = |t: &str| t.parse::<jiff::Timestamp>().is_ok();
+    if value.contains('T') {
+        return (valid(value) || valid(&format!("{value}Z"))).then(|| value.to_string());
+    }
+    let (date, zone) = value.split_at_checked(10)?;
+    let whole = format!("{date}T00:00:00{}", if zone.is_empty() { "Z" } else { zone });
+    valid(&whole).then_some(whole)
 }
 
 /// A property's name as an element name: what can't stand in one is `_xHHHH_`, a UTF-16 unit each.

@@ -170,7 +170,6 @@ fn round_trips_through_the_2003_reader() {
     assert_eq!(part_text(&back, back.last_section.headers.default), "Head");
 }
 
-/// Features 2003 XML can't carry drop out without an error, and the text stays.
 /// storytold/wordcraft#7361: custom properties keep their names, types and values, both ways.
 #[test]
 fn custom_properties_survive_word_2003_xml() {
@@ -210,16 +209,42 @@ fn custom_properties_survive_word_2003_xml() {
 #[test]
 fn odd_custom_properties_do_not_break_word_2003_xml() {
     let mut doc = sample();
-    for (name, kind, value) in [("\u{1}", "i4", "many"), ("_x0000_", "filetime", ""), ("v", "raw", "<vt:vector/>"), ("é_x", "r8", "NaN")] {
+    for (name, kind, value) in [
+        ("\u{1}", "i4", "many"),
+        ("_x0000_", "filetime", ""),
+        ("v", "raw", "<vt:vector/>"),
+        ("é_x", "r8", "NaN"),
+        ("Sure", "bool", "maybe"),
+        ("When", "filetime", "Tuesday"),
+    ] {
         doc.custom_props.push(CustomProp { name: name.into(), kind: kind.into(), value: value.into(), ..Default::default() });
     }
     let back = read_xml(&write_wordml2003(&doc).unwrap()).unwrap();
     assert!(back.custom_props.iter().all(|p| p.kind == "lpwstr"), "{:?}", back.custom_props);
     assert!(back.custom_props.iter().any(|p| p.name == "é_x" && p.value == "NaN"));
+    for (name, value) in [("Sure", "maybe"), ("When", "Tuesday")] {
+        assert!(back.custom_props.iter().any(|p| p.name == name && p.value == value), "{name}");
+    }
     let docx = craft_docx::write(&back).unwrap();
     assert_eq!(craft_docx::read(&docx).unwrap().custom_props.len(), back.custom_props.len());
+
+    // The same from a file: a type its value doesn't fit, and a date with a zone.
+    doc.custom_props = vec![CustomProp { name: "P".into(), kind: "lpwstr".into(), value: "VALUE".into(), ..Default::default() }];
+    let text = String::from_utf8(write_wordml2003(&doc).unwrap()).unwrap();
+    for (dt, value, kind, want) in [
+        ("boolean", "maybe", "lpwstr", "maybe"),
+        ("date", "not-a-date", "lpwstr", "not-a-date"),
+        ("dateTime.tz", "2024-02-30", "lpwstr", "2024-02-30"),
+        ("date", "2024-02-29Z", "filetime", "2024-02-29T00:00:00Z"),
+        ("date", "2024-02-29+02:00", "filetime", "2024-02-29T00:00:00+02:00"),
+    ] {
+        let xml = text.replace(r#"dt:dt="string">VALUE"#, &format!(r#"dt:dt="{dt}">{value}"#));
+        let props = read_xml(xml.as_bytes()).unwrap().custom_props;
+        assert_eq!((props[0].kind.as_str(), props[0].value.as_str()), (kind, want), "{dt} {value}");
+    }
 }
 
+/// Features 2003 XML can't carry drop out without an error, and the text stays.
 #[test]
 fn control_characters_and_unsupported_content_do_not_break_the_file() {
     let mut d = Document::new();
