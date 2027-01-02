@@ -494,3 +494,52 @@ fn tab_in_full_screen_with_menu_bar_hides_every_slot_as_before() {
     let seen = window_tabbed(&mut windows, &mut mode);
     assert_eq!(seen.slots, ["title", "options", "status", "tools"], "Tab again shows them");
 }
+
+/// The body's width after a pass of a standard-mode shell with a revealing rail, with edge reveal on or off.
+fn body_width(windows: &mut Frames, mode: &mut ScreenMode, edge_reveal: bool, events: Vec<Event>) -> f32 {
+    let mut width = 0.0;
+    windows.frame(events, |ui| {
+        AppShell::new(WindowKey::main())
+            .screen_mode(Bind::bound(&mut *mode))
+            .edge_reveal(edge_reveal)
+            .start(
+                Slot::new("tools").reveal(),
+                |_| Some(0),
+                |ui, _, _: &mut ()| {
+                    Text::new("Tools").show(ui);
+                },
+            )
+            .body(|ui, _, _| {
+                width = ui.max_rect().width();
+                let canvas = ui.scope_id().with("document");
+                ui.interact(ui.max_rect(), canvas, Sense::click());
+                host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
+            })
+            .show(ui, &mut ());
+    });
+    width
+}
+
+/// The body width once Tab has hidden the rail, with edge reveal on or off.
+fn body_width_after_tab(edge_reveal: bool) -> f32 {
+    let key = |pressed| Event::Key { key: Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    let mut windows = window();
+    let mut mode = ScreenMode::Standard;
+    for _ in 0..3 {
+        body_width(&mut windows, &mut mode, edge_reveal, vec![]);
+    }
+    body_width(&mut windows, &mut mode, edge_reveal, vec![key(true)]);
+    body_width(&mut windows, &mut mode, edge_reveal, vec![key(false)]);
+    let mut width = 0.0;
+    for _ in 0..3 {
+        width = body_width(&mut windows, &mut mode, edge_reveal, vec![]);
+    }
+    width
+}
+
+#[trial]
+fn tab_in_standard_leaves_the_strips_free_only_when_edge_reveal_is_on() {
+    let off = body_width_after_tab(false);
+    let on = body_width_after_tab(true);
+    assert!(on < off, "with edge reveal on the strips are left free ({on}); with it off the body keeps its width ({off})");
+}
