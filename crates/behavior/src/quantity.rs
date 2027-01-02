@@ -62,6 +62,7 @@ pub struct Reader {
     /// The factor of a number with no unit ([`Reader::bare`]).
     bare: f64,
     leading_plus_absolute: bool,
+    accept_decimal_point: bool,
 }
 
 /// Why a strict decimal entry could not be read.
@@ -80,7 +81,7 @@ pub enum StrictReadError {
 
 impl Default for Reader {
     fn default() -> Self {
-        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false }
+        Reader { decimal: '.', group: None, units: Vec::new(), bare: 1.0, leading_plus_absolute: false, accept_decimal_point: false }
     }
 }
 
@@ -110,6 +111,14 @@ impl Reader {
     #[must_use]
     pub fn bare(mut self, factor: f64) -> Self {
         self.bare = factor;
+        self
+    }
+
+    /// In a decimal-comma locale, also read a single point as a decimal mark. A comma or
+    /// multiple points leave the usual grouping rules in place. Formatting is unchanged.
+    #[must_use]
+    pub fn accept_decimal_point(mut self) -> Self {
+        self.accept_decimal_point = true;
         self
     }
 
@@ -188,7 +197,15 @@ impl Reader {
     /// number reads whole; any other whitespace between number characters (`1920 1080`, `1 .5`) refuses the text
     /// rather than merging two numbers.
     fn squeeze(&self, text: &str) -> Result<Vec<char>, NotAValue> {
-        let raw: Vec<char> = text.chars().collect();
+        let mut raw: Vec<char> = text.chars().collect();
+        if self.accept_decimal_point
+            && self.decimal == ','
+            && !raw.contains(&',')
+            && let Some(at) = raw.iter().position(|&c| c == '.')
+            && !raw[at + 1..].contains(&'.')
+        {
+            raw[at] = ',';
+        }
         let mut chars = Vec::with_capacity(raw.len());
         let mut at = 0;
         while let Some(&c) = raw.get(at) {

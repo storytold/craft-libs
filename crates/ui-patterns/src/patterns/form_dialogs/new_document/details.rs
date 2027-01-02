@@ -215,7 +215,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
                 let units = Env::of(ui).units();
                 let shown = NumberField::new(side.name(words).clone(), Bind::given(Some(value)))
                     .range(range)
-                    .codec(NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end()))
+                    .codec(NumberCodec::new(units.reader(Some(kind)).accept_decimal_point(), *kind.decimals().end()))
                     .step(kind.step())
                     .show(ui);
                 apply_number(memory, &shown.edit.events, |size, value| size.set_height(value));
@@ -223,6 +223,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
             }
             let shown = UnitSelect::new(side.name(words).clone(), Bind::given(Some(value)), Bind::given(memory.size.unit()), &size_units)
                 .range(range)
+                .reader(units.reader(Some(memory.size.unit())).accept_decimal_point())
                 .unit_label(side.unit_name(words).clone())
                 .cell_number(true)
                 .sizing(Sizing::FillWidth)
@@ -271,6 +272,7 @@ fn raster_rows(ui: &mut Ui, values: &mut DocumentOptions, memory: &mut RasterMem
             &resolution_units,
         )
         .range(memory.size.resolution_range())
+        .reader(units.reader(Some(memory.size.resolution_unit())).accept_decimal_point())
         .unit_label(words.resolution_unit.clone())
         .cell_number(true)
         .sizing(Sizing::FillWidth)
