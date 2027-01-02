@@ -8909,6 +8909,39 @@ fn placing_a_minimized_window_below_its_minimum_restores_it_at_the_placed_size()
     assert!(lowered.x <= PLACED.width() && lowered.y <= PLACED.height(), "the minimum fits the placed size: {lowered:?}");
 }
 
+/// A window placed in the pass in which the interface zoom changes keeps its frame: the frame takes the same pixels, which
+/// are fewer points at a larger zoom, so the outer rect is the placed one in points at the new zoom.
+#[trial]
+fn a_window_placed_as_the_interface_zoom_changes_keeps_its_frame() {
+    const TITLE: f32 = 30.0;
+    let inner = Rect::from_min_size(Pos2::new(100.0, 130.0), Vec2::new(400.0, 300.0));
+    let placed = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(360.0, 240.0));
+    for zoom in [1.0, 2.0, 0.5] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())));
+        windows.root_info(ViewportInfo {
+            inner_rect: Some(inner),
+            outer_rect: Some(Rect::from_min_max(inner.min - Vec2::new(0.0, TITLE), inner.max)),
+            native_pixels_per_point: Some(1.0),
+            ..ViewportInfo::default()
+        });
+        windows.frame(vec![], vec![], |_| {});
+        windows.frame(vec![], vec![], |_| {});
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        let zooms = Cell::new(None);
+        let out = windows.frame(vec![], vec![], |ui| {
+            let host = WindowHost::of(ui.ctx());
+            zooms.set(host.facts(ViewportId::ROOT).map(|facts| (facts.zoom, ui.ctx().zoom_factor())));
+            assert!(host.set_outer(ViewportId::ROOT, placed), "the commands went out");
+        });
+        assert_eq!(zooms.get(), Some((1.0, zoom)), "the window was measured at the zoom before");
+        let size = out.commands.iter().rev().find_map(|(id, command)| match command {
+            ViewportCommand::InnerSize(size) if *id == ViewportId::ROOT => Some(*size),
+            _ => None,
+        });
+        assert_eq!(size, Some(placed.size() - Vec2::new(0.0, TITLE / zoom)), "zoom {zoom}: the title bar keeps its pixels");
+    }
+}
+
 /// On a desktop of two monitors at different scales, a window whose corner lies on the second reports the second as
 /// its monitor, and, with no scale of its own from the platform, takes that monitor's scale: one rule finds both.
 #[trial]
