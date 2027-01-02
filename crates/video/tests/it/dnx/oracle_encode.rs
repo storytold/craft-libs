@@ -2,7 +2,7 @@
 
 use super::common;
 use common::*;
-use craft_video::dnx::{ChromaFormat, Encoder, EncoderConfig, Profile, decode_frame};
+use craft_video::dnx::{ChromaFormat, DecodeOptions, Encoder, EncoderConfig, Profile, decode_frame, decode_frame_with};
 
 struct Case {
     name: &'static str,
@@ -54,6 +54,9 @@ fn encode_decodes_in_ffmpeg() {
         };
         // ffmpeg reads 4:4:4 Y'CbCr DNxHR as gbrp unless every macroblock is flagged
         let ff_raw = ffmpeg_decode(&ff, &mov, pix);
+        // The encoder writes HQX with Table D.1. An ffmpeg from before 9.1 reads it with Table D.4:
+        // it must then read what our decoder reads with that table.
+        let hqx_table_d4 = matches!(c.profile, Profile::Hqx) && oracle_reads_hqx_with_table_d4(&ff);
         let mut agree = Stats::default();
         let mut psnr_min = f64::MAX;
         let per = frame_samples(&src[0]);
@@ -61,7 +64,8 @@ fn encode_decodes_in_ffmpeg() {
         for (i, p) in coded.iter().enumerate() {
             let f = decode_frame(p).unwrap();
             let ours = planes(&f, pix);
-            agree.add(&ours, &ff_raw[i * per..(i + 1) * per]);
+            let as_ffmpeg = hqx_table_d4.then(|| planes(&decode_frame_with(p, &DecodeOptions { hqx_table_d4, ..Default::default() }).unwrap(), pix));
+            agree.add(as_ffmpeg.as_deref().unwrap_or(&ours), &ff_raw[i * per..(i + 1) * per]);
             let peak = ((1u32 << c.depth) - 1) as f64;
             let srcp = planes(&src[i], pix);
             psnr_min = psnr_min.min(psnr(&srcp[..f.y.len()], &ours[..f.y.len()], peak));
