@@ -4,7 +4,7 @@
 use super::MATTE_COLOR_KEY;
 use super::model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
-    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant,
+    SaveForWebResult, TableMarks, WantedVariant, WebDocument, WebFormat, WebMatte, WebPreset, WebPresetEvent, WebVariant, reduction_drops_edits,
 };
 use super::options::{apply_preset, held_blur, switch_format};
 use super::{
@@ -110,6 +110,9 @@ pub struct HostedSaveForWeb {
     zoom: Option<f32>,
     selection: Vec<[u8; 3]>,
     optimize_state: Option<(f64, OptimizeStart, OptimizeScope)>,
+    /// The settings the last Remember stored, until the host takes them.
+    remembered: Option<SaveForWebResult>,
+    remember_button: bool,
 }
 
 impl HostedSaveForWeb {
@@ -159,6 +162,15 @@ impl HostedSaveForWeb {
     #[must_use]
     pub fn optimize(mut self) -> Self {
         self.optimize = true;
+        self
+    }
+
+    /// Holding Alt turns Done into Remember, which keeps the dialog open and hands the settings to
+    /// [`take_remembered`](HostedSaveForWeb::take_remembered); automation's `remember` field does the same. For a host
+    /// that stores those settings. Without it Done stays Done whatever the Alt state.
+    #[must_use]
+    pub fn remember_button(mut self) -> Self {
+        self.remember_button = true;
         self
     }
 
@@ -277,6 +289,13 @@ impl HostedSaveForWeb {
         self.optimize_forget = true;
     }
 
+    /// The settings Remember (Done while Alt is held, in a dialog with
+    /// [`remember_button`](HostedSaveForWeb::remember_button)) stored since the last call, with no path, once: the dialog stays
+    /// open, and the host remembers them as it does Done's result, writing no file.
+    pub fn take_remembered(&mut self) -> Option<SaveForWebResult> {
+        self.remembered.take()
+    }
+
     /// The options as the user left them.
     pub fn current(&self) -> &SaveForWebOptions {
         &self.options
@@ -341,6 +360,8 @@ impl HostedSaveForWeb {
             zoom: None,
             selection: Vec::new(),
             optimize_state: None,
+            remembered: None,
+            remember_button: false,
         }
     }
 
@@ -417,9 +438,10 @@ impl HostedSaveForWeb {
         self.saving || self.answering
     }
 
-    /// Whether Save or Done waits for the selected variant, or Save waits for a file name.
+    /// Whether Save, Done or Remember waits for the selected variant, Save waits for a file name, or automation's Remember
+    /// waits for the next pass.
     fn finish_held(&self) -> bool {
-        self.format_held() || self.finish_pending || self.confirm_after_variant.is_some()
+        self.format_held() || self.finish_pending || self.confirm_after_variant.is_some() || self.inputs.contains(&WebInput::Remember)
     }
 
     /// The host cancelled its picker or file dialog: the requests not taken yet are dropped and Save… works again.
@@ -445,24 +467,28 @@ impl HostedSaveForWeb {
         }
         if let Some(last) = self.remember.as_ref().and_then(|key| crate::runtime::memory::saved_value::<Option<Last>>(ctx, key)) {
             self.view = last.view;
-            self.options = last.options.without_document_fields();
+            self.options = last.options.remembered();
             self.options.settle_matte(self.foreground, self.background);
         }
         self.reset = FormReset::new(self.options.clone());
     }
 
-    /// Drops the edits of the generated table when a field or Reset changes the palette's reduction.
+    /// Drops the edits of the generated table when a field or Reset changes the palette's reduction and clears the preset
+    /// pick. The dialog's next pass also needs to see the move, since a second change can undo it in the settings.
     fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16, bool)) {
-        if self.options.reduction() != before {
+        if reduction_drops_edits(before, self.options.reduction()) {
+            self.inputs.push(WebInput::ReductionMoved);
             self.inputs.push(WebInput::Preset(None));
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
         }
     }
 
-    /// Drops answers superseded by Reset and keeps a pending table edit when the palette reduction stays the same.
+    /// Drops answers superseded by Reset. A pending table edit is kept when the palette reduction stays the same, unless the
+    /// app lists the Custom table: the edit would then pick that table over the restored one.
     /// A successful Optimize answer closes the rows without applying its settings or showing a result.
     fn drop_reset_answers(&mut self, same_palette: bool) {
-        self.requests.drop_answers_to(|key| !same_palette || key != PALETTE_COLOR_KEY);
+        let keeps_edit = same_palette && !self.color_tables.contains(&ColorTable::Custom);
+        self.requests.drop_answers_to(|key| !keeps_edit || key != PALETTE_COLOR_KEY);
         if let Some(Ok(found)) = &mut self.optimize_answer {
             found.options = None;
             self.optimize_forget = true;
@@ -658,6 +684,14 @@ impl StackDialog for HostedSaveForWeb {
                 self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name.to_owned()), colors: Vec::new() });
                 Ok(())
             }
+            // Remember, as Done while Alt is held: the dialog stays open and the host takes the settings.
+            "remember" if self.remember_button => {
+                if value != Value::Bool(true) {
+                    return Err(rejected());
+                }
+                self.inputs.push(WebInput::Remember);
+                Ok(())
+            }
             "outputSettingsOpen" if self.output_settings => {
                 if value != Value::Bool(true) {
                     return Err(rejected());
@@ -753,6 +787,10 @@ impl StackDialog for HostedSaveForWeb {
                 Ok(())
             }
             _ => {
+                // A table the host does not list is not one its list can show or its encoder was offered.
+                if field == "colorTable" && !self.color_tables.contains(&parsed::<ColorTable>(field, &value)?) {
+                    return Err(rejected());
+                }
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
                 self.restore_if_reduced(before);
@@ -811,12 +849,12 @@ impl StackDialog for HostedSaveForWeb {
         Ok(())
     }
 
-    /// Reset is unavailable while Save or Done waits for the selected variant or Save waits for a file name.
+    /// Reset is unavailable while Save, Done or Remember waits, for the selected variant, a file name or the next pass.
     fn can_reset(&self) -> bool {
         !self.finish_held() && self.reset.can_reset(&self.options)
     }
 
-    /// Restores the settings. The view, the frame, the download speed and the destination stay. Settings that change the
+    /// Restores the settings, after Remember the ones it stored. The view, the frame, the download speed and the destination stay. Settings that change the
     /// palette's reduction drop the edits of the generated table, as a field does.
     fn reset(&mut self, ctx: &egui::Context) -> bool {
         if self.finish_held() {
@@ -876,6 +914,7 @@ impl StackDialog for HostedSaveForWeb {
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },
                 optimize_forget: !measuring && std::mem::take(&mut self.optimize_forget),
                 ok_label: self.ok_label.clone(),
+                remember_button: self.remember_button,
                 foreground: self.foreground,
                 background: self.background,
                 inputs: if measuring { Vec::new() } else { std::mem::take(&mut self.inputs) },
@@ -914,6 +953,10 @@ impl StackDialog for HostedSaveForWeb {
         self.zoom = shown.zoom;
         self.selection = shown.selection;
         self.optimize_state = shown.optimize_state;
+        if let Some(remembered) = shown.remembered.take() {
+            self.reset.set_opening(remembered.options.clone());
+            self.remembered = Some(remembered);
+        }
         if !measuring
             && !self.variant_pending
             && shown.closed.is_none()

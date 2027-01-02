@@ -194,6 +194,7 @@ type OnResetFn<'a> = Box<dyn FnMut(&mut BodyCx<'_>) + 'a>;
 
 type EditedFn<'a> = Box<dyn Fn(&mut BodyCx<'_>) -> bool + 'a>;
 
+type EditedWithFn<'a, V> = Box<dyn Fn(&V, &V, &mut BodyCx<'_>) -> bool + 'a>;
 type ResetWithFn<'a, V> = Box<dyn Fn(&V, &V, &mut BodyCx<'_>) -> V + 'a>;
 
 /// A dialog over one value `V`.
@@ -255,6 +256,8 @@ pub struct FormDialog<'a, V: Value + Default> {
     shaped: Option<Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>>,
     answers: Vec<HostAnswer>,
     reset_with: Option<ResetWithFn<'a, V>>,
+    /// Whether the values count as edited, in place of their comparison with the opening ones.
+    edited_with: Option<EditedWithFn<'a, V>>,
     on_reset: Option<OnResetFn<'a>>,
     /// Whether what the body keeps in its own memory differs from the opening: counts as an edit for Reset.
     kept_edited: Option<EditedFn<'a>>,
@@ -305,6 +308,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             shaped: None,
             answers: Vec::new(),
             reset_with: None,
+            edited_with: None,
             opening: None,
             hosted_reset: None,
             on_reset: None,
@@ -550,6 +554,15 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
         self
     }
 
+    /// Whether the values count as edited, given the current values, the ones from when the dialog opened and the body's
+    /// context (the dialog's own memory); without it they do while they differ from the opening ones. For a dialog
+    /// whose Reset target moves ([`reset_with`](FormDialog::reset_with)), so Reset is enabled only while it changes
+    /// something. [`kept_edited`](FormDialog::kept_edited) still adds to it.
+    pub fn edited_with(mut self, edited: impl Fn(&V, &V, &mut BodyCx<'_>) -> bool + 'a) -> Self {
+        self.edited_with = Some(Box::new(edited));
+        self
+    }
+
     /// The opening values the host keeps: Reset restores them and the edited check compares with them. Each pass given
     /// them stores them, so a host that moves its baseline (a seed after the open) passes the new one. Without them the
     /// first pass's values are the opening values.
@@ -616,6 +629,7 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
             shaped,
             mut answers,
             reset_with,
+            edited_with,
             on_reset,
             kept_edited,
             opening,
@@ -856,8 +870,15 @@ impl<'a, V: Value + Default> FormDialog<'a, V> {
                     cx.request_close_as(CloseReason::Activated);
                 }
             }
-            let edited = cx.memory::<Opened<V>>().0.as_ref().is_some_and(|opened| *opened != values)
-                || (!measuring && kept_edited.as_ref().is_some_and(|edited| edited(cx)));
+            // The owner's closure takes `cx` as well, so only it needs a copy of the opening values.
+            let differs = match edited_with.as_ref() {
+                Some(edited) => {
+                    let opened = cx.memory::<Opened<V>>().0.clone();
+                    opened.is_some_and(|opened| edited(&values, &opened, cx))
+                }
+                None => cx.memory::<Opened<V>>().0.as_ref().is_some_and(|opened| *opened != values),
+            };
+            let edited = differs || (!measuring && kept_edited.as_ref().is_some_and(|edited| edited(cx)));
             ResetFooter::report(cx, edited, can_accept);
             if values != before || first {
                 let _ = held.reborrow().write(cx, &EditEvent::set(Mixed::Same(before.clone()), values.clone(), name.clone(), None));

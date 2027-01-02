@@ -51,6 +51,11 @@ impl<V: Value> FormReset<V> {
         self.opening.as_ref()
     }
 
+    /// Makes `opening` the value Reset restores from now on, for a dialog that stores its settings while it stays open.
+    pub(crate) fn set_opening(&mut self, opening: V) {
+        self.opening = Some(opening);
+    }
+
     /// Whether Reset changes anything while the dialog holds `value`: when it does, the form enables its own Reset too.
     pub fn can_reset(&self, value: &V) -> bool {
         self.kept_edited || self.opening.as_ref().is_some_and(|opening| opening != value)

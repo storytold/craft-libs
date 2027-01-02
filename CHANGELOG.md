@@ -4,6 +4,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
+
+- A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
+  held, the Done button reads "Remember" (new word `saveForWeb.remember`). Picking it reports the current settings and
+  keeps the dialog open; it writes no file. Hosts that do not opt in see no change: Done keeps its label and Alt + Done
+  closes the dialog as before.
+- `HostedSaveForWeb::take_remembered` hands the reported settings to the host once, and `SaveForWebOutput::remembered`
+  carries them for a host that shows `SaveForWebDialog` itself. Both are a `SaveForWebResult` with no path, so the host
+  stores them as it does Done's result.
+- After Remember, Reset returns to the remembered settings instead of the opening ones, and is enabled only while the
+  settings differ from them.
+- New `FormDialog::edited_with` lets the body's owner decide whether the values count as edited, in place of the
+  comparison with the opening values. Without it nothing changes.
+- The automation field `remember` (`true`) does what the button does; a dialog without `remember_button` refuses it as an
+  unknown field.
+
+### craft-theme, craft-ui-widgets, craft-ui-panels: a large warning icon beside an alert's message
+
+- `Alert::icon` shows a catalog icon beside the message. `Alert::icon_size(IconExtent::Message)`, and the same on
+  `Prompt`, draws it large. `Icon::extent` takes the same value.
+- The side is the new token `size.dialog.message_icon`: 36 points in the comfortable size set and 32 in compact. A size
+  set file without it loads with 36.
+- `DialogSizes` has the new public field `message_icon`, so code that builds or destructures it field by field must
+  name it. No consumer that could be searched uses `DialogSizes`.
+
 ### craft-font-info: a name in a language without a region gets the Windows ID of the main region
 
 - `authored_names::write_name_table` and `write_name_records` store a name tagged `ja`, `de` or `zh-Hans` under the
@@ -173,8 +198,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The export and save for web dialogs have no Reset while they ask for a file name: holding Alt leaves Cancel in the
   footer. Until a hosted one has taken the answer, the host cannot reset it, and save for web refuses `format` and
   `preset` from automation too. Before, the file name could have the extension of one format and the result another
-  format. When Save or Done comes right after a click on a pane of the 4-Up view, it waits until the dialog has the
-  settings of that pane. The host cannot reset the dialog in that time either.
+  format. When Save, Done or Remember comes right after a click on a pane of the 4-Up view, it waits until the dialog has
+  the settings of that pane. The host cannot reset the dialog in that time either.
+- After Remember, the host's Reset of a save for web dialog restores the remembered settings, as the footer's does.
+  While automation's `remember` waits for the next pass, the host cannot reset the dialog.
 - In a dialog that shows in a window of its own, the host's Reset drops the text typed into a field, and `confirm_by_id`
   answers nothing while that text is not valid. Before, the text stayed in the field after a Reset, and `confirm_by_id`
   answered with the last valid value.
