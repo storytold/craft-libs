@@ -126,6 +126,10 @@ const TOUCH: f32 = 2.0;
 /// machine is out of memory, so the wait is short.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long the frames of one change may take. With a function, that one tells when they never end, and the time does not
+/// count.
+type Limit = (Duration, Option<fn() -> bool>);
+
 /// What a frame shows of a story under a change.
 struct Shot {
     runs: Vec<Run>,
@@ -363,8 +367,8 @@ struct Try {
 
 /// The failures of one type, one per field and kind of failure.
 struct Failures {
-    /// How long a change may take.
-    patience: Duration,
+    /// What ends a change.
+    limit: Limit,
     lines: Vec<String>,
     known: HashSet<(TypeId, Member, String)>,
 }
@@ -406,17 +410,24 @@ fn own_styles(subject: &Subject, shown: &Shown<'_>) -> HashSet<TypeId> {
 
 /// The case: see the module.
 fn every_open_field_is_read_whole(subject: &Subject) -> Result<(), String> {
-    check(subject, PATIENCE, nodes::samples_repeats())
+    check(subject, (PATIENCE, None), nodes::samples_repeats())
 }
 
 /// The case in full over one story of the type `probe` describes. A change whose frames take longer than `patience` ends
 /// the process.
 pub fn adjusted_case(probe: &Probe, story: &Story, patience: Duration) -> Result<(), String> {
-    check(&Subject::new(probe, vec![*story], true), patience, false)
+    check(&Subject::new(probe, vec![*story], true), (patience, None), false)
 }
 
-fn check(subject: &Subject, patience: Duration, sampled: bool) -> Result<(), String> {
-    let mut failures = Failures { patience, lines: Vec::new(), known: HashSet::new() };
+/// [`adjusted_case`] without a time limit, for a component that can tell that its loop does not end. A thread asks `stuck`
+/// while the frames of a change run, and ends the process with the name of that change once `stuck` says that they never
+/// end. The thread watches every case of the process, so `stuck` returns at once and waits for nothing.
+pub fn adjusted_case_until(probe: &Probe, story: &Story, stuck: fn() -> bool) -> Result<(), String> {
+    check(&Subject::new(probe, vec![*story], true), (PATIENCE, Some(stuck)), false)
+}
+
+fn check(subject: &Subject, limit: Limit, sampled: bool) -> Result<(), String> {
+    let mut failures = Failures { limit, lines: Vec::new(), known: HashSet::new() };
     let mut parts = HashSet::new();
     let mut unseen: HashMap<Member, bool> = HashMap::new();
     let mut skipped = BTreeSet::new();
@@ -442,7 +453,7 @@ fn check(subject: &Subject, patience: Duration, sampled: bool) -> Result<(), Str
         looks.into_iter().for_each(|change| look(&mut shown, change, &mut failures));
         extremes.into_iter().for_each(|change| extreme(&mut shown, change, &mut failures));
         if !sampled {
-            changes_nothing(story, &own, patience, &mut unseen);
+            changes_nothing(story, &own, limit, &mut unseen);
             skipped.extend(shown.styles.iter().filter(|style| own.contains(&style.style)).flat_map(|style| style.skipped.iter().copied()));
         }
     }
@@ -528,7 +539,7 @@ fn visible(fixture: &mut Fixture) -> Vec<Shape> {
 fn look(shown: &mut Shown<'_>, change: Try, failures: &mut Failures) {
     let style = shown.styles[change.style].clone();
     let changed = style.adjustment(change.member, change.how);
-    let wrong = guarded(shown, failures.patience, (&style, change), |shown| {
+    let wrong = guarded(shown, failures.limit, (&style, change), |shown| {
         let now = shoot(&mut shown.fixture, Some(changed));
         judge(&style, change.member, &shown.base, &now)
     });
@@ -537,7 +548,7 @@ fn look(shown: &mut Shown<'_>, change: Try, failures: &mut Failures) {
     let wrong = match wrong {
         Ok(found) if !found.is_empty() => {
             *shown = Shown::of(shown.story);
-            guarded(shown, failures.patience, (&style, change), |shown| {
+            guarded(shown, failures.limit, (&style, change), |shown| {
                 let now = shoot(&mut shown.fixture, Some(changed));
                 judge(&style, change.member, &shown.base, &now)
             })
@@ -557,7 +568,7 @@ fn look(shown: &mut Shown<'_>, change: Try, failures: &mut Failures) {
 fn extreme(shown: &mut Shown<'_>, change: Try, failures: &mut Failures) {
     let style = shown.styles[change.style].clone();
     let changed = style.adjustment(change.member, change.how);
-    let wrong = guarded(shown, failures.patience, (&style, change), |shown| {
+    let wrong = guarded(shown, failures.limit, (&style, change), |shown| {
         fields::with(Some(changed), || {
             shown.fixture.frame(Vec::new());
         });
@@ -569,7 +580,7 @@ fn extreme(shown: &mut Shown<'_>, change: Try, failures: &mut Failures) {
 }
 
 /// Notes in `seen` which members of the type's own styles `story`'s picture shows a change of.
-fn changes_nothing(story: &Story, own: &HashSet<TypeId>, patience: Duration, seen: &mut HashMap<Member, bool>) {
+fn changes_nothing(story: &Story, own: &HashSet<TypeId>, limit: Limit, seen: &mut HashMap<Member, bool>) {
     let mut shown = Shown::of(story);
     shown.fixture.record_paint().frame(Vec::new());
     let base = (shown.fixture.shown(), shown.fixture.picture());
@@ -587,7 +598,7 @@ fn changes_nothing(story: &Story, own: &HashSet<TypeId>, patience: Duration, see
                 Kind::Corners | Kind::Ink | Kind::Switch => How::Other,
             };
             let changed = style.adjustment(member, how);
-            let picture = guarded(&mut shown, patience, (style, Try { style: *at, member, how }), |shown| {
+            let picture = guarded(&mut shown, limit, (style, Try { style: *at, member, how }), |shown| {
                 fields::with(Some(changed), || shown.fixture.settle().picture())
             });
             *seen = picture.is_ok_and(|picture| (shown.fixture.shown(), picture) != base);
@@ -596,23 +607,29 @@ fn changes_nothing(story: &Story, own: &HashSet<TypeId>, patience: Duration, see
 }
 
 /// Runs `f`, which shows `shown` under `change`: a panic is an error, and a loop ends the process.
-fn guarded<R>(shown: &mut Shown<'_>, patience: Duration, (style, change): (&Seen, Try), f: impl FnOnce(&mut Shown<'_>) -> R) -> Result<R, String> {
-    let _watch = watchdog::Watch::over(patience, format!("{}: {}.{} {}", shown.story.name, style.name, change.member, change.how));
+fn guarded<R>(shown: &mut Shown<'_>, limit: Limit, (style, change): (&Seen, Try), f: impl FnOnce(&mut Shown<'_>) -> R) -> Result<R, String> {
+    let _watch = watchdog::Watch::over(limit, format!("{}: {}.{} {}", shown.story.name, style.name, change.member, change.how));
     catch_unwind(AssertUnwindSafe(|| f(shown))).map_err(|payload| format!("panic: {}", panic_text(payload)))
 }
 
 /// Ends the process when a change keeps a story from ending its frame: a loop in a component can't be stopped, and a test
 /// run that never ends says nothing.
 #[cfg(not(target_arch = "wasm32"))]
-mod watchdog {
+pub(crate) mod watchdog {
+    use super::Limit;
     use std::sync::{Mutex, MutexGuard, Once, PoisonError};
     use std::time::Duration;
 
     /// How often the watch looks. A change's time is counted in looks, so a process that was stopped loses none of it.
     const LOOK: Duration = Duration::from_millis(250);
 
-    /// A running change: its number, the time it has left and what it is.
-    type Running = (u64, Duration, String);
+    /// A running change.
+    struct Running {
+        id: u64,
+        /// What is left of its limit.
+        limit: Limit,
+        what: String,
+    }
 
     static OPEN: Mutex<Vec<Running>> = Mutex::new(Vec::new());
     static STARTED: Once = Once::new();
@@ -621,18 +638,25 @@ mod watchdog {
         OPEN.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Looks once at the changes that run, and gives one whose frames do not end.
+    fn endless(open: &mut [Running]) -> Option<&str> {
+        for change in open.iter_mut() {
+            change.limit.0 = change.limit.0.saturating_sub(LOOK);
+        }
+        let ended = |(left, stuck): Limit| stuck.map_or(left.is_zero(), |stuck| stuck());
+        open.iter().find(|change| ended(change.limit)).map(|change| change.what.as_str())
+    }
+
     /// A change that runs, until it drops.
     pub(super) struct Watch(u64);
 
     impl Watch {
-        pub(super) fn over(patience: Duration, what: String) -> Watch {
+        pub(super) fn over(limit: Limit, what: String) -> Watch {
             STARTED.call_once(|| {
                 std::thread::spawn(|| {
                     loop {
                         std::thread::sleep(LOOK);
-                        let mut open = open();
-                        open.iter_mut().for_each(|(_, left, _)| *left = left.saturating_sub(LOOK));
-                        if let Some((_, _, what)) = open.iter().find(|(_, left, _)| left.is_zero()) {
+                        if let Some(what) = endless(&mut open()) {
                             eprintln!("the suite's adjusted looks: a frame did not end: {what}");
                             std::process::exit(101);
                         }
@@ -640,16 +664,30 @@ mod watchdog {
                 });
             });
             let mut open = open();
-            let id = open.iter().map(|(id, ..)| id + 1).max().unwrap_or_default();
-            open.push((id, patience, what));
+            let id = open.iter().map(|change| change.id + 1).max().unwrap_or_default();
+            open.push(Running { id, limit, what });
             Watch(id)
         }
     }
 
     impl Drop for Watch {
         fn drop(&mut self) {
-            open().retain(|(id, ..)| *id != self.0);
+            open().retain(|change| change.id != self.0);
         }
+    }
+
+    /// A change with a time is named at the look that uses it up, and one with a function only when that says so.
+    #[crate::testing::trial]
+    fn a_change_is_named_once_its_frames_do_not_end() {
+        let change = |limit: Limit, what: &str| Running { id: 0, limit, what: what.to_owned() };
+        let timed = || change((LOOK * 3, None), "timed");
+        let mut open = [change((LOOK, Some(|| false)), "goes on"), timed()];
+        for look in 1..3 {
+            assert_eq!(endless(&mut open), None, "look {look}");
+        }
+        assert_eq!(endless(&mut open), Some("timed"));
+        assert_eq!(endless(&mut [timed(), change((LOOK * 3, Some(|| true)), "stuck")]), Some("stuck"));
+        assert_eq!(endless(&mut []), None);
     }
 }
 
@@ -659,7 +697,7 @@ mod watchdog {
     pub(super) struct Watch;
 
     impl Watch {
-        pub(super) fn over(_: std::time::Duration, _: String) -> Watch {
+        pub(super) fn over(_: super::Limit, _: String) -> Watch {
             Watch
         }
     }

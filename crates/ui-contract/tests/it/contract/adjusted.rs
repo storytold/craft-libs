@@ -4,10 +4,10 @@
 use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Show as _};
 use craft_ui::primitives::{PaintShape, TextRun, Wrap};
 use craft_ui::style::{ComponentStyle, Insets, Metrics, Stateful, StyleColor, StyleCx, TextLook, TypeRole};
-use craft_ui::testing::suite::adjusted_case;
+use craft_ui::testing::suite::adjusted_case_until;
 use craft_ui::testing::{Registered as _, Story, StoryData, StoryOutput, trial};
 use egui::{CornerRadius, Rect, Ui, Vec2, pos2};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What a [`Tag`] does wrong with its open fields.
 #[derive(Clone, Copy, PartialEq)]
@@ -89,7 +89,11 @@ impl Component for Tag {
         draw.galley(pos2(dot.max.x, content.center().y - layout.size().y / 2.0), &layout);
         let mut at = content.min.x;
         while self.flaw == Flaw::Endless && at < content.max.x {
-            at += style.step;
+            let next = at + style.step;
+            if next <= at {
+                STUCK.store(true, Ordering::Relaxed);
+            }
+            at = next;
         }
     }
 
@@ -122,36 +126,36 @@ fn endless(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     shown(ui, Flaw::Endless)
 }
 
-fn check(name: &'static str, show: fn(&mut Ui, &mut StoryData) -> StoryOutput, patience: Duration) -> Result<(), String> {
+/// Whether the marks of an endless tag no longer come nearer to its end.
+static STUCK: AtomicBool = AtomicBool::new(false);
+
+fn check(name: &'static str, show: fn(&mut Ui, &mut StoryData) -> StoryOutput) -> Result<(), String> {
     let registration = Tag::registration();
     let probe = registration.probe().expect("the tag is a component");
-    adjusted_case(probe, &Story::new(name, show), patience)
+    adjusted_case_until(probe, &Story::new(name, show), || STUCK.load(Ordering::Relaxed))
 }
-
-/// Longer than any machine takes for a tag's frames.
-const LONG: Duration = Duration::from_secs(60);
 
 #[trial]
 fn a_component_that_reads_its_fields_whole_passes() {
-    assert_eq!(check("right", right, LONG), Ok(()));
+    assert_eq!(check("right", right), Ok(()));
 }
 
 #[trial]
 fn a_field_that_only_the_drawing_reads_is_named() {
-    let failure = check("unmeasured", unmeasured, LONG).expect_err("the dot leaves the tag");
+    let failure = check("unmeasured", unmeasured).expect_err("the dot leaves the tag");
     assert!(failure.contains("TagStyle.dot"), "{failure}");
     assert!(!failure.contains("TagStyle.metrics"), "{failure}");
 }
 
 #[trial]
 fn a_text_measured_in_another_role_is_named() {
-    let failure = check("other-role", other_role, LONG).expect_err("the text is cut");
+    let failure = check("other-role", other_role).expect_err("the text is cut");
     assert!(failure.contains("TagStyle.text.role"), "{failure}");
 }
 
 #[trial]
 fn padding_the_drawing_leaves_out_is_named() {
-    let failure = check("outer-rect", outer_rect, LONG).expect_err("the dot stands in the padding");
+    let failure = check("outer-rect", outer_rect).expect_err("the dot stands in the padding");
     assert!(failure.contains("TagStyle.metrics.padding.top"), "{failure}");
     assert!(!failure.contains("padding.start"), "{failure}");
 }
@@ -161,7 +165,7 @@ fn padding_the_drawing_leaves_out_is_named() {
 fn a_loop_that_a_value_keeps_from_ending_is_named() {
     const CHILD: &str = "CRAFT_ADJUSTED_LOOP";
     if std::env::var_os(CHILD).is_some() {
-        let _ = check("endless", endless, Duration::from_millis(500));
+        let _ = check("endless", endless);
         return;
     }
     let name = concat!(module_path!(), "::a_loop_that_a_value_keeps_from_ending_is_named");

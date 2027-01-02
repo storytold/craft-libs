@@ -4,11 +4,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 
-use crate::entry::{has_traversal_component, has_traversal_component_bytes};
+use crate::entry::{has_traversal_component, has_traversal_component_bytes, zip_file_has_no_data};
 use crate::{Budget, Error, MetadataReader, check_entry_count_seekable};
 
 mod descriptor;
 mod shared;
+mod unpack;
 mod verify;
 
 use shared::SharedReader;
@@ -316,7 +317,8 @@ impl<R: Read + Seek> SeekableArchive<R> {
         if declared > self.budget.remaining() {
             return Err(Error::BudgetSpent { name: name.to_string(), limit: self.budget.limit() });
         }
-        Ok(Some(EntryReader { file, budget: &mut self.budget, declared, limit: declared, read: 0, finished: false }))
+        let finished = zip_file_has_no_data(&file);
+        Ok(Some(EntryReader { file, budget: &mut self.budget, declared, limit: declared, read: 0, finished }))
     }
 
     /// Read all bytes of entry `name` into memory, or `None` when there is no such entry.

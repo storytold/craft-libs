@@ -44,7 +44,7 @@ use crate::missing::MissingFontsWords;
 use crate::panel::browse::SCAN_POLL_SECONDS;
 pub use banner::FontPreviewBannerStyle;
 pub use rank::FamilyInfos;
-use rank::{Info, shown_name};
+use rank::{Info, NameLanguage, shown_name};
 #[doc(hidden)]
 #[cfg(feature = "screen-testing")]
 pub use rank::{rankings, replaced_reads_hold, table_reads};
@@ -957,12 +957,6 @@ struct FamilyCodec {
     host: Option<String>,
 }
 
-impl FamilyCodec {
-    fn shown(&self, family: &str, info: &Info) -> String {
-        shown_name(info, family, &self.language, false)
-    }
-}
-
 impl Codec for FamilyCodec {
     type Value = String;
 
@@ -970,15 +964,17 @@ impl Codec for FamilyCodec {
         if let Some(name) = &self.host {
             return name.clone();
         }
-        self.infos.families.get(family).map_or_else(|| family.clone(), |info| self.shown(family, info))
+        let language = NameLanguage::new(&self.language);
+        self.infos.families.get(family).map_or_else(|| family.clone(), |info| shown_name(info, family, &language, false))
     }
 
     /// A family whose name, shown or in the catalog, is the text apart from case; for a `free` codec, else the
     /// trimmed text when it is not empty.
     fn parse(&self, text: &str, _: &String) -> Result<String, NotAValue> {
         let wanted = text.trim().to_lowercase();
+        let language = NameLanguage::new(&self.language);
         let named = |(family, info): (&String, &Info)| {
-            (family.to_lowercase() == wanted || self.shown(family, info).to_lowercase() == wanted).then(|| family.clone())
+            (family.to_lowercase() == wanted || shown_name(info, family, &language, false).to_lowercase() == wanted).then(|| family.clone())
         };
         match self.infos.families.iter().find_map(named) {
             Some(family) => Ok(family),

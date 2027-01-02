@@ -4,9 +4,11 @@ use super::Numbered;
 use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_theme::Size;
-use craft_ui::contract::{Bind, BodyCx, Role, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{Bind, BodyCx, Pad, Role, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
-use craft_ui::docking::{DockConfig, DockPanels, GroupDrag, IconicSizes, PanelSpec, PanelSpecs, SourceKind, request_actions};
+use craft_ui::docking::{
+    DockConfig, DockGrid, DockPanels, DockSizes, GroupAt, GroupDrag, IconicSizes, PanelSpec, PanelSpecs, SourceKind, request_actions,
+};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
@@ -18,6 +20,7 @@ use craft_ui::testing::snapshot::layer_rects;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Ui, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -33,6 +36,17 @@ const FIXED: usize = 6;
 /// Panels whose floating window is their content's size: a line wider than `WINDOW_AT`, and a short one.
 const WIDE: usize = 7;
 const NARROW: usize = 8;
+/// Panels whose body fills its group without padding: one with a least height, one with a most height, and one whose
+/// floating window is its content's size, lower than any group's least body.
+const TALL: usize = 9;
+const CAPPED: usize = 10;
+const THIN: usize = 11;
+/// Panels laid out in steps of 100 points: one in the dock's group, and one the host shows in its own view.
+const STEPPED: usize = 12;
+const HOSTED: usize = 13;
+const TALL_LEAST: f32 = 100.0;
+const CAPPED_MOST: f32 = 120.0;
+const THIN_CONTENT: Vec2 = Vec2::new(200.0, 1.0);
 const WIDE_LINE: &str = "A row of controls laid out once, wider than its rect";
 const NARROW_LINE: &str = "One";
 /// Inside the fixture's room, so the area's bounds clamp neither the window nor the moves and resizes made of it.
@@ -52,15 +66,41 @@ impl PanelSpecs<usize> for FloatingSpecs {
         match *panel {
             FIXED => spec.allow_float_resize(false),
             WIDE | NARROW => spec.float_fits_content(),
+            TALL => spec.limits(SizeLimits::at_least(Vec2::new(0.0, TALL_LEAST))).body_pad(Pad::None),
+            CAPPED => spec.limits(SizeLimits::at_most(Vec2::new(SizeLimits::BOUND, CAPPED_MOST))).body_pad(Pad::None),
+            THIN => spec.float_fits_content().body_pad(Pad::None),
+            STEPPED | HOSTED => spec.grid(DockGrid::new(100.0, 100.0, 4)).body_pad(Pad::None),
             _ => spec,
         }
     }
 }
 
-struct Panels;
+#[derive(Default)]
+struct Panels {
+    /// Where each panel's body showed last.
+    bodies: Rc<RefCell<BTreeMap<usize, Rect>>>,
+}
 
 impl DockPanels<usize> for Panels {
+    fn group_view(&mut self, panels: &[usize], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        if panels != [HOSTED] {
+            return None;
+        }
+        Some(match at {
+            GroupAt::Measure(_) => 100.0,
+            GroupAt::Show(rect) => {
+                if !ui.is_sizing_pass() {
+                    self.bodies.borrow_mut().insert(HOSTED, rect);
+                }
+                rect.height()
+            }
+        })
+    }
+
     fn body(&mut self, panel: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if !ui.is_sizing_pass() {
+            self.bodies.borrow_mut().insert(*panel, ui.max_rect());
+        }
         match *panel {
             SHORT => {
                 Text::new("One").show(ui);
@@ -76,6 +116,9 @@ impl DockPanels<usize> for Panels {
             }
             NARROW => {
                 Text::new(NARROW_LINE).show(ui);
+            }
+            THIN => {
+                ui.allocate_space(THIN_CONTENT);
             }
             _ => {}
         }
@@ -98,6 +141,31 @@ struct Bed {
     /// Where an egui area above the dock shows, whose plain egui drag floats `WINDOW` at `WINDOW_AT` and hands the press
     /// to its window with the grab point `HOST_GRAB`, as an app's own popup does when its title is dragged out.
     popup: Rc<Cell<Option<Rect>>>,
+    /// Where each panel's body showed last ([`Panels::bodies`]).
+    bodies: Rc<RefCell<BTreeMap<usize, Rect>>>,
+}
+
+impl Bed {
+    /// The rect of the floating window whose title row is at the top left of `at`.
+    fn window(&self, at: Pos2) -> Rect {
+        let title = at + Vec2::new(40.0, 12.0);
+        let layers = layer_rects(self.fixture.ctx());
+        let over = layers.iter().filter(|rect| rect.contains(title)).min_by(|a, b| a.area().total_cmp(&b.area()));
+        *over.unwrap_or_else(|| panic!("a window's layer holds its title row at {title}: {layers:?}"))
+    }
+
+    /// Drags the bottom edge of the floating window at `at` by `by` points.
+    fn drag_bottom(&mut self, at: Pos2, by: f32) {
+        let window = self.window(at);
+        let (from, by) = (Pos2::new(window.center().x, window.bottom() - 1.0), Vec2::new(0.0, by));
+        press_and_move(&mut self.fixture, from, by);
+        self.fixture.frame(vec![release(from + by)]).settle();
+    }
+
+    /// Where the body of `panel` showed last.
+    fn body(&self, panel: usize) -> Rect {
+        self.bodies.borrow().get(&panel).copied().expect("the panel's body shows")
+    }
 }
 
 /// The grab point inside the window a host's own drag hands its press to.
@@ -121,9 +189,11 @@ fn bed_with(layout: Layout<usize>, config: DockConfig) -> Bed {
     let (shown_popup, hands_over) = (Rc::clone(&popup), Rc::clone(&hand_over));
     let mut other = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![SECOND], 0)), Vec::new())));
     let specs = Tracked::new(FloatingSpecs);
+    let bodies: Rc<RefCell<BTreeMap<usize, Rect>>> = Rc::default();
+    let seen_bodies = Rc::clone(&bodies);
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
-        let mut panels = Panels;
+        let mut panels = Panels { bodies: Rc::clone(&seen_bodies) };
         let mut area = DockArea::new("Floating dock", Bind::bound(&mut workspace), &specs, &mut panels, config.clone());
         if let Some((panel, grab)) = asked.take() {
             area = area.continue_move((panel, grab));
@@ -152,7 +222,7 @@ fn bed_with(layout: Layout<usize>, config: DockConfig) -> Bed {
         }
     });
     fixture.settle();
-    Bed { fixture, workspace, actions, second, float_height, chrome, hand_over, popup }
+    Bed { fixture, workspace, actions, second, float_height, chrome, hand_over, popup, bodies }
 }
 
 /// A point on the floating window's title row, on its band: clear of the actions and the double arrow at its end.
@@ -197,6 +267,190 @@ fn a_fixed_floating_window_ignores_edge_drags_and_still_moves_by_its_title() {
     let rect = bed.workspace.borrow().layout().floating.first().expect("the window stays floating").rect;
     assert_ne!(rect.min, WINDOW_AT.min, "title drag moves the fixed window");
     assert_eq!(rect.size(), WINDOW_AT.size(), "title drag keeps the fixed window's size");
+}
+
+/// Where the windows of the least-height trials are, with a height lower than any window shows at.
+const LOW_AT: Rect = Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(320.0, 30.0) };
+
+/// A group of `panels` that shows the first one, changed by `change`.
+fn group_with(panels: &[usize], change: fn(&mut Group<usize>)) -> Group<usize> {
+    let mut group = Group::new(panels.to_vec(), 0);
+    change(&mut group);
+    group
+}
+
+/// The least height of a floating window holds every group of its column: each open group's strip, if it shows one,
+/// over the tallest minimum of its tabs, and each minimized group's strip. A window with a lower rect opens at that
+/// height, and a drag of its bottom edge stops there. The panel's least body is whole then, as wide as in a taller
+/// window, so no scroll bar stands beside it.
+#[trial]
+fn a_floating_window_at_its_least_height_shows_the_whole_least_body_of_its_panel() {
+    type LeastOf = fn(&DockSizes) -> f32;
+    let cases: [(&str, Vec<Group<usize>>, LeastOf); 5] = [
+        ("one panel", vec![group_with(&[TALL], |_| {})], |sizes| sizes.open_strip() + TALL_LEAST),
+        ("beside a tab behind it", vec![group_with(&[TALL, WINDOW], |_| {})], |sizes| sizes.open_strip() + TALL_LEAST),
+        ("hidden tabs", vec![group_with(&[TALL], |group| group.tabs_hidden = true)], |_| TALL_LEAST),
+        ("under a minimized group", vec![group_with(&[WINDOW], |group| group.minimized = true), group_with(&[TALL], |_| {})], |sizes| {
+            sizes.strip + sizes.open_strip() + TALL_LEAST
+        }),
+        ("under an open group", vec![group_with(&[WINDOW], |_| {}), group_with(&[TALL], |_| {})], |sizes| {
+            2.0 * sizes.open_strip() + sizes.least + TALL_LEAST
+        }),
+    ];
+    for (name, groups, least_of) in cases {
+        let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), LOW_AT)]));
+        bed.fixture.window(Vec2::new(900.0, 800.0)).settle();
+        let least = bed.chrome.get() + least_of(&DockSizes::of(bed.fixture.ctx()));
+        let opened = bed.window(LOW_AT.min);
+        assert!((opened.height() - least).abs() <= SLACK, "{name}: a lower rect opens at the least height {least}: {opened:?}");
+        bed.drag_bottom(LOW_AT.min, 200.0);
+        let (tall, wide) = (bed.window(LOW_AT.min), bed.body(TALL).width());
+        assert!((tall.height() - least - 200.0).abs() <= SLACK, "{name}: the window grows: {tall:?}");
+        bed.drag_bottom(LOW_AT.min, -180.0);
+        let above = bed.window(LOW_AT.min);
+        assert!((above.height() - least - 20.0).abs() <= SLACK, "{name}: a drag that ends above the least height counts: {above:?}");
+        bed.drag_bottom(LOW_AT.min, -2000.0);
+        let (small, body) = (bed.window(LOW_AT.min), bed.body(TALL));
+        assert!((small.height() - least).abs() <= SLACK, "{name}: a drag stops at the least height {least}: {small:?}");
+        assert!((body.height() - TALL_LEAST).abs() <= SLACK, "{name}: the panel keeps its least body: {body:?}");
+        assert!(small.expand(SLACK).contains_rect(body), "{name}: the whole body shows: {body:?} in {small:?}");
+        assert!((body.width() - wide).abs() <= SLACK, "{name}: nothing scrolls: {body:?}, {wide} wide when tall");
+    }
+}
+
+/// A tab behind the shown one counts in the least height of its window, so a click on it needs no taller window.
+#[trial]
+fn a_tab_behind_the_shown_one_counts_in_the_least_height_of_its_window() {
+    let bed = bed(Layout::new(None, vec![Floating::single(100, vec![WINDOW, TALL], 0, LOW_AT)]));
+    let least = bed.chrome.get() + DockSizes::of(bed.fixture.ctx()).open_strip() + TALL_LEAST;
+    let window = bed.window(LOW_AT.min);
+    assert!((window.height() - least).abs() <= SLACK, "the window holds the tall tab, {least}: {window:?}");
+}
+
+/// The height the user gave a group by the divider under it does not keep its window tall: the window shrinks to the
+/// minimums of its panels.
+#[trial]
+fn a_height_the_user_gave_a_group_does_not_count_in_the_least_height_of_its_window() {
+    let groups = vec![group_with(&[WINDOW], |group| group.height = Some(300.0)), group_with(&[TALL], |_| {})];
+    let tall = LOW_AT.with_max_y(LOW_AT.min.y + 600.0);
+    let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), tall)]));
+    bed.fixture.window(Vec2::new(900.0, 800.0)).settle();
+    bed.drag_bottom(LOW_AT.min, -2000.0);
+    let sizes = DockSizes::of(bed.fixture.ctx());
+    let least = bed.chrome.get() + 2.0 * sizes.open_strip() + sizes.least + TALL_LEAST;
+    let small = bed.window(LOW_AT.min);
+    assert!((small.height() - least).abs() <= SLACK, "the window shrinks to the minimums, {least}: {small:?}");
+}
+
+/// A window whose groups need more height than the float area has is as tall as the area and stays inside it. In an area
+/// lower than the window's title row, the window is that row.
+#[trial]
+fn a_window_of_more_groups_than_its_area_holds_is_as_tall_as_the_area() {
+    for height in [300.0, 10.0] {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, height));
+        let groups = (20..30).map(|panel| group_with(&[panel], |_| {})).collect();
+        let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), LOW_AT.translate(-LOW_AT.min.to_vec2()))]));
+        bed.fixture.window(area.size()).settle();
+        let (sizes, row) = (DockSizes::of(bed.fixture.ctx()), bed.chrome.get());
+        assert!(10.0 * (sizes.open_strip() + sizes.least) > area.height(), "the groups need more than the area has");
+        let window = bed.window(Pos2::ZERO);
+        assert!((window.height() - height.max(row)).abs() <= SLACK, "the window takes the area's height, {height}, over its title row: {window:?}");
+        assert!(height < row || area.expand(SLACK).contains_rect(window), "the window stays inside: {window:?} in {area:?}");
+    }
+}
+
+/// A window whose rect is lower than its least height opens whole inside its area, also where the rect is at the area's
+/// foot.
+#[trial]
+fn a_low_window_at_the_foot_of_its_area_opens_whole_inside_it() {
+    let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let foot = Rect::from_min_max(Pos2::new(20.0, 280.0), Pos2::new(320.0, 295.0));
+    let bed = bed(Layout::new(None, vec![Floating::single(100, vec![TALL], 0, foot)]));
+    let least = bed.chrome.get() + DockSizes::of(bed.fixture.ctx()).open_strip() + TALL_LEAST;
+    let window = bed.window(Pos2::new(foot.left(), area.bottom() - least));
+    assert!((window.height() - least).abs() <= SLACK, "the window opens at its least height {least}: {window:?}");
+    assert!(area.expand(SLACK).contains_rect(window), "the window stays inside: {window:?} in {area:?}");
+}
+
+/// The most height of a floating window holds every group of its column as its least height does: a drag of its bottom
+/// edge stops where the panel with a most height shows all of it, also under a minimized group whose panel has none. An
+/// open group whose panel has no most height takes the window's away.
+#[trial]
+fn a_floating_window_at_its_most_height_shows_the_whole_most_body_of_its_panel() {
+    type MostOf = fn(&DockSizes) -> Option<f32>;
+    let cases: [(&str, Vec<Group<usize>>, MostOf); 3] = [
+        ("one panel", vec![group_with(&[CAPPED], |_| {})], |sizes| Some(sizes.open_strip() + CAPPED_MOST)),
+        ("under a minimized group", vec![group_with(&[WINDOW], |group| group.minimized = true), group_with(&[CAPPED], |_| {})], |sizes| {
+            Some(sizes.strip + sizes.open_strip() + CAPPED_MOST)
+        }),
+        ("over an open group without a most height", vec![group_with(&[CAPPED], |_| {}), group_with(&[WINDOW], |_| {})], |_| None),
+    ];
+    for (name, groups, most_of) in cases {
+        let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), LOW_AT)]));
+        bed.fixture.window(Vec2::new(900.0, 800.0)).settle();
+        let most = most_of(&DockSizes::of(bed.fixture.ctx())).map(|most| bed.chrome.get() + most);
+        let grown = bed.window(LOW_AT.min).height() + 500.0;
+        bed.drag_bottom(LOW_AT.min, 500.0);
+        let (window, body, height) = (bed.window(LOW_AT.min), bed.body(CAPPED), most.unwrap_or(grown));
+        assert!((window.height() - height).abs() <= SLACK, "{name}: the window grows to {height}: {window:?}");
+        if most.is_some() {
+            assert!((body.height() - CAPPED_MOST).abs() <= SLACK, "{name}: the body has its most height: {body:?} in {window:?}");
+            assert!(window.expand(SLACK).contains_rect(body), "{name}: the whole body shows: {body:?} in {window:?}");
+        }
+    }
+}
+
+/// A window whose title row names its one panel is that row alone while its group is minimized, as it shows no tab strip,
+/// and is as tall as before once the group is restored: a window of the user's size, and one whose column has steps.
+#[trial]
+fn a_window_that_names_its_panel_is_its_title_row_while_minimized() {
+    let column = |panel: usize| Column::new(vec![Group::new(vec![panel], 0)]);
+    for (panel, column) in [(TALL, column(TALL)), (STEPPED, column(STEPPED).with_steps(2)), (HOSTED, column(HOSTED).with_steps(2))] {
+        let layout = Layout::new(None, vec![Floating::new(100, column, WINDOW_AT)]);
+        let mut bed = bed_with(layout, DockConfig::default().titled_headers(true));
+        let open = bed.window(WINDOW_AT.min);
+        let row =
+            if panel == HOSTED { DockSizes::of(bed.fixture.ctx()).titled(true).window_chrome(true) } else { bed.body(panel).top() - WINDOW_AT.top() };
+        for minimized in [true, false] {
+            Arc::make_mut(&mut bed.workspace.borrow_mut())
+                .apply(Action::set_minimized(panel, minimized), false, |_| Permissions::ALL)
+                .expect("the group takes the state");
+            bed.fixture.settle();
+            let (case, height) = (format!("panel {panel}, minimized {minimized}"), if minimized { row } else { open.height() });
+            let shown = bed.window(WINDOW_AT.min);
+            assert!((shown.height() - height).abs() <= SLACK, "{case}: the window is {height} tall: {shown:?}");
+            assert!((shown.min - open.min).length() <= SLACK, "{case}: the window stays in place: {open:?}, {shown:?}");
+            assert!((shown.width() - open.width()).abs() <= SLACK, "{case}: the window is as wide as before: {open:?}, {shown:?}");
+        }
+    }
+}
+
+/// A minimized window is as tall at any number of steps, so a drag of its bottom edge leaves its column's steps alone.
+#[trial]
+fn a_bottom_edge_drag_keeps_the_steps_of_a_minimized_window() {
+    for titled in [false, true] {
+        let column = Column::new(vec![group_with(&[STEPPED], |group| group.minimized = true)]).with_steps(2);
+        let layout = Layout::new(None, vec![Floating::new(100, column, WINDOW_AT)]);
+        let mut bed = bed_with(layout, DockConfig::default().titled_headers(titled));
+        bed.drag_bottom(WINDOW_AT.min, 150.0);
+        assert_eq!(bed.workspace.borrow().layout().floating[0].column.steps, Some(2), "titled headers {titled}");
+    }
+}
+
+/// A window whose title row names its one panel (`DockConfig::titled_headers`) shows no tab strip, and its height counts
+/// none: the panel's least body fills the window from the title row to its foot, in a window of the user's size and in
+/// one that fits its content.
+#[trial]
+fn a_window_that_names_its_panel_counts_no_strip_in_its_height() {
+    for panel in [TALL, THIN] {
+        let config = DockConfig::default().titled_headers(true);
+        let bed = bed_with(Layout::new(None, vec![Floating::single(100, vec![panel], 0, LOW_AT)]), config);
+        let least = if panel == TALL { TALL_LEAST } else { DockSizes::of(bed.fixture.ctx()).least };
+        let (window, body) = (bed.window(LOW_AT.min), bed.body(panel));
+        assert!((body.height() - least).abs() <= SLACK, "panel {panel}: the body is {least} tall: {body:?}");
+        assert!((window.bottom() - body.bottom()).abs() <= SLACK, "panel {panel}: the body ends at the window's foot: {body:?} in {window:?}");
+        assert!((window.width() - body.width()).abs() <= SLACK, "panel {panel}: nothing scrolls: {body:?} in {window:?}");
+    }
 }
 
 /// A window whose panel fits its content (`PanelSpec::float_fits_content`) takes its body's size in both dimensions
@@ -987,7 +1241,7 @@ fn dock_in_area(layout: Layout<usize>, area: Size, window: Size, room: Vec2) -> 
     let (mut workspace, specs) = (Arc::new(Workspace::new(layout)), Tracked::new(Numbered));
     let mut fixture = Fixture::new(move |ui| {
         Stack::new().theme(ThemeScope::new().density(area)).fill().show(ui, |ui, _| {
-            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels, DockConfig::default()).show(ui);
+            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels::default(), DockConfig::default()).show(ui);
         });
     });
     fixture.density(window).room(room).settle();
@@ -1070,7 +1324,7 @@ fn a_collapsed_column_taller_than_the_room_only_by_its_areas_tokens_scrolls_to_i
         with_env(
             ui,
             |scope| _ = scope.adjust_tokens(&LARGE_BUTTONS),
-            |ui| DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels, DockConfig::default()).show(ui),
+            |ui| DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels::default(), DockConfig::default()).show(ui),
         );
     });
     fixture.room(room).settle();
@@ -1308,7 +1562,7 @@ fn a_floating_window_clears_the_top_inset_and_follows_it() {
     let (shown, specs) = (Rc::clone(&held), Tracked::new(Numbered));
     let mut fixture = Fixture::new(move |ui| {
         let given = shown.borrow().clone();
-        let mut panels = Panels;
+        let mut panels = Panels::default();
         let _ = DockArea::new("Inset dock", Bind::given(given), &specs, &mut panels, DockConfig::default()).top_inset(seen.get()).show(ui);
     });
     fixture.settle();
@@ -1345,7 +1599,7 @@ fn one_workspace_in_two_areas_shows_its_window_alike_in_each() {
             let config = DockConfig::default().native_windows(false).title_bar_docks(false);
             let out = ui
                 .scope_builder(UiBuilder::new().max_rect(half), |ui| {
-                    DockArea::new(label, Bind::bound(&mut shown), &specs, &mut Panels, config).show(ui)
+                    DockArea::new(label, Bind::bound(&mut shown), &specs, &mut Panels::default(), config).show(ui)
                 })
                 .inner;
             seen.borrow_mut()[side] = out.sources.iter().find(|source| source.kind == SourceKind::WindowGrip(WINDOW)).map(|source| source.rect);

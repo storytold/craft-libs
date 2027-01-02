@@ -907,7 +907,7 @@ impl Component for PlotHandle<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let press = cx.part(NODE).press;
-        self.toggled = press.double_pressed();
+        self.toggled = cx.part_double_pressed(NODE);
         while let Some(wheel) = cx.take_wheel() {
             self.wheel = self.wheel.saturating_add(notches(&wheel));
             self.wheel_points += wheel.scroll.y;

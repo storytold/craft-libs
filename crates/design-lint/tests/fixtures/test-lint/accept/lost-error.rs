@@ -23,3 +23,17 @@ fn good_input_is_read() {
     // test/lost-error: allow(the health of a device has no text)
     assert!(device.health.is_ok());
 }
+
+proptest! {
+    #[test]
+    fn any_input_is_read(input in any::<Vec<u8>>()) {
+        let result = parse(&input);
+        prop_assert!(result.is_ok(), "{result:?}");
+    }
+
+    // test/lost-error: allow(the health of a device has no text)
+    #[test]
+    fn any_device_is_healthy(number in 0..9) {
+        prop_assert!(device(number).health.is_ok());
+    }
+}

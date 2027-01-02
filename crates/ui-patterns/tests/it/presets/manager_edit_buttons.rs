@@ -1,12 +1,12 @@
 //! `HostedPresetManager` with its edit buttons: Save Set…, Rename… and Delete stay greyed until a preset is selected,
 //! a press of Rename… or Delete reports the selected preset, and nothing is selected after it.
 
-use craft_ui::contract::{Entry, Role};
+use craft_ui::contract::{Entry, Role, SelectMode};
 use craft_ui::dialog::{DialogHost, StackDialog};
-use craft_ui::patterns::presets::{HostedPresetManager, PresetManagerEdit};
+use craft_ui::patterns::presets::{HostedPresetManager, PresetManagerEdit, PresetRow};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Rect, Vec2};
+use egui::{Modifiers, Rect, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -119,6 +119,43 @@ fn a_kind_change_drops_the_presses_about_the_kind_before() {
     let taken = host.borrow_mut().get_mut::<Manager>().map(Manager::take).unwrap_or_default();
     assert_eq!(taken.kind, Some(1), "the kind pick is reported");
     assert!(taken.edits.is_empty(), "the Delete of the kind before is dropped: {:?}", taken.edits);
+}
+
+/// A press the app has not taken yet no longer names a preset that the app's rows turn into a group of the same name,
+/// and a press about that preset alone is dropped.
+#[trial]
+fn a_preset_replaced_by_a_group_leaves_the_presses_not_yet_taken() {
+    let (host, mut fixture) = opened();
+    if let Some(manager) = host.borrow_mut().get_mut::<Manager>() {
+        manager.select(SelectMode::Multi);
+    }
+    fixture.idle(2);
+    for button in ["Save Set…", "Delete"] {
+        press(&mut fixture, "Chalk");
+        fixture.hold(Modifiers::COMMAND);
+        press(&mut fixture, "Hard Edge");
+        fixture.hold(Modifiers::NONE);
+        assert_eq!(fields(&host)["selected"], serde_json::json!([1, 2]), "both presets are selected before {button}");
+        press(&mut fixture, button);
+    }
+    press(&mut fixture, "Chalk");
+    press(&mut fixture, "Save Set…");
+    press(&mut fixture, "Rename…");
+    press(&mut fixture, "Chalk");
+    assert!(enabled(&fixture, "Delete"), "Delete takes a press for the selected preset");
+
+    let rows = vec![PresetRow::item(0, "Soft Round", 0), PresetRow::group(1, "Chalk", 0), PresetRow::item(2, "Hard Edge", 0)];
+    if let Some(manager) = host.borrow_mut().get_mut::<Manager>() {
+        manager.rows(rows);
+    }
+    fixture.idle(4);
+    for label in ["Save Set…", "Rename…", "Delete"] {
+        assert!(!enabled(&fixture, label), "{label} is greyed: the group is not selected");
+    }
+    let taken = host.borrow_mut().get_mut::<Manager>().map(Manager::take).unwrap_or_default();
+    let item_presses: Vec<(usize, Vec<usize>)> = taken.item_presses.into_iter().map(|press| (press.action, press.keys)).collect();
+    assert_eq!(item_presses, vec![(0, vec![2])], "Save Set… names the preset that is left, and the press for Chalk alone is gone");
+    assert_eq!(taken.edits, vec![PresetManagerEdit::Delete(vec![2])], "Delete names the preset that is left, and Rename… is gone");
 }
 
 #[trial]

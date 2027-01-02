@@ -768,7 +768,7 @@ fn pruning_keeps_the_log_of_an_instance_whose_lock_cannot_be_read() {
     std::fs::write(&lock_path, "").expect("lock file");
     std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o222)).expect("mode");
     if File::open(&lock_path).is_ok() {
-        // This process bypasses file modes (root), so the unreadable lock cannot be made here.
+        eprintln!("SKIPPED: root can read a file whatever its mode is");
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
@@ -1128,7 +1128,7 @@ fn a_read_only_log_moved_aside_is_dated_now() {
     File::options().write(true).open(&path).expect("open").set_modified(SystemTime::UNIX_EPOCH).expect("age");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("read only");
     if File::options().write(true).open(&path).is_ok() {
-        // This process bypasses file modes (root), so the read-only case cannot be made here.
+        eprintln!("SKIPPED: root can write a file whatever its mode is");
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
