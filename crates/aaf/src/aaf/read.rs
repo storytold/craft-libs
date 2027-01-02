@@ -9,7 +9,8 @@ use super::ids::{cls, ddef, def, pid};
 use super::mobs::{Mob, Mobs};
 use super::store::{self, Auid, Obj, Value, rational_of, utf16_len, utf16_of};
 use crate::model::{
-    CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, apply_gain, length_of, units_to_ticks,
+    CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, MIN_AUDIO_RATE, Source, apply_gain, length_of,
+    units_to_ticks,
 };
 use crate::names::Names;
 use crate::{Error, Report, Result};
@@ -934,21 +935,25 @@ pub(super) fn find_class(seg: &Obj, class: Auid) -> Option<&Obj> {
 /// these descriptors carry instead of a sound descriptor's AudioSamplingRate. Only the format
 /// chunk is read, since a summary may end there, before any sample data.
 pub(super) fn summary_rate(d: &Obj) -> Option<u32> {
-    let rate = if d.class == cls::WAVE_DESCRIPTOR {
-        wave_rate(d.data(pid::WAVE_SUMMARY)?)?
+    if d.class == cls::WAVE_DESCRIPTOR {
+        wave_rate(d.data(pid::WAVE_SUMMARY)?)
     } else if d.class == cls::AIFC_DESCRIPTOR {
-        let comm = chunk(d.data(pid::AIFC_SUMMARY)?, b"FORM", &[b"AIFC", b"AIFF"], b"COMM", u32::from_be_bytes)?;
-        extended_rate(comm.get(8..18)?.try_into().ok()?)?
+        aiff_rate(d.data(pid::AIFC_SUMMARY)?)
     } else {
-        return None;
-    };
-    Some(rate).filter(|r| *r > 0)
+        None
+    }
 }
 
 /// The sample rate in the `fmt ` chunk of a WAVE file's header, in a RIFF, RF64 or BW64 container.
-pub(super) fn wave_rate(b: &[u8]) -> Option<u32> {
+pub(crate) fn wave_rate(b: &[u8]) -> Option<u32> {
     let fmt = [b"RIFF", b"RF64", b"BW64"].iter().find_map(|c| chunk(b, c, &[b"WAVE"], b"fmt ", u32::from_le_bytes))?;
     Some(u32::from_le_bytes(fmt.get(4..8)?.try_into().ok()?)).filter(|r| *r > 0)
+}
+
+/// The sample rate in the `COMM` chunk of an AIFF or AIFC file's header.
+pub(crate) fn aiff_rate(b: &[u8]) -> Option<u32> {
+    let comm = chunk(b, b"FORM", &[b"AIFC", b"AIFF"], b"COMM", u32::from_be_bytes)?;
+    extended_rate(comm.get(8..18)?.try_into().ok()?).filter(|r| *r > 0)
 }
 
 /// The body of the first `id` chunk of a RIFF or IFF file of one of the given forms.
@@ -996,9 +1001,6 @@ fn media_rate(comp: &Composition, sources: &[Source], picture_rated: &HashSet<us
     }
     counts.into_iter().max_by_key(|&(rate, n)| (n, rate)).map(|(rate, _)| rate)
 }
-
-/// The lowest rate read as an audio sample rate rather than a picture edit rate.
-const MIN_AUDIO_RATE: u32 = 8000;
 
 /// The components of the segment of an event slot that are markers.
 fn marker_events(seg: &Obj) -> impl Iterator<Item = &Obj> {

@@ -8,8 +8,10 @@ use std::sync::Arc;
 use craft_timeline::{FrameRate, Tick};
 
 use super::bento::{Container, MAX_VALUE_BYTES, Seg, Text, text};
+use crate::aaf::{aiff_rate, wave_rate};
 use crate::model::{
-    CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, apply_gain, length_of, ticks_to_units, units_to_ticks,
+    CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, MIN_AUDIO_RATE, Source, apply_gain, length_of, ticks_to_units,
+    units_to_ticks,
 };
 use crate::names::{NAME_WARNING, Names};
 use crate::{Error, Report, Result};
@@ -158,10 +160,12 @@ struct R<'a, 'b> {
     audio: HashMap<&'b [Seg], std::result::Result<EmbeddedAudio, &'static str>>,
     /// Bytes of embedded audio left to read.
     audio_room: usize,
-    /// The channels, sample rate and bits in each `WAVD` or `AIFD` summary that sources use, by its place.
-    summaries: HashMap<&'b [Seg], Option<(u32, u32, u16)>>,
+    /// What each `WAVD` or `AIFD` summary that sources use says, by its place.
+    summaries: HashMap<&'b [Seg], Summary>,
     doc: Document,
     sources: HashMap<(Uid, u32, String), usize>,
+    /// Sources whose media states no sample rate: theirs is a picture rate's numerator.
+    unknown_rated: HashSet<usize>,
     /// Composition, slot, and component visits left for the document.
     budget: usize,
     /// Effect slots and gain points left for the document. A visit to an effect spends one unit of
@@ -221,6 +225,15 @@ struct EmbeddedAudio {
     channels: u16,
     sample_rate: u32,
     bits: u16,
+}
+
+/// What the `WAVD` or `AIFD` summary of a source says about its audio.
+#[derive(Clone, Copy, Default)]
+struct Summary {
+    /// The channels, sample rate and bits, when the summary has sound data too.
+    format: Option<(u32, u32, u16)>,
+    /// The sample rate in the header, also without sound data.
+    rate: Option<u32>,
 }
 
 /// Bytes of embedded audio one document may read beyond the length of its file. Audio at the same
@@ -400,6 +413,7 @@ impl<'a, 'b> R<'a, 'b> {
             summaries: HashMap::new(),
             doc: Document::default(),
             sources: HashMap::new(),
+            unknown_rated: HashSet::new(),
             budget,
             effect_budget: MAX_EFFECT_ENTRIES,
             clip_search: HashMap::new(),
@@ -441,18 +455,23 @@ impl<'a, 'b> R<'a, 'b> {
         Ok(EmbeddedAudio { pcm: pcm.into(), channels, sample_rate, bits })
     }
 
-    /// The channels, sample rate and bits in the `WAVD` or `AIFD` summary at `value`.
-    fn summary_format(&mut self, value: &'b [Seg]) -> Option<(u32, u32, u16)> {
+    /// What the `WAVD` or `AIFD` summary at `value` says.
+    fn summary(&mut self, value: &'b [Seg]) -> Summary {
         if let Some(&known) = self.summaries.get(value) {
             return known;
         }
-        let format = self.c.bytes(value).ok().and_then(|summary| {
-            craft_audio::essence_pcm::parse_wav(&summary)
-                .or_else(|| craft_audio::essence_pcm::parse_aiff(&summary))
-                .map(|(_, channels, sample_rate, bits)| (channels.into(), sample_rate, bits))
-        });
-        self.summaries.insert(value, format);
-        format
+        let summary = self.c.bytes(value).map_or_else(|_| Summary::default(), |bytes| Summary::read(&bytes));
+        self.summaries.insert(value, summary);
+        summary
+    }
+}
+
+impl Summary {
+    fn read(bytes: &[u8]) -> Summary {
+        let format = craft_audio::essence_pcm::parse_wav(bytes)
+            .or_else(|| craft_audio::essence_pcm::parse_aiff(bytes))
+            .map(|(_, channels, sample_rate, bits)| (channels.into(), sample_rate, bits));
+        Summary { format, rate: wave_rate(bytes).or_else(|| aiff_rate(bytes)) }
     }
 }
 
@@ -628,6 +647,7 @@ impl R<'_, '_> {
             markers: Vec::new(),
         };
         let slots = self.ref_entries(m, "OMFI:MOBJ:Slots");
+        let mut slot_rate = None;
         let mut na = 0;
         for s in slots {
             if self.budget == 0 {
@@ -661,9 +681,7 @@ impl R<'_, '_> {
                 self.report.info("OMF picture slots are not imported (audio only)");
                 continue;
             }
-            if rate.1 == 1 && rate.0 >= 8000 {
-                comp.sample_rate = rate.0 as u32;
-            }
+            slot_rate = audio_rate(rate).or(slot_rate);
             let items = self.segment(seg, rate, 0);
             na += 1;
             let td = self.r#ref(s, "OMFI:MSLT:TrackDesc");
@@ -680,7 +698,25 @@ impl R<'_, '_> {
                 .min(6);
             comp.tracks.push(CTrack { kind: CKind::Sound, name: tname, number, channels, items });
         }
+        match slot_rate {
+            Some(rate) => comp.sample_rate = rate,
+            None if !comp.tracks.is_empty() => comp.sample_rate = self.media_rate(&comp),
+            None => {}
+        }
         comp
+    }
+
+    /// The sample rate of a composition whose slots state none: that of its media. The report says so when it is a guess.
+    fn media_rate(&mut self, comp: &Composition) -> u32 {
+        let rates = known_media_rates(comp, &self.doc.sources, &self.unknown_rated);
+        let Some(rate) = rate_of_most(&rates) else {
+            self.report.info("an OMF composition has no single audio sample rate; 48 kHz assumed");
+            return comp.sample_rate;
+        };
+        if rates.iter().any(|&other| other != rate) {
+            self.report.info(format!("the clips of an OMF composition have different sample rates; {rate} Hz, that of most of them, assumed"));
+        }
+        rate
     }
 
     fn segment(&mut self, seg: u32, rate: (i64, i64), depth: usize) -> Vec<CItem> {
@@ -1213,7 +1249,8 @@ impl R<'_, '_> {
             return None;
         };
         let slot = self.slot_of(mob, track)?;
-        let rate = self.rational(slot, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((48_000, 1));
+        let slot_rate = self.rational(slot, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0);
+        let rate = slot_rate.unwrap_or((48_000, 1));
         let seg = self.r#ref(slot, "OMFI:MSLT:Segment")?;
         match &self.class(mob) {
             b"MMOB" => {
@@ -1280,12 +1317,13 @@ impl R<'_, '_> {
                 if let Some(&i) = self.sources.get(&skey) {
                     return Some((i, start));
                 }
-                let file_rate = sr.filter(|r| r.0 > 0 && r.1 > 0).unwrap_or(rate);
+                let descriptor_rate = sr.filter(|r| r.0 > 0 && r.1 > 0);
+                let file_rate = descriptor_rate.unwrap_or(rate);
                 let length = units_to_ticks(self.i32(desc, "OMFI:MDFL:Length").unwrap_or(0), file_rate.0, file_rate.1);
-                let fmt = ["OMFI:WAVD:Summary", "OMFI:AIFD:Summary"]
+                let summary = ["OMFI:WAVD:Summary", "OMFI:AIFD:Summary"]
                     .into_iter()
                     .find_map(|name| self.c.readable(desc, name))
-                    .and_then(|summary| self.summary_format(summary));
+                    .map_or_else(Summary::default, |value| self.summary(value));
                 let mut path = None;
                 for l in self.budgeted_entries(desc, "OMFI:MDES:Locator").into_iter().flatten() {
                     let p = match &self.class(l) {
@@ -1303,7 +1341,8 @@ impl R<'_, '_> {
                 }
                 // `slot_of` has just found the slot in the index
                 let sound_slots = self.slots.mobs.get(&mob).map_or(0, |slots| slots.sound);
-                let (file_channels, sample_rate, bits) = fmt.unwrap_or((1, file_rate.0 as u32, 16));
+                let known_rate = summary.rate.or_else(|| descriptor_rate.and_then(audio_rate)).or_else(|| slot_rate.and_then(audio_rate));
+                let (file_channels, sample_rate, bits) = summary.format.unwrap_or((1, known_rate.unwrap_or(file_rate.0 as u32), 16));
                 let channel = crate::channel_of_slot(file_channels, sound_slots, self.physical_track(slot), track);
                 // timecode of the physical source
                 let first = self.first_clip(seg).ok().flatten();
@@ -1356,6 +1395,9 @@ impl R<'_, '_> {
                     }
                 }
                 let i = self.doc.sources.len();
+                if summary.format.is_none() && known_rate.is_none() && s.embedded.is_none() {
+                    self.unknown_rated.insert(i);
+                }
                 self.doc.sources.push(s);
                 self.sources.insert(skey, i);
                 Some((i, start))
@@ -1366,6 +1408,31 @@ impl R<'_, '_> {
             }
         }
     }
+}
+
+/// A rational rate as a whole number of samples per second, when it is high enough to be audio.
+fn audio_rate((numerator, denominator): (i64, i64)) -> Option<u32> {
+    let is_whole = denominator > 0 && numerator % denominator == 0;
+    let rate = u32::try_from(is_whole.then(|| numerator / denominator)?).ok()?;
+    (rate >= MIN_AUDIO_RATE).then_some(rate)
+}
+
+/// The sample rate of each clip's media in a composition, leaving out picture rates and the sources in `unknown_rated`.
+fn known_media_rates(comp: &Composition, sources: &[Source], unknown_rated: &HashSet<usize>) -> Vec<u32> {
+    let clips = comp.tracks.iter().flat_map(|t| &t.items).filter_map(|item| match item {
+        CItem::Clip(c) if !unknown_rated.contains(&c.source) => sources.get(c.source),
+        _ => None,
+    });
+    clips.map(|source| source.sample_rate).filter(|&rate| rate >= MIN_AUDIO_RATE).collect()
+}
+
+/// The rate that more than half of `rates` are.
+fn rate_of_most(rates: &[u32]) -> Option<u32> {
+    let mut counts = HashMap::<u32, usize>::new();
+    for &rate in rates {
+        *counts.entry(rate).or_default() += 1;
+    }
+    counts.into_iter().find(|&(_, count)| count * 2 > rates.len()).map(|(rate, _)| rate)
 }
 
 #[cfg(test)]
