@@ -2073,8 +2073,8 @@ fn a_range_row_keeps_every_digit_of_its_number_without_a_typed_one() {
                 let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the row's field");
                 fixture.click(&field).settle();
                 fixture.key(Key::A, Modifiers::COMMAND).type_text("7").idle(2);
-                let typed = fixture.texts().into_iter().find(|text| text.text == "7").map(|text| text.text);
-                assert_eq!(typed.as_deref(), Some("7"), "{case}: the field shows the typed text");
+                let texts: Vec<_> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+                assert!(texts.iter().any(|text| text == "7"), "{case}: the field shows the typed text, not {texts:?}");
                 assert_eq!(held(), Some(start.clone()), "{case}: the typed number does not apply yet");
 
                 for events in frames {
