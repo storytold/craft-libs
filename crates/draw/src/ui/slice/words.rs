@@ -51,13 +51,17 @@ craft_ui::words! {
         stacking: "slice.stacking" = "Slice stacking order";
         options_title: "slice.optionsTitle" = "Slice Options";
         kind: "slice.kind" = "Slice Type";
+        kind_hint: "slice.kindHint" = "Choose the type of content to export for this slice.";
         image: "slice.image" = "Image";
         no_image: "slice.noImage" = "No Image";
         html_text: "slice.htmlText" = "HTML Text";
         name: "slice.name" = "Name";
+        name_hint: "slice.nameHint" = "Give this slice a name.";
         url: "slice.url" = "URL";
+        url_hint: "slice.urlHint" = "Enter the address to open when someone clicks the slice.";
         target: "slice.target" = "Target";
         message: "slice.message" = "Message Text";
+        message_hint: "slice.messageHint" = "Enter the text to show in the browser's status bar.";
         alt: "slice.alt" = "Alt Tag";
         cell_text: "slice.cellText" = "Text";
         background: "slice.background" = "Background";

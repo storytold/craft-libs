@@ -37,6 +37,8 @@ use std::sync::Arc;
 
 pub(crate) mod bar;
 pub(crate) mod dialogs;
+#[cfg(test)]
+pub(crate) mod options_tooltip_tests;
 pub(crate) mod overlay;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;

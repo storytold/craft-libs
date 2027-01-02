@@ -194,9 +194,13 @@ fn pick<T: Copy>(table: &[(T, &'static str)], field: &str, value: &serde_json::V
 }
 
 /// A labelled text field.
-fn text_row(ui: &mut Ui, label: &Label, value: &mut String) {
+fn text_row(ui: &mut Ui, label: &Label, value: &mut String, hint: Option<&Label>) {
     Field::new(label.clone()).show(ui, |ui, _| {
-        TextField::new(label.clone(), Bind::bound(value)).show(ui);
+        let mut field = TextField::new(label.clone(), Bind::bound(value));
+        if let Some(hint) = hint {
+            field = field.tooltip(hint.clone());
+        }
+        field.show(ui);
     });
 }
 
@@ -446,19 +450,21 @@ impl StackDialog for SliceOptionsDialog {
             }
             FieldGroup::new(words.options_title.clone()).show(ui, |ui, _| {
                 Field::new(words.kind.clone()).show(ui, |ui, _| {
-                    if let Some(kind) = Select::new(words.kind.clone(), Bind::given(options.kind), &kinds).show(ui).value().copied() {
+                    if let Some(kind) =
+                        Select::new(words.kind.clone(), Bind::given(options.kind), &kinds).tooltip(words.kind_hint.clone()).show(ui).value().copied()
+                    {
                         options.kind = kind;
                     }
                 });
                 if options.kind == SliceKind::Image {
-                    for (label, value) in [
-                        (&words.name, &mut options.name),
-                        (&words.url, &mut options.url),
-                        (&words.target, &mut options.target),
-                        (&words.message, &mut options.message),
-                        (&words.alt, &mut options.alt),
+                    for (label, value, hint) in [
+                        (&words.name, &mut options.name, Some(&words.name_hint)),
+                        (&words.url, &mut options.url, Some(&words.url_hint)),
+                        (&words.target, &mut options.target, None),
+                        (&words.message, &mut options.message, Some(&words.message_hint)),
+                        (&words.alt, &mut options.alt, None),
                     ] {
-                        text_row(ui, label, value);
+                        text_row(ui, label, value, hint);
                     }
                 } else {
                     if options.kind == SliceKind::NoImage {
