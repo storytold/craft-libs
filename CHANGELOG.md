@@ -87,6 +87,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CharacterControlsOutput`, `TypeBarOutput` and `TextStyleOptionsOutput` report the key of a picked host row as
   `host_picked`. Before, they dropped it, so an app could not run a row that it had added to their font list.
 
+### craft-ui-contract: page keys and edge scrolling work in a sheet whose first row is hidden
+
+- Page Up and Page Down in a collection move by a view of rows when its first row is hidden. Before, they moved by one
+  row.
+- A drag or a marquee held at the top or bottom edge scrolls such a collection. Before, it did not scroll.
+- In `craft-behavior`, a page of any size in a grid stops at the first and last rows. Before, a very large one overflowed.
+
 ### craft-ui-patterns: Save for Web can turn Done into Remember while Alt is held
 
 - A host opts in with `SaveForWebDialog::remember_button` or `HostedSaveForWeb::remember_button`. Then, while Alt is
