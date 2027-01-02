@@ -5205,6 +5205,7 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
   - `pub fn take_text(&mut self) -> Option<Arc<str>>`. Takes the next typed text.
   - `pub fn take_nudge(&mut self) -> Option<(Vec2, Mods)>`. Takes the physical arrow nudge for canvas content: a unit direction and the modifiers.
   - `pub fn nudge_held(&self) -> &[Key]`. The keys that were down when the arrow of the nudge not yet taken went down, the arrow not among them; empty without one.
+  - `pub fn nudge_place(&self) -> Option<usize>`. The place among the frame's events of the arrow of the nudge not yet taken, to compare with the places [`take_where_placed`] gives; `None` without one.
   - `pub fn take_chords(&mut self) -> Vec<Chord>`. Takes the chords this pass's presses spell, for a component whose key use is `KeyUse::RECORDER`; empty for any other component.
   - `pub fn take_set_value(&mut self) -> Option<f64>`. Takes the AccessKit `SetValue` request aimed at the component's own node.
   - `pub fn take_set_value_at(&mut self, part: impl Into<PartRef>) -> Option<f64>`. Takes the AccessKit `SetValue` request aimed at the sub-node of `part`.
@@ -5397,6 +5398,7 @@ The key stage (spec 9.1, 9.2, 9.3, 9.7): the input hook strips the keys the runt
   - `pub fn take_text(&mut self) -> Option<Arc<str>>`. Takes the next typed text.
   - `pub fn take_nudge(&mut self) -> Option<(Vec2, Mods)>`. Takes the physical arrow nudge for canvas content: a unit direction and the modifiers.
   - `pub fn nudge_held(&self) -> &[Key]`. The keys that were down when the arrow of the nudge not yet taken went down, the arrow not among them; empty without one.
+  - `pub fn nudge_place(&self) -> Option<usize>`. The place among the frame's events of the arrow of the nudge not yet taken, to compare with the places [`take_where_placed`] gives; `None` without one.
   - `pub fn take_chords(&mut self) -> Vec<Chord>`. Takes the chords this pass's presses spell, for a component whose key use is `KeyUse::RECORDER`; empty for any other component.
   - `pub fn take_set_value(&mut self) -> Option<f64>`. Takes the AccessKit `SetValue` request aimed at the component's own node.
   - `pub fn take_set_value_at(&mut self, part: impl Into<PartRef>) -> Option<f64>`. Takes the AccessKit `SetValue` request aimed at the sub-node of `part`.
@@ -6450,6 +6452,7 @@ The focus service's fixture: egui widgets for stops, the egui focus, and the eve
   - `pub fn take_text(&mut self) -> Option<Arc<str>>`. Takes the next typed text.
   - `pub fn take_nudge(&mut self) -> Option<(Vec2, Mods)>`. Takes the physical arrow nudge for canvas content: a unit direction and the modifiers.
   - `pub fn nudge_held(&self) -> &[Key]`. The keys that were down when the arrow of the nudge not yet taken went down, the arrow not among them; empty without one.
+  - `pub fn nudge_place(&self) -> Option<usize>`. The place among the frame's events of the arrow of the nudge not yet taken, to compare with the places [`take_where_placed`] gives; `None` without one.
   - `pub fn take_chords(&mut self) -> Vec<Chord>`. Takes the chords this pass's presses spell, for a component whose key use is `KeyUse::RECORDER`; empty for any other component.
   - `pub fn take_set_value(&mut self) -> Option<f64>`. Takes the AccessKit `SetValue` request aimed at the component's own node.
   - `pub fn take_set_value_at(&mut self, part: impl Into<PartRef>) -> Option<f64>`. Takes the AccessKit `SetValue` request aimed at the sub-node of `part`.

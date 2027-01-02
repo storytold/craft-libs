@@ -1255,6 +1255,98 @@ fn cmd_or_ctrl_with_page_down_on_a_focused_anchor_scrolls_the_canvas_and_picks_n
     assert_eq!(h.state.borrow().selection, picked, "the page key picks no part");
 }
 
+/// The key presses of `keys`, for one frame.
+fn presses(keys: &[(egui::Key, egui::Modifiers)]) -> Vec<egui::Event> {
+    keys.iter().map(|&(key, modifiers)| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }).collect()
+}
+
+/// The anchors the last change moved.
+fn moved_anchors(h: &Harness) -> Vec<KnotRef> {
+    match h.last_change() {
+        Some(PathEdit::MoveAnchors { path: 1, anchors, .. }) => anchors,
+        other => panic!("no anchor of path 1 moved: {other:?}"),
+    }
+}
+
+// In a slow frame a key that picks an anchor and an arrow arrive together: the arrow moves the anchor picked before it.
+#[trial]
+fn an_arrow_after_a_picking_key_of_the_same_frame_moves_what_the_key_picked() {
+    let plain = egui::Modifiers::NONE;
+    let all = [kr(0), kr(1), kr(2), kr(3)];
+    for (pick, picked) in [((egui::Key::PageDown, plain), &all[1..2]), ((egui::Key::A, egui::Modifiers::COMMAND), &all[..])] {
+        let mut h = two_paths();
+        // The canvas, then the overlay; Home picks the first anchor of path 1.
+        h.fixture.key(egui::Key::Tab, plain).key(egui::Key::Tab, plain).key(egui::Key::Home, plain).settle();
+        assert_eq!(h.state.borrow().selection.anchors, all[..1], "Home picks the first anchor");
+        h.fixture.frame(presses(&[pick, (egui::Key::ArrowRight, plain)]));
+        assert_eq!(moved_anchors(&h), picked, "{pick:?}, then the arrow");
+        assert_eq!(h.state.borrow().selection.anchors, picked, "{pick:?} selects");
+    }
+}
+
+// The other order: the arrow came first, so it moves the anchor selected then, and the page key picks the next one.
+#[trial]
+fn an_arrow_before_a_page_key_of_the_same_frame_moves_the_anchor_selected_before() {
+    let plain = egui::Modifiers::NONE;
+    let mut h = two_paths();
+    h.fixture.key(egui::Key::Tab, plain).key(egui::Key::Tab, plain).key(egui::Key::Home, plain).settle();
+    h.fixture.frame(presses(&[(egui::Key::ArrowRight, plain), (egui::Key::PageDown, plain)]));
+    assert_eq!(moved_anchors(&h), [kr(0)]);
+    assert_eq!(h.state.borrow().selection.anchors, [kr(1)]);
+}
+
+// Picking keys of one frame each start from the focused part and the selection the one before left, with an arrow after
+// them or without. The parts they step through stay those of the frame's start: a handle that only a new selection shows
+// is not among them.
+#[trial]
+fn picking_keys_of_one_frame_each_go_on_from_the_one_before() {
+    let (plain, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+    let select_all = (egui::Key::A, egui::Modifiers::COMMAND);
+    let (home, extend, arrow) = ((egui::Key::Home, plain), (egui::Key::PageDown, shift), (egui::Key::ArrowRight, plain));
+    let all = [kr(0), kr(1), kr(2), kr(3)];
+    // The anchor selected at first, the keys, and the anchors they leave selected.
+    let cases = [(0, [select_all, extend], &all[..]), (0, [extend, extend], &all[..3]), (2, [home, extend], &all[..2])];
+    for (start, keys, picked) in cases {
+        for nudged in [false, true] {
+            let mut h = two_paths();
+            h.update(|st| st.selection = sel(1, &[(0, start)]));
+            h.fixture.key(egui::Key::Tab, plain).key(egui::Key::Tab, plain).settle();
+            let keys: Vec<_> = keys.into_iter().chain(nudged.then_some(arrow)).collect();
+            h.fixture.frame(presses(&keys));
+            assert_eq!(h.state.borrow().selection.anchors, picked, "{keys:?} select");
+            if nudged {
+                assert_eq!(moved_anchors(&h), picked, "{keys:?} move");
+            }
+        }
+    }
+}
+
+// Select All shows every subpath of the path, and Home in the same frame keeps them shown.
+#[trial]
+fn a_pick_after_select_all_in_one_frame_keeps_the_subpaths_it_showed() {
+    let plain = egui::Modifiers::NONE;
+    let mut h = harness(vec![path_b()]);
+    h.update(|st| st.selection = sel(2, &[(0, 1)]).shown(Some(vec![0])));
+    h.fixture.key(egui::Key::Tab, plain).key(egui::Key::Tab, plain).settle();
+    assert_eq!(h.state.borrow().selection.shown, Some(vec![0]), "one subpath shows at first");
+    h.fixture.frame(presses(&[(egui::Key::A, egui::Modifiers::COMMAND), (egui::Key::Home, plain)]));
+    let picked = h.state.borrow().selection.clone();
+    assert_eq!((picked.anchors, picked.shown), (vec![kr(0)], Some(vec![0, 1])));
+}
+
+// With a handle focused, Home and an arrow in one frame move the anchor Home picked, not the handle left behind.
+#[trial]
+fn an_arrow_after_home_in_the_same_frame_leaves_the_handle_focused_before() {
+    let plain = egui::Modifiers::NONE;
+    let mut h = two_paths();
+    h.update(|st| st.selection = sel(1, &[(0, 2)]));
+    // The canvas, then the overlay at the selected anchor; Page Down goes on to its handle.
+    h.fixture.key(egui::Key::Tab, plain).key(egui::Key::Tab, plain).key(egui::Key::PageDown, plain).key(egui::Key::ArrowRight, plain).settle();
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { .. })), "a handle is focused: {:?}", h.last_change());
+    h.fixture.frame(presses(&[(egui::Key::Home, plain), (egui::Key::ArrowRight, plain)]));
+    assert_eq!(moved_anchors(&h), [kr(0)]);
+}
+
 // The Pen's Auto Add/Delete on a segment: a press, a drag and a release are one gesture that inserts the anchor and
 // moves it, with the new anchor selected. Add Anchor's click inserts it where the segment was pressed and moves
 // nothing (its drag pulls out handles: `an_add_anchor_drag_pulls_out_the_new_anchors_handles`).

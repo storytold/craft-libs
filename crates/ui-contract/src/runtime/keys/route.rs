@@ -1550,7 +1550,7 @@ fn nudge_of(press: &Press) -> Option<Nudge> {
         Key::Down => Vec2::Y,
         _ => return None,
     };
-    Some(Nudge { direction, mods: press.mods, held: press.held.clone() })
+    Some(Nudge { direction, mods: press.mods, held: press.held.clone(), place: press.place })
 }
 
 /// Whether `node` is a component's own focusable sub-node with no focus stop of its own (a radial menu item): a Focus

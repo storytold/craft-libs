@@ -384,6 +384,12 @@ impl Intents {
         self.nudge.as_ref().map_or(&[], |nudge| &nudge.held)
     }
 
+    /// The place among the frame's events of the arrow of the nudge not yet taken, to compare with the places
+    /// [`take_where_placed`](Self::take_where_placed) gives; `None` without one.
+    pub fn nudge_place(&self) -> Option<usize> {
+        self.nudge.as_ref().map(|nudge| nudge.place)
+    }
+
     /// Takes the chords this pass's presses spell, for a component whose key use is `KeyUse::RECORDER`; empty for any
     /// other component. A recorder gets no other key intents, and no command runs on its presses.
     pub fn take_chords(&mut self) -> Vec<Chord> {

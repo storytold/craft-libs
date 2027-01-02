@@ -221,6 +221,8 @@ pub(crate) struct Nudge {
     pub(crate) direction: Vec2,
     pub(crate) mods: Mods,
     pub(crate) held: Vec<Key>,
+    /// The press's place among the frame's events ([`Batch::place`]).
+    pub(crate) place: usize,
 }
 
 /// A key press, release or clipboard chord that the shortcut dispatcher may match, with the press that the
