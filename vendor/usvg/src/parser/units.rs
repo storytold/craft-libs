@@ -117,30 +117,35 @@ pub(crate) fn resolve_font_size(node: SvgNode, state: &converter::State) -> f32 
                 }
             }
         } else if let Some(name) = n.attribute(AId::FontSize) {
-            font_size = convert_named_font_size(name, font_size);
+            font_size = convert_named_font_size(name, font_size, state.opt.font_size);
         }
     }
 
     font_size
 }
 
-fn convert_named_font_size(name: &str, parent_font_size: f32) -> f32 {
-    let factor = match name {
-        "xx-small" => -3,
-        "x-small" => -2,
-        "small" => -1,
-        "medium" => 0,
-        "large" => 1,
-        "x-large" => 2,
-        "xx-large" => 3,
-        "smaller" => -1,
-        "larger" => 1,
-        _ => {
+// Craft patch (named font sizes): `medium` is the default size, and the other names that are no
+// comparison with the parent are parts of it, by the table in CSS Fonts 4, 2.5.1.
+fn convert_named_font_size(name: &str, parent_font_size: f32, default_font_size: f32) -> f32 {
+    let sizes = [
+        ("xx-small", default_font_size * 3.0 / 5.0),
+        ("x-small", default_font_size * 3.0 / 4.0),
+        ("small", default_font_size * 8.0 / 9.0),
+        ("medium", default_font_size),
+        ("large", default_font_size * 6.0 / 5.0),
+        ("x-large", default_font_size * 3.0 / 2.0),
+        ("xx-large", default_font_size * 2.0),
+        ("xxx-large", default_font_size * 3.0),
+        ("smaller", parent_font_size / 1.2),
+        ("larger", parent_font_size * 1.2),
+    ];
+    let known = name.trim();
+    let size = sizes.iter().find(|(n, _)| n.eq_ignore_ascii_case(known));
+    size.map_or_else(
+        || {
             log::warn!("Invalid 'font-size' value: '{}'.", name);
-            0
-        }
-    };
-
-    // 'On a computer screen a scaling factor of 1.2 is suggested between adjacent indexes.'
-    parent_font_size * 1.2f32.powi(factor)
+            parent_font_size
+        },
+        |(_, size)| *size,
+    )
 }

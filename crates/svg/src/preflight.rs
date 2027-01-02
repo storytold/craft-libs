@@ -21,7 +21,8 @@ pub struct Limits {
     pub refuse_entity_markup: bool,
     /// Attributes on one element.
     pub attributes: usize,
-    /// Sum of squared attribute counts across the document.
+    /// Sum of squared attribute counts across the document, and the steps for its namespaces
+    /// ([`crate::guard::too_wide`]).
     pub attribute_work: usize,
     /// Maximum XML nodes after entity expansion.
     pub xml_nodes: u32,
@@ -59,8 +60,8 @@ pub enum Error {
     /// XML element nesting exceeds the configured limit.
     #[error("the SVG's elements are nested more than {0} levels deep")]
     TooDeep(usize),
-    /// Attribute count or total attribute work exceeds the configured limit.
-    #[error("an element of the SVG has more than {0} attributes, or its elements have too many in all")]
+    /// Attribute count, or the total work of attributes and namespaces, exceeds the configured limit.
+    #[error("an element of the SVG has more than {0} attributes, or its elements have too many attributes and namespaces in all")]
     TooWide(usize),
     /// The XML is malformed or exceeds the node limit.
     #[error("invalid SVG XML: {0}")]
@@ -156,13 +157,14 @@ pub(crate) fn parse_text_within<'a>(
         return Err(Refusal::Own(Error::EntityMarkup));
     }
     let Some(cost) = EntityAllowance::new(limits.entity_bytes).cost(svg) else { return Err(Refusal::Own(Error::Entities)) };
-    let Some(attribute_work) = crate::guard::document_attribute_work(svg, limits.attributes, limits.attribute_work) else {
-        return Err(Refusal::Own(Error::TooWide(limits.attributes)));
-    };
+    // The depth first: the attribute work keeps the namespaces of every element it is in.
     let prescan = crate::guard::prescan(svg, limits.depth);
     if prescan.too_deep {
         return Err(Refusal::Own(Error::TooDeep(limits.depth)));
     }
+    let Some(attribute_work) = crate::guard::document_attribute_work(svg, limits.attributes, limits.attribute_work) else {
+        return Err(Refusal::Own(Error::TooWide(limits.attributes)));
+    };
     // Only now: a document refused above has had nothing expanded, nor has one whose document type
     // the reader refuses.
     let Some(attribute_work_left) = left.attribute_work.checked_sub(attribute_work) else {
