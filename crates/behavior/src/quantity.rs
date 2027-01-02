@@ -575,10 +575,7 @@ impl<'a> Parse<'a> {
                     return Err(NotAValue);
                 }
                 text.push(d.ascii());
-            } else if c == self.reader.decimal && !seen_decimal {
-                seen_decimal = true;
-                text.push('.');
-            } else if !seen_decimal && !grouped && self.is_other_decimal(c, &text) {
+            } else if !seen_decimal && (c == self.reader.decimal || (!grouped && self.is_other_decimal(c, &text))) {
                 seen_decimal = true;
                 text.push('.');
             } else if Some(c) == self.reader.group && !seen_decimal && !text.is_empty() && three_digits_after(self.chars, self.at) {
