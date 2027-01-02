@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::colorops::luminance_2020;
 use crate::raster::blur::{gauss_taps, gaussian};
-use crate::raster::{Plane, Rgb32f, par_join, par_rows as for_rows};
+use crate::raster::{Plane, PlaneRef, Rgb32f, par_join, par_rows as for_rows};
 
 /// Legacy (V1..V9) unchecked Bradford white-balance matrix.
 fn wb_matrix_legacy(space: &RgbSpace, src: Xy) -> Mat3 {
@@ -279,14 +279,30 @@ pub fn normalize_wb(d: &mut DevelopSettings, info: &WbSource) {
 
 /// Self-guided filter (He et al.) on a single plane with Gaussian windows of `sigma` px.
 pub fn guided(p: &Plane, sigma: f32, eps: f32) -> Plane {
+    guided_view(p.as_view(), sigma, eps)
+}
+
+/// Borrowed-input variant of [`guided`].
+pub fn guided_view(p: PlaneRef<'_>, sigma: f32, eps: f32) -> Plane {
     let (ma, mb) = guided_coeffs(p, sigma, eps);
     guided_apply(p, &ma, &mb)
 }
 
 /// Blurred guided-filter coefficients (mean a, mean b) of `p`; every pass row-parallel, and the
 /// two independent blurs of each step run side by side.
-fn guided_coeffs(p: &Plane, sigma: f32, eps: f32) -> (Plane, Plane) {
-    let (mean, corr) = par_join(|| gaussian(p, sigma), || gaussian(&p.map(|v| v * v), sigma));
+fn guided_coeffs(p: PlaneRef<'_>, sigma: f32, eps: f32) -> (Plane, Plane) {
+    let (mean, corr) = par_join(
+        || crate::raster::blur::gaussian_view(p, sigma),
+        || {
+            let mut square = Plane::new(p.width, p.height);
+            for_rows(&mut square.data, p.width, |y, row| {
+                for (out, v) in row.iter_mut().zip(p.row(y)) {
+                    *out = v * v;
+                }
+            });
+            gaussian(&square, sigma)
+        },
+    );
     let a = corr.zip_map(&mean, |c, m| {
         let var = (c - m * m).max(0.0);
         var / (var + eps)
@@ -297,7 +313,7 @@ fn guided_coeffs(p: &Plane, sigma: f32, eps: f32) -> (Plane, Plane) {
 
 /// `q = a·p + b` per pixel. Reduced coefficients are sampled with the same separable
 /// weights and accumulation order as a bilinear resize, without full-size coefficient planes.
-fn guided_apply(p: &Plane, a: &Plane, b: &Plane) -> Plane {
+fn guided_apply(p: PlaneRef<'_>, a: &Plane, b: &Plane) -> Plane {
     let mut q = Plane::new(p.width, p.height);
     let w = p.width;
     if (a.width, a.height) != (p.width, p.height) {
@@ -356,29 +372,39 @@ fn guided_apply(p: &Plane, a: &Plane, b: &Plane) -> Plane {
 /// sampled bilinearly at full resolution; the output keeps full-resolution edges. Equivalent to [`guided`] for
 /// large windows at a fraction of the cost.
 pub fn guided_fast(p: &Plane, sigma: f32, eps: f32) -> Plane {
-    use crate::raster::resample::{Filter, resize};
+    guided_fast_view(p.as_view(), sigma, eps)
+}
+
+/// Borrowed-input variant of [`guided_fast`].
+pub fn guided_fast_view(p: PlaneRef<'_>, sigma: f32, eps: f32) -> Plane {
+    use crate::raster::resample::{Filter, resize_view};
     let s = guided_fast_step(sigma);
     if s <= 1 {
-        return guided(p, sigma, eps);
+        return guided_view(p, sigma, eps);
     }
     let (lw, lh) = (p.width.div_ceil(s).max(1), p.height.div_ceil(s).max(1));
-    let lo = resize(p, lw, lh, Filter::Box);
-    let (ma, mb) = guided_coeffs(&lo, sigma / s as f32, eps);
+    let lo = resize_view(p, lw, lh, Filter::Box);
+    let (ma, mb) = guided_coeffs(lo.as_view(), sigma / s as f32, eps);
     guided_apply(p, &ma, &mb)
 }
 
 /// Separable median (`2r+1` px along each row, then each column; clamped edges). It keeps the
 /// steps between regions where they are and removes features thinner than about `r` px.
 pub fn median_hv(p: &Plane, r: usize) -> Plane {
+    median_hv_view(p.as_view(), r)
+}
+
+/// Borrowed-input variant of [`median_hv`].
+pub fn median_hv_view(p: PlaneRef<'_>, r: usize) -> Plane {
     if r == 0 || p.data.is_empty() {
-        return p.clone();
+        return p.into_image();
     }
-    let rows = |src: &Plane| {
+    let rows = |src: PlaneRef<'_>| {
         let mut out = Plane::new(src.width, src.height);
         for_rows(&mut out.data, src.width, |y, row| median_row(src.row(y), row, r));
         out
     };
-    transpose(&rows(&transpose(&rows(p))))
+    transpose(&rows(transpose(&rows(p)).as_view()))
 }
 
 /// Running median of `src` over `2r+1` taps (clamped edges) into `out`: a sorted window that
@@ -483,10 +509,15 @@ pub fn tone_base_detail(s: &DevelopSettings, px_per_long: f64) -> usize {
 /// at `detail` px ([`tone_base_detail`]) of its [`detail_free`] plane when `keeps_gaps`
 /// ([`base_keeps_gaps`], V8 on), else of its [`median_hv`] (V2 to V7); at 0, of `l` itself (V1).
 pub fn tone_base(l: &Plane, sigma: f32, detail: usize, keeps_gaps: bool) -> Plane {
+    tone_base_view(l.as_view(), sigma, detail, keeps_gaps)
+}
+
+/// Borrowed-input variant of [`tone_base`].
+pub fn tone_base_view(l: PlaneRef<'_>, sigma: f32, detail: usize, keeps_gaps: bool) -> Plane {
     if detail == 0 {
-        return guided_fast(l, sigma, BASE_EPS);
+        return guided_fast_view(l, sigma, BASE_EPS);
     }
-    let m = if keeps_gaps { detail_free(l, detail) } else { median_hv(l, detail) };
+    let m = if keeps_gaps { detail_free_view(l, detail) } else { median_hv_view(l, detail) };
     guided_fast(&m, sigma, BASE_EPS)
 }
 
@@ -503,22 +534,27 @@ pub const BASE_COARSE_STEP: usize = 3;
 /// disagree and the gap keeps its own. The coarse median is taken at `r` of a box-downscaled copy and
 /// enlarged bilinearly, like [`guided_fast`]'s coefficients.
 pub fn detail_free(l: &Plane, r: usize) -> Plane {
-    use crate::raster::resample::{Filter, resize};
+    detail_free_view(l.as_view(), r)
+}
+
+/// Borrowed-input variant of [`detail_free`].
+pub fn detail_free_view(l: PlaneRef<'_>, r: usize) -> Plane {
+    use crate::raster::resample::{Filter, resize, resize_view};
     if r == 0 || l.data.is_empty() {
-        return l.clone();
+        return l.into_image();
     }
     let (w, h) = (l.width, l.height);
     let (lw, lh) = (w.div_ceil(BASE_COARSE_STEP).max(1), h.div_ceil(BASE_COARSE_STEP).max(1));
     if (lw, lh) == (w, h) {
         // nothing to downscale: both medians are the same
-        return median_hv(l, r);
+        return median_hv_view(l, r);
     }
-    let lo = median_hv(&resize(l, lw, lh, Filter::Box), r);
+    let lo = median_hv(&resize_view(l, lw, lh, Filter::Box), r);
     // The bilinear enlargement of `lo` (`resize`'s horizontal pass, then its vertical pass taken
     // row by row with the same sums) is clamped into `out` as it is made, not stored.
     let wide = resize(&lo, w, lh, Filter::Bilinear);
     let wy = crate::raster::resample::weights(lh, h, Filter::Bilinear);
-    let mut out = median_hv(l, r);
+    let mut out = median_hv_view(l, r);
     for_rows(&mut out.data, w, |y, row| {
         let Some((y0, ws)) = wy.get(y) else { return };
         let mut coarse = vec![0.0f32; w];
@@ -931,6 +967,11 @@ pub const AIRLIGHT_STEP: usize = 7;
 
 /// Airlight estimate: bright end of the dark channel.
 pub fn airlight(dark: &Plane) -> f32 {
+    airlight_view(dark.as_view())
+}
+
+/// Borrowed-input variant of [`airlight`].
+pub fn airlight_view(dark: PlaneRef<'_>) -> f32 {
     airlight_of(dark.data.iter().step_by(AIRLIGHT_STEP).copied().collect())
 }
 
@@ -947,6 +988,212 @@ pub fn airlight_of(mut v: Vec<f32>) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn borrowed_crop_filters_only_its_own_pixels() {
+        let padded: Vec<f32> = (0..465).map(|i| ((i * 11 % 47) as f32 - 19.0) / 11.0).collect();
+        let crop = PlaneRef::new(23, 19, &padded[13..450]).unwrap();
+        let owned = Plane { width: 23, height: 19, data: crop.data.to_vec() };
+        assert_eq!(tone_base_view(crop, 7.5, 3, true), tone_base(&owned, 7.5, 3, true));
+        assert_eq!(guided_view(crop, 2.1, 0.01), guided(&owned, 2.1, 0.01));
+        assert_eq!(airlight_view(crop), airlight(&owned));
+        assert_eq!(crate::raster::blur::gaussian_view(crop, 2.1), gaussian(&owned, 2.1));
+        assert_eq!(
+            crate::raster::resample::resize_view(crop, 11, 9, crate::raster::resample::Filter::Bilinear),
+            crate::raster::resample::resize(&owned, 11, 9, crate::raster::resample::Filter::Bilinear)
+        );
+    }
+
+    #[test]
+    fn borrowed_views_match_independent_references_and_validate_shape() {
+        assert!(PlaneRef::new(4, 3, &[0.0; 11]).is_none());
+        assert!(PlaneRef::new(usize::MAX, 2, &[]).is_none());
+        let (w, h) = (17usize, 13usize);
+        let data: Vec<f32> = (0..w * h).map(|i| ((i * 19 + 7) % 41) as f32 / 13.0 - 1.2).collect();
+        // Embed the nonuniform crop inside a padded buffer with distinct out-of-bounds sentinels
+        // so any offset, stride, or out-of-slice read fails immediately.
+        let mut padded = vec![99.0f32; 13];
+        padded.extend_from_slice(&data);
+        padded.extend_from_slice(&[-77.0f32; 19]);
+        let crop = PlaneRef::new(w, h, &padded[13..13 + w * h]).expect("packed 17x13 slice");
+        let owned = Plane { width: w, height: h, data: data.clone() };
+
+        // Independent clamped 1D box blur helper (3 passes matching box_radii).
+        let box_blur = |src: &[f32], bw: usize, bh: usize, sigma: f32| -> Vec<f32> {
+            let mut cur = src.to_vec();
+            for r in crate::raster::blur::box_radii(sigma) {
+                if r == 0 {
+                    continue;
+                }
+                let mut horiz = vec![0.0f32; bw * bh];
+                let inv = 1.0 / (2 * r + 1) as f32;
+                for y in 0..bh {
+                    for x in 0..bw {
+                        let sum: f32 =
+                            (-(r as isize)..=r as isize).map(|dx| cur[y * bw + (x as isize + dx).clamp(0, bw as isize - 1) as usize]).sum();
+                        horiz[y * bw + x] = sum * inv;
+                    }
+                }
+                for y in 0..bh {
+                    for x in 0..bw {
+                        let sum: f32 =
+                            (-(r as isize)..=r as isize).map(|dy| horiz[(y as isize + dy).clamp(0, bh as isize - 1) as usize * bw + x]).sum();
+                        cur[y * bw + x] = sum * inv;
+                    }
+                }
+            }
+            cur
+        };
+
+        // Independent separable resampler (Box or Bilinear) without calling crate::raster::resample.
+        let resample_indep = |src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize, bilinear: bool| -> Vec<f32> {
+            let axis_weights = |n_src: usize, n_dst: usize| -> Vec<(usize, Vec<f32>)> {
+                let scale = n_src as f32 / n_dst as f32;
+                let fscale = scale.max(1.0);
+                let support = (if bilinear { 1.0 } else { 0.5 }) * fscale;
+                (0..n_dst)
+                    .map(|i| {
+                        let center = (i as f32 + 0.5) * scale;
+                        let lo = ((center - support).floor() as isize).max(0) as usize;
+                        let hi = ((center + support).ceil() as usize).min(n_src);
+                        let mut ws: Vec<f32> = (lo..hi)
+                            .map(|j| {
+                                let d = ((j as f32 + 0.5 - center) / fscale).abs();
+                                if bilinear {
+                                    (1.0 - d).max(0.0)
+                                } else if d <= 0.5 {
+                                    1.0
+                                } else {
+                                    0.0
+                                }
+                            })
+                            .collect();
+                        let s: f32 = ws.iter().sum();
+                        if s.abs() > 1e-8 {
+                            ws.iter_mut().for_each(|v| *v /= s);
+                        }
+                        (lo, ws)
+                    })
+                    .collect()
+            };
+            let wx = axis_weights(sw, dw);
+            let mut tmp = vec![0.0f32; dw * sh];
+            for y in 0..sh {
+                for (x, (lo, ws)) in wx.iter().enumerate() {
+                    tmp[y * dw + x] = ws.iter().enumerate().map(|(k, &wt)| src[y * sw + lo + k] * wt).sum();
+                }
+            }
+            let wy = axis_weights(sh, dh);
+            let mut out = vec![0.0f32; dw * dh];
+            for (y, (lo, ws)) in wy.iter().enumerate() {
+                for x in 0..dw {
+                    out[y * dw + x] = ws.iter().enumerate().map(|(k, &wt)| tmp[(lo + k) * dw + x] * wt).sum();
+                }
+            }
+            out
+        };
+
+        // Independent separable 1D median (horizontal then vertical, clamped edges).
+        let median_hv_indep = |src: &[f32], mw: usize, mh: usize, r: usize| -> Vec<f32> {
+            let mut tmp = vec![0.0f32; mw * mh];
+            let mut buf = Vec::with_capacity(2 * r + 1);
+            for y in 0..mh {
+                for x in 0..mw {
+                    buf.clear();
+                    for dx in -(r as isize)..=r as isize {
+                        buf.push(src[y * mw + (x as isize + dx).clamp(0, mw as isize - 1) as usize]);
+                    }
+                    buf.sort_by(f32::total_cmp);
+                    tmp[y * mw + x] = buf[r];
+                }
+            }
+            let mut out = vec![0.0f32; mw * mh];
+            for y in 0..mh {
+                for x in 0..mw {
+                    buf.clear();
+                    for dy in -(r as isize)..=r as isize {
+                        buf.push(tmp[(y as isize + dy).clamp(0, mh as isize - 1) as usize * mw + x]);
+                    }
+                    buf.sort_by(f32::total_cmp);
+                    out[y * mw + x] = buf[r];
+                }
+            }
+            out
+        };
+
+        // Independent guided filter reference.
+        let guided_indep = |src: &[f32], gw: usize, gh: usize, sigma: f32, eps: f32| -> Vec<f32> {
+            let sq: Vec<f32> = src.iter().map(|&v| v * v).collect();
+            let mean_i = box_blur(src, gw, gh, sigma);
+            let mean_ii = box_blur(&sq, gw, gh, sigma);
+            let a_ref: Vec<f32> = mean_i
+                .iter()
+                .zip(&mean_ii)
+                .map(|(&m, &m2)| {
+                    let var = (m2 - m * m).max(0.0);
+                    var / (var + eps)
+                })
+                .collect();
+            let b_ref: Vec<f32> = mean_i.iter().zip(&a_ref).map(|(&m, &a)| m - a * m).collect();
+            let ma = box_blur(&a_ref, gw, gh, sigma);
+            let mb = box_blur(&b_ref, gw, gh, sigma);
+            (0..gw * gh).map(|i| ma[i] * src[i] + mb[i]).collect()
+        };
+
+        let blurred = crate::raster::blur::gaussian_view(crop, 2.1);
+        let ref_blur = box_blur(&data, w, h, 2.1);
+        for (a, b) in blurred.data.iter().zip(&ref_blur) {
+            assert!((a - b).abs() < 1e-5, "gaussian_view mismatch: {a} vs {b}");
+        }
+
+        let got_guided = guided_view(crop, 2.1, 0.01);
+        let ref_guided = guided_indep(&data, w, h, 2.1, 0.01);
+        for (i, (&g, &want)) in got_guided.data.iter().zip(&ref_guided).enumerate() {
+            assert!((g - want).abs() < 1e-5, "guided_view mismatch at {i}: {g} vs {want}");
+        }
+
+        // Independent airlight reference: sorted 99.5th percentile of strided samples, floored at 0.05.
+        let mut samples: Vec<f32> = data.iter().step_by(AIRLIGHT_STEP).copied().collect();
+        samples.sort_by(f32::total_cmp);
+        let k = ((samples.len() as f32 * 0.995) as usize).min(samples.len() - 1);
+        assert_eq!(airlight_view(crop).to_bits(), samples[k].max(0.05).to_bits());
+
+        // Nonuniform padded view for resize_view: exercise both horizontal-first (9x7) and
+        // vertical-first (32x4, where 32*13 > 17*4*4) branches against the independent reference.
+        for (rw, rh) in [(9usize, 7usize), (32, 4)] {
+            let resized = crate::raster::resample::resize_view(crop, rw, rh, crate::raster::resample::Filter::Bilinear);
+            let ref_resized = resample_indep(&data, w, h, rw, rh, true);
+            assert_eq!(resized.data.len(), ref_resized.len());
+            for (i, (&g, &want)) in resized.data.iter().zip(&ref_resized).enumerate() {
+                assert!((g - want).abs() < 1e-5, "resize_view({rw}x{rh}) mismatch at {i}: {g} vs {want}");
+            }
+            assert_eq!(
+                resized.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                crate::raster::resample::resize(&owned, rw, rh, crate::raster::resample::Filter::Bilinear)
+                    .data
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // Nonuniform padded view for tone_base_view: compare at sigma = 4.0 (step 1) against the
+        // fully independent detail_free + guided reference, and at sigma = 7.5 against owned tone_base.
+        let fine = median_hv_indep(&data, w, h, 2);
+        let (lw, lh) = (w.div_ceil(BASE_COARSE_STEP), h.div_ceil(BASE_COARSE_STEP));
+        let lo = median_hv_indep(&resample_indep(&data, w, h, lw, lh, false), lw, lh, 2);
+        let coarse = resample_indep(&lo, lw, lh, w, h, true);
+        let df_ref: Vec<f32> = (0..w * h).map(|i| clamp_between(data[i], fine[i], coarse[i])).collect();
+        let tone_ref = guided_indep(&df_ref, w, h, 4.0, BASE_EPS);
+        let got_tone_4 = tone_base_view(crop, 4.0, 2, true);
+        for (i, (&g, &want)) in got_tone_4.data.iter().zip(&tone_ref).enumerate() {
+            assert!((g - want).abs() < 1e-5, "tone_base_view(sigma=4.0) mismatch at {i}: {g} vs {want}");
+        }
+        assert_eq!(
+            tone_base_view(crop, 7.5, 2, true).data.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            tone_base(&owned, 7.5, 2, true).data.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+    }
+
     /// Edits saved under V1 to V5 keep main's colour noise reduction (blurred chromaticity); V6 gets
     /// the joint method of `nrc_joint`.
     #[test]
@@ -1443,7 +1690,7 @@ mod fast_tests {
             return guided(p, sigma, eps);
         }
         let lo = resize(p, p.width.div_ceil(s).max(1), p.height.div_ceil(s).max(1), Filter::Box);
-        let (a, b) = guided_coeffs(&lo, sigma / s as f32, eps);
+        let (a, b) = guided_coeffs(lo.as_view(), sigma / s as f32, eps);
         let (a, b) = (resize(&a, p.width, p.height, Filter::Bilinear), resize(&b, p.width, p.height, Filter::Bilinear));
         Plane::from_fn(p.width, p.height, |x, y| a.get(x, y) * p.get(x, y) + b.get(x, y))
     }

@@ -1,7 +1,7 @@
 //! Gaussian-like blur by three successive box filters (running sums, O(1) per pixel per pass).
 
 use super::resample::Pixel;
-use super::{Image, par_rows};
+use super::{Image, ImageRef, par_rows};
 
 /// The largest blur sigma (pixels) the box radii are made for. A box wider than any image (the
 /// encoders' limit is 65535 px) blurs to the same flat result, and a larger sigma made the box
@@ -120,10 +120,15 @@ pub fn radii_for(sigma: f32, w: usize, h: usize) -> Option<[usize; 3]> {
 
 /// Blur with Gaussian `sigma` (pixels). `sigma <= 0.3` returns a copy.
 pub fn gaussian<T: Pixel>(img: &Image<T>, sigma: f32) -> Image<T> {
+    gaussian_view(img.as_view(), sigma)
+}
+
+/// Borrowed-input variant of [`gaussian`].
+pub fn gaussian_view<T: Pixel>(img: ImageRef<'_, T>, sigma: f32) -> Image<T> {
     let Some(radii) = radii_for(sigma, img.width, img.height) else {
-        return img.clone();
+        return img.into_image();
     };
-    let mut a = img.clone();
+    let mut a = img.into_image();
     par_rows(&mut a.data, img.width, |_, row| {
         let mut tmp = Vec::with_capacity(row.len());
         for r in radii {
